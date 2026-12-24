@@ -30,6 +30,8 @@ pub struct ContinuousBreakdown {
 pub struct ObjectView {
     pub id: ObjectId,
     pub card_def: CardDefId,
+    /// The name of a token no card stands behind.
+    pub token_name: Option<String>,
     pub owner: PlayerId,
     pub controller: PlayerId,
     pub zone: Zone,

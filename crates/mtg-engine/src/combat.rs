@@ -2429,6 +2429,54 @@ fn can_creature_block_with_cache(
     check_evasion_can_block(state, blocker, attacker).is_ok()
 }
 
+/// Creatures of the active player that have to attack this combat and can, for telling the player.
+/// [`Action::ConfirmAttackers`] is what decides; limits on the number of attackers may excuse some.
+pub fn attackers_that_must(state: &GameState) -> Vec<ObjectId> {
+    let cache = state.evaluate_board();
+    let ctx = AttackerDeclContext::build(state, cache, state.active_player());
+    let Some(p) = state.player(ctx.active) else {
+        return Vec::new();
+    };
+    if ctx.global_max.is_some() {
+        return Vec::new();
+    }
+    p.battlefield
+        .iter()
+        .copied()
+        .filter(|&id| {
+            ctx.is_forced_attacker(state, cache, id)
+                && !ctx.has_cant_attack_alone(state, cache, id)
+                && ctx
+                    .can_creature_attack_precheck(state, cache, id)
+                    .is_some_and(|(ev, goaders)| {
+                        ctx.targets
+                            .iter()
+                            .zip(&ctx.target_defenders)
+                            .any(|(&t, &def_p)| {
+                                ctx.max_for_defender(def_p) != Some(0)
+                                    && ctx.can_creature_attack_target_with_precheck(
+                                        state, cache, id, ev, &goaders, t, def_p,
+                                    )
+                                    && (!ctx.has_any_attack_tax
+                                        || mana_cost_is_zero(&single_attacker_tax_with_defender(
+                                            state, cache, ctx.active, id, def_p,
+                                        )))
+                            })
+                    })
+        })
+        .collect()
+}
+
+/// For each attacker: the fewest creatures that can block it together, and the most if limited.
+pub fn block_limits(state: &GameState, defender: PlayerId) -> Vec<(ObjectId, u16, Option<u16>)> {
+    let ctx = build_defender_block_context(state, state.evaluate_board(), defender);
+    ctx.attackers
+        .iter()
+        .zip(&ctx.atk_info)
+        .map(|(&id, info)| (id, info.effective_min.max(1), info.max_blockers))
+        .collect()
+}
+
 fn validate_attackers_confirmation_with_ctx<'a>(
     state: &GameState,
     cache: &'a LayerCache,
@@ -4685,6 +4733,7 @@ mod tests {
         apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers).unwrap();
 
         enter_declare_blockers_step(&mut state).unwrap();
+        assert_eq!(block_limits(&state, PlayerId(1))[0].1, 2);
         apply_combat_action(
             &mut state,
             PlayerId(1),
@@ -5183,6 +5232,7 @@ mod tests {
 
         enter_declare_attackers_step(&mut state).unwrap();
         // Confirming with 0 attackers fails because bear must attack.
+        assert_eq!(attackers_that_must(&state).len(), 1);
         assert!(apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers).is_err());
 
         // Attacking P1 fails because bear must attack P2 if able.

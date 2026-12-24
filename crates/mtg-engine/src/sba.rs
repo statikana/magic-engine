@@ -62,6 +62,28 @@ pub(crate) fn check_sbas_with_cleanup(
         return Ok(SbaOutcome::Done);
     }
 
+    // Triggers wait until every state-based action is done (CR 704.3). Otherwise "which trigger
+    // first?" could be asked while the commander's owner is still choosing where it goes.
+    let defer = state.defer_flush();
+    state.set_defer_flush(defer.saturating_add(1));
+    let outcome = run_sba_passes(state, in_cleanup)?;
+    let defer = state.defer_flush().saturating_sub(1);
+    state.set_defer_flush(defer);
+    if defer == 0 {
+        state.batch_triggered_keys_mut().clear();
+    }
+    if !matches!(outcome, SbaOutcome::Done) {
+        return Ok(outcome);
+    }
+
+    // After fixpoint stabilizes, check state triggers (CR 603.8) and flush triggers.
+    check_state_triggers(state);
+    flush_triggers(state);
+    let _ = crate::casting::prepare_next_untargeted_stack_trigger(state)?;
+    Ok(SbaOutcome::Done)
+}
+
+fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome, EngineError> {
     for _pass in 0..MAX_SBA_PASSES {
         if let DecisionState::GameOver { winner } = state.decision() {
             return Ok(SbaOutcome::GameOver { winner: *winner });
@@ -184,11 +206,6 @@ pub(crate) fn check_sbas_with_cleanup(
             break;
         }
     }
-
-    // After fixpoint stabilizes, check state triggers (CR 603.8) and flush triggers.
-    check_state_triggers(state);
-    flush_triggers(state);
-    let _ = crate::casting::prepare_next_untargeted_stack_trigger(state)?;
     Ok(SbaOutcome::Done)
 }
 

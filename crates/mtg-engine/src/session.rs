@@ -806,6 +806,10 @@ impl MatchSession {
                 ObjectView {
                     id: oid,
                     card_def,
+                    token_name: rare
+                        .filter(|_| !hide_identity && card_def == TOKEN_CARD_DEF_ID)
+                        .and_then(|r| r.token_spec.as_ref())
+                        .map(|spec| spec.name.clone()),
                     owner: obj.owner,
                     controller,
                     zone: obj.zone,
