@@ -1,5 +1,6 @@
 pub mod counters_mods;
 pub mod damage_life;
+pub mod guided;
 pub mod library_hand;
 pub mod phase2;
 pub mod stack_control;
@@ -1921,6 +1922,35 @@ mod tests {
         .unwrap();
         assert_eq!(resumed, FrameOutcome::Completed);
         let _ = &mut state_strict;
+    }
+
+    #[test]
+    fn a_player_can_carry_out_unknown_text_by_hand() {
+        use crate::action::GuidedOp;
+        let mut state = synth_db_and_state(true);
+        let me = PlayerId(0);
+        let nobody = ObjectId { index: u32::MAX, generation: 0 };
+        let out = begin_guided_resolution_frame(&mut state, StackItemId(1), me, nobody, "Something odd.".into()).unwrap();
+        let FrameOutcome::Paused { prompt_id, .. } = out else { panic!("no question") };
+        let (life, board) = (state.player(me).unwrap().life, state.player(me).unwrap().battlefield.len());
+        let ops = vec![
+            GuidedOp::Life { player: me, delta: 3 },
+            GuidedOp::Life { player: PlayerId(1), delta: -2 },
+            GuidedOp::Token { name: "Goblin".into(), power: 1, toughness: 1, count: 2 },
+            GuidedOp::Counter { object: nobody, counter: "no such counter".into(), delta: 1 },
+        ];
+        assert_eq!(resume_resolution_frame(&mut state, me, prompt_id, ChoiceAnswer::Guided { ops }).unwrap(), FrameOutcome::Completed);
+        assert_eq!(state.player(me).unwrap().life, life + 3);
+        assert_eq!(state.player(PlayerId(1)).unwrap().life, life - 2);
+        let mine = state.player(me).unwrap().battlefield.clone();
+        assert_eq!(mine.len(), board + 2);
+
+        let out = begin_guided_resolution_frame(&mut state, StackItemId(2), me, nobody, "More.".into()).unwrap();
+        let FrameOutcome::Paused { prompt_id, .. } = out else { panic!("no question") };
+        let ops = vec![GuidedOp::SetTapped { object: mine[board], tapped: true }, GuidedOp::Move { object: mine[board + 1], to: Zone::Graveyard }];
+        resume_resolution_frame(&mut state, me, prompt_id, ChoiceAnswer::Guided { ops }).unwrap();
+        assert!(state.object(mine[board]).unwrap().flags.contains(crate::ObjectFlags::TAPPED));
+        assert!(!state.player(me).unwrap().battlefield.contains(&mine[board + 1]));
     }
 
     #[test]

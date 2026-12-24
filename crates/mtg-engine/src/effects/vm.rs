@@ -1166,7 +1166,7 @@ fn validate_vm_pause_answer(
                     "guided resolution actor mismatch".into(),
                 ));
             }
-            if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
+            if !matches!(answer, ChoiceAnswer::YesNo { .. } | ChoiceAnswer::Guided { .. }) {
                 return Err(EngineError::IllegalAction(
                     "expected YesNo for GuidedResolution".into(),
                 ));
@@ -1491,12 +1491,12 @@ pub(crate) fn handle_vm_pause_answer(
     }
 
     match pause {
-        StepPauseState::GuidedResolution { .. } => {
-            let ChoiceAnswer::YesNo { .. } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected YesNo for GuidedResolution".into(),
-                ));
-            };
+        StepPauseState::GuidedResolution { controller, .. } => {
+            if let ChoiceAnswer::Guided { ops } = answer
+                && let Some(paused) = super::guided::apply_guided_ops(state, controller, &ops)?
+            {
+                return Ok(Some(paused));
+            }
             advance_active_pc(state);
             Ok(None)
         }
