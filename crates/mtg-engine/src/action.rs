@@ -78,30 +78,71 @@ pub enum ChoiceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChoiceAnswer {
-    YesNo { value: bool },
-    PickObject { id: ObjectId },
+    YesNo {
+        value: bool,
+    },
+    PickObject {
+        id: ObjectId,
+    },
     DonePicking,
-    PickMode { index: u16 },
-    PickNumber { value: i32 },
-    OrderNext { id: ObjectId },
-    PickReplacement { index: u16 },
+    PickMode {
+        index: u16,
+    },
+    PickNumber {
+        value: i32,
+    },
+    OrderNext {
+        id: ObjectId,
+    },
+    PickReplacement {
+        index: u16,
+    },
     /// To [`ChoiceRequest::GuidedResolution`]: what the player did by hand.
-    Guided { ops: Vec<GuidedOp> },
+    Guided {
+        ops: Vec<GuidedOp>,
+    },
 }
 
 /// One thing done by hand for an ability the compiler doesn't know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GuidedOp {
-    Draw { player: PlayerId, count: u32 },
-    Life { player: PlayerId, delta: i32 },
-    Damage { target: TargetRef, amount: u32 },
-    Mill { player: PlayerId, count: u32 },
+    Draw {
+        player: PlayerId,
+        count: u32,
+    },
+    Life {
+        player: PlayerId,
+        delta: i32,
+    },
+    Damage {
+        target: TargetRef,
+        amount: u32,
+    },
+    Mill {
+        player: PlayerId,
+        count: u32,
+    },
     /// `counter` by name; one no card in the database uses is left out.
-    Counter { object: ObjectId, counter: String, delta: i32 },
-    SetTapped { object: ObjectId, tapped: bool },
-    Token { name: String, power: i32, toughness: i32, count: u32 },
-    Move { object: ObjectId, to: Zone },
+    Counter {
+        object: ObjectId,
+        counter: String,
+        delta: i32,
+    },
+    SetTapped {
+        object: ObjectId,
+        tapped: bool,
+    },
+    Token {
+        name: String,
+        power: i32,
+        toughness: i32,
+        count: u32,
+    },
+    Move {
+        object: ObjectId,
+        to: Zone,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1166,7 +1166,10 @@ fn validate_vm_pause_answer(
                     "guided resolution actor mismatch".into(),
                 ));
             }
-            if !matches!(answer, ChoiceAnswer::YesNo { .. } | ChoiceAnswer::Guided { .. }) {
+            if !matches!(
+                answer,
+                ChoiceAnswer::YesNo { .. } | ChoiceAnswer::Guided { .. }
+            ) {
                 return Err(EngineError::IllegalAction(
                     "expected YesNo for GuidedResolution".into(),
                 ));
