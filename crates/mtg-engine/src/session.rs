@@ -1160,6 +1160,26 @@ impl MatchSession {
             _ => None,
         };
 
+        let mut prompt = self.build_prompt_view(viewer);
+        if let Some(pr) = prompt.as_mut()
+            && viewer == Some(pr.chooser)
+            && !pr.is_redacted
+            && let ChoiceRequest::ChooseObjects {
+                candidates: ids, ..
+            }
+            | ChoiceRequest::OrderObjects { objects: ids, .. } = &pr.request
+        {
+            pr.hidden_objects = ids
+                .iter()
+                .filter_map(|&oid| self.state.object(oid).map(|obj| (oid, obj)))
+                .filter(|(_, obj)| {
+                    obj.zone == Zone::Library
+                        || (obj.zone == Zone::Hand && viewer != Some(obj.owner))
+                })
+                .map(|(oid, obj)| to_view_with_known(oid, obj, true))
+                .collect();
+        }
+
         ClientViewModel {
             viewer,
             turn_number: self.state.turn_number(),
@@ -1171,7 +1191,7 @@ impl MatchSession {
             legal_actions: viewer.map(|v| self.legal_actions(v)).unwrap_or_default(),
             stack,
             combat,
-            prompt: self.build_prompt_view(viewer),
+            prompt,
             monarch: self.state.monarch(),
             initiative: self.state.initiative(),
             day_night: self.state.day_night(),
@@ -1221,6 +1241,7 @@ impl MatchSession {
                 purpose,
                 is_redacted,
                 request,
+                hidden_objects: Vec::new(),
             });
         }
 
@@ -1238,6 +1259,7 @@ impl MatchSession {
                 purpose: PromptPurposeView::TriggerOrder,
                 is_redacted: false,
                 request,
+                hidden_objects: Vec::new(),
             });
         }
 
@@ -1317,6 +1339,7 @@ impl MatchSession {
             purpose,
             is_redacted,
             request,
+            hidden_objects: Vec::new(),
         })
     }
 
@@ -2607,6 +2630,16 @@ mod tests {
         assert_eq!(prompt_p0.purpose, PromptPurposeView::SearchLibrary);
         assert!(!prompt_p0.is_redacted);
         assert!(prompt_p1.is_redacted);
+        // The searcher sees the cards themselves, nobody else does.
+        if let ChoiceRequest::ChooseObjects { candidates, .. } = &prompt_p0.request {
+            let shown: Vec<ObjectId> = prompt_p0.hidden_objects.iter().map(|o| o.id).collect();
+            assert!(!candidates.is_empty());
+            assert_eq!(&shown[..], &candidates[..]);
+            assert!(prompt_p0.hidden_objects.iter().all(|o| o.known_to_viewer));
+        } else {
+            panic!("expected ChooseObjects prompt");
+        }
+        assert!(prompt_p1.hidden_objects.is_empty());
         if let ChoiceRequest::ChooseObjects { candidates, .. } = &prompt_p1.request {
             assert!(candidates.is_empty());
         } else {

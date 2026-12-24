@@ -212,6 +212,9 @@ pub struct PromptView {
     pub purpose: PromptPurposeView,
     pub is_redacted: bool,
     pub request: ChoiceRequest,
+    /// The cards to choose from that no zone in this view shows: a searched or looked-at library,
+    /// another player's hand. Filled for the chooser only.
+    pub hidden_objects: Vec<ObjectView>,
 }
 
 /// Redacted view pushed by `magic-web` over WebSockets or returned by `mtg-wasm`.
