@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use mtg_ir::{
@@ -537,6 +538,20 @@ pub(crate) fn run_exile_targets(
     resume_zone_move_batch(state, step, &targets, 0, OP_TAG_EXILE)
 }
 
+/// "Sacrifice two creatures", "exile a card from your hand": how many is the step's amount, and which
+/// ones is a choice. Without it, it's all of them.
+fn how_many<'a>(step: &EffectStep, select: &'a SelectionMod) -> Cow<'a, SelectionMod> {
+    let mut select = Cow::Borrowed(select);
+    if matches!(step.subject, Selector::All { .. }) && select.choice_count.is_none() {
+        match step.amount.as_deref() {
+            Some(mtg_ir::Amount::AnyNumber) => select.to_mut().up_to = true,
+            Some(n) => select.to_mut().choice_count = Some(Box::new(n.clone())),
+            None => {}
+        }
+    }
+    select
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_exile(
     state: &mut GameState,
@@ -561,9 +576,20 @@ pub(crate) fn exec_exile(
         }
         return Ok(StepExecOutcome::Done);
     }
-    let raw_cands = resolve_selector_objects(state, &step.subject);
+    let mut raw_cands = resolve_selector_objects(state, &step.subject);
+    let select = how_many(step, select);
+    // Who exiles from their hand chooses; nobody else gets to look.
+    let hand_of = raw_cands
+        .first()
+        .and_then(|&id| state.object(id))
+        .filter(|o| o.zone == Zone::Hand && select.choice_count.is_some())
+        .map(|o| o.owner);
+    if let Some(owner) = hand_of {
+        raw_cands.retain(|&id| state.object(id).is_some_and(|o| o.owner == owner));
+    }
+    let actor = hand_of.unwrap_or(actor);
     let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
+        match resolve_selection_mod(state, raw_cands, &select, actor, ZoneMask::BATTLEFIELD)? {
             SelectionResult::Paused { prompt_id, chooser } => {
                 return Ok(StepExecOutcome::Paused { prompt_id, chooser });
             }
@@ -578,9 +604,10 @@ pub(crate) fn exec_bounce(
     select: &SelectionMod,
 ) -> Result<StepExecOutcome, EngineError> {
     let raw_cands = resolve_selector_objects(state, &step.subject);
+    let select = how_many(step, select);
     let actor = resolve_step_actor(state, step);
     let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
+        match resolve_selection_mod(state, raw_cands, &select, actor, ZoneMask::BATTLEFIELD)? {
             SelectionResult::Paused { prompt_id, chooser } => {
                 return Ok(StepExecOutcome::Paused { prompt_id, chooser });
             }
@@ -672,16 +699,33 @@ pub(crate) fn exec_sacrifice(
     let forced_by_opp = chooser != ctrl;
 
     let mut raw_cands = resolve_selector_objects(state, &step.subject);
-    if raw_cands.is_empty() {
-        raw_cands = state
-            .player(chooser)
-            .map(|p| p.battlefield.clone())
-            .unwrap_or_default();
+    let select = how_many(step, select);
+    match &step.subject {
+        Selector::All { filter } => {
+            // CR 701.21a: players sacrifice only what they control. Where the text says whose
+            // ("that creature's controller sacrifices it"), the filter has it.
+            if filter.controller.is_none() {
+                raw_cands.retain(|&id| state.object(id).is_some_and(|o| o.controller == chooser));
+            }
+        }
+        // It's gone already, or was never there.
+        Selector::Binding { .. }
+        | Selector::SelfObj
+        | Selector::EventObject
+        | Selector::Target { .. }
+        | Selector::AttachedTo => {}
+        _ if raw_cands.is_empty() => {
+            raw_cands = state
+                .player(chooser)
+                .map(|p| p.battlefield.clone())
+                .unwrap_or_default();
+        }
+        _ => {}
     }
     raw_cands.retain(|&id| can_be_sacrificed(state, id, forced_by_opp));
 
     let targets =
-        match resolve_selection_mod(state, raw_cands, select, chooser, ZoneMask::BATTLEFIELD)? {
+        match resolve_selection_mod(state, raw_cands, &select, chooser, ZoneMask::BATTLEFIELD)? {
             SelectionResult::Paused { prompt_id, chooser } => {
                 return Ok(StepExecOutcome::Paused { prompt_id, chooser });
             }

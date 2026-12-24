@@ -54,16 +54,7 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
 
     // 2. CR 608.2b: Target revalidation upon resolution (skip if already started).
     if !entry.targets.is_empty() && !entry.choices.resolution_started {
-        let specs = target_specs_for_stack_entry(state, &entry);
-        let chosen_by_spec: Vec<Vec<TargetRef>> = if !entry.choices.targets_by_spec.is_empty() {
-            entry.choices.targets_by_spec.clone()
-        } else {
-            vec![entry.targets.clone()]
-        };
-        let reval = {
-            let info = build_stack_entry_target_source_info(state, &entry, &chosen_by_spec);
-            revalidate_targets(state, &specs, &info, &chosen_by_spec)
-        };
+        let (specs, chosen_by_spec, reval) = recheck_targets(state, &entry);
         match reval {
             TargetRevalidation::AllLegal => {}
             TargetRevalidation::AllIllegal => {
@@ -539,6 +530,22 @@ pub(crate) fn complete_stack_resolution_after_replacement(
     flush_triggers(state);
     let _ = prepare_next_untargeted_stack_trigger(state)?;
     Ok(())
+}
+
+/// CR 608.2b: which of the targets chosen for `entry` are still legal.
+pub(crate) fn recheck_targets(
+    state: &GameState,
+    entry: &StackEntry,
+) -> (Vec<TargetSpec>, Vec<Vec<TargetRef>>, TargetRevalidation) {
+    let specs = target_specs_for_stack_entry(state, entry);
+    let chosen_by_spec: Vec<Vec<TargetRef>> = if entry.choices.targets_by_spec.is_empty() {
+        vec![entry.targets.clone()]
+    } else {
+        entry.choices.targets_by_spec.clone()
+    };
+    let info = build_stack_entry_target_source_info(state, entry, &chosen_by_spec);
+    let reval = revalidate_targets(state, &specs, &info, &chosen_by_spec);
+    (specs, chosen_by_spec, reval)
 }
 
 fn fizzle_stack_entry(state: &mut GameState, entry: &StackEntry) -> Result<(), EngineError> {

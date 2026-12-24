@@ -276,7 +276,22 @@ pub fn resume_sba_prompt(
             state.set_pending_prompt(None);
             state.set_decision(DecisionState::Priority);
             if accept {
-                return_commander_to_command_zone(state, commander)?;
+                let from = state.object(commander).map(|o| (o.zone, o.owner));
+                let moved = return_commander_to_command_zone(state, commander)?;
+                // A move like any other: what looks at cards leaving a graveyard sees it.
+                if let Some((from, owner)) = from {
+                    crate::events::emit_zone_change(
+                        state,
+                        moved.old_id,
+                        moved.new_id,
+                        from,
+                        Zone::Command,
+                        Some(owner),
+                        Some(owner),
+                        moved.lki.as_ref(),
+                        moved.ceased_to_exist,
+                    );
+                }
             } else {
                 mark_commander_sba_declined(state, commander);
             }

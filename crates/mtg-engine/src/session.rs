@@ -22,6 +22,7 @@ use crate::commander::{validate_commander_deck, validate_standard_deck};
 use crate::config::GameConfig;
 use crate::determinize::determinize_state;
 use crate::events::{begin_action, end_action};
+use crate::happened::{self, Happened};
 use crate::id::{ObjectId, PlayerId};
 use crate::legality::collect_priority_actions;
 use crate::mana::activate_mana_ability;
@@ -81,6 +82,8 @@ pub struct DecisionInfo {
 pub struct MatchSession {
     state: GameState,
     log: ReplayLog,
+    /// What the actions did since the last `take_happened`, if anyone wants to know.
+    happened: Option<Vec<Happened>>,
 }
 
 impl MatchSession {
@@ -98,7 +101,11 @@ impl MatchSession {
             seed,
             entries: Vec::new(),
         };
-        Ok(Self { state, log })
+        Ok(Self {
+            state,
+            log,
+            happened: None,
+        })
     }
 
     #[inline]
@@ -114,6 +121,20 @@ impl MatchSession {
     #[inline]
     pub fn replay_log(&self) -> &ReplayLog {
         &self.log
+    }
+
+    /// Whether to keep what every action does, for [`Self::take_happened`]. Off unless asked for:
+    /// searches and simulations have no use for it.
+    pub fn watch(&mut self, on: bool) {
+        self.happened = on.then(Vec::new);
+    }
+
+    /// What the actions did since this was last called. Actions taken back leave nothing.
+    pub fn take_happened(&mut self) -> Vec<Happened> {
+        self.happened
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn current_actor(&self) -> Option<PlayerId> {
@@ -184,12 +205,21 @@ impl MatchSession {
             )));
         }
 
-        let need_clone =
-            with_rollback && !is_infallible_nonfinal_pass(&self.state, player, &action);
+        let mere_pass = is_infallible_nonfinal_pass(&self.state, player, &action);
+        let need_clone = with_rollback && !mere_pass;
         let saved_state = need_clone.then(|| self.state.clone());
+
+        // Nothing happens until everyone has passed.
+        let was = (self.happened.is_some() && !mere_pass).then(|| {
+            let last_pass = matches!(action, Action::PassPriority);
+            happened::before(&self.state, last_pass)
+        });
 
         begin_action(&mut self.state);
         let res = self.apply_action_inner(player, &action);
+        if let (Ok(()), Some(was), Some(list)) = (&res, was, &mut self.happened) {
+            list.push(happened::after(&self.state, player, &action, was));
+        }
         end_action(&mut self.state);
         if let Err(err) = res {
             if let Some(saved) = saved_state {
@@ -314,10 +344,14 @@ impl MatchSession {
                 }
                 let saved_state = self.state.clone();
                 let saved_log_len = self.log.entries.len();
+                let saved_happened = self.happened.as_ref().map_or(0, Vec::len);
                 let res = self.apply_macro_batch(player, batch);
                 if let Err(err) = res {
                     self.state = saved_state;
                     self.log.entries.truncate(saved_log_len);
+                    if let Some(list) = &mut self.happened {
+                        list.truncate(saved_happened);
+                    }
                     return Err(err);
                 }
                 res
@@ -1444,6 +1478,7 @@ impl MatchSession {
         Ok(Self {
             state,
             log: snap.log,
+            happened: None,
         })
     }
 }

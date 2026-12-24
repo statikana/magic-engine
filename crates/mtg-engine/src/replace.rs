@@ -4619,6 +4619,14 @@ fn apply_etb_interactive_answer(
                     p.life -= i32::from(*life);
                 }
                 state.mark_dirty(DirtyMask::LIFE);
+                // CR 119.4: paying life is losing it.
+                crate::events::emit_event(
+                    state,
+                    crate::events::AtomicEventKind::LifeChange {
+                        player: chooser,
+                        delta: -i32::from(*life),
+                    },
+                );
                 mods.enter_tapped = Some(false);
             } else {
                 mods.enter_tapped = Some(true);
