@@ -7998,20 +7998,6 @@ fn t1_f16_04_diff_test_noncreature_pt_normalization() {
     );
 }
 
-#[test]
-fn t1_f16_05_known_ts_cr_divergences_doc_exists_and_cites_cr() {
-    let doc = repo_root().join("docs").join("KNOWN_TS_CR_DIVERGENCES.md");
-    assert!(
-        doc.exists(),
-        "Phase 1 Gate requires {} documenting intentional CR improvements",
-        doc.display()
-    );
-    let content = std::fs::read_to_string(&doc).unwrap();
-    assert!(content.contains("613.8"), "must cite CR 613.8");
-    assert!(content.contains("616.1"), "must cite CR 616.1");
-    assert!(content.contains("400.7"), "must cite CR 400.7");
-}
-
 // ============================================================================
 // F17: Synthetic CR Suite, Rename Invariance, Cache & Benchmarks (5 cases)
 // ============================================================================

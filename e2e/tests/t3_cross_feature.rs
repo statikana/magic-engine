@@ -13,7 +13,7 @@ use mtg_engine_e2e::assertions::{
     assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
 };
 use mtg_engine_e2e::cli::{
-    TempDir, repo_root, run_build_db, run_diff_test, run_inspect_db, run_node_script,
+    TempDir, run_build_db, run_diff_test, run_inspect_db, run_node_script,
 };
 use mtg_engine_e2e::driver::SessionDriver;
 use mtg_engine_e2e::synth::{
@@ -2599,7 +2599,6 @@ fn t3_19_ts_replay_diff_test_and_known_cr_divergences_allowlist() {
     let res = run_diff_test(&bin, &rep);
     assert!(res.success, "diff-test failed: {}", res.stderr);
     assert!(!res.stdout.contains("activates in Phase 1"));
-    assert!(repo_root().join("docs/KNOWN_TS_CR_DIVERGENCES.md").exists());
 }
 
 #[test]

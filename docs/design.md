@@ -1,0 +1,90 @@
+# Design
+
+How the engine is put together and the rules it keeps. What the crates are and how to run them: the [README](../README.md). Hard rules cases worth testing: [rules-tests.md](rules-tests.md).
+
+## From card text to a game
+
+```
+Scryfall oracle-cards.jsonl  --mtg-compiler-->  card IR  --mtg-ir-->  cards.bin  -->  MatchSession (mtg-engine)
+```
+
+**Only the compiler reads English.** The engine, the bindings and the AI work from the IR (`mtg-ir`).
+
+- The engine never looks at a card's text or decides anything by its name. Names count only where the rules compare names (the legend rule, "a card named ..."). Renaming a card changes nothing, which is why tests can use made-up cards.
+- A card's IR depends on the card alone. What depends on the game stays symbolic (`Amount`, `PlayerRef`).
+- **Nothing is dropped silently.** Text the compiler can't read, or a keyword the engine doesn't play, becomes `AbilityDef::Unsupported`, and the card isn't `fully_supported`. With `allow_guided_fallback`, a table can still play such a card and carry out the text by hand; without it, the deck is refused.
+
+### The compiler
+
+1. **Normalize** (`normalize.rs`): strip reminder text, turn the card's own name into `~`, split into abilities, modes, chapters and levels.
+2. **Override** (`overrides.rs`): a few cards have hand-written IR in `data/overrides`. Each is tied to a hash of the card's text, so it stops applying when the text changes. Prefer teaching the parser.
+3. **Tokenize** (`lexer.rs`) and **parse** (`parser/`): recursive descent, one file per kind of thing (costs, filters, effects, triggers, statics).
+4. **Keywords** (`parser/keyword.rs`, `parser/shorthand.rs`): many are compiled from the sentence they stand for. `NOT_PLAYED` in `shorthand.rs` lists those nobody plays yet.
+5. **Report** (`support.rs`): what wasn't understood, for the coverage numbers and for players.
+
+### `cards.bin`
+
+`MTGC`, the IR version (u32, little-endian), a compression flag (0 raw, 1 zstd), then the cards, decks and name tables in `postcard`. Raw mode needs no C code, so it works in WebAssembly. Subtypes, counters and keywords are numbers into sorted tables, and types, colors and zones are bitmasks, so checking a filter hardly ever compares strings. The enums keep serde's default tagging because `postcard` can't read the others.
+
+## The state
+
+- **Objects live in an arena.** An `ObjectId` is an index and a generation. Changing zones raises the generation (CR 400.7), so a spell aimed at a creature that left and came back finds nothing. The one exception is a permanent spell resolving (CR 400.7d). Phasing isn't a zone change.
+- **One way between zones:** `zones.rs` moves every object, the stack included. That's where last-known information is kept and counters, damage and attachments are reset. A resolving spell stays on the stack until it's done (CR 608.2n).
+- **Every change goes through a mutator** that marks what kind of thing changed (`DirtyMask`).
+- **Power and toughness are signed and unclamped** until damage is dealt, and `None` for what isn't a creature (CR 107.1b, 208.3).
+
+## Rules machinery
+
+| Part | Where | How |
+|---|---|---|
+| Continuous effects (CR 613) | `layers/` | Layer by layer, by timestamp unless one effect depends on another (613.8, `deps.rs`). The result is cached until something it read is marked as changed. With `--features verify-layer-cache`, every cached answer is compared with a fresh one |
+| Replacement and prevention (CR 614 to 616) | `replace.rs` | One pipeline for every event. Each effect applies once (614.5), in the order of 616.1: self-replacement, who controls it, copies, the rest. When several fit, the affected player chooses |
+| Triggers (CR 603) | `events.rs`, `triggers.rs` | From events, with a look back before a batch of changes, so creatures that die together see each other. Active player's first |
+| State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
+| What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2) |
+| Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | A resolving effect can stop for a choice and go on later (`effects/vm.rs`) |
+| Commander | `commander.rs` | Switched on by `GameConfig` |
+
+Text-changing effects (layer 3, CR 612), taking another player's turn, ante and subgames aren't there.
+
+## Moves
+
+A big decision is a series of small ones. Declaring attackers is one `AssignAttacker` per creature and then `ConfirmAttackers`, since "every way to attack with ten creatures" is too many moves to list, for a search or anyone else. `legal_actions()` lists what's possible now, and if one of those is then refused, that's a bug.
+
+`DecisionState` says what the game waits for: mulligan, priority, casting, attackers, blockers, combat damage, a prompt, or nothing because it's over. Prompts come in a few shapes (`ChoiceRequest`): yes or no, choose objects, a mode, a number, an order, a replacement effect, or carry out this text by hand.
+
+People click once, so a `MacroAction` bundles a whole attack, block or spell. It becomes the same small moves, and either all of them happen or none.
+
+## `MatchSession`
+
+Everything outside goes through this one type (`session.rs`): the CLI, WebAssembly, Python and [magic-web](https://peckhamr.com/magic). A new keyword or rule never needs a change in a binding.
+
+- `legal_actions`, `apply_action`, `apply_macro_action`, `decision_info`: play
+- `view_model`: what one player may see. Hidden cards are left out here, not by the caller
+- `hover_breakdown`, `preview_auto_tap`: why a creature is a 5/5, and which lands would pay
+- `watch`, `take_happened`: what a move did, for a game log
+- `replay_log`, `from_replay`, `snapshot_bytes`, `from_snapshot`: keep a game and pick it up again
+- `observe`, `determinize`: for an AI, below
+
+## Determinism
+
+The same decks, seed and moves give the same game, byte for byte, on every machine. Kept games are only their moves, so this can't break:
+
+- No clock, no unseeded randomness and no `HashMap` order in anything that affects a game.
+- The random numbers are part of the state (`rng.rs`): `SplitMix64` for games, `Mulberry32` for replays recorded with the old TypeScript engine.
+- A rules fix can change how an old game replays. Whoever keeps games should note the engine's commit with each one.
+
+## Toward an AI
+
+What's there:
+
+- `observe(player)`: the game as numbers from that player's side, next to their legal moves.
+- `determinize(player, rng)`: a copy of the game where everything that player can't know is dealt again at random. Nothing hidden may leak into it.
+- In `mtg-ai`: the `Agent` and `StateEvaluator` traits, a simple evaluator (life, cards and permanents) and a random player.
+- In `mtg-py`: `VecEnvCore`, many games stepped together. Python itself can only load a card database so far.
+
+Not built yet, in the order planned: tree search over determinized games (ISMCTS) with one win chance per player, so it also works at a table of four; Python bindings for `VecEnvCore`; then a network trained on kept games and self-play, plugged in as a `StateEvaluator`.
+
+## The old TypeScript engine
+
+This engine replaced one in TypeScript. `mtg-cli diff-test` and `replay.rs` replay games recorded there and compare the two after every move. Where they differ on purpose, the comments in `replay.rs` say so. Nothing records new games of that kind any more.

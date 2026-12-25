@@ -1,5 +1,5 @@
-//! `mtg-cli`: Build and inspect `cards.bin`, run TS↔Rust differential replay tests, and
-//! benchmark AI tournaments.
+//! `mtg-cli`: Build and inspect `cards.bin`, and replay games recorded with the old TypeScript
+//! engine.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CLI for building cards.bin, verifying precons, differential replay testing, and AI tournaments"
+description = "CLI for building and inspecting cards.bin, and replaying games of the old TypeScript engine"
 
 [[bin]]
 name = "mtg-cli"

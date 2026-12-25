@@ -1,5 +1,5 @@
-//! `mtg-ai`: Heuristic evaluation, parallel ISMCTS (`rayon`), and pluggable neural/policy
-//! traits for `mtg-engine`.
+//! `mtg-ai`: What a computer player for `mtg-engine` needs: the `Agent` and `StateEvaluator`
+//! traits, a simple evaluator and a random player. There is no search yet (docs/design.md).
 
 use mtg_engine::{Action, GameState, MatchSession, PlayerId, RngState};
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ pub trait Agent: Send + Sync {
     ) -> Option<Action>;
 }
 
-/// Baseline heuristic evaluator (Phase 3 will expand with board/tempo/threat/combat scoring).
+/// Counts life, permanents and cards in hand.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HeuristicEvaluator;
 
