@@ -325,6 +325,44 @@ fn at(ab: &AbilityDef, span: Span) -> Option<AbilityDef> {
 
 /// The abilities a keyword stands for: none for one the engine knows itself, `None` if it can't be
 /// played (or this one can't be read).
+/// What it takes to give a keyword to something else.
+pub(crate) enum Handed {
+    /// Nothing more: the engine knows the keyword.
+    Known,
+    /// These sentences with it.
+    Says(Vec<String>),
+    /// Nobody carries it out.
+    NotPlayed,
+}
+
+/// `name` is as interned: "prowess", "toxic 1".
+pub(crate) fn handed(name: &str) -> Handed {
+    let (name, n) = match name.rsplit_once(' ') {
+        Some((base, n)) if n.parse::<i32>().is_ok() => (base, n.parse().ok()),
+        _ => (name, None),
+    };
+    if !is_played(name) {
+        return Handed::NotPlayed;
+    }
+    let Ok(mut keyword) = serde_json::from_str::<KeywordDef>(r#"{"keyword": 0}"#) else {
+        return Handed::NotPlayed;
+    };
+    keyword.n = n;
+    match sentences(name, &keyword, "", CardTypeMask::CREATURE, 0) {
+        None => Handed::Known,
+        // [`adjust`] says the rest of these.
+        Some(_)
+            if matches!(
+                name,
+                "training" | "station" | "evolve" | "scavenge" | "bloodthirst" | "unearth"
+            ) =>
+        {
+            Handed::NotPlayed
+        }
+        Some(lines) => Handed::Says(lines),
+    }
+}
+
 pub(super) fn abilities_for(
     ctx: &mut ParseCtx<'_>,
     name: &str,

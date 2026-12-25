@@ -1708,14 +1708,15 @@ pub(crate) fn exec_create_emblem(
         token_spec: Some(Arc::new(spec)),
         ..Default::default()
     };
+    let card = state.db().emblem(abilities);
     let obj = GameObject::new(
-        TOKEN_CARD_DEF_ID,
+        card.unwrap_or(TOKEN_CARD_DEF_ID),
         ctrl,
         Zone::Command,
         ts,
         ObjectFlags::IS_EMBLEM,
     );
-    let oid = state.insert_object(obj, Some(Arc::new(rare)));
+    let oid = state.insert_object(obj, card.is_none().then(|| Arc::new(rare)));
     if let Some(p) = state.player_mut(ctrl) {
         p.command.push(oid);
     }

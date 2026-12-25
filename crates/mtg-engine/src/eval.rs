@@ -6722,6 +6722,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -7329,6 +7330,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -8212,6 +8214,7 @@ mod tests {
         tables.keywords.push("flying".into());
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -8365,6 +8368,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

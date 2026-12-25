@@ -82,6 +82,68 @@ fn register_timed_effect(
     );
 }
 
+/// Gives these permanents what was said in quotes, for as long as `duration`.
+pub(crate) fn give_quoted_abilities(
+    state: &mut GameState,
+    controller: PlayerId,
+    source: Option<ObjectId>,
+    to: &SmallVec<[ObjectId; 4]>,
+    texts: &[String],
+    duration: Duration,
+) {
+    let abilities: Vec<mtg_ir::AbilityDef> = texts
+        .iter()
+        .filter_map(|t| state.db().quoted.abilities.get(t))
+        .flatten()
+        .cloned()
+        .collect();
+    for ability in abilities {
+        register_timed_effect(
+            state,
+            controller,
+            source,
+            Layer::Layer6,
+            ContinuousTarget::Objects(to.clone()),
+            LayerMod::GrantAbility {
+                ability: Box::new(ability),
+            },
+            duration,
+        );
+    }
+}
+
+/// What a token says: what it was made with, or what its name stands for.
+pub(crate) fn token_abilities(spec: &mtg_ir::TokenSpec) -> Vec<String> {
+    let named = mtg_ir::NAMED_TOKENS
+        .iter()
+        .find(|(name, _)| *name == spec.name);
+    match named {
+        Some((_, text)) => vec![(*text).to_string()],
+        None => spec.quoted_abilities.clone(),
+    }
+}
+
+/// Gives a new token the abilities it was made with, or that its name stands for.
+pub(crate) fn give_token_abilities(state: &mut GameState, id: ObjectId) {
+    let Some(spec) = state.rare(id).and_then(|r| r.token_spec.clone()) else {
+        return;
+    };
+    let texts = token_abilities(&spec);
+    if texts.is_empty() {
+        return;
+    }
+    let controller = state.object(id).map_or(PlayerId(0), |o| o.controller);
+    let to = SmallVec::from_slice(&[id]);
+    give_quoted_abilities(
+        state,
+        controller,
+        Some(id),
+        &to,
+        &texts,
+        Duration::Permanent,
+    );
+}
+
 pub(crate) fn apply_resolved_put_counters(
     state: &mut GameState,
     outcome: &ReplacementOutcome,
@@ -1129,6 +1191,28 @@ pub(crate) fn apply_grant_modifiers(
 ) {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
+    let mut texts = Vec::new();
+    if let EffectOp::Grant {
+        granted_ability_texts,
+        must_attack_this_turn,
+        must_block_this_turn,
+        can_attack_no_defender,
+        must_be_blocked_this_turn,
+        ..
+    } = &step.op
+    {
+        texts.clone_from(granted_ability_texts);
+        for (asked, rule) in [
+            (must_attack_this_turn, mtg_ir::ATTACKS_IF_ABLE),
+            (must_block_this_turn, mtg_ir::BLOCKS_IF_ABLE),
+            (can_attack_no_defender, mtg_ir::ATTACKS_DESPITE_DEFENDER),
+            (must_be_blocked_this_turn, mtg_ir::MUST_BE_BLOCKED),
+        ] {
+            if *asked {
+                texts.push(rule.to_string());
+            }
+        }
+    }
     if remove_all_abilities {
         register_timed_effect(
             state,
@@ -1142,6 +1226,7 @@ pub(crate) fn apply_grant_modifiers(
             dur,
         );
     }
+    give_quoted_abilities(state, ctrl, src, targets, &texts, dur);
     if !keywords.is_empty() {
         register_timed_effect(
             state,
@@ -1521,6 +1606,13 @@ pub(crate) fn exec_animate(
             },
             dur,
         );
+    }
+    if let EffectOp::Animate {
+        granted_ability_texts,
+        ..
+    } = &step.op
+    {
+        give_quoted_abilities(state, ctrl, src, &targets, granted_ability_texts, dur);
     }
     if !add_keywords.is_empty() {
         register_timed_effect(

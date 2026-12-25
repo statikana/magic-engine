@@ -5,6 +5,7 @@ pub mod lexer;
 pub mod normalize;
 pub mod overrides;
 pub mod parser;
+mod quoted;
 pub mod support;
 
 use mtg_ir::{CardDef, DeckDef, IR_V2_VERSION, IrV2Bundle};
@@ -55,6 +56,8 @@ pub fn compile_bundle(
         compiled.push(compile_card(card, &mut interner)?);
     }
 
+    let mut quoted = quoted::compile_all(&mut compiled, &mut interner);
+
     compiled.sort_by(|a, b| {
         a.oracle_id
             .cmp(&b.oracle_id)
@@ -65,8 +68,15 @@ pub fn compile_bundle(
     for c in &mut compiled {
         remap_card_ids(c, &mut remap.clone())?;
     }
+    for e in &mut quoted.emblems {
+        remap_card_ids(e, &mut remap.clone())?;
+    }
+    for ab in quoted.abilities.values_mut().flatten() {
+        intern::remap_ability_ids(ab, &mut remap.clone())?;
+    }
 
     Ok(IrV2Bundle {
+        quoted,
         ir_version: IR_V2_VERSION,
         source_compiler_version: COMPILER_VERSION,
         tables,

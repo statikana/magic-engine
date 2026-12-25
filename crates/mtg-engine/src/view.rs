@@ -32,6 +32,8 @@ pub struct ObjectView {
     pub card_def: CardDefId,
     /// The name of a token no card stands behind.
     pub token_name: Option<String>,
+    /// What it says, for a token or an emblem.
+    pub token_text: Option<String>,
     pub owner: PlayerId,
     pub controller: PlayerId,
     pub zone: Zone,

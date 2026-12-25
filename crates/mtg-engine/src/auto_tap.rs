@@ -1576,6 +1576,7 @@ mod tests {
 
     fn boot(cards: Vec<CardDef>) -> GameState {
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),
@@ -2446,6 +2447,7 @@ mod tests {
         };
 
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables,
@@ -2811,6 +2813,7 @@ mod tests {
 
         let db = Arc::new(
             mtg_ir::CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3089,6 +3092,7 @@ mod tests {
 
         let db = Arc::new(
             mtg_ir::CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -3451,6 +3455,7 @@ mod tests {
         );
 
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),

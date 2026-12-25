@@ -853,6 +853,16 @@ impl MatchSession {
                         .filter(|_| !hide_identity && card_def == TOKEN_CARD_DEF_ID)
                         .and_then(|r| r.token_spec.as_ref())
                         .map(|spec| spec.name.clone()),
+                    token_text: if hide_identity {
+                        None
+                    } else if obj.flags.contains(ObjectFlags::IS_EMBLEM) {
+                        self.state.db().get(card_def).map(|c| c.oracle_id.clone())
+                    } else {
+                        rare.filter(|_| card_def == TOKEN_CARD_DEF_ID)
+                            .and_then(|r| r.token_spec.as_ref())
+                            .map(|spec| crate::effects::token_abilities(spec).join("\n"))
+                            .filter(|text| !text.is_empty())
+                    },
                     owner: obj.owner,
                     controller,
                     zone: obj.zone,
@@ -1643,6 +1653,7 @@ mod tests {
         ];
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -1902,6 +1913,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -3230,6 +3242,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -4101,6 +4114,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -4571,6 +4585,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

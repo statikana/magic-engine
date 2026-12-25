@@ -153,6 +153,7 @@ mod tests {
 
     fn make_wasm_db_bytes() -> Vec<u8> {
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),

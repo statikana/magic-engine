@@ -12104,7 +12104,7 @@ fn parse_emblem_clause(t: &str, span: Span, state: &mut ParserState<'_>) -> bool
         state.push_step(
             make_step(
                 EffectOp::CreateEmblem {
-                    abilities: vec![q.to_string()],
+                    abilities: q.split("\" and \"").map(str::to_string).collect(),
                 },
                 Selector::None,
                 span,

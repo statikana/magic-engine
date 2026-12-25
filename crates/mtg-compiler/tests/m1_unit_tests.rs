@@ -550,6 +550,7 @@ fn test_interner_counter_norm_and_bundle_codec_roundtrip() {
             .then_with(|| a.name.cmp(&b.name))
     });
     bundle = mtg_ir::IrV2Bundle {
+        quoted: Default::default(),
         ir_version: IR_V2_VERSION,
         source_compiler_version: COMPILER_VERSION,
         tables,

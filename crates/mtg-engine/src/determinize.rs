@@ -852,6 +852,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -1096,6 +1097,7 @@ mod tests {
             },
         });
         state.set_casting(Some(crate::state::CastingState {
+            given_ability: None,
             caster: PlayerId(1),
             object: p1_exiled,
             face_idx: 0,
@@ -1655,6 +1657,7 @@ mod tests {
         );
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

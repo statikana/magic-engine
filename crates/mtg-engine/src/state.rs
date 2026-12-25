@@ -706,6 +706,9 @@ pub struct StackChoices {
     /// What was sacrificed or tapped to pay for it, as it was then: "the sacrificed creature's power".
     #[serde(with = "vec_arc_serde")]
     pub cost_lki: Vec<Arc<LkiSnapshot>>,
+    /// For an ability its source was given in quotes: its text, to find it by
+    /// (`CardDatabase::quoted`) when the source is gone, like a Clue that was sacrificed for it.
+    pub given_ability: Option<String>,
 }
 
 impl Default for StackChoices {
@@ -738,6 +741,7 @@ impl Default for StackChoices {
             modes_chosen: false,
             targets_chosen: false,
             cost_lki: Vec::new(),
+            given_ability: None,
         }
     }
 }
@@ -1367,6 +1371,8 @@ pub struct CastingState {
     pub mana_spent_total: u32,
     pub cast_option: Option<Box<CastOption>>,
     pub pre_cast_exile: Option<PreCastExileState>,
+    /// See `StackChoices::given_ability`.
+    pub given_ability: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -4910,6 +4916,7 @@ mod tests {
         }
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -5286,6 +5293,7 @@ mod tests {
         assert_eq!(state.stack_mana_riders().len(), 1);
 
         state.set_casting(Some(CastingState {
+            given_ability: None,
             caster: PlayerId(0),
             object: obj_id,
             face_idx: 0,

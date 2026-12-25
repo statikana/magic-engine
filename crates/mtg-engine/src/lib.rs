@@ -111,6 +111,7 @@ mod tests {
     #[test]
     fn match_session_skeleton_boots_and_concedes() {
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),

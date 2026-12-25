@@ -907,6 +907,7 @@ pub fn create_token_arc_raw(
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
+    crate::effects::give_token_abilities(state, oid);
     Ok(oid)
 }
 
@@ -1004,6 +1005,7 @@ pub fn create_token_copy_raw(
     for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
         state.add_counter(oid, cid, cnt);
     }
+    crate::effects::give_token_abilities(state, oid);
     Ok(oid)
 }
 
@@ -2160,6 +2162,7 @@ mod tests {
         ];
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -3300,6 +3303,7 @@ mod tests {
 
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -3661,6 +3665,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -3982,6 +3987,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -4239,6 +4245,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

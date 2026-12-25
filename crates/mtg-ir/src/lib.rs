@@ -31,6 +31,8 @@ pub use value::*;
 
 /// Binary header magic for `cards.bin` archives (`"MTGC"`).
 pub const CARDS_BIN_MAGIC: [u8; 4] = *b"MTGC";
+/// Starts the table of quoted abilities, after the cards.
+const QUOTED_MAGIC: [u8; 4] = *b"QUOT";
 const COMPRESSION_NONE: u8 = 0;
 const COMPRESSION_ZSTD: u8 = 1;
 const CHUNK_THRESHOLD_CARDS: usize = 4096;
@@ -224,7 +226,71 @@ pub struct IrV2Bundle {
     pub cards: Vec<CardDef>,
     #[serde(default)]
     pub decks: Vec<DeckDef>,
+    /// See [`CardDatabase::quoted`].
+    #[serde(default)]
+    pub quoted: Quoted,
 }
+
+/// What cards give to others in quotes, compiled.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quoted {
+    /// Abilities, by their text.
+    pub abilities: std::collections::BTreeMap<String, Vec<AbilityDef>>,
+    /// Emblems, as the cards the engine takes them for. Their `oracle_id` is their text.
+    pub emblems: Vec<CardDef>,
+}
+
+impl Quoted {
+    fn is_empty(&self) -> bool {
+        self.abilities.is_empty() && self.emblems.is_empty()
+    }
+}
+
+/// Rules an effect gives a creature for a while, as the abilities that say the same.
+pub const ATTACKS_IF_ABLE: &str = "~ attacks each combat if able.";
+pub const ATTACKS_DESPITE_DEFENDER: &str = "~ can attack as though it didn't have defender.";
+pub const MUST_BE_BLOCKED: &str = "~ must be blocked if able.";
+pub const BLOCKS_IF_ABLE: &str = "~ blocks each combat if able.";
+pub const HANDED_RULES: [&str; 4] = [
+    ATTACKS_IF_ABLE,
+    BLOCKS_IF_ABLE,
+    ATTACKS_DESPITE_DEFENDER,
+    MUST_BE_BLOCKED,
+];
+
+/// What tokens can do that cards only call by name (CR 111.10).
+pub const NAMED_TOKENS: &[(&str, &str)] = &[
+    ("Treasure", "{T}, Sacrifice ~: Add one mana of any color."),
+    ("Food", "{2}, {T}, Sacrifice ~: You gain 3 life."),
+    ("Clue", "{2}, Sacrifice ~: Draw a card."),
+    ("Gold", "Sacrifice ~: Add one mana of any color."),
+    (
+        "Blood",
+        "{1}, {T}, Discard a card, Sacrifice ~: Draw a card.",
+    ),
+    (
+        "Powerstone",
+        "{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.",
+    ),
+    (
+        "Map",
+        "{1}, {T}, Sacrifice ~: Target creature you control explores. Activate only as a sorcery.",
+    ),
+    (
+        "Junk",
+        "{T}, Sacrifice ~: Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.",
+    ),
+    (
+        "Lander",
+        "{2}, {T}, Sacrifice ~: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.",
+    ),
+    ("Shard", "{2}, Sacrifice ~: Scry 1, then draw a card."),
+    (
+        "Mutagen",
+        "{1}, {T}, Sacrifice ~: Put a +1/+1 counter on target creature. Activate only as a sorcery.",
+    ),
+];
 
 /// Runtime immutable card database shared via `Arc<CardDatabase>` across games and MCTS rollouts.
 #[derive(Debug, Clone)]
@@ -234,6 +300,9 @@ pub struct CardDatabase {
     pub tables: InternTables,
     pub cards: Vec<CardDef>,
     pub decks: Vec<DeckDef>,
+    /// What stands in quotes on a card ("gains "When this creature dies, draw a card""), compiled.
+    /// Cards keep only the text, and the engine finds here what it does.
+    pub quoted: Quoted,
     by_oracle_id: StrIndex,
     by_name: StrIndex,
     subtype_to_id: StrIndex16,
@@ -247,14 +316,16 @@ impl CardDatabase {
             return Err(IrCodecError::UnsupportedVersion(bundle.ir_version));
         }
         let hashes = compute_card_hashes(&bundle.cards)?;
-        Self::from_parts_with_hashes(
+        let mut db = Self::from_parts_with_hashes(
             bundle.ir_version,
             bundle.source_compiler_version,
             bundle.tables,
             bundle.cards,
             bundle.decks,
             &hashes,
-        )
+        )?;
+        db.quoted = bundle.quoted;
+        Ok(db)
     }
 
     fn from_parts_with_hashes(
@@ -283,6 +354,7 @@ impl CardDatabase {
             tables,
             cards,
             decks,
+            quoted: Quoted::default(),
             by_oracle_id,
             by_name,
             subtype_to_id,
@@ -334,6 +406,7 @@ impl CardDatabase {
             tables,
             cards,
             decks,
+            quoted: Quoted::default(),
             by_oracle_id,
             by_name,
             subtype_to_id,
@@ -344,6 +417,7 @@ impl CardDatabase {
 
     pub fn to_bundle(&self) -> IrV2Bundle {
         IrV2Bundle {
+            quoted: Default::default(),
             ir_version: self.ir_version,
             source_compiler_version: self.source_compiler_version,
             tables: self.tables.clone(),
@@ -353,8 +427,23 @@ impl CardDatabase {
     }
 
     #[inline]
+    /// A card, or past the last one an emblem (see [`Self::emblem`]).
     pub fn get(&self, id: CardDefId) -> Option<&CardDef> {
-        self.cards.get(id.0 as usize)
+        let at = id.0 as usize;
+        self.cards
+            .get(at)
+            .or_else(|| self.quoted.emblems.get(at.checked_sub(self.cards.len())?))
+    }
+
+    /// The emblem with these abilities.
+    pub fn emblem(&self, abilities: &[String]) -> Option<CardDefId> {
+        let text = abilities.join("\n");
+        let at = self
+            .quoted
+            .emblems
+            .iter()
+            .position(|e| e.oracle_id == text)?;
+        u32::try_from(self.cards.len() + at).ok().map(CardDefId)
     }
 
     #[inline]
@@ -589,6 +678,18 @@ impl CardDatabase {
         for c in &encoded_chunks {
             out.extend_from_slice(c);
         }
+        // At the end and marked, so files from before there was such a table still open.
+        if !self.quoted.is_empty() {
+            out.extend_from_slice(&QUOTED_MAGIC);
+            let raw = postcard::to_allocvec(&self.quoted)?;
+            match compression {
+                #[cfg(feature = "zstd")]
+                COMPRESSION_ZSTD => {
+                    out.extend_from_slice(&zstd::bulk::compress(&raw, zstd_level)?);
+                }
+                _ => out.extend_from_slice(&raw),
+            }
+        }
         Ok(out)
     }
 
@@ -721,7 +822,20 @@ impl CardDatabase {
             chunk_slices.push(&body[pos..pos + len]);
             pos += len;
         }
-        if pos != body.len() {
+        let rest = &body[pos..];
+        let quoted: Quoted = if let Some(table) = rest.strip_prefix(&QUOTED_MAGIC) {
+            match compression {
+                #[cfg(feature = "zstd")]
+                COMPRESSION_ZSTD => postcard::from_bytes(&zstd::bulk::decompress(
+                    table,
+                    limits.max_chunk_raw_bytes,
+                )?)?,
+                _ => postcard::from_bytes(table)?,
+            }
+        } else {
+            Quoted::default()
+        };
+        if !rest.is_empty() && quoted.is_empty() {
             return Err(IrCodecError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "trailing bytes in cards.bin payload",
@@ -840,14 +954,16 @@ impl CardDatabase {
             )));
         }
 
-        Self::from_decoded_chunks(
+        let mut db = Self::from_decoded_chunks(
             hdr.ir_version,
             hdr.source_compiler_version,
             hdr.tables,
             decoded_chunks,
             hdr.decks,
             actual_len,
-        )
+        )?;
+        db.quoted = quoted;
+        Ok(db)
     }
 }
 
@@ -1566,8 +1682,29 @@ mod tests {
     }
 
     #[test]
+    fn what_is_quoted_survives_the_file_and_old_files_open() {
+        let mut db = CardDatabase::from_bundle(IrV2Bundle {
+            ir_version: IR_V2_VERSION,
+            source_compiler_version: 1,
+            tables: InternTables::default(),
+            cards: vec![],
+            decks: vec![],
+            quoted: Quoted::default(),
+        })
+        .unwrap();
+        let old = db.encode_raw().unwrap();
+        assert!(CardDatabase::decode_bytes(&old).unwrap().quoted.is_empty());
+        db.quoted
+            .abilities
+            .insert("~ says nothing.".to_string(), Vec::new());
+        let new = db.encode_raw().unwrap();
+        assert_eq!(CardDatabase::decode_bytes(&new).unwrap().quoted, db.quoted);
+    }
+
+    #[test]
     fn cards_bin_round_trip() {
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables {
@@ -1925,6 +2062,7 @@ mod tests {
             });
         }
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables {
@@ -1975,6 +2113,7 @@ mod tests {
     #[test]
     fn cards_bin_corrupted_chunk_framing_rejected() {
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),
@@ -2049,6 +2188,7 @@ mod tests {
     fn make_synth_db(count: usize) -> CardDatabase {
         let cards = (0..count).map(make_synth_card).collect();
         let bundle = IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables::default(),

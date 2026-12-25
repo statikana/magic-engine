@@ -22,6 +22,8 @@ Scryfall oracle-cards.jsonl  --mtg-compiler-->  card IR  --mtg-ir-->  cards.bin 
 4. **Keywords** (`parser/keyword.rs`, `parser/shorthand.rs`): many are compiled from the sentence they stand for. `NOT_PLAYED` in `shorthand.rs` lists those nobody plays yet.
 5. **Report** (`support.rs`): what wasn't understood, for the coverage numbers and for players.
 
+What a card gives to something else (a token's "Sacrifice this token: Add {C}", a quote handed out until end of turn, an emblem) stays text on the card. `quoted.rs` compiles each such text once into `CardDatabase::quoted`, and the engine looks it up when it's given. Treasure, Food and the other tokens known by name are in `NAMED_TOKENS`. A keyword that stands for a sentence, like prowess, is given together with its sentence. The same file marks cards that ask for something the engine has no code for (`LEFT_OUT`).
+
 ### `cards.bin`
 
 `MTGC`, the IR version (u32, little-endian), a compression flag (0 raw, 1 zstd), then the cards, decks and name tables in `postcard`. Raw mode needs no C code, so it works in WebAssembly. Subtypes, counters and keywords are numbers into sorted tables, and types, colors and zones are bitmasks, so checking a filter hardly ever compares strings. The enums keep serde's default tagging because `postcard` can't read the others.

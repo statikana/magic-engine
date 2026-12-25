@@ -1034,6 +1034,7 @@ mod tests {
         };
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -1278,6 +1279,7 @@ mod tests {
 
         // CR 401.5: while casting, controller-only look is suppressed.
         state.set_casting(Some(CastingState {
+            given_ability: None,
             caster: PlayerId(0),
             object: p0_hand_card,
             face_idx: 0,

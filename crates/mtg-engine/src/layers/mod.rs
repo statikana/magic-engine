@@ -2652,6 +2652,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -2823,6 +2824,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -2988,6 +2990,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3114,6 +3117,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3214,6 +3218,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3317,6 +3322,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3423,6 +3429,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3482,6 +3489,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3579,6 +3587,7 @@ mod tests {
             ];
             Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {
+                    quoted: Default::default(),
                     ir_version: IR_V2_VERSION,
                     source_compiler_version: 46,
                     tables,
@@ -3624,6 +3633,7 @@ mod tests {
         )];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3705,6 +3715,7 @@ mod tests {
         )];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -3849,6 +3860,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4028,6 +4040,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4163,6 +4176,7 @@ mod tests {
         ];
         let db2 = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: tables2,
@@ -4364,6 +4378,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4598,6 +4613,7 @@ mod tests {
         tables.keywords.push("flying".into());
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4782,6 +4798,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4994,6 +5011,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5167,6 +5185,7 @@ mod tests {
         ];
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5390,6 +5409,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5657,6 +5677,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5955,6 +5976,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6130,6 +6152,7 @@ mod tests {
         );
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6266,6 +6289,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6431,6 +6455,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6544,6 +6569,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6642,6 +6668,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6752,6 +6779,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6838,6 +6866,7 @@ mod tests {
         );
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6917,6 +6946,7 @@ mod tests {
         );
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -7160,6 +7190,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

@@ -112,6 +112,7 @@ fn t2_f01_03_corrupted_cards_bin_headers_and_truncated_payload() {
 #[test]
 fn t2_f01_04_empty_ir_v2_bundle_round_trip() {
     let bundle = IrV2Bundle {
+        quoted: Default::default(),
         ir_version: IR_V2_VERSION,
         source_compiler_version: 46,
         tables: InternTables::default(),
@@ -228,6 +229,7 @@ fn t2_f03_04_inspect_db_verify_precons_fails_on_unsupported_card() {
 fn t2_f03_05_inspect_db_handles_zero_card_empty_database() {
     let tmp = TempDir::new("t2_f03_05");
     let empty = IrV2Bundle {
+        quoted: Default::default(),
         ir_version: IR_V2_VERSION,
         source_compiler_version: 46,
         tables: InternTables::default(),

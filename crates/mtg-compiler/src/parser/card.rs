@@ -157,6 +157,11 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
     }
 }
 
+/// An ability on its own, as something else would have it.
+pub(crate) fn compile_quoted(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
+    CardQuotedAbilityCompiler::default().compile_quoted_ability(text, "~", interner)
+}
+
 #[inline]
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'

@@ -2254,6 +2254,7 @@ mod tests {
         ];
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables {
@@ -2859,6 +2860,7 @@ mod tests {
         });
 
         let db = CardDatabase::from_bundle(IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: 46,
             tables: InternTables {
@@ -3346,6 +3348,7 @@ mod tests {
         tables.subtypes.push("Planet".into());
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

@@ -128,6 +128,7 @@ impl SynthBundleBuilder {
 
     pub fn build_bundle(&self) -> IrV2Bundle {
         IrV2Bundle {
+            quoted: Default::default(),
             ir_version: IR_V2_VERSION,
             source_compiler_version: SYNTH_COMPILER_VERSION,
             tables: self.tables.clone(),

@@ -641,7 +641,7 @@ fn target_specs_for_stack_entry(state: &GameState, entry: &StackEntry) -> Vec<Ta
                 state,
                 *source,
                 lki,
-                entry.choices.face_index,
+                &entry.choices,
                 *ability_idx,
             ) {
                 let mut out = ab.targets.clone();
@@ -838,7 +838,7 @@ fn extract_resolution_payload(
                 state,
                 *source,
                 lki,
-                entry.choices.face_index,
+                &entry.choices,
                 *ability_idx,
             ) {
                 let steps =
@@ -908,9 +908,17 @@ fn fallback_activated_ability_from_lki<'a>(
     state: &'a GameState,
     source: ObjectId,
     lki: &LkiSnapshot,
-    face_index: u8,
+    choices: &StackChoices,
     ability_idx: usize,
 ) -> Option<Cow<'a, mtg_ir::ActivatedAbility>> {
+    if let Some(text) = &choices.given_ability {
+        let given = state.db().quoted.abilities.get(text)?;
+        return given.iter().find_map(|ab| match ab {
+            AbilityDef::Activated(a) => Some(Cow::Borrowed(a)),
+            _ => None,
+        });
+    }
+    let face_index = choices.face_index;
     let card_def = if lki.card_def != TOKEN_CARD_DEF_ID {
         Some(lki.card_def)
     } else {
@@ -1252,6 +1260,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -1507,6 +1516,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -1862,6 +1872,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -2122,6 +2133,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -2384,6 +2396,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,

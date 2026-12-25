@@ -4627,6 +4627,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -4922,6 +4923,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5108,6 +5110,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5214,6 +5217,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables: InternTables::default(),
@@ -5660,6 +5664,7 @@ mod tests {
         let guard_def = make_session_creature_card("s_guard", "Synth Guard", &[]);
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -5728,6 +5733,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6313,6 +6319,7 @@ mod tests {
             };
             let db = Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {
+                    quoted: Default::default(),
                     ir_version: IR_V2_VERSION,
                     source_compiler_version: 46,
                     tables,
@@ -6593,6 +6600,7 @@ mod tests {
         let guard_card = make_session_creature_card("s_macro_guard", "Synth Guard", &[]);
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -6801,6 +6809,7 @@ mod tests {
             };
             let db = Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {
+                    quoted: Default::default(),
                     ir_version: IR_V2_VERSION,
                     source_compiler_version: 46,
                     tables,
@@ -7398,6 +7407,7 @@ mod tests {
 
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -7627,6 +7637,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -7786,6 +7797,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
@@ -8009,6 +8021,7 @@ mod tests {
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
+                quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
                 tables,
