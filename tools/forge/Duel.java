@@ -1,13 +1,18 @@
 import forge.*; import forge.ai.*; import forge.game.*; import forge.game.card.*; import forge.game.phase.*;
 import forge.game.player.*; import forge.game.spellability.*; import forge.game.zone.*; import forge.game.mana.*;
-import forge.game.keyword.Keyword; import forge.item.*; import forge.model.FModel; import forge.gui.GuiBase; import forge.deck.Deck;
+import forge.game.keyword.Keyword; import forge.game.combat.*; import forge.item.*; import forge.model.FModel; import forge.gui.GuiBase; import forge.deck.Deck;
 import java.io.*; import java.nio.file.*; import java.util.*;
 
-/** Plays one card on a fixed board in Forge and writes down what came of it. */
+/**
+ * Plays one card on a fixed board in Forge and writes down what came of it. It's cast, or it's on the
+ * table already and dies, is used, or goes round once: attacks, both turns pass, until my next main phase.
+ */
 public class Duel {
     static final String[] KW = {"Flying","First Strike","Double Strike","Deathtouch","Haste","Hexproof","Indestructible","Lifelink","Menace","Reach","Trample","Vigilance","Defender","Shroud"};
     static List<String> board; // "0 battlefield Grizzly Bears"
     static Random rnd;
+    static String mode;
+    static Card it;
 
     static Card put(Game g, Player p, String name, ZoneType z) {
         PaperCard pc = FModel.getMagicDb().getCommonCards().getCard(name);
@@ -61,6 +66,12 @@ public class Duel {
             }
             return out;
         }
+        @Override public List<SpellAbility> chooseSpellAbilityToPlay() { return null; }
+        @Override public void declareAttackers(Player who, Combat combat) {
+            Player other = who.getOpponents().get(0);
+            if (it != null && it.isInPlay() && it.isCreature() && it.getController() == who && CombatUtil.canAttack(it, other)) combat.addAttacker(it, other);
+        }
+        @Override public void declareBlockers(Player who, Combat combat) {}
         @Override public String chooseSomeType(String kind, SpellAbility sa, Collection<String> valid, boolean optional) {
             String[] here = {"Bear", "Angel", "Giant", "Drake", "Thopter", "Ogre"};
             List<String> l = new ArrayList<>(); for (String h : here) if (valid.contains(h)) l.add(h);
@@ -99,19 +110,36 @@ public class Duel {
             String[] f = b.split(" ", 3);
             if (put(g, g.getPlayers().get(Integer.parseInt(f[0])), f[2], ZoneType.smartValueOf(f[1])) == null) return "ERROR no " + f[2];
         }
-        Card c = put(g, me, card, ZoneType.Hand);
+        it = null;
+        Card c;
+        if (mode.equals("cast")) c = put(g, me, card, ZoneType.Hand);
+        else {
+            it = put(g, me, card, ZoneType.Battlefield);
+            if (it == null) return "ERROR unknown card";
+            if (!it.isPermanent()) return "ERROR doesn't stay";
+            c = mode.equals("die") ? put(g, me, "Murder", ZoneType.Hand) : it;
+        }
         if (c == null) return "ERROR unknown card";
         g.getPhaseHandler().devModeSet(PhaseType.MAIN1, me);
         g.getAction().checkStateEffects(true);
         for (byte col : new byte[]{1, 2, 4, 8, 16, 32}) for (int i = 0; i < 4; i++) me.getManaPool().addMana(new Mana(col, c, null, me));
+        if (mode.equals("round")) {
+            me.getManaPool().resetPool();
+            PhaseHandler ph = g.getPhaseHandler();
+            int turn = ph.getTurn();
+            for (int i = 0; i < 5000 && !g.isGameOver() && !(ph.getTurn() == turn + 2 && ph.is(PhaseType.MAIN1) && g.getStack().isEmpty()); i++) ph.mainLoopStep();
+            return describe(g);
+        }
         List<SpellAbility> ways = new ArrayList<>();
-        for (SpellAbility sa : c.getAllPossibleAbilities(me, true)) if (sa.isSpell() || sa.isLandAbility()) ways.add(sa);
+        for (SpellAbility sa : c.getAllPossibleAbilities(me, true))
+            if (mode.equals("use") ? !sa.isSpell() && !sa.isLandAbility() && !sa.isManaAbility() : sa.isSpell() || sa.isLandAbility()) ways.add(sa);
         if (ways.isEmpty()) return "ERROR can't be cast";
         SpellAbility sa = ways.get(rnd.nextInt(ways.size()));
         sa.setActivatingPlayer(me);
         if (sa.isLandAbility()) { sa.resolve(); g.getAction().checkStateEffects(true); }
         else {
-            if (!aim(sa)) return "ERROR no target";
+            if (mode.equals("die")) { if (!it.isCreature() || !sa.canTarget(it)) return "ERROR no target"; sa.getTargets().add(it); }
+            else if (!aim(sa)) return "ERROR no target";
             if (!ComputerUtil.handlePlayingSpellAbility(me, sa, null)) return "ERROR not paid";
         }
         for (int i = 0; i < 60; i++) {
@@ -130,6 +158,7 @@ public class Duel {
         FModel.initialize(null, null);
         board = Files.readAllLines(Paths.get(a[0]));
         int seeds = Integer.parseInt(a[2]);
+        mode = a[3];
         for (String card : Files.readAllLines(Paths.get(a[1]))) {
             for (int s = 0; s < seeds; s++) {
                 String r;

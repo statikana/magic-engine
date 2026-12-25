@@ -3,8 +3,8 @@
 Our tests and our code share an author, so a rule read wrong is wrong in both. [Forge](https://github.com/Card-Forge/forge) is a rules engine somebody else wrote. Both put a card on the same board (`tools/forge/board.txt`) and play it. Forge picks its own targets and choices; ours tries all of them. What Forge ends up with has to be among our results.
 
 ```bash
-tools/forge/run.sh cards.txt 6 > forge.out    # one card's name a line; about 1,000 a minute
-cargo run --release -p mtg-cli --example against-forge -- cards.bin tools/forge/board.txt forge.out
+tools/forge/run.sh cards.txt 6 cast > forge.out    # one name a line; or die, use, round
+cargo run --release -p mtg-cli --example against-forge -- cards.bin tools/forge/board.txt forge.out cast
 ```
 
 It lists the cards that differ, with what sets the nearest result apart. Of the 2,157 cards in the starter decks (December 2026), 1,953 end the same, and 36 that call themselves automatic do not. About a dozen of those are ours to fix. The first try had 111. Each kind of mistake it found has a test in `crates/mtg-cli/tests/causes.rs`.
@@ -18,4 +18,4 @@ Known noise:
 - Delve, improvise and emerge aren't offered while there is enough mana floating, as there is here.
 - A creature with a new name still has its old one in our list.
 
-It only looks at casting the card and what happens right then. Attacking, dying, the next upkeep and activated abilities aren't compared yet.
+There are four situations: the card is **cast**; it's on the table and **dies**; its abilities are **used**; or it goes **round** once (it attacks unblocked, both turns pass, until my next main phase). Not compared: blocking, other cards' triggers, and what needs a second card.

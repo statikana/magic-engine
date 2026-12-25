@@ -295,6 +295,22 @@ pub fn legal_combat_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     }
                 }
             }
+            // "It attacks that player this combat if able": then nobody else is on offer. An attack
+            // that costs mana isn't asked for (CR 508.1d).
+            if !ctx.has_any_attack_tax
+                && let Some(turn) = state.rare_turn_state()
+            {
+                for &(id, whom) in &turn.must_attack_player_this_turn {
+                    let wanted = Action::AssignAttacker {
+                        attacker: id,
+                        target: AttackTarget::Player { id: whom },
+                    };
+                    if actions.contains(&wanted) {
+                        let other = |a: &Action| matches!(a, Action::AssignAttacker { attacker, .. } if *attacker == id);
+                        actions.retain(|a| *a == wanted || !other(a));
+                    }
+                }
+            }
             if validate_attackers_confirmation_with_ctx(state, cache, &ctx).is_ok() {
                 actions.push(Action::ConfirmAttackers);
             }

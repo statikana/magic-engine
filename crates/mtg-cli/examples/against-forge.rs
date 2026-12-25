@@ -1,7 +1,9 @@
 //! Checks cards against Forge, another rules engine. Both play a card on the same board. This one
 //! tries every choice; what Forge ends up with has to be among the results. See docs/forge.md.
 //!
-//!   cargo run --release -p mtg-cli --example against-forge -- cards.bin board.txt forge.out
+//!   cargo run --release -p mtg-cli --example against-forge -- cards.bin board.txt forge.out [cast|die|use|round] [a card's name]
+//!
+//! With a name it lists every way it can end here. The situations are the ones of Duel.java.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mtg_engine::{
-    Action, ChoiceRequest, DecisionState, GameConfig, MatchSession, ObjectFlags, PlayerId,
+    Action, AttackTarget, ChoiceRequest, DecisionState, GameConfig, MatchSession, ObjectFlags,
+    ObjectId, PlayerId, TargetRef,
 };
 use mtg_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, Zone};
 
@@ -32,6 +35,14 @@ const KEYWORDS: [&str; 14] = [
 ];
 /// Past this many the card has too much to choose.
 const MOST: usize = 3000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Cast,
+    Die,
+    Use,
+    Round,
+}
 
 type Board = Vec<(PlayerId, Zone, CardDefId)>;
 
@@ -154,7 +165,13 @@ fn describe(s: &MatchSession) -> String {
 }
 
 /// Every end this can come to, or none if there are too many.
-fn ends(start: MatchSession, first: Vec<Action>) -> Result<BTreeSet<String>, String> {
+fn ends(
+    start: MatchSession,
+    first: Vec<Action>,
+    mode: Mode,
+    it: ObjectId,
+) -> Result<BTreeSet<String>, String> {
+    let until = start.state().turn_number() + 2;
     let mut out = BTreeSet::new();
     let start = Arc::new(start);
     let mut todo: Vec<(Arc<MatchSession>, Action, usize)> = first
@@ -175,7 +192,9 @@ fn ends(start: MatchSession, first: Vec<Action>) -> Result<BTreeSet<String>, Str
         loop {
             let over = matches!(s.state().decision(), DecisionState::GameOver { .. });
             let quiet = matches!(s.state().decision(), DecisionState::Priority);
-            if over || (quiet && s.state().stack().is_empty()) {
+            let there = mode != Mode::Round
+                || (s.state().turn_number() == until && s.state().phase() == GamePhase::Main1);
+            if over || (quiet && there && s.state().stack().is_empty()) {
                 out.insert(describe(&s));
                 break;
             }
@@ -192,6 +211,16 @@ fn ends(start: MatchSession, first: Vec<Action>) -> Result<BTreeSet<String>, Str
                 return Err("asks the players to do it by hand".into());
             }
             let mut all = s.legal_actions(who);
+            match s.state().decision() {
+                DecisionState::DeclareAttackers => {
+                    // It attacks if it can, and nothing else has to.
+                    let attack = |a: &&Action| matches!(a, Action::AssignAttacker { attacker, target: AttackTarget::Player { .. } } if *attacker == it);
+                    let a = all.iter().find(attack).cloned();
+                    all = vec![a.unwrap_or(Action::ConfirmAttackers)];
+                }
+                DecisionState::DeclareBlockers => all = vec![Action::ConfirmBlockers],
+                _ => {}
+            }
             all.retain(|a| {
                 !matches!(
                     a,
@@ -215,7 +244,13 @@ fn ends(start: MatchSession, first: Vec<Action>) -> Result<BTreeSet<String>, Str
     Ok(out)
 }
 
-fn start(db: &Arc<CardDatabase>, board: &Board, card: CardDefId) -> MatchSession {
+/// The board with the card where the situation wants it, what can be done, and the card itself.
+fn start(
+    db: &Arc<CardDatabase>,
+    board: &Board,
+    card: CardDefId,
+    mode: Mode,
+) -> (MatchSession, Vec<Action>, ObjectId) {
     let island = db.id_by_name("Island").unwrap();
     let deck = mtg_engine::DeckSpec {
         commanders: vec![],
@@ -239,9 +274,46 @@ fn start(db: &Arc<CardDatabase>, board: &Board, card: CardDefId) -> MatchSession
         s.apply_action(who, a).unwrap();
     }
     let mut cards = board.clone();
-    cards.push((s.state().active_player(), Zone::Hand, card));
-    s.arrange(&cards, 4);
-    s
+    let zone = if mode == Mode::Cast {
+        Zone::Hand
+    } else {
+        Zone::Battlefield
+    };
+    cards.push((ME, zone, card));
+    if mode == Mode::Die {
+        cards.push((ME, Zone::Hand, db.id_by_name("Murder").unwrap()));
+    }
+    s.arrange(&cards, if mode == Mode::Round { 0 } else { 4 });
+    let me = &s.state().players()[0];
+    let last = |ids: &[ObjectId]| *ids.last().unwrap();
+    let (object, it) = match mode {
+        Mode::Cast => (last(&me.hand), last(&me.hand)),
+        Mode::Die => (last(&me.hand), last(&me.battlefield)),
+        Mode::Use | Mode::Round => (last(&me.battlefield), last(&me.battlefield)),
+    };
+    let mut first = s.legal_actions(ME);
+    if mode == Mode::Round {
+        first = vec![Action::PassPriority];
+    } else {
+        first.retain(|a| {
+            matches!(a, Action::BeginCast { object: o, .. }
+                | Action::PlayLand { object: o, .. }
+                | Action::BeginActivate { object: o, .. } if *o == object)
+        });
+    }
+    if mode == Mode::Die {
+        // Murder, and the target is it.
+        let aim = Action::SelectTarget {
+            target: TargetRef::Object { id: it },
+        };
+        for a in std::mem::take(&mut first) {
+            s.apply_action(ME, a).unwrap();
+            if s.legal_actions(ME).contains(&aim) {
+                first = vec![aim.clone()];
+            }
+        }
+    }
+    (s, first, it)
 }
 
 /// Each thing with whose it is and where: "my table: Grizzly Bears 2/2".
@@ -278,18 +350,16 @@ fn check(
     board: &Board,
     name: &str,
     theirs: &BTreeSet<String>,
+    mode: Mode,
 ) -> (String, String) {
     let Some(card) = db.id_by_name(name) else {
         return ("not in our cards".into(), String::new());
     };
-    let s = start(db, board, card);
-    let object = *s.state().players()[0].hand.last().unwrap();
-    let mut first = s.legal_actions(ME);
-    first.retain(|a| matches!(a, Action::BeginCast { object: o, .. } | Action::PlayLand { object: o, .. } if *o == object));
+    let (s, first, it) = start(db, board, card, mode);
     if first.is_empty() {
         return ("DIFFERENT: we can't cast it".into(), String::new());
     }
-    match ends(s, first) {
+    match ends(s, first, mode, it) {
         Err(e) => (format!("not compared: {e}"), String::new()),
         Ok(ours) => {
             let odd: Vec<&String> = theirs.iter().filter(|t| !ours.contains(*t)).collect();
@@ -320,15 +390,19 @@ fn main() {
     let db = Arc::new(CardDatabase::decode_bytes(&std::fs::read(&args[0]).unwrap()).unwrap());
     let board = read_board(&db, &std::fs::read_to_string(&args[1]).unwrap());
     // With a card's name: how it can end here, as what changed.
-    if let Some(name) = args.get(3) {
+    let mode = match args.get(3).map(String::as_str) {
+        None | Some("cast") => Mode::Cast,
+        Some("die") => Mode::Die,
+        Some("use") => Mode::Use,
+        Some("round") => Mode::Round,
+        Some(other) => panic!("cast, die, use or round, not {other}"),
+    };
+    if let Some(name) = args.get(4) {
         let card = db.id_by_name(name).expect("a card's name");
-        let s = start(&db, &board, card);
+        let (s, first, it) = start(&db, &board, card, mode);
         let was: Vec<String> = words(&describe(&s));
-        let object = *s.state().players()[0].hand.last().unwrap();
-        let mut first = s.legal_actions(ME);
-        first.retain(|a| matches!(a, Action::BeginCast { object: o, .. } | Action::PlayLand { object: o, .. } if *o == object));
         println!("{} ways to play it", first.len());
-        for end in ends(s, first).unwrap_or_default() {
+        for end in ends(s, first, mode, it).unwrap_or_default() {
             let (gone, new) = apart(&was, &words(&end));
             println!("+ {}  - {}", new.join("; "), gone.join("; "));
         }
@@ -353,7 +427,7 @@ fn main() {
         for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
             scope.spawn(|| {
                 while let Some((name, ends)) = cards.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let r = catch_unwind(AssertUnwindSafe(|| check(&db, &board, name, ends)))
+                    let r = catch_unwind(AssertUnwindSafe(|| check(&db, &board, name, ends, mode)))
                         .unwrap_or_else(|_| ("CRASH".into(), String::new()));
                     found.lock().unwrap().insert((*name).clone(), r);
                 }

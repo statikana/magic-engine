@@ -292,3 +292,31 @@ fn others_of_its_name_go_with_it() {
     });
     assert!(t.on_table(ME, "t_bear").is_none() && t.on_table(THEM, "t_bear").is_none());
 }
+
+/// CR 508.1d: with three at the table, only the attack on that player counts, so only that is offered.
+#[test]
+fn it_attacks_the_player_it_has_to() {
+    let mut ruhan = creature(
+        "t_ruhan",
+        "Test Ruhan",
+        "7",
+        "At the beginning of combat on your turn, choose an opponent at random. This creature attacks that player this combat if able.",
+    );
+    ruhan.name = "Test Ruhan".into();
+    let mut t = Table::new(&[bear(), ruhan], &[&["t_ruhan"], &["t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_ruhan", vec![]);
+    t.main(4);
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+        t.drv.pass_priority();
+    }
+    let all = t.drv.session.legal_actions(ME);
+    let attacks: Vec<&Action> = all
+        .iter()
+        .filter(|a| matches!(a, Action::AssignAttacker { .. }))
+        .collect();
+    assert_eq!(attacks.len(), 1);
+    assert!(!all.contains(&Action::ConfirmAttackers));
+    t.drv.step(ME, attacks[0].clone()).unwrap();
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+}
