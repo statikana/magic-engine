@@ -2354,7 +2354,7 @@ fn matches_object_predicate(
             });
             live_match || b.lki.iter().any(|l| !(l.types & chars.types()).is_empty())
         }
-        ObjectPredicate::SharesSubtypeWithSacrificed => ctx.sacrificed_cost_lki.iter().any(|sac| {
+        ObjectPredicate::SharesSubtypeWithSacrificed => ctx.cost_lki().iter().any(|sac| {
             sac.subtypes.iter().any(|&sid| chars.has_subtype(db, sid))
                 || (sac.has_all_creature_types
                     && sac

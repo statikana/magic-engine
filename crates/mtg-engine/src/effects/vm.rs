@@ -840,7 +840,10 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
     };
     let ok = match spec.event_filter {
         None => true,
-        Some(ReflexiveEventFilter::WhenYouDo) => vm.step_way_stats.did_last_optional_step,
+        // What isn't optional has been done.
+        Some(ReflexiveEventFilter::WhenYouDo) => {
+            step.optional.is_none() || vm.step_way_stats.did_last_optional_step
+        }
         Some(ReflexiveEventFilter::DiedThisWay) => vm.step_way_stats.died_this_way > 0,
         Some(ReflexiveEventFilter::SacrificedThisWay) => !vm.step_acted_ids.is_empty(),
         Some(ReflexiveEventFilter::DiscardedThisWay) => {

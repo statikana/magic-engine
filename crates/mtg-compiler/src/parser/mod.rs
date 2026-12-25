@@ -3,6 +3,7 @@ pub mod cost;
 pub mod effect;
 pub mod filter;
 pub mod keyword;
+mod shorthand;
 pub mod static_def;
 pub mod trigger;
 pub mod value;

@@ -269,6 +269,15 @@ impl<'a> EvalContext<'a> {
     }
 
     #[inline]
+    /// What was sacrificed or tapped to pay for what's resolving.
+    pub fn cost_lki(&self) -> &'a [Arc<LkiSnapshot>] {
+        match self.stack_item {
+            Some(item) if self.sacrificed_cost_lki.is_empty() => &item.choices.cost_lki,
+            _ => self.sacrificed_cost_lki,
+        }
+    }
+
+    #[inline]
     pub fn source_lki(&self) -> Option<&'a LkiSnapshot> {
         self.lki_override.or_else(|| {
             self.stack_item.and_then(|s| match &s.kind {
@@ -2775,7 +2784,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             total
         }
         Amount::TappedCostPower => child_ctx
-            .sacrificed_cost_lki
+            .cost_lki()
             .iter()
             .filter_map(|l| l.pt.map(|pt| pt.power))
             .sum(),
@@ -3282,7 +3291,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             })
         }
         Amount::CostPaidCount { kind } => match kind {
-            mtg_ir::CostPaidCountKind::Sacrificed => child_ctx.sacrificed_cost_lki.len() as i32,
+            mtg_ir::CostPaidCountKind::Sacrificed => child_ctx.cost_lki().len() as i32,
             mtg_ir::CostPaidCountKind::RemovedCounters => child_ctx.counters_removed_this_way,
             mtg_ir::CostPaidCountKind::Exiled => {
                 if let Some(src) = child_ctx.source {
@@ -3298,7 +3307,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
         },
         Amount::SacrificedCostStat { stat } => child_ctx
-            .sacrificed_cost_lki
+            .cost_lki()
             .iter()
             .map(|lki| match stat {
                 SacrificedStatKind::Power => lki.pt.map_or(0, |p| p.power),

@@ -4167,7 +4167,9 @@ fn record_pending_trigger(
             state.batch_triggered_keys_mut().push(bkey);
         }
     }
-    if let (Some(did), Some(DelayedExpiry::OneShot)) = (cand.delayed_id, cand.delayed_expiry)
+    // "At the beginning of your next upkeep" is over once it has been, like any other one-shot.
+    if let (Some(did), Some(DelayedExpiry::OneShot | DelayedExpiry::NextUpkeep { .. })) =
+        (cand.delayed_id, cand.delayed_expiry)
         && let Some(pos) = state.delayed_triggers().iter().position(|d| d.id == did)
     {
         state.delayed_triggers_mut().remove(pos);

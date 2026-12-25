@@ -1,0 +1,403 @@
+//! Plays every card in a card database once and reports what can't be right: a crash, a move that's
+//! offered and then refused, nobody able to move, a permanent that's gone at once, "target" in the
+//! text and nothing to choose. The card costs nothing and there's something of every kind to use it on.
+//!
+//!   cargo run --release -p mtg-cli --example every-card -- cards.bin oracle-cards.jsonl [name] [--partly]
+
+#[path = "../../mtg-engine/tests/common/mod.rs"]
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::BufRead;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::{SessionDriver, guaranteed_decks};
+use mtg_compiler::{RawCardInput, compile_bundle};
+use mtg_engine::{Action, DecisionState, GameConfig, PlayerId, TargetRef};
+use mtg_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, ManaCost, Zone};
+
+const ME: PlayerId = PlayerId(0);
+const THEM: PlayerId = PlayerId(1);
+/// Something of every kind. The last one is used up on turn one and two, for the graveyards.
+const THINGS: [(&str, &str, &str); 8] = [
+    ("zz_golem", "Artifact Creature — Golem", ""),
+    ("zz_elf", "Creature — Elf Warrior", ""),
+    ("zz_equipment", "Artifact — Equipment", ""),
+    ("zz_enchantment", "Enchantment", ""),
+    ("zz_vehicle", "Artifact — Vehicle", ""),
+    ("zz_bird", "Creature — Bird", "Flying"),
+    (
+        "zz_mana",
+        "Artifact",
+        "{T}: Add {W}{W}{W}{W}{U}{U}{U}{U}{B}{B}{B}{B}{R}{R}{R}{R}{G}{G}{G}{G}{C}{C}.",
+    ),
+    ("zz_kill", "Instant", "Destroy target creature."),
+];
+const LANDS: [&str; 5] = ["Forest", "Island", "Swamp", "Mountain", "Plains"];
+
+fn thing((id, type_line, text): (&str, &str, &str)) -> RawCardInput {
+    let sized = type_line.contains("Creature") || type_line.contains("Vehicle");
+    RawCardInput {
+        oracle_id: id.into(),
+        name: format!("Test {}", &id[3..]),
+        mana_cost: "{0}".into(),
+        type_line: type_line.into(),
+        oracle_text: text.into(),
+        power: sized.then(|| "3".into()),
+        toughness: sized.then(|| "9".into()),
+        layout: Some("normal".into()),
+        ..Default::default()
+    }
+}
+
+/// The real cards, free, and the things among them.
+fn table(real: &CardDatabase) -> CardDatabase {
+    let things: Vec<_> = THINGS.into_iter().map(thing).collect();
+    let extra = CardDatabase::from_bundle(compile_bundle(&things, vec![]).unwrap()).unwrap();
+    let mut bundle = real.to_bundle();
+    for c in &mut bundle.cards {
+        for f in &mut c.faces {
+            if f.characteristics.mana_cost.x_count == 0 {
+                f.characteristics.mana_cost = ManaCost::default();
+            }
+        }
+    }
+    let extra = extra.to_bundle();
+    for mut c in extra.cards {
+        for f in &mut c.faces {
+            for s in &mut f.characteristics.subtypes {
+                *s = real
+                    .subtype_id(&extra.tables.subtypes[usize::from(s.0)])
+                    .unwrap();
+            }
+            for a in &mut f.abilities {
+                if let mtg_ir::AbilityDef::Keyword(k) = a {
+                    let name = &extra.tables.keywords[usize::from(k.keyword.keyword.0)];
+                    k.keyword.keyword = real.keyword_id(name).unwrap();
+                }
+            }
+        }
+        bundle.cards.push(c);
+    }
+    bundle.decks.clear();
+    bundle
+        .cards
+        .sort_by(|a, b| (&a.oracle_id, &a.name).cmp(&(&b.oracle_id, &b.name)));
+    CardDatabase::from_bundle(bundle).unwrap()
+}
+
+fn keep(d: &mut SessionDriver) {
+    while matches!(d.session.state().decision(), DecisionState::Mulligan) {
+        let who = d.session.current_actor().unwrap();
+        d.step(who, Action::KeepHand).unwrap();
+    }
+}
+
+/// Nobody does anything until then.
+fn advance(d: &mut SessionDriver, turn: u32, phase: GamePhase) {
+    while (d.session.state().turn_number(), d.session.state().phase()) != (turn, phase) {
+        let who = d.session.current_actor().unwrap();
+        let a = match d.session.state().decision() {
+            DecisionState::DeclareAttackers => Action::ConfirmAttackers,
+            DecisionState::DeclareBlockers => Action::ConfirmBlockers,
+            DecisionState::Prompt { .. } => d.session.legal_actions(who)[0].clone(),
+            _ => Action::PassPriority,
+        };
+        d.step(who, a).unwrap();
+    }
+}
+
+/// Whether the text asks for a target no matter what: not up to one, not in one of several modes,
+/// not when it's kicked, not in an ability it hands out.
+fn must_target(text: &str) -> bool {
+    let first = text.split('"').next().unwrap().to_lowercase();
+    let maybe = [
+        "up to",
+        "any number of",
+        "x target",
+        "x cards",
+        "•",
+        "kicked",
+        "may have",
+        "+ {",
+    ];
+    let maybe = maybe.iter().any(|w| first.contains(w));
+    let cycled = first.split("cycling").next().unwrap();
+    !maybe && !cycled.contains("gift a") && cycled.contains("target ")
+}
+
+fn next(seed: &mut u64, n: usize) -> usize {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    ((*seed >> 33) as usize) % n
+}
+
+/// `None` when nothing looks wrong.
+fn play(db: &Arc<CardDatabase>, card: CardDefId, text: &str, seed: u64) -> Option<String> {
+    let mut seed = seed;
+    let def = db.get(card).unwrap();
+    let types = def.faces[0].characteristics.types;
+    let things: Vec<_> = THINGS
+        .iter()
+        .map(|t| db.id_by_oracle(t.0).unwrap())
+        .collect();
+    let mut mine = things.clone();
+    mine.push(card);
+    mine.extend(LANDS.iter().map(|l| db.id_by_name(l).unwrap()));
+    let base = GameConfig {
+        allow_guided_fallback: true,
+        starting_life: 40,
+        ..GameConfig::standard_1v1()
+    };
+    let (cfg, decks) = guaranteed_decks(&[&mine, &things], &[vec![], vec![]], 12, base);
+    let mut d = SessionDriver::new(Arc::clone(db), cfg, decks, seed).unwrap();
+    keep(&mut d);
+    for (turn, who) in [(1, ME), (2, THEM), (3, ME)] {
+        advance(&mut d, turn, GamePhase::Main1);
+        if who == ME {
+            let land = db.id_by_name(LANDS[next(&mut seed, 5)]).unwrap();
+            let object = d.find_hand_object(ME, land).unwrap();
+            let _ = d.step(
+                ME,
+                Action::PlayLand {
+                    object,
+                    from_zone: Zone::Hand,
+                    face_index: 0,
+                },
+            );
+        }
+        if turn == 3 {
+            break;
+        }
+        for &t in &things[..7] {
+            d.cast_from_hand(who, t, vec![]).unwrap();
+            d.resolve_all_stack(8);
+        }
+        let id = d.find_battlefield_object(who, things[1]).unwrap();
+        d.cast_from_hand(who, things[7], vec![TargetRef::Object { id }])
+            .unwrap();
+        d.resolve_all_stack(8);
+        d.cast_from_hand(who, things[1], vec![]).unwrap();
+        d.resolve_all_stack(8);
+    }
+
+    let object = d.find_hand_object(ME, card)?;
+    let first = if types.contains(CardTypeMask::LAND) {
+        // One land a turn: the next one.
+        advance(&mut d, 5, GamePhase::Main1);
+        let object = d.find_hand_object(ME, card)?;
+        Action::PlayLand {
+            object,
+            from_zone: Zone::Hand,
+            face_index: 0,
+        }
+    } else {
+        Action::BeginCast {
+            object,
+            option_id: 0,
+            from_zone: Zone::Hand,
+        }
+    };
+    if !d.session.legal_actions(ME).contains(&first) {
+        // What asks for something that isn't here may well be uncastable.
+        let picky = [
+            "target",
+            "Target",
+            "additional cost",
+            "Cast this spell only",
+            "Enchant ",
+        ];
+        let picky = picky.iter().any(|w| text.contains(w));
+        return (!picky).then(|| "can't be cast, for no reason in its text".into());
+    }
+    d.step(ME, first).ok()?;
+    let mut targeted = false;
+    let mut resolved = false;
+    for step in 0..120 {
+        if !resolved
+            && matches!(
+                d.session.state().decision().clone(),
+                DecisionState::Priority
+            )
+            && d.session.state().stack().is_empty()
+        {
+            resolved = true;
+            let st = d.session.state();
+            let there = st
+                .players()
+                .iter()
+                .flat_map(|p| p.battlefield.iter())
+                .any(|&o| st.object(o).is_some_and(|o| o.card_def == card));
+            let stays = types.intersects(CardTypeMask::PERMANENT) && !text.contains("acrifice");
+            if stays && !there {
+                return Some("gone at once".into());
+            }
+            let spell = types.intersects(CardTypeMask::INSTANT | CardTypeMask::SORCERY);
+            if spell && !targeted && must_target(text) {
+                return Some("says target, asked for none".into());
+            }
+        }
+        let Some(who) = d.session.current_actor() else {
+            break;
+        };
+        let all = d.session.legal_actions(who);
+        let casting = matches!(
+            d.session.state().decision().clone(),
+            DecisionState::CastingSequence
+        );
+        let moves: Vec<_> = all
+            .iter()
+            .filter(|a| {
+                !matches!(
+                    a,
+                    Action::Concede | Action::CancelCast | Action::RemoveAttacker { .. }
+                )
+            })
+            .collect();
+        if moves.is_empty() {
+            if casting && all.contains(&Action::CancelCast) {
+                if !resolved {
+                    return Some("can't finish casting".into());
+                }
+                d.step(who, Action::CancelCast).ok()?;
+                continue;
+            }
+            return Some(format!(
+                "nobody can move: {}",
+                kind(&d.session.state().decision().clone())
+            ));
+        }
+        // Until it has resolved nothing else is played, so what goes wrong is this card's doing.
+        let quiet = |a: &&&Action| {
+            matches!(
+                a,
+                Action::PassPriority | Action::ConfirmAttackers | Action::ConfirmBlockers
+            )
+        };
+        let choice = if !resolved && !casting && moves.iter().any(|a| quiet(&a)) {
+            moves.iter().find(quiet).unwrap()
+        } else {
+            &moves[next(&mut seed, moves.len())]
+        };
+        let a = (*choice).clone();
+        targeted |= matches!(a, Action::SelectTarget { .. });
+        let was = kind(&d.session.state().decision().clone());
+        if let Err(e) = d.step(who, a.clone()) {
+            let name = format!("{a:?}");
+            let name = name.split([' ', '{', '(']).next().unwrap();
+            let e = format!("{e:?}")
+                .chars()
+                .filter(|c| !c.is_ascii_digit())
+                .take(110)
+                .collect::<String>();
+            let when = if resolved { "later, " } else { "" };
+            return Some(format!("{when}{name} refused ({was}): {e}"));
+        }
+        if step > 60 && resolved && d.session.state().turn_number() > 8 {
+            break;
+        }
+    }
+    (!resolved).then(|| "never resolves".into())
+}
+
+fn kind(d: &DecisionState) -> String {
+    format!("{d:?}")
+        .chars()
+        .take_while(|c| *c != ' ' && *c != '{')
+        .collect::<String>()
+        + &match d {
+            DecisionState::Prompt { request } => {
+                let r = format!("{request:?}");
+                format!(" {}", r.split([' ', '{']).next().unwrap())
+            }
+            _ => String::new(),
+        }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let partly = args.iter().any(|a| a == "--partly");
+    let only = args.get(2).filter(|a| !a.starts_with("--"));
+    let real = CardDatabase::decode_bytes(&std::fs::read(&args[0]).unwrap()).unwrap();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    for line in std::io::BufReader::new(std::fs::File::open(&args[1]).unwrap()).lines() {
+        let v: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        // Reminder text explains what isn't this card's own.
+        let raw = v["oracle_text"].as_str().unwrap_or("");
+        let mut depth = 0;
+        let text = raw.chars().filter(|c| {
+            depth += i32::from(*c == '(');
+            let keep = depth == 0;
+            depth -= i32::from(*c == ')');
+            keep
+        });
+        texts.insert(v["oracle_id"].as_str().unwrap_or("").into(), text.collect());
+    }
+    let db = Arc::new(table(&real));
+    // EVERY=50 plays one card in fifty.
+    let every: usize = std::env::var("EVERY").map_or(1, |n| n.parse().unwrap());
+    let cards: Vec<(CardDefId, String, String)> = real
+        .to_bundle()
+        .cards
+        .iter()
+        .filter(|c| (c.fully_supported || partly) && only.is_none_or(|n| *n == c.name))
+        .step_by(every)
+        .map(|c| {
+            let text = texts.get(&c.oracle_id).cloned().unwrap_or_default();
+            (db.id_by_oracle(&c.oracle_id).unwrap(), c.name.clone(), text)
+        })
+        .collect();
+    std::panic::set_hook(Box::new(|_| {}));
+    let found: Mutex<BTreeMap<String, Vec<String>>> = Mutex::default();
+    let at = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+            s.spawn(|| {
+                while let Some((id, name, text)) = cards.get(at.fetch_add(1, Ordering::Relaxed)) {
+                    let r = catch_unwind(AssertUnwindSafe(|| {
+                        play(&db, *id, text, u64::from(id.0) + 1)
+                    }));
+                    let wrong = r.unwrap_or_else(|e| {
+                        let m = e.downcast_ref::<String>().cloned();
+                        let m = m.or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_string()));
+                        let m = m
+                            .unwrap_or_default()
+                            .replace(|c: char| c.is_ascii_digit(), "");
+                        Some(format!("CRASH {}", m.chars().take(120).collect::<String>()))
+                    });
+                    if let Some(w) = wrong {
+                        found
+                            .lock()
+                            .unwrap()
+                            .entry(w)
+                            .or_default()
+                            .push(name.clone());
+                    }
+                }
+            });
+        }
+    });
+    let mut found: Vec<_> = found.into_inner().unwrap().into_iter().collect();
+    found.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+    let bad: usize = found.iter().map(|f| f.1.len()).sum();
+    println!(
+        "{} cards played, {bad} with something to look at",
+        cards.len()
+    );
+    for (what, mut names) in found {
+        names.sort();
+        println!(
+            "\n{what}: {}\n  {}",
+            names.len(),
+            names
+                .iter()
+                .take(200)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+}

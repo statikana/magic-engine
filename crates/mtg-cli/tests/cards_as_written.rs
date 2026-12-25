@@ -1,209 +1,13 @@
 //! Cards compiled from their wording and then played: what a player would notice, not how it's done.
 //! The compiler and the engine each had tests that passed while every Aura fell off the table.
 
-#[path = "../../mtg-engine/tests/common/mod.rs"]
-mod common;
+#[path = "table/mod.rs"]
+mod table;
 
-use std::sync::Arc;
-
-use common::{SessionDriver, guaranteed_decks};
-use mtg_compiler::{RawCardInput, compile_bundle};
-use mtg_engine::{
-    Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, ObjectFlags,
-    ObjectId, PlayerId, TargetRef,
-};
-use mtg_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, Zone};
-
-const ME: PlayerId = PlayerId(0);
-const THEM: PlayerId = PlayerId(1);
-const THIRD: PlayerId = PlayerId(2);
-
-fn card(id: &str, name: &str, cost: &str, type_line: &str, text: &str) -> RawCardInput {
-    RawCardInput {
-        oracle_id: id.into(),
-        name: name.into(),
-        mana_cost: cost.into(),
-        type_line: type_line.into(),
-        oracle_text: text.into(),
-        // As Scryfall has them: a hand-written card is only used for exactly the card it was made for.
-        layout: Some("normal".into()),
-        colors: if cost.contains('B') {
-            vec!["B".into()]
-        } else {
-            vec![]
-        },
-        ..Default::default()
-    }
-}
-
-fn creature(id: &str, name: &str, size: &str, text: &str) -> RawCardInput {
-    let mut c = card(id, name, "{0}", "Creature — Bear", text);
-    c.power = Some(size.into());
-    c.toughness = Some(size.into());
-    c
-}
-
-fn bear() -> RawCardInput {
-    creature("t_bear", "Test Bear", "2", "")
-}
-
-/// Free, and enough black mana for anything here.
-fn mana() -> RawCardInput {
-    card(
-        "t_mana",
-        "Test Mana",
-        "{0}",
-        "Artifact",
-        "{T}: Add {B}{B}{B}{B}{B}.",
-    )
-}
-
-fn kill() -> RawCardInput {
-    card(
-        "t_kill",
-        "Test Kill",
-        "{0}",
-        "Instant",
-        "Destroy target creature.",
-    )
-}
-
-fn shatter() -> RawCardInput {
-    card(
-        "t_shatter",
-        "Test Shatter",
-        "{0}",
-        "Instant",
-        "Destroy target enchantment.",
-    )
-}
-
-struct Table {
-    drv: SessionDriver,
-    db: Arc<CardDatabase>,
-}
-
-impl Table {
-    /// Each player starts with these cards in hand.
-    fn new(cards: &[RawCardInput], hands: &[&[&str]]) -> Self {
-        let db = CardDatabase::from_bundle(compile_bundle(cards, vec![]).unwrap()).unwrap();
-        for c in cards {
-            let id = db.id_by_oracle(&c.oracle_id).unwrap();
-            assert!(db.get(id).unwrap().fully_supported, "{} compiles", c.name);
-        }
-        let ids: Vec<Vec<CardDefId>> = hands
-            .iter()
-            .map(|h| h.iter().map(|o| db.id_by_oracle(o).unwrap()).collect())
-            .collect();
-        let refs: Vec<&[CardDefId]> = ids.iter().map(Vec::as_slice).collect();
-        let base = GameConfig {
-            player_count: hands.len() as u8,
-            ..GameConfig::standard_1v1()
-        };
-        let (cfg, decks) = guaranteed_decks(&refs, &vec![vec![]; hands.len()], 6, base);
-        let db = Arc::new(db);
-        let mut drv = SessionDriver::new(Arc::clone(&db), cfg, decks, 7).unwrap();
-        drv.keep_all_hands();
-        Self { drv, db }
-    }
-
-    fn def(&self, id: &str) -> CardDefId {
-        self.db.id_by_oracle(id).unwrap()
-    }
-
-    fn main(&mut self, turn: u32) {
-        self.drv.advance_to(turn, GamePhase::Main1, 64);
-    }
-
-    fn cast(&mut self, who: PlayerId, id: &str, targets: Vec<TargetRef>) {
-        let def = self.def(id);
-        self.drv
-            .cast_from_hand(who, def, targets)
-            .unwrap_or_else(|e| panic!("casting {id}: {e:?}"));
-    }
-
-    /// Passes until the stack is empty or someone has to choose.
-    fn settle(&mut self) {
-        while matches!(self.drv.decision(), DecisionState::Priority)
-            && !self.drv.session.state().stack().is_empty()
-        {
-            self.drv.pass_priority();
-        }
-    }
-
-    fn play(&mut self, who: PlayerId, id: &str, targets: Vec<TargetRef>) {
-        self.cast(who, id, targets);
-        self.settle();
-    }
-
-    /// Taps the mana artifact.
-    fn mana(&mut self, who: PlayerId) {
-        self.play(who, "t_mana", vec![]);
-        let object = self.on_table(who, "t_mana").unwrap();
-        self.drv
-            .step(
-                who,
-                Action::TapMana {
-                    object,
-                    ability_index: 0,
-                    preferred_color: None,
-                },
-            )
-            .unwrap();
-    }
-
-    fn on_table(&self, who: PlayerId, id: &str) -> Option<ObjectId> {
-        self.drv.find_battlefield_object(who, self.def(id))
-    }
-
-    fn in_graveyard(&self, who: PlayerId, id: &str) -> Option<ObjectId> {
-        self.drv.find_graveyard_object(who, self.def(id))
-    }
-
-    fn count(&self, who: PlayerId, id: &str) -> usize {
-        let (state, def) = (self.drv.session.state(), self.def(id));
-        let p = state.player(who).unwrap();
-        p.battlefield
-            .iter()
-            .filter(|&&o| state.object(o).unwrap().card_def == def)
-            .count()
-    }
-
-    fn size(&self, id: ObjectId) -> (i32, i32) {
-        let e = self.drv.session.state().evaluate_board();
-        let pt = e.get(id).unwrap().pt.unwrap();
-        (pt.power, pt.toughness)
-    }
-
-    fn attached_to(&self, id: ObjectId) -> Option<ObjectId> {
-        self.drv.session.state().object(id).unwrap().attached_to
-    }
-
-    /// Who has to choose one of how many.
-    fn pick(&mut self) -> (PlayerId, usize) {
-        let who = self.drv.session.current_actor().unwrap();
-        let DecisionState::Prompt {
-            request:
-                ChoiceRequest::ChooseObjects {
-                    prompt_id,
-                    candidates,
-                    ..
-                },
-        } = self.drv.decision()
-        else {
-            panic!("expected a choice, got {:?}", self.drv.decision());
-        };
-        let answer = ChoiceAnswer::PickObject { id: candidates[0] };
-        self.drv
-            .step(who, Action::Answer { prompt_id, answer })
-            .unwrap();
-        (who, candidates.len())
-    }
-}
-
-fn object(id: ObjectId) -> TargetRef {
-    TargetRef::Object { id }
-}
+use mtg_compiler::RawCardInput;
+use mtg_engine::{Action, AttackTarget, DecisionState, ObjectFlags, ObjectId, TargetRef};
+use mtg_ir::{CardTypeMask, Zone};
+use table::*;
 
 fn strength() -> RawCardInput {
     card(
@@ -520,4 +324,119 @@ fn everything_able_to_has_to_block_a_lured_creature() {
             .unwrap();
     }
     t.drv.step(THEM, Action::ConfirmBlockers).unwrap();
+}
+
+#[test]
+fn a_fling_hits_as_hard_as_what_was_thrown() {
+    let fling = card(
+        "t_fling",
+        "Test Fling",
+        "{0}",
+        "Instant",
+        "As an additional cost to cast this spell, sacrifice a creature.\nTest Fling deals damage equal to the sacrificed creature's power to any target.",
+    );
+    let mut t = Table::new(&[bear(), fling], &[&["t_bear", "t_fling"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let life = |t: &Table| t.drv.session.state().player(THEM).unwrap().life;
+    let before = life(&t);
+    t.cast_and_pay(ME, "t_fling", TargetRef::Player { id: THEM });
+    assert_eq!(t.count(ME, "t_bear"), 0);
+    assert_eq!(life(&t), before - 2);
+}
+
+#[test]
+fn next_upkeep_comes_once() {
+    let pact = card(
+        "t_pact",
+        "Test Pact",
+        "{0}",
+        "Instant",
+        "At the beginning of your next upkeep, you lose 3 life.",
+    );
+    let mut t = Table::new(&[bear(), pact], &[&["t_bear", "t_pact"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_pact", vec![]);
+    let life = |t: &Table| t.drv.session.state().player(ME).unwrap().life;
+    let before = life(&t);
+    t.main(3);
+    assert_eq!(life(&t), before - 3);
+    t.main(7);
+    assert_eq!(life(&t), before - 3);
+}
+
+#[test]
+fn a_sorcery_can_watch_the_rest_of_the_turn() {
+    let glimpse = card(
+        "t_glimpse",
+        "Test Glimpse",
+        "{0}",
+        "Sorcery",
+        "Whenever you cast a creature spell this turn, you gain 1 life.",
+    );
+    let hand: &[&str] = &["t_bear", "t_bear", "t_glimpse"];
+    let mut t = Table::new(&[bear(), glimpse], &[hand, &["t_bear"]]);
+    t.main(1);
+    let life = |t: &Table| t.drv.session.state().player(ME).unwrap().life;
+    let before = life(&t);
+    t.play(ME, "t_glimpse", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    assert_eq!(life(&t), before + 2);
+    t.main(3);
+    t.play(ME, "t_bear", vec![]);
+    assert_eq!(life(&t), before + 2);
+}
+
+#[test]
+fn a_siege_stays_and_can_be_attacked() {
+    let mut siege = card("t_siege", "Test Siege", "{0}", "Battle — Siege", "");
+    siege.defense = Some("4".into());
+    let mut t = Table::new(&[bear(), siege], &[&["t_bear", "t_siege"], &["t_bear"]]);
+    t.main(1);
+    t.cast(ME, "t_siege", vec![]);
+    t.settle();
+    let siege = t.on_table(ME, "t_siege").expect("it stays");
+    assert_eq!(t.drv.session.state().counters(siege).len(), 1);
+}
+
+#[test]
+fn a_spell_that_never_asks_for_its_target_is_not_automatic() {
+    let grace = card(
+        "t_grace",
+        "Test Grace",
+        "{0}",
+        "Instant",
+        "You gain life equal to target creature's power.",
+    );
+    let bundle = mtg_compiler::compile_bundle(&[grace], vec![]).unwrap();
+    assert!(!bundle.cards[0].fully_supported);
+}
+
+#[test]
+fn when_you_do_also_follows_what_was_not_optional() {
+    let trick = card(
+        "t_trick",
+        "Test Trick",
+        "{0}",
+        "Sorcery",
+        "Create a 1/1 blue Faerie creature token. When you do, tap target creature an opponent controls.",
+    );
+    let mut t = Table::new(&[bear(), trick], &[&["t_bear", "t_trick"], &["t_bear"]]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let theirs = t.on_table(THEM, "t_bear").unwrap();
+    t.cast(ME, "t_trick", vec![]);
+    t.settle();
+    t.drv
+        .step(
+            ME,
+            Action::SelectTarget {
+                target: object(theirs),
+            },
+        )
+        .unwrap();
+    t.settle();
+    assert!(t.tapped(theirs));
 }

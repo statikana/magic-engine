@@ -138,7 +138,13 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     }
                 }
             }
-            if picked.len() >= usize::from(*min) {
+            let enough = match &pp.owner {
+                PromptOwner::Casting(CastingPromptKind::CostObjectSelection {
+                    cost_index, ..
+                }) => crate::costs::picked_enough(state, usize::from(*cost_index), picked),
+                _ => true,
+            };
+            if picked.len() >= usize::from(*min) && enough {
                 actions.push(Action::Answer {
                     prompt_id: *prompt_id,
                     answer: ChoiceAnswer::DonePicking,

@@ -703,6 +703,9 @@ pub struct StackChoices {
     pub targets_by_spec: Vec<Vec<TargetRef>>,
     pub modes_chosen: bool,
     pub targets_chosen: bool,
+    /// What was sacrificed or tapped to pay for it, as it was then: "the sacrificed creature's power".
+    #[serde(with = "vec_arc_serde")]
+    pub cost_lki: Vec<Arc<LkiSnapshot>>,
 }
 
 impl Default for StackChoices {
@@ -734,6 +737,7 @@ impl Default for StackChoices {
             targets_by_spec: Vec::new(),
             modes_chosen: false,
             targets_chosen: false,
+            cost_lki: Vec::new(),
         }
     }
 }
@@ -1296,6 +1300,8 @@ pub struct PendingCostPaymentPlan {
     pub phyrexian_pay_life: SmallVec<[bool; 4]>,
     pub cant_be_countered_from_mana: bool,
     pub mana_commander_bonus_counters: u32,
+    /// The card whose cycling ability this pays for: discarding it is cycling it.
+    pub cycling: Option<ObjectId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -5332,6 +5338,7 @@ mod tests {
                 phyrexian_pay_life: SmallVec::new(),
                 cant_be_countered_from_mana: false,
                 mana_commander_bonus_counters: 0,
+                cycling: None,
             })),
             paid_mana_sources: SmallVec::new(),
             cant_be_countered_from_mana: false,

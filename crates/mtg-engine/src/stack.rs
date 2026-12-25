@@ -715,6 +715,46 @@ fn filter_illegal_targets_on_entry(
     }
 }
 
+/// CR 603.7: "Whenever you cast a creature spell this turn, draw a card" on a sorcery is set up when
+/// it resolves.
+fn delayed_by_spell(state: &GameState, card: mtg_ir::CardDefId, face: u8) -> Vec<EffectStep> {
+    let face = state
+        .db()
+        .get(card)
+        .and_then(|c| c.faces.get(usize::from(face)));
+    let Some(face) = face.filter(|f| {
+        let spell = CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+        f.characteristics.types.intersects(spell)
+    }) else {
+        return Vec::new();
+    };
+    let delayed = face.abilities.iter().filter_map(|ab| match ab {
+        AbilityDef::Triggered(t) if t.trigger.spell_delayed.is_some() => Some(EffectStep {
+            op: mtg_ir::EffectOp::DelayedTrigger {
+                delayed: Some(mtg_ir::DelayedTriggerPayload {
+                    trigger: Box::new(t.trigger.clone()),
+                    effect: t.effect.clone(),
+                    targets: t.targets.clone(),
+                    next_turn: false,
+                }),
+                inline_delayed: None,
+                return_target_and_sacrificed_at_upkeep: false,
+            },
+            subject: mtg_ir::Selector::None,
+            actor: None,
+            amount: None,
+            optional: None,
+            gate: None,
+            bind_as: None,
+            do_this_once_per_turn: false,
+            reflexive_trigger: None,
+            span: t.span,
+        }),
+        _ => None,
+    });
+    delayed.collect()
+}
+
 type ExtractedResolutionPayload = (
     Vec<EffectStep>,
     Vec<ResolutionBinding>,
@@ -737,11 +777,19 @@ fn extract_resolution_payload(
                 .as_ref()
                 .and_then(|o| o.copiable_state.map(|c| c.card_def))
                 .unwrap_or(obj.card_def);
-            if let Some(opts) = &opts
-                && let Some(spell) = active_stack_spell_ability(state.db(), eff_def, opts)
-            {
-                let steps =
-                    assemble_modal_steps(spell.modal.as_ref(), &entry.choices.modes, &spell.effect);
+            let delayed = if obj.is_face_down() {
+                Vec::new()
+            } else {
+                delayed_by_spell(state, eff_def, entry.choices.face_index)
+            };
+            let spell = opts
+                .as_ref()
+                .and_then(|opts| active_stack_spell_ability(state.db(), eff_def, opts));
+            if spell.is_some() || !delayed.is_empty() {
+                let mut steps = spell.map_or_else(Vec::new, |spell| {
+                    assemble_modal_steps(spell.modal.as_ref(), &entry.choices.modes, &spell.effect)
+                });
+                steps.extend(delayed);
                 return Ok((steps, Vec::new(), None, Some(*object), None));
             }
             if !obj.is_face_down()

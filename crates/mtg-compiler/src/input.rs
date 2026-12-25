@@ -533,6 +533,14 @@ pub fn build_characteristics(face: &RawFaceInput, interner: &mut Interner) -> Ch
         None
     };
 
+    // The counters it enters with, which no card's text needs to mention.
+    if face.loyalty.is_some() {
+        interner.intern_counter("loyalty");
+    }
+    if face.defense.is_some() {
+        interner.intern_counter("defense");
+    }
+
     Characteristics {
         mana_cost: ManaCost::parse(&face.mana_cost),
         types,

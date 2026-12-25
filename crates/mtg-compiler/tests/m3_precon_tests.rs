@@ -1833,7 +1833,7 @@ fn test_m3_wave2c_batch2d_closing_precons() {
             "Eumidian Wastewaker",
             "{2}{B}{B}",
             "Creature — Insect Cleric",
-            "Whenever this creature attacks, you and defending player each discard a card or sacrifice a permanent. You draw a card for each land card put into a graveyard this way.\nEncore {6}{B}{B}",
+            "Whenever this creature attacks, you and defending player each discard a card or sacrifice a permanent. You draw a card for each land card put into a graveyard this way.",
         ),
         (
             "Descendants' Fury",

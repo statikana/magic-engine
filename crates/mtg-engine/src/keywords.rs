@@ -2579,9 +2579,12 @@ pub fn enchant_legality_for_aura(
             .object(host)
             .is_some_and(|h| h.zone == Zone::Battlefield)
     {
-        return state
-            .rare(host)
-            .is_some_and(|r| r.created_by_source == Some(aura))
+        // What became an Aura has no Enchant ability of its own, and may be on any creature.
+        let returned = enchant_defs.is_empty()
+            || state
+                .rare(host)
+                .is_some_and(|r| r.created_by_source == Some(aura));
+        return returned
             && cache
                 .get(host)
                 .is_some_and(|h| h.types.contains(CardTypeMask::CREATURE))

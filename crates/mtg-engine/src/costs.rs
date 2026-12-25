@@ -3862,7 +3862,6 @@ fn intersect_auto_tap_constraints(branches: &[AutoTapConstraints]) -> AutoTapCon
     }
     out
 }
-
 pub(crate) fn auto_tap_constraints_for_costs_cached(
     state: &GameState,
     payer: PlayerId,
@@ -5024,6 +5023,25 @@ pub(crate) fn apply_cost_aid_with_constraints(
     }
 }
 
+/// CR 702.122a: for "tap creatures with total power 3 or greater" it's not how many that counts.
+pub(crate) fn picked_enough(state: &GameState, cost_index: usize, picked: &[ObjectId]) -> bool {
+    let Some(cs) = state.casting() else {
+        return true;
+    };
+    let cost = cs
+        .payment_plan
+        .as_ref()
+        .and_then(|p| p.remaining_non_mana_costs.get(cost_index));
+    let Some(CostDef::TapSubsetSum { min_total, .. }) = cost else {
+        return true;
+    };
+    let mut ctx = EvalContext::for_source(cs.caster, cs.object)
+        .with_board(BoardView::Cached(state.evaluate_board()));
+    ctx.x_value = cs.x_value;
+    let power = |&id: &ObjectId| crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0));
+    picked.iter().filter_map(power).sum::<i32>() >= evaluate_amount(state, min_total, &ctx)
+}
+
 fn fallback_lki(state: &GameState, id: ObjectId) -> LkiSnapshot {
     if let Some(existing) = state.lki(id) {
         return existing.clone();
@@ -5207,6 +5225,10 @@ pub fn execute_non_mana_cost_step(
                 ));
             }
             for id in targets {
+                if let Some(p) = plan.as_deref_mut() {
+                    p.sacrificed_lki
+                        .push(crate::casting::build_source_lki_snapshot(state, id));
+                }
                 if let Some(o) = state.object_mut(id) {
                     o.flags.insert(ObjectFlags::TAPPED);
                 }
@@ -5585,7 +5607,7 @@ pub fn execute_non_mana_cost_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: false,
+                                is_cycle: plan.as_deref().is_some_and(|p| p.cycling == Some(id)),
                                 cause_controller: Some(payer),
                             },
                         );
@@ -5633,7 +5655,7 @@ pub fn execute_non_mana_cost_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: false,
+                                is_cycle: plan.as_deref().is_some_and(|p| p.cycling == Some(id)),
                                 cause_controller: Some(payer),
                             },
                         );
@@ -6900,7 +6922,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                         player: payer,
                         object: raw.new_id.unwrap_or(current_object),
                         dest_zone: raw.to_zone,
-                        is_cycle: false,
+                        is_cycle: plan.cycling == Some(current_object),
                         cause_controller: Some(payer),
                     },
                 );
@@ -6933,7 +6955,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: false,
+                                is_cycle: plan.cycling == Some(id),
                                 cause_controller: Some(payer),
                             },
                         );
@@ -7824,6 +7846,7 @@ mod tests {
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
+            cycling: None,
         };
         let sac_res = execute_non_mana_cost_step(
             &mut state,
@@ -7916,6 +7939,7 @@ mod tests {
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
+            cycling: None,
         };
 
         apply_cost_aid(
@@ -8565,6 +8589,7 @@ mod tests {
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
+            cycling: None,
         };
 
         // Pausing on item 0 records PendingNonManaCostStep::ZoneMove { Sacrifice, fod1, [fod2] }
@@ -9820,6 +9845,7 @@ mod tests {
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
+            cycling: None,
         };
         let mut plan = mk_plan(ManaCost::parse("{1}"), exile_2_gy.to_vec());
         // With 2 cards in GY and 2 reserved, Delve must reject!

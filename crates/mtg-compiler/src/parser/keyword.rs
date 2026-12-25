@@ -1,3 +1,4 @@
+use super::shorthand;
 use mtg_ir::{
     AbilityDef, Affected, Amount, CardTypeMask, ColorMask, CompanionId, Compare, CompareOp,
     Condition, CostDef, CostDelta, CostDeltaMode, CounterTarget, EffectOp, EffectStep, EventDetail,
@@ -272,7 +273,8 @@ const fn mask_all_cast() -> ZoneMask {
     )
 }
 
-/// Complete 218-entry CR 702 keyword registry (214 implemented + 4 unimplemented).
+/// Complete 218-entry CR 702 keyword registry. `implemented` means it can be read; whether it's
+/// carried out is in `shorthand.rs`.
 pub static KEYWORD_SPECS: [KeywordSpec; 218] = [
     // Simple parameterless (alphabetical/logical order from keywords.ts)
     simple("flying", "702.9", true),
@@ -3792,11 +3794,28 @@ pub fn parse_keyword_line(
 
         let saved_n = kd.n;
         let saved_param = kd.param.clone();
+        let cost = kd
+            .cost
+            .as_ref()
+            .map(|c| c.raw.clone())
+            .or_else(|| kd.param.clone())
+            .unwrap_or_default();
+        let ab_id = format!("{}_{raw_idx}_{i}", kw_name.replace(' ', "_"));
+        let stands_for = shorthand::abilities_for(ctx, &kw_name, &kd, &cost, &ab_id, span);
         out.push(AbilityDef::Keyword(KeywordAbility {
             keyword: kd,
             id,
             span,
         }));
+
+        match stands_for {
+            Some(abilities) => out.extend(abilities),
+            None => out.push(unsupported(
+                UnsupportedReason::KeywordNotImplemented,
+                part,
+                span,
+            )),
+        }
 
         if kw_name == "vanishing" {
             out.extend(build_vanishing_abilities(saved_n, span, ctx.interner));

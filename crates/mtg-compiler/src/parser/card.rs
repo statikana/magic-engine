@@ -1081,6 +1081,19 @@ pub fn compile_faces(
         )?]
     };
 
+    let mut faces = faces;
+    for ab in faces.iter_mut().flat_map(|f| f.abilities.iter_mut()) {
+        if aims_at_nothing(ab) {
+            let (text, span) = match ab {
+                AbilityDef::Activated(a) => (a.text.clone(), a.span),
+                AbilityDef::Triggered(t) => (t.text.clone(), t.span),
+                AbilityDef::Spell(s) => (None, s.span),
+                _ => continue,
+            };
+            let text = text.unwrap_or_else(|| card.oracle_text.clone());
+            *ab = unsupported_ability(UnsupportedReason::Unparsed, text, span, vec![span]);
+        }
+    }
     let fully_supported = faces.iter().all(|f| {
         !f.abilities
             .iter()
@@ -1096,6 +1109,31 @@ pub fn compile_faces(
         faces,
         fully_supported,
     })
+}
+
+/// Whether an ability speaks of a target it never asks for. "You gain life equal to target
+/// creature's power" once compiled to gaining nothing.
+fn aims_at_nothing(ab: &AbilityDef) -> bool {
+    fn walk(v: &serde_json::Value, mut targets: u64) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(serde_json::Value::Array(own)) = m.get("targets") {
+                    targets += own.len() as u64;
+                }
+                let index = m.get("target").and_then(|t| t.get("index")?.as_u64());
+                index.is_some_and(|i| i >= targets) || m.values().any(|x| walk(x, targets))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, targets)),
+            _ => false,
+        }
+    }
+    let body = match ab {
+        AbilityDef::Spell(s) => serde_json::to_value(s),
+        AbilityDef::Activated(a) => serde_json::to_value(a),
+        AbilityDef::Triggered(t) => serde_json::to_value(t),
+        _ => return false,
+    };
+    body.is_ok_and(|v| walk(&v, 0))
 }
 
 fn has_ci_word_pair(s: &str, w1: &str, w2: &str) -> bool {
@@ -2077,7 +2115,10 @@ fn and_conditions(existing: Option<Box<Condition>>, added: Condition) -> Box<Con
     }
 }
 
-fn compile_permanent_group(ctx: &mut ParseCtx<'_>, group: &[NormalizedLine]) -> Vec<AbilityDef> {
+pub(super) fn compile_permanent_group(
+    ctx: &mut ParseCtx<'_>,
+    group: &[NormalizedLine],
+) -> Vec<AbilityDef> {
     let quoted = CardQuotedAbilityCompiler::default();
     let wave4_flags = Wave4FaceFlags::default();
     if let Some(saga) = saga_chapter_line(ctx, group, &quoted) {

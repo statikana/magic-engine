@@ -115,6 +115,17 @@ fn find_modal_def_cached<'a>(
     }
 }
 
+fn is_cycling(state: &GameState, cs: &CastingState) -> bool {
+    let CastKind::ActivatedAbility { ability_index, .. } = cs.kind else {
+        return false;
+    };
+    resolve_activated_abilities_cached(state, cs.object, state.evaluate_board())
+        .into_iter()
+        .find(|a| a.ability_index == ability_index)
+        .and_then(|a| state.db().keyword_name(a.ability.cost_keyword?))
+        .is_some_and(|name| name.ends_with("cycling"))
+}
+
 fn base_target_specs_cached(
     state: &GameState,
     cs: &CastingState,
@@ -2041,6 +2052,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         phyrexian_pay_life: SmallVec::new(),
                         cant_be_countered_from_mana: false,
                         mana_commander_bonus_counters: 0,
+                        cycling: is_cycling(state, &cs).then_some(cs.object),
                     };
                     cs.payment_plan = Some(Box::new(plan));
                 }
@@ -2274,6 +2286,11 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             .as_ref()
             .map_or(0, |p| p.mana_commander_bonus_counters),
     );
+    let cost_lki = cs
+        .payment_plan
+        .as_ref()
+        .map(|p| p.sacrificed_lki.clone())
+        .unwrap_or_default();
     let kicked_count = if cs.is_kicked {
         cs.kicked_indices.len().max(1) as u16
     } else {
@@ -2321,6 +2338,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.x_value = x_val;
                 se.paid_mana_colors = cs.paid_mana_colors;
                 se.choices.modes = cs.chosen_modes.clone();
+                se.choices.cost_lki = cost_lki;
                 se.choices.optional_costs = cs.optional_costs.clone();
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
@@ -2453,6 +2471,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     targets_by_spec: cs.targets_by_spec.clone(),
                     modes_chosen: true,
                     targets_chosen: true,
+                    cost_lki,
                     ..Default::default()
                 },
                 targets: cs.targets.clone(),
@@ -2501,7 +2520,13 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     Ok(())
 }
 
-fn build_source_lki_snapshot(state: &GameState, id: ObjectId) -> Arc<LkiSnapshot> {
+pub(crate) fn build_source_lki_snapshot(state: &GameState, id: ObjectId) -> Arc<LkiSnapshot> {
+    // Paying may have moved the source: "Exile this card from your graveyard: ..."
+    if state.object(id).is_none()
+        && let Some(lki) = state.lki(id)
+    {
+        return Arc::new(lki.clone());
+    }
     let obj = state.object(id);
     let cache = state.evaluate_board();
     let ev = cache.get(id);
