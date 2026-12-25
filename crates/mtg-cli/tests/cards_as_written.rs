@@ -9,8 +9,8 @@ use std::sync::Arc;
 use common::{SessionDriver, guaranteed_decks};
 use mtg_compiler::{RawCardInput, compile_bundle};
 use mtg_engine::{
-    Action, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, ObjectFlags, ObjectId,
-    PlayerId, TargetRef,
+    Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, ObjectFlags,
+    ObjectId, PlayerId, TargetRef,
 };
 use mtg_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, Zone};
 
@@ -476,4 +476,48 @@ fn animate_dead_goes_when_its_creature_does() {
     t.play(ME, "t_kill", vec![object(big)]);
     assert!(t.in_graveyard(ME, ANIMATE_DEAD).is_some());
     assert!(t.in_graveyard(THEM, "t_big").is_some());
+}
+
+#[test]
+fn everything_able_to_has_to_block_a_lured_creature() {
+    let lure = card(
+        "t_lure",
+        "Test Lure",
+        "{0}",
+        "Enchantment — Aura",
+        "Enchant creature\nAll creatures able to block enchanted creature do so.",
+    );
+    let mut t = Table::new(
+        &[bear(), lure],
+        &[&["t_bear", "t_lure"], &["t_bear", "t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let attacker = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_lure", vec![object(attacker)]);
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+        t.drv.pass_priority();
+    }
+    let target = AttackTarget::Player { id: THEM };
+    t.drv
+        .step(ME, Action::AssignAttacker { attacker, target })
+        .unwrap();
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::DeclareBlockers) {
+        t.drv.pass_priority();
+    }
+    let (demands, needed) = mtg_engine::block_demands(t.drv.session.state(), THEM);
+    assert_eq!((demands.len(), needed), (2, 2));
+    for blocker in demands.iter().map(|d| d[0].0) {
+        let legal = t.drv.session.legal_actions(THEM);
+        assert!(!legal.contains(&Action::ConfirmBlockers));
+        t.drv
+            .step(THEM, Action::AssignBlocker { blocker, attacker })
+            .unwrap();
+    }
+    t.drv.step(THEM, Action::ConfirmBlockers).unwrap();
 }

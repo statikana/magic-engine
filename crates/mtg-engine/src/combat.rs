@@ -2477,6 +2477,35 @@ pub fn block_limits(state: &GameState, defender: PlayerId) -> Vec<(ObjectId, u16
         .collect()
 }
 
+/// CR 509.1c: what has to block. Each demand is met by any one of its (blocker, attacker) pairs, and
+/// blocks can be confirmed once this many are met: sometimes they can't all be.
+pub fn block_demands(
+    state: &GameState,
+    defender: PlayerId,
+) -> (Vec<Vec<(ObjectId, ObjectId)>>, u16) {
+    let cache = state.evaluate_board();
+    let ctx = build_defender_block_context(state, cache, defender);
+    let demands = ctx
+        .reqs
+        .iter()
+        .map(|req| match *req {
+            BlockReq::MustAllEdge { bi, ai } => vec![(ctx.blockers[bi], ctx.attackers[ai])],
+            BlockReq::MustOneAttacker { ai } => ctx
+                .blockers
+                .iter()
+                .map(|&b| (b, ctx.attackers[ai]))
+                .collect(),
+            BlockReq::ForcedBlocker { bi } => ctx
+                .attackers
+                .iter()
+                .map(|&a| (ctx.blockers[bi], a))
+                .collect(),
+        })
+        .collect();
+    let needed = max_satisfiable_reqs(&ctx, state, cache, defender);
+    (demands, needed)
+}
+
 fn validate_attackers_confirmation_with_ctx<'a>(
     state: &GameState,
     cache: &'a LayerCache,
