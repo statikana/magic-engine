@@ -1420,19 +1420,20 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
         )
     ));
     assert!(matches!(
-        &cauldron.items[1],
-        StaticItem::Static(s) if matches!(
-            &s.body,
-            StaticBody::Continuous {
-                modifier: LayerMod::GrantAbilitiesFromObjects {
-                    from: AbilityGrantSource::ExiledWithSelf { .. },
-                    loyalty_only: false,
+            &cauldron.items[1],
+            StaticItem::Static(s) if matches!(
+                &s.body,
+                StaticBody::Continuous {
+                    modifier: LayerMod::GrantAbilitiesFromObjects {
+                        activated_only: true,
+    from: AbilityGrantSource::ExiledWithSelf { .. },
+                        loyalty_only: false,
+                        ..
+                    },
                     ..
-                },
-                ..
-            }
-        )
-    ));
+                }
+            )
+        ));
 
     let marvin = parse_statics(
         "~ has all activated abilities of creatures you control that don't have the same name as this creature.",
@@ -1441,19 +1442,20 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
     );
     assert!(marvin.unparsed.is_empty());
     assert!(matches!(
-        &marvin.items[0],
-        StaticItem::Static(s) if matches!(
-            &s.body,
-            StaticBody::Continuous {
-                affected: Affected::SelfObj,
-                modifier: LayerMod::GrantAbilitiesFromObjects {
-                    from: AbilityGrantSource::Battlefield { filter },
+            &marvin.items[0],
+            StaticItem::Static(s) if matches!(
+                &s.body,
+                StaticBody::Continuous {
+                    affected: Affected::SelfObj,
+                    modifier: LayerMod::GrantAbilitiesFromObjects {
+                        activated_only: true,
+    from: AbilityGrantSource::Battlefield { filter },
+                        ..
+                    },
                     ..
-                },
-                ..
-            } if filter.extra.contains(&ObjectPredicate::NotSameNameAsSource)
-        )
-    ));
+                } if filter.extra.contains(&ObjectPredicate::NotSameNameAsSource)
+            )
+        ));
 
     let bolas_pw = parse_statics(
         "~ has all loyalty abilities of all other planeswalkers on the battlefield.",
@@ -1462,19 +1464,20 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
     );
     assert!(bolas_pw.unparsed.is_empty());
     assert!(matches!(
-        &bolas_pw.items[0],
-        StaticItem::Static(s) if matches!(
-            &s.body,
-            StaticBody::Continuous {
-                modifier: LayerMod::GrantAbilitiesFromObjects {
-                    from: AbilityGrantSource::Battlefield { .. },
-                    loyalty_only: true,
+            &bolas_pw.items[0],
+            StaticItem::Static(s) if matches!(
+                &s.body,
+                StaticBody::Continuous {
+                    modifier: LayerMod::GrantAbilitiesFromObjects {
+                        activated_only: true,
+    from: AbilityGrantSource::Battlefield { .. },
+                        loyalty_only: true,
+                        ..
+                    },
                     ..
-                },
-                ..
-            }
-        )
-    ));
+                }
+            )
+        ));
 
     // S4b: Urborg Scavengers 2-sentence fusion
     let scav = parse_statics(

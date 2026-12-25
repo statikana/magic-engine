@@ -440,3 +440,112 @@ fn when_you_do_also_follows_what_was_not_optional() {
     t.settle();
     assert!(t.tapped(theirs));
 }
+
+fn saga() -> RawCardInput {
+    card(
+        "t_saga",
+        "Test Saga",
+        "{0}",
+        "Enchantment — Saga",
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI, II — You gain 1 life.\nIII — You gain 10 life.",
+    )
+}
+
+fn my_life(t: &Table) -> i32 {
+    t.drv.session.state().players()[0].life
+}
+
+/// CR 714.2b-c, 714.4.
+#[test]
+fn a_saga_tells_its_chapters_one_by_one() {
+    let mut t = Table::new(&[bear(), saga()], &[&["t_saga"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_saga", vec![]);
+    t.settle();
+    assert_eq!(my_life(&t), 21);
+    t.main(3);
+    t.settle();
+    assert_eq!(my_life(&t), 22);
+    t.main(5);
+    assert!(
+        t.on_table(ME, "t_saga").is_some(),
+        "not before III resolves"
+    );
+    t.settle();
+    assert_eq!(my_life(&t), 32);
+    assert!(t.in_graveyard(ME, "t_saga").is_some());
+}
+
+/// CR 714.2c: "I, II" is two abilities, and both can trigger at once.
+#[test]
+fn two_lore_counters_are_two_chapters() {
+    let double = card(
+        "t_double",
+        "Test Double",
+        "{0}",
+        "Enchantment",
+        "If an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+    );
+    let mut t = Table::new(
+        &[bear(), saga(), double],
+        &[&["t_double", "t_saga"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_double", vec![]);
+    t.play(ME, "t_saga", vec![]);
+    while !t.drv.session.state().stack().is_empty()
+        || !matches!(t.drv.decision(), DecisionState::Priority)
+    {
+        let who = t.drv.session.current_actor().unwrap();
+        let first = t.drv.session.legal_actions(who)[0].clone();
+        t.drv.step(who, first).unwrap();
+    }
+    assert_eq!(my_life(&t), 22);
+}
+
+#[test]
+fn the_final_chapter_and_first_counters_are_heard() {
+    let teller = card(
+        "t_teller",
+        "Test Teller",
+        "{0}",
+        "Enchantment",
+        "Whenever the final chapter ability of a Saga you control resolves, you gain 100 life.",
+    );
+    let mut t = Table::new(
+        &[bear(), saga(), teller],
+        &[&["t_teller", "t_saga"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_teller", vec![]);
+    t.play(ME, "t_saga", vec![]);
+    t.settle();
+    assert_eq!(my_life(&t), 21);
+    t.main(5);
+    t.settle();
+    assert_eq!(my_life(&t), 132);
+
+    // CR 122.6: entering with counters is having them put on it.
+    let hearer = card(
+        "t_hearer",
+        "Test Hearer",
+        "{0}",
+        "Enchantment",
+        "Whenever one or more +1/+1 counters are put on a creature you control, you gain 1 life.",
+    );
+    let grown = creature(
+        "t_grown",
+        "Test Grown",
+        "1",
+        "This creature enters with two +1/+1 counters on it.",
+    );
+    let mut t = Table::new(
+        &[bear(), hearer, grown],
+        &[&["t_hearer", "t_grown"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_hearer", vec![]);
+    t.play(ME, "t_grown", vec![]);
+    t.settle();
+    assert_eq!(my_life(&t), 21);
+}

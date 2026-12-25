@@ -9213,6 +9213,7 @@ mod tests {
                         layer: mtg_ir::Layer::Layer6,
                         affected: mtg_ir::Affected::SelfObj,
                         modifier: mtg_ir::LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: mtg_ir::AbilityGrantSource::ExiledWithSelf {
                                 filter: Box::new(ObjectFilter::default()),
                             },

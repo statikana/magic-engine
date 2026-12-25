@@ -2298,7 +2298,15 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     let cost_lki = cs
         .payment_plan
         .as_ref()
-        .map(|p| p.sacrificed_lki.clone())
+        .map(|p| {
+            // What was sacrificed or tapped for it, then what was discarded.
+            let discarded = p.discarded_cards.iter();
+            let discarded =
+                discarded.filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id));
+            let mut all = p.sacrificed_lki.clone();
+            all.extend(discarded);
+            all
+        })
         .unwrap_or_default();
     let kicked_count = if cs.is_kicked {
         cs.kicked_indices.len().max(1) as u16

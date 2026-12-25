@@ -10140,6 +10140,7 @@ fn parse_grant_abilities_from_objects_sentence(
                     Layer::Layer6,
                     aff,
                     LayerMod::GrantAbilitiesFromObjects {
+                        activated_only: true,
                         from: AbilityGrantSource::ExiledWithSelf {
                             filter: Box::new(card_f),
                         },
@@ -10165,6 +10166,7 @@ fn parse_grant_abilities_from_objects_sentence(
                 Layer::Layer6,
                 aff,
                 LayerMod::GrantAbilitiesFromObjects {
+                    activated_only: true,
                     from: AbilityGrantSource::Battlefield {
                         filter: Box::new(perm_f),
                     },

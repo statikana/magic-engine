@@ -111,6 +111,22 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                     card.fully_supported = false;
                 }
             }
+            // The same spell, cast another way: cleave, overload, with a gift.
+            for other in [&face.cleaved_spell_spec, &face.gift_promised_spell_spec] {
+                if let Some(spell) = other
+                    && parts::used_by(spell)
+                        .iter()
+                        .any(|p| UNREAD.contains(p.as_str()))
+                {
+                    also.push(unsupported_ability(
+                        UnsupportedReason::Unparsed,
+                        String::new(),
+                        spell.span,
+                        vec![spell.span],
+                    ));
+                    card.fully_supported = false;
+                }
+            }
             face.abilities.extend(also);
         }
     }
@@ -277,6 +293,10 @@ fn walk(v: &Value, found: &mut Found) {
                     let all = v.as_array().into_iter().flatten();
                     all.filter_map(|t| t.as_str().map(str::to_string)).collect()
                 };
+                // Targets are chosen before anyone goes round the players.
+                if key == "targets" && x.to_string().contains("eachLoopPlayer") {
+                    found.left_out = true;
+                }
                 if matches!(key.as_str(), "granted_ability_texts" | "quoted_abilities") {
                     found.texts.extend(texts(x));
                 }

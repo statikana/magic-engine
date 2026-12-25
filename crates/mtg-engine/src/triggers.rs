@@ -401,7 +401,6 @@ struct MatchedSubEvent {
     door_face_index: u8,
     day_night_prev: Option<bool>,
     day_night_now: bool,
-    saga_chapters: SmallVec<[u8; 3]>,
     saga_is_final: bool,
     clash_won: bool,
     blocker_attacker: Option<ObjectId>,
@@ -448,7 +447,6 @@ impl Default for MatchedSubEvent {
             door_face_index: 0,
             day_night_prev: None,
             day_night_now: false,
-            saga_chapters: SmallVec::new(),
             saga_is_final: false,
             clash_won: false,
             blocker_attacker: None,
@@ -1152,40 +1150,57 @@ fn push_ability_candidate(
     if t.trigger.is_state_trigger || t.trigger.spell_delayed.is_some() {
         return;
     }
-    let kind = if t.trigger.is_chapter_ability {
-        TriggerSourceKind::SagaChapter {
-            face_index: ab.face_index,
-            ability_idx: ab.ability_index,
-            chapter: *t.trigger.chapter_numbers.first().unwrap_or(&1),
-        }
+    // "I, II —" is an ability for each (CR 714.2c).
+    let chapters: SmallVec<[Option<u8>; 3]> = if t.trigger.is_chapter_ability {
+        t.trigger
+            .chapter_numbers
+            .iter()
+            .copied()
+            .map(Some)
+            .collect()
     } else {
-        TriggerSourceKind::Innate {
-            component_index,
+        smallvec::smallvec![None]
+    };
+    for chapter in chapters {
+        let mut trigger = t.trigger.clone();
+        if let Some(n) = chapter {
+            trigger.chapter_numbers = smallvec::smallvec![n];
+        }
+        let kind = if let Some(chapter) = chapter {
+            TriggerSourceKind::SagaChapter {
+                face_index: ab.face_index,
+                ability_idx: ab.ability_index,
+                chapter,
+            }
+        } else {
+            TriggerSourceKind::Innate {
+                component_index,
+                face_index: ab.face_index,
+                ability_idx: ab.ability_index,
+            }
+        };
+        out.push(TriggerCandidate {
+            source_id,
+            source_zone,
+            source_ctrl,
+            source_lki: Arc::clone(&source_lki),
             face_index: ab.face_index,
             ability_idx: ab.ability_index,
-        }
-    };
-    out.push(TriggerCandidate {
-        source_id,
-        source_zone,
-        source_ctrl,
-        source_lki,
-        face_index: ab.face_index,
-        ability_idx: ab.ability_index,
-        kind,
-        trigger: t.trigger.clone(),
-        condition: t.condition.as_deref().cloned(),
-        targets: t.targets.clone(),
-        effect: t.effect.clone(),
-        modal: t.modal.clone(),
-        text: t.text.clone(),
-        is_look_back,
-        watched_objects: SmallVec::new(),
-        delayed_id: None,
-        delayed_expiry: None,
-        x_value: 0,
-        bindings: Vec::new(),
-    });
+            kind,
+            trigger,
+            condition: t.condition.as_deref().cloned(),
+            targets: t.targets.clone(),
+            effect: t.effect.clone(),
+            modal: t.modal.clone(),
+            text: t.text.clone(),
+            is_look_back,
+            watched_objects: SmallVec::new(),
+            delayed_id: None,
+            delayed_expiry: None,
+            x_value: 0,
+            bindings: Vec::new(),
+        });
+    }
 }
 
 fn push_granted_ability_candidates(
@@ -2579,14 +2594,13 @@ fn extract_matching_subevents(
             if let AE::SagaChapterResolved {
                 object,
                 controller,
-                chapters,
                 is_final,
+                ..
             } = ev
             {
                 out.push(MatchedSubEvent {
                     event_object: Some(*object),
                     event_player: Some(*controller),
-                    saga_chapters: chapters.clone(),
                     saga_is_final: *is_final,
                     ..Default::default()
                 });
@@ -2650,15 +2664,14 @@ fn matches_event_filter_and_detail(
     let f = &alt.filter;
     let ctx = build_trigger_eval_ctx(cand, sub);
 
-    // 1. Saga chapter check
-    if (alt.is_chapter_ability || !alt.chapter_numbers.is_empty())
-        && (sub.event_object != Some(cand.source_id)
-            || !alt
-                .chapter_numbers
-                .iter()
-                .any(|ch| sub.saga_chapters.contains(ch)))
-    {
-        return false;
+    // 1. A chapter: the lore counters were fewer than its number, and aren't any more (CR 714.2b).
+    if alt.is_chapter_ability {
+        let crossed = |ch: &u8| {
+            sub.prev_counter_count < u32::from(*ch) && u32::from(*ch) <= sub.new_counter_count
+        };
+        if sub.event_object != Some(cand.source_id) || !alt.chapter_numbers.iter().any(crossed) {
+            return false;
+        }
     }
 
     // 2. `watched_bound_object` (for delayed triggers & Soulbond / Haunt)
@@ -7614,6 +7627,7 @@ mod tests {
                         layer: Layer::Layer6,
                         affected: Affected::SelfObj,
                         modifier: LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: AbilityGrantSource::Battlefield {
                                 filter: Box::new(ObjectFilter {
                                     zones: ZoneMask::BATTLEFIELD,
@@ -8440,6 +8454,7 @@ mod tests {
                         layer: Layer::Layer6,
                         affected: Affected::SelfObj,
                         modifier: LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: AbilityGrantSource::ExiledWithSelf {
                                 filter: Box::new(ObjectFilter::default()),
                             },
@@ -8467,6 +8482,7 @@ mod tests {
                             layer: Layer::Layer6,
                             affected: Affected::SelfObj,
                             modifier: LayerMod::GrantAbilitiesFromObjects {
+                                activated_only: false,
                                 from: AbilityGrantSource::ExiledWithSelf {
                                     filter: Box::new(ObjectFilter::default()),
                                 },
@@ -8821,6 +8837,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: AbilityGrantSource::ExiledWithSelf {
                                 filter: Box::new(ObjectFilter::default()),
                             },

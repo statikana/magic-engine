@@ -2670,34 +2670,15 @@ pub(crate) fn exec_choose_designation(
             "red".into(),
             "green".into(),
         ],
-        DesignationKind::CreatureType => {
-            let mut v = Vec::new();
-            for st in &state.db().tables.subtypes {
-                if !crate::faces::is_non_creature_subtype(st) {
-                    v.push(st.clone());
-                }
-                if v.len() >= 16 {
-                    break;
-                }
-            }
-            if v.is_empty() {
-                v.push("Human".into());
-            }
-            v
-        }
-        DesignationKind::CardName | DesignationKind::NonlandCardName => {
-            let mut v: Vec<String> = state
-                .db()
-                .cards
-                .iter()
-                .take(16)
-                .map(|c| c.name.clone())
-                .collect();
-            if v.is_empty() {
-                v.push("Synth Card".into());
-            }
-            v
-        }
+        DesignationKind::CreatureType => crate::replace::collect_subtype_options_for_scope(
+            state,
+            mtg_ir::SubTypeChoiceScope::Creature,
+        )
+        .into_iter()
+        .filter_map(|id| state.db().subtype_name(id).map(str::to_string))
+        .collect(),
+        DesignationKind::CardName => crate::replace::card_names(state, false),
+        DesignationKind::NonlandCardName => crate::replace::card_names(state, true),
     };
     let prompt_id = state.allocate_prompt_id();
     let opt_cnt = options.len() as u16;

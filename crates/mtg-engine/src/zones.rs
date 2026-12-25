@@ -582,7 +582,7 @@ pub(crate) fn finalize_zone_move(
         && let Some(ex_cid) = mods.exile_with_counter
         && let Some(new_id) = raw.new_id
     {
-        state.add_counter(new_id, ex_cid, 1);
+        crate::events::put_counters(state, new_id, ex_cid, 1, None);
     }
 
     if mods.shuffle_into_library
@@ -757,6 +757,11 @@ pub(crate) fn process_etb_counters_and_finish_move_with_granted(
         raw.ceased_to_exist,
         single_leave_granted,
     );
+    if raw.to_zone == Zone::Battlefield
+        && let Some(id) = raw.new_id
+    {
+        crate::events::tell_of_first_counters(state, id);
+    }
 
     Ok(MoveObjectOutcome::Moved(raw))
 }
@@ -1003,7 +1008,7 @@ pub fn create_token_copy_raw(
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
     for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        state.add_counter(oid, cid, cnt);
+        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
     }
     crate::effects::give_token_abilities(state, oid);
     Ok(oid)
@@ -1083,8 +1088,9 @@ pub fn create_token_copy_from_lki_raw(
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
     for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        state.add_counter(oid, cid, cnt);
+        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
     }
+    crate::effects::give_token_abilities(state, oid);
     Ok(oid)
 }
 

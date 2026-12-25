@@ -142,7 +142,7 @@ pub(crate) fn apply_post_zone_move_effects(
                 ..
             } = &step.op
             {
-                state.add_counter(final_id, *cid, u32::from(*cnt));
+                crate::events::put_counters(state, final_id, *cid, u32::from(*cnt), Some(ctrl));
             }
         }
         OP_TAG_SACRIFICE => {
@@ -202,7 +202,7 @@ pub(crate) fn apply_post_zone_move_effects(
                     o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
                 }
                 if let Some((cid, cnt)) = *with_counters {
-                    state.add_counter(final_id, cid, u32::from(cnt));
+                    crate::events::put_counters(state, final_id, cid, u32::from(cnt), Some(ctrl));
                 }
                 if raw.to_zone == Zone::Battlefield {
                     // "Enchant creature put onto the battlefield with this Aura" asks for it.
@@ -583,7 +583,7 @@ pub(crate) fn exec_exile(
         }
         return Ok(StepExecOutcome::Done);
     }
-    let mut raw_cands = resolve_selector_objects(state, &step.subject);
+    let mut raw_cands = super::vm::resolve_step_objects(state, step);
     let select = how_many(step, select);
     // Who exiles from their hand chooses; nobody else gets to look.
     let hand_of = raw_cands

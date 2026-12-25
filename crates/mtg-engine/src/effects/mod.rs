@@ -349,18 +349,11 @@ pub fn abort_resolution_prompt_on_concede(
         }
         Some(StepPauseState::ChooseMode {
             chooser,
-            purpose: ModePausePurpose::PunisherChoice,
+            purpose: purpose @ (ModePausePurpose::PunisherChoice | ModePausePurpose::Opponent),
             ..
         }) => {
             if let Some(step) = current_step_cloned(state) {
-                match resume_mode_choice_op(
-                    state,
-                    &step,
-                    chooser,
-                    ModePausePurpose::PunisherChoice,
-                    &[],
-                    &[0],
-                )? {
+                match resume_mode_choice_op(state, &step, chooser, purpose, &[], &[0])? {
                     StepExecOutcome::Done => {
                         finish_accepted_step(state, &step);
                         advance_active_pc(state);
@@ -1403,6 +1396,9 @@ pub(crate) fn resume_mode_choice_op(
         }
         ModePausePurpose::GrantKeywordChoice => {
             return counters_mods::resume_grant_keyword_choice(state, step, options, idx);
+        }
+        ModePausePurpose::Opponent => {
+            return stack_control::resume_opponent_choice(state, step, usize::from(idx));
         }
         ModePausePurpose::ProliferatePlayers => {
             return counters_mods::resume_proliferate_players_choice(state, chooser, picked);
@@ -4377,6 +4373,7 @@ mod tests {
             SmallVec::new(),
             vec![copy_step],
             vec![crate::state::ResolutionBinding {
+                expected: false,
                 name: "lki_target".into(),
                 objects: vec![bf_bear],
                 lki: vec![snap],

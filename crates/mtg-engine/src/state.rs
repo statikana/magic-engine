@@ -1724,6 +1724,7 @@ pub enum ModePausePurpose {
     ModalSuffixOrReflexive,
     PartitionChoice,
     ProliferatePlayers,
+    Opponent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1942,6 +1943,9 @@ pub struct ResolutionBinding {
     pub objects: Vec<ObjectId>,
     #[serde(with = "vec_arc_serde")]
     pub lki: Vec<Arc<LkiSnapshot>>,
+    /// What the step is about, from before it did anything: "it" is this creature also when the
+    /// step didn't happen. What the step really acted on takes its place.
+    pub expected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

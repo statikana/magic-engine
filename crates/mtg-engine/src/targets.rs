@@ -4851,7 +4851,8 @@ mod tests {
 
         // 4. divide_total: Stat(EventObject, Power, lki=true) (power = 3 -> (0, 3))
         let lki_snap = LkiSnapshot {
-            object_id: creatures[0],
+            // Gone: while it's there, how it is now would count (CR 608.2h).
+            object_id: crate::state::NONE_OBJECT_ID,
             card_def: plain,
             name: "Synth Bear".into(),
             owner: PlayerId(1),
@@ -4892,7 +4893,6 @@ mod tests {
             }),
         );
         let info_lki = TargetSourceInfo {
-            event_object: Some(creatures[0]),
             event_lki: Some(&lki_snap),
             ..info.clone()
         };

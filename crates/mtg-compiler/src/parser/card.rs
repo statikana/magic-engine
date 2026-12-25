@@ -1664,6 +1664,28 @@ fn compile_single_face_with_quoted(
             let spell_out =
                 parse_spell_hook(&mut ctx, &norm, &spell_lines, wave4_flags, quoted_compiler);
             abilities.extend(spell_out);
+            let overload = abilities.iter().position(|ab| {
+                matches!(ab, AbilityDef::Keyword(ka)
+                    if ctx.interner.keyword_name(ka.keyword.keyword) == Some("overload"))
+            });
+            if let Some(at) = overload {
+                cleaved_spell_spec =
+                    overloaded_spell(&mut ctx, &spell_lines, wave4_flags, quoted_compiler)
+                        .map(Box::new);
+                if cleaved_spell_spec.is_none() {
+                    let AbilityDef::Keyword(ka) = &abilities[at] else {
+                        unreachable!("found as a keyword")
+                    };
+                    let span = ka.span;
+                    let text = norm.text.get(span.start as usize..span.end as usize);
+                    abilities[at] = unsupported_ability(
+                        UnsupportedReason::Unparsed,
+                        text.unwrap_or_default().to_string(),
+                        span,
+                        vec![span],
+                    );
+                }
+            }
         }
     }
 
@@ -6526,6 +6548,26 @@ fn rebuild_cleave_subset(
         lines: rebuilt_lines.clone(),
     };
     (norm, rebuilt_lines)
+}
+
+/// CR 702.96b: cast for its overload cost, every "target" in the spell's text is an "each".
+/// It's kept where the text without the brackets of a cleave card is: another way to read the spell.
+fn overloaded_spell(
+    ctx: &mut ParseCtx<'_>,
+    spell_lines: &[NormalizedLine],
+    wave4_flags: Wave4FaceFlags,
+    quoted_compiler: &dyn QuotedAbilityCompiler,
+) -> Option<SpellAbility> {
+    let each = |text: &str| text.replace("target ", "each ").replace("Target ", "Each ");
+    let (norm, lines) = rebuild_cleave_subset(each, spell_lines);
+    let mut spell = None;
+    for ab in parse_spell_hook(ctx, &norm, &lines, wave4_flags, quoted_compiler) {
+        match ab {
+            AbilityDef::Spell(sp) if sp.targets.is_empty() => spell = Some(sp),
+            _ => return None,
+        }
+    }
+    spell
 }
 
 fn compile_cleave_spell_bundle(

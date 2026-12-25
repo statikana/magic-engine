@@ -48,6 +48,26 @@ public class Duel {
         return out.toString();
     }
 
+    /** Picks modes and types at random, where Forge's own player would pick what looks best or nothing. */
+    static class Anything extends PlayerControllerAi {
+        Anything(Game g, Player p) { super(g, p, p.getLobbyPlayer()); }
+        @Override public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> all, int min, int max, boolean repeat) {
+            List<AbilitySub> left = new ArrayList<>(all), out = new ArrayList<>();
+            int n = min + (max > min ? rnd.nextInt(max - min + 1) : 0);
+            while (out.size() < n && !left.isEmpty()) {
+                AbilitySub m = left.remove(rnd.nextInt(left.size()));
+                m.setActivatingPlayer(sa.getActivatingPlayer());
+                if (aim(m)) out.add(m);
+            }
+            return out;
+        }
+        @Override public String chooseSomeType(String kind, SpellAbility sa, Collection<String> valid, boolean optional) {
+            String[] here = {"Bear", "Angel", "Giant", "Drake", "Thopter", "Ogre"};
+            List<String> l = new ArrayList<>(); for (String h : here) if (valid.contains(h)) l.add(h);
+            return l.isEmpty() ? super.chooseSomeType(kind, sa, valid, optional) : l.get(rnd.nextInt(l.size()));
+        }
+    }
+
     static boolean aim(SpellAbility sa) {
         for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
             if (!s.usesTargeting()) continue;
@@ -73,6 +93,7 @@ public class Duel {
         Match m = new Match(rules, ps, "duel");
         Game g = new Game(ps, rules, m);
         g.setAge(GameStage.Play);
+        for (Player p : g.getPlayers()) p.dangerouslySetController(new Anything(g, p));
         Player me = g.getPlayers().get(0);
         for (String b : board) {
             String[] f = b.split(" ", 3);
@@ -90,7 +111,6 @@ public class Duel {
         sa.setActivatingPlayer(me);
         if (sa.isLandAbility()) { sa.resolve(); g.getAction().checkStateEffects(true); }
         else {
-            if (sa.getApi() == forge.game.ability.ApiType.Charm) { if (!forge.game.ability.effects.CharmEffect.makeChoices(sa)) return "ERROR no mode"; }
             if (!aim(sa)) return "ERROR no target";
             if (!ComputerUtil.handlePlayingSpellAbility(me, sa, null)) return "ERROR not paid";
         }

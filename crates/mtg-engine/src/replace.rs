@@ -3592,7 +3592,7 @@ fn apply_candidate(
                     if matches!(rider, mtg_ir::StaticOnPrevented::PutPlusCountersPerDamage)
                         && let Some(plus_cid) = state.db().counter_id("+1/+1")
                     {
-                        state.add_counter(sid.object, plus_cid, prevented);
+                        crate::events::put_counters(state, sid.object, plus_cid, prevented, None);
                     }
                 }
             }
@@ -4445,22 +4445,7 @@ fn build_etb_interactive_step(
             if *look_at_opponent_hand {
                 reveal_opponent_hand_to_chooser(state, chooser);
             }
-            let mut names: Vec<String> = state
-                .db()
-                .cards
-                .iter()
-                .filter(|c| {
-                    !*nonland_only
-                        || !c
-                            .faces
-                            .first()
-                            .is_some_and(|f| f.characteristics.types.contains(CardTypeMask::LAND))
-                })
-                .map(|c| c.name.clone())
-                .collect();
-            names.sort();
-            names.dedup();
-            names.truncate(usize::from(u16::MAX));
+            let names = card_names(state, *nonland_only);
             if names.is_empty() {
                 None
             } else {
@@ -5468,7 +5453,25 @@ fn color_mask_for(c: ManaColor) -> ColorMask {
     }
 }
 
-fn collect_subtype_options_for_scope(
+/// Every card's name, to choose one from.
+pub(crate) fn card_names(state: &GameState, nonland_only: bool) -> Vec<String> {
+    let is_land = |c: &mtg_ir::CardDef| {
+        c.faces
+            .first()
+            .is_some_and(|f| f.characteristics.types.contains(CardTypeMask::LAND))
+    };
+    let all = state.db().cards.iter();
+    let mut names: Vec<String> = all
+        .filter(|c| !nonland_only || !is_land(c))
+        .map(|c| c.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(usize::from(u16::MAX));
+    names
+}
+
+pub(crate) fn collect_subtype_options_for_scope(
     state: &GameState,
     scope: SubTypeChoiceScope,
 ) -> Vec<SubtypeId> {
@@ -10194,6 +10197,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: mtg_ir::AbilityGrantSource::ExiledCardsWithCounter {
                                 counter: CounterId(0),
                                 owner: None,
@@ -10657,6 +10661,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbilitiesFromObjects {
+                            activated_only: false,
                             from: mtg_ir::AbilityGrantSource::ExiledWithSelf {
                                 filter: Box::new(ObjectFilter::default()),
                             },

@@ -116,7 +116,13 @@ pub(crate) fn apply_resolved_damage(
                     if let Some(cid) = rider.counter
                         && let TargetRef::Object { id } = target
                     {
-                        state.add_counter(id, cid, *prevented_amt);
+                        crate::events::put_counters(
+                            state,
+                            id,
+                            cid,
+                            *prevented_amt,
+                            Some(shield.controller),
+                        );
                     }
                 }
                 mtg_ir::OnPreventedKind::DrawEqual => {
@@ -436,7 +442,7 @@ pub(crate) fn exec_damage(
                 let tgt = if ecd.to_controller {
                     TargetRef::Player { id: c_ctrl }
                 } else {
-                    TargetRef::Player { id: ctrl }
+                    TargetRef::Object { id: cid }
                 };
                 (Some(cid), tgt, amt as u32)
             })

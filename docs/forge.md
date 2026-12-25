@@ -7,15 +7,15 @@ tools/forge/run.sh cards.txt 6 > forge.out    # one card's name a line; about 1,
 cargo run --release -p mtg-cli --example against-forge -- cards.bin tools/forge/board.txt forge.out
 ```
 
-It lists the cards that differ, with what sets the nearest result apart. First try, December 2026, on the 2,157 cards in the starter decks: 1,870 the same, 168 different, 119 not compared.
+It lists the cards that differ, with what sets the nearest result apart. Of the 2,157 cards in the starter decks (December 2026), 1,953 end the same, and 36 that call themselves automatic do not. About a dozen of those are ours to fix. The first try had 111. Each kind of mistake it found has a test in `crates/mtg-cli/tests/causes.rs`.
 
 **Forge is a second opinion, not the answer.** It has bugs and makes its own design choices. For each difference, read the card's text and the Comprehensive Rules, and fix ours only where they say it's wrong, citing the rule in the test. Never copy how Forge does something: not its shortcuts, its automatic choices, what it asks or in what order, nor its names and wording. If the rules leave it open, it's Ryan's to decide.
 
 Known noise:
 
-- Modal cards: `Duel.java` doesn't pick modes, so Forge does nothing.
-- "Choose a creature type": Forge's player picks one, we may pick another.
 - Shuffling, and anything at random.
-- X, multikicker, delve and what colors were spent.
+- X, and what colors were spent.
+- Delve, improvise and emerge aren't offered while there is enough mana floating, as there is here.
+- A creature with a new name still has its old one in our list.
 
 It only looks at casting the card and what happens right then. Attacking, dying, the next upkeep and activated abilities aren't compared yet.

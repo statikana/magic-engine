@@ -1370,6 +1370,7 @@ mod tests {
                 is_look_back: false,
                 x_value: 0,
                 bindings: vec![crate::state::ResolutionBinding {
+                    expected: false,
                     name: "hidden".into(),
                     objects: vec![p0_lib_0],
                     lki: vec![Arc::clone(&lib_lki_exile)],

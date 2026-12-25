@@ -4589,6 +4589,7 @@ mod tests {
                             layer: Layer::Layer6,
                             affected: Affected::SelfObj,
                             modifier: LayerMod::GrantAbilitiesFromObjects {
+                                activated_only: false,
                                 from: AbilityGrantSource::Battlefield {
                                     filter: Box::new(ObjectFilter {
                                         zones: ZoneMask::BATTLEFIELD,

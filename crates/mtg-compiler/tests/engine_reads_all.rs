@@ -378,6 +378,71 @@ fn parsed(krate: &str) -> Vec<syn::File> {
         .collect()
 }
 
+/// Which of the engine's own events happen at all, and which of them each trigger waits for.
+#[derive(Default)]
+struct Events {
+    sent: BTreeSet<String>,
+    /// "EventKind::sagaChapterResolved" to what it's matched against.
+    waits_for: BTreeMap<String, BTreeSet<String>>,
+    aliases: BTreeMap<String, String>,
+    matching: bool,
+}
+
+impl Events {
+    fn of(&self, path: &syn::Path) -> Option<String> {
+        let mut parts = path.segments.iter().rev().map(|s| s.ident.to_string());
+        let (last, of) = (parts.next()?, parts.next()?);
+        let of = self.aliases.get(&of).cloned().unwrap_or(of);
+        (of == "AtomicEventKind").then_some(last)
+    }
+}
+
+impl<'a> Visit<'a> for Events {
+    fn visit_item_mod(&mut self, m: &'a syn::ItemMod) {
+        if !is_test(&m.attrs) {
+            visit::visit_item_mod(self, m);
+        }
+    }
+    fn visit_use_rename(&mut self, u: &'a syn::UseRename) {
+        self.aliases
+            .insert(u.rename.to_string(), u.ident.to_string());
+    }
+    fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
+        self.sent.extend(self.of(&e.path));
+        visit::visit_expr_struct(self, e);
+    }
+    fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
+        self.matching = f.sig.ident == "extract_matching_subevents";
+        visit::visit_item_fn(self, f);
+        self.matching = false;
+    }
+    fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
+        self.sent.extend(self.of(&e.path));
+    }
+    fn visit_arm(&mut self, a: &'a syn::Arm) {
+        if self.matching {
+            let mut kinds = Read::default();
+            kinds.visit_pat(&a.pat);
+            let mut wants = Read {
+                aliases: self.aliases.clone(),
+                ..Default::default()
+            };
+            wants.visit_expr(&a.body);
+            let wants: BTreeSet<String> = wants
+                .variants
+                .iter()
+                .filter_map(|v| v.strip_prefix("AtomicEventKind::").map(str::to_string))
+                .collect();
+            for k in kinds.variants {
+                if k.starts_with("EventKind::") && !wants.is_empty() {
+                    self.waits_for.entry(k).or_default().extend(wants.clone());
+                }
+            }
+        }
+        visit::visit_arm(self, a);
+    }
+}
+
 /// `.name` is read, but of something else with a field called that (from rust-analyzer's index,
 /// December 2026).
 const NAMESAKES: &[&str] = &[
@@ -412,10 +477,6 @@ const FINE: &[(&str, &str)] = &[
     ("Color::", "a mask says it"),
     ("LoyaltySign::plus", "what isn't minus"),
     ("Timing::instant", "what isn't a sorcery's or for mana"),
-    (
-        "PunisherPlayersKind::eachPlayer",
-        "what isn't one of the others",
-    ),
     ("EventKind::stateTriggered", "is_state_trigger says it"),
     (
         "EffectOp::animate.keep_existing_types",
@@ -514,6 +575,17 @@ fn the_list_of_what_the_engine_never_reads_is_true() {
                 }
                 _ => {}
             }
+        }
+    }
+    let mut events = Events::default();
+    for f in &engine {
+        events.aliases.clear();
+        events.visit_file(f);
+    }
+    assert!(events.waits_for.len() > 40, "the triggers moved");
+    for (kind, wants) in &events.waits_for {
+        if wants.is_disjoint(&events.sent) {
+            unread.insert(language.variants[kind].clone());
         }
     }
     let read_now: Vec<_> = FINE

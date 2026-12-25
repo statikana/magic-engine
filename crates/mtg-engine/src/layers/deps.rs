@@ -1900,6 +1900,17 @@ fn count_grantable_abilities(
 }
 
 #[inline]
+/// "All activated abilities of": also equip, crew and the other keywords that are activated.
+fn is_activated(state: &GameState, ability: &AbilityDef) -> bool {
+    match ability {
+        AbilityDef::Activated(_) => true,
+        AbilityDef::Keyword(k) => {
+            crate::keywords::synthesize_keyword_activated_ability(state.db(), k, 0).is_some()
+        }
+        _ => false,
+    }
+}
+
 fn is_loyalty_ability(ab: &AbilityDef) -> bool {
     match ab {
         AbilityDef::Activated(a) => a
@@ -2544,6 +2555,7 @@ pub fn apply_layer_effect<'a>(
             }
             LayerMod::GrantAbilitiesFromObjects {
                 from,
+                activated_only,
                 mana_as_any_color,
                 once_each_turn,
                 loyalty_only,
@@ -2577,7 +2589,9 @@ pub fn apply_layer_effect<'a>(
                                             eid,
                                             &ctx_with_src,
                                         ) {
-                                            if *loyalty_only && !is_loyalty_ability(ab.ability) {
+                                            if (*activated_only && !is_activated(state, ab.ability))
+                                                || *loyalty_only && !is_loyalty_ability(ab.ability)
+                                            {
                                                 continue;
                                             }
                                             let is_mana = matches!(ab.ability, AbilityDef::Activated(a) if a.is_mana);
@@ -2632,7 +2646,9 @@ pub fn apply_layer_effect<'a>(
                                 for ab in
                                     active_abilities_with_card_for_object(state, eid, &ctx_with_src)
                                 {
-                                    if *loyalty_only && !is_loyalty_ability(ab.ability) {
+                                    if (*activated_only && !is_activated(state, ab.ability))
+                                        || *loyalty_only && !is_loyalty_ability(ab.ability)
+                                    {
                                         continue;
                                     }
                                     let is_mana =
@@ -2669,7 +2685,9 @@ pub fn apply_layer_effect<'a>(
                                     perm.id,
                                     &ctx_with_src,
                                 ) {
-                                    if *loyalty_only && !is_loyalty_ability(ab.ability) {
+                                    if (*activated_only && !is_activated(state, ab.ability))
+                                        || *loyalty_only && !is_loyalty_ability(ab.ability)
+                                    {
                                         continue;
                                     }
                                     let is_mana =

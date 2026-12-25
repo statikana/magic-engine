@@ -1,9 +1,9 @@
 use mtg_ir::{
     CardTypeMask, CastFreeSpec, ColorMask, Condition, CounterReplacementZone,
-    DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectStep,
-    GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
-    PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Zone, ZoneMask,
+    DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp,
+    EffectStep, GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter,
+    PlayFromExileDuration, PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind,
+    PunisherPlayersKind, PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -243,7 +243,11 @@ pub(crate) fn exec_for_each_player_loop(
     choose_random_opponent: bool,
     exclude_event_player: bool,
 ) -> Result<StepExecOutcome, EngineError> {
-    if steps.is_empty() {
+    let picks_opponent = matches!(
+        kind,
+        LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent
+    );
+    if steps.is_empty() && !picks_opponent {
         return Ok(StepExecOutcome::Done);
     }
     let ctrl = resolve_step_actor(state, step);
@@ -287,8 +291,10 @@ pub(crate) fn exec_for_each_player_loop(
             {
                 let idx = state.rng_mut().next_index(opps.len());
                 vec![opps[idx]]
+            } else if opps.len() > 1 {
+                return ask_for_opponent(state, ctrl, &opps);
             } else {
-                vec![opps[0]]
+                opps
             }
         }
     };
@@ -300,15 +306,25 @@ pub(crate) fn exec_for_each_player_loop(
         return Ok(StepExecOutcome::Done);
     }
 
+    run_player_loop(state, players, steps, picks_opponent)
+}
+
+fn run_player_loop(
+    state: &mut GameState,
+    players: Vec<PlayerId>,
+    steps: &[EffectStep],
+    is_chosen_opponent: bool,
+) -> Result<StepExecOutcome, EngineError> {
     let first = players[0];
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.each_loop_player = Some(first);
-        if matches!(
-            kind,
-            LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent
-        ) {
+        if is_chosen_opponent {
             vm.chosen_opponent = Some(first);
         }
+        // "Choose an opponent." What happens to them is in the next sentences.
+        if steps.is_empty() {
+            return Ok(StepExecOutcome::Done);
+        }
+        vm.each_loop_player = Some(first);
         vm.subframes.push(ControlFlowFrame::ForEachPlayer {
             players,
             next_player_idx: 0,
@@ -317,6 +333,69 @@ pub(crate) fn exec_for_each_player_loop(
         });
     }
     Ok(StepExecOutcome::EnterSubframe)
+}
+
+/// The options are written "Player 2", like the ones for proliferating.
+fn ask_for_opponent(
+    state: &mut GameState,
+    chooser: PlayerId,
+    opponents: &[PlayerId],
+) -> Result<StepExecOutcome, EngineError> {
+    let prompt_id = state.allocate_prompt_id();
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.pause_state = Some(StepPauseState::ChooseMode {
+            chooser,
+            purpose: ModePausePurpose::Opponent,
+            options: opponents
+                .iter()
+                .map(|p| format!("Player {}", p.0))
+                .collect(),
+            picked: SmallVec::new(),
+            allow_duplicates: false,
+            min: 1,
+            max: 1,
+        });
+    }
+    if let Some(fr) = state.resolution_frames_mut().last_mut() {
+        fr.pending_prompt_id = Some(prompt_id);
+    }
+    let request = ChoiceRequest::ChooseMode {
+        prompt_id,
+        option_count: opponents.len() as u16,
+        min: 1,
+        max: 1,
+    };
+    state.set_pending_prompt(Some(PendingPromptContext {
+        prompt_id,
+        chooser,
+        request: request.clone(),
+        owner: PromptOwner::ResolutionFrame,
+    }));
+    state.set_decision(DecisionState::Prompt { request });
+    state.set_priority_player(chooser);
+    Ok(StepExecOutcome::Paused { prompt_id, chooser })
+}
+
+pub(crate) fn resume_opponent_choice(
+    state: &mut GameState,
+    step: &EffectStep,
+    picked: usize,
+) -> Result<StepExecOutcome, EngineError> {
+    let EffectOp::ForEachPlayerLoop { steps, .. } = &step.op else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let ctrl = resolve_step_actor(state, step);
+    let total = state.players().len();
+    // In turn order, as they were offered.
+    let opponents: Vec<PlayerId> = (1..total)
+        .map(|k| state.players()[(usize::from(ctrl.0) + k) % total].clone())
+        .filter(|p| !p.lost)
+        .map(|p| p.id)
+        .collect();
+    match opponents.get(picked).or(opponents.first()) {
+        Some(&one) => run_player_loop(state, vec![one], steps, true),
+        None => Ok(StepExecOutcome::Done),
+    }
 }
 
 pub(crate) fn exec_conditional_sequence(
@@ -369,12 +448,27 @@ pub(crate) fn exec_punisher_choice(
     spec: &PunisherSpec,
 ) -> Result<StepExecOutcome, EngineError> {
     let ctrl = resolve_step_actor(state, step);
+    // "Each opponent ... unless they ...": every one of them is asked, one after the other.
+    if let Some(kind @ (PunisherPlayersKind::EachOpponent | PunisherPlayersKind::EachPlayer)) =
+        spec.players
+    {
+        let total = state.players().len();
+        let everyone: Vec<PlayerId> = (0..total)
+            .map(|k| &state.players()[(usize::from(ctrl.0) + k) % total])
+            .filter(|p| !p.lost && (kind == PunisherPlayersKind::EachPlayer || p.id != ctrl))
+            .map(|p| p.id)
+            .collect();
+        if everyone.is_empty() {
+            return Ok(StepExecOutcome::Done);
+        }
+        let mut one = step.clone();
+        if let EffectOp::PunisherChoice { spec } = &mut one.op {
+            spec.players = None;
+            spec.unless_who = mtg_ir::PlayerRef::EachLoopPlayer;
+        }
+        return run_player_loop(state, everyone, &[one], false);
+    }
     let chooser = match spec.players {
-        Some(PunisherPlayersKind::EachOpponent) => state
-            .players()
-            .iter()
-            .find(|p| !p.lost && p.id != ctrl)
-            .map_or(ctrl, |p| p.id),
         Some(PunisherPlayersKind::SubjectPlayer) => resolve_target_players(state, step)
             .first()
             .copied()

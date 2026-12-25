@@ -837,7 +837,12 @@ pub(crate) fn exec_search(
     let max = if is_multi_dest {
         if candidates.is_empty() { 0 } else { 1 }
     } else {
-        spec.count.min(candidates.len() as u16)
+        // "For each creature exiled this way, search for a card": as many as that is.
+        let wanted = match step.amount.as_deref() {
+            None | Some(mtg_ir::Amount::Const { .. }) => spec.count,
+            Some(_) => resolve_step_amount(state, step, 1).clamp(0, i32::from(u16::MAX)) as u16,
+        };
+        wanted.min(candidates.len() as u16)
     };
     if max == 0 || candidates.is_empty() {
         return finalize_search_picks(
@@ -1954,7 +1959,7 @@ pub(crate) fn exec_reveal(
     look_only: bool,
 ) -> Result<StepExecOutcome, EngineError> {
     let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
+    let raw_cands = super::vm::resolve_step_objects(state, step);
     let targets = match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::HAND)? {
         SelectionResult::Paused { prompt_id, chooser } => {
             return Ok(StepExecOutcome::Paused { prompt_id, chooser });
@@ -2184,6 +2189,12 @@ pub(crate) fn exec_amass(
         aid
     } else {
         let mut subtypes = SmallVec::new();
+        // CR 701.47a: "a 0/0 black Zombie Army creature token". Without a name of its own it's
+        // called what it is (CR 111.4).
+        let kind = subtype
+            .and_then(|st| state.db().subtype_name(st))
+            .unwrap_or("Zombie");
+        let name = format!("{kind} Army");
         if let Some(st) = subtype.or_else(|| state.db().subtype_id("Zombie")) {
             subtypes.push(st);
         }
@@ -2191,14 +2202,14 @@ pub(crate) fn exec_amass(
             subtypes.push(asid);
         }
         let spec = TokenSpec {
-            name: "Army".into(),
+            type_line: format!("Creature — {name}"),
+            name,
             power: 0,
             toughness: 0,
             colors: ColorMask::B,
             types: CardTypeMask::CREATURE,
             supertypes: Default::default(),
             subtypes,
-            type_line: "Creature — Zombie Army".into(),
             keywords: SmallVec::new(),
             tapped: false,
             quoted_abilities: Vec::new(),
@@ -2364,7 +2375,7 @@ pub(crate) fn exec_manifest_or_cloak(
             })
             .unwrap_or_default()
     } else {
-        resolve_selector_objects(state, &step.subject)
+        super::vm::resolve_step_objects(state, step)
     };
     let ward_cost = if kind == FaceDownKind::Cloak {
         Some(mtg_ir::ManaCost {

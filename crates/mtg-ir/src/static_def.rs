@@ -149,6 +149,9 @@ pub enum LayerMod {
     },
     GrantAbilitiesFromObjects {
         from: AbilityGrantSource,
+        /// "All activated abilities of": not the triggers and keywords.
+        #[serde(default)]
+        activated_only: bool,
         #[serde(default)]
         mana_as_any_color: bool,
         #[serde(default)]

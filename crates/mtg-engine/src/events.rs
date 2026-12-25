@@ -721,6 +721,49 @@ pub fn emit_event(state: &mut GameState, kind: AtomicEventKind) -> u64 {
     emit_event_with_granted(state, kind, &[])
 }
 
+/// Puts counters on something and says so: an ability that waits for counters being put on it hears
+/// it, also when they come with it onto the battlefield (CR 122.6). `add_counter` alone tells nobody.
+pub(crate) fn put_counters(
+    state: &mut GameState,
+    object: ObjectId,
+    counter: CounterId,
+    count: u32,
+    actor: Option<PlayerId>,
+) {
+    let previous_count = state.counter_count(object, counter);
+    if count > 0 && state.add_counter(object, counter, count) {
+        let new_count = state.counter_count(object, counter);
+        emit_event(
+            state,
+            AtomicEventKind::CounterChanged {
+                object,
+                counter,
+                previous_count,
+                new_count,
+                actor,
+            },
+        );
+    }
+}
+
+/// The counters this came onto the battlefield with, said after it's there.
+pub(crate) fn tell_of_first_counters(state: &mut GameState, object: ObjectId) {
+    let with: SmallVec<[(CounterId, u32); 2]> = state.counters(object).iter().copied().collect();
+    let actor = state.object(object).map(|o| o.controller);
+    for (counter, new_count) in with {
+        emit_event(
+            state,
+            AtomicEventKind::CounterChanged {
+                object,
+                counter,
+                previous_count: 0,
+                new_count,
+                actor,
+            },
+        );
+    }
+}
+
 pub(crate) fn emit_event_with_granted(
     state: &mut GameState,
     kind: AtomicEventKind,

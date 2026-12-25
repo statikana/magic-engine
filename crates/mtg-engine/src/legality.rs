@@ -768,7 +768,7 @@ fn enumerate_cast_options_with_perms_cached(
                             is_kicked: false,
                             gift_promised: false,
                             fused: false,
-                            cleaved: false,
+                            cleaved: kind == AltCastKind::Overload,
                             spree_required: false,
                             optional_cost_indices: SmallVec::new(),
                             mana_cost_override: kw.cost.clone(),
@@ -914,22 +914,42 @@ fn enumerate_cast_options_with_perms_cached(
         }
     }
 
-    // 7. External AltCastPermission statics on battlefield
-    if cache
+    // 7. "You may ... rather than pay this spell's mana cost": on the card itself, and what a
+    // permanent allows for others.
+    let from_others = cache
         .static_presence
-        .contains(StaticPresenceFlags::ALT_CAST_PERMISSION)
-    {
-        for p in state.players() {
-            for &perm_id in p.battlefield.iter().chain(p.command.iter()) {
+        .contains(StaticPresenceFlags::ALT_CAST_PERMISSION);
+    let on_itself = zone != Zone::Battlefield
+        && card.faces.first().is_some_and(|f| {
+            f.abilities.iter().any(|ab| {
+                matches!(ab, AbilityDef::Static(st)
+                if matches!(st.static_def.body, StaticBody::AltCastPermission {
+                    affected: Affected::SelfObj,
+                    ..
+                }))
+            })
+        });
+    if from_others || on_itself {
+        let others = state
+            .players()
+            .iter()
+            .flat_map(|p| p.battlefield.iter().chain(p.command.iter()).copied())
+            .filter(|&id| from_others && id != object);
+        {
+            for perm_id in others.chain(on_itself.then_some(object)) {
                 let Some(perm_obj) = state.object(perm_id) else {
                     continue;
                 };
                 if perm_obj.is_phased_out() {
                     continue;
                 }
-                let perm_ctrl = cache
-                    .get(perm_id)
-                    .map_or(perm_obj.controller, |e| e.controller);
+                let perm_ctrl = if perm_id == object {
+                    player
+                } else {
+                    cache
+                        .get(perm_id)
+                        .map_or(perm_obj.controller, |e| e.controller)
+                };
                 let perm_ctx = EvalContext::for_source(perm_ctrl, perm_id)
                     .with_board(BoardView::Cached(cache));
                 let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);

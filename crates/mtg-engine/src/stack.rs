@@ -386,9 +386,32 @@ fn finalize_resolved_stack_entry(
 
     state.stack_mut().remove(pos);
     state.stack_entries_mut().remove(pos);
+    let chapter = state
+        .stack_trigger_meta(stack_id)
+        .and_then(|m| match m.kind {
+            crate::triggers::TriggerSourceKind::SagaChapter { chapter, .. } => {
+                Some((chapter, m.face_index))
+            }
+            _ => None,
+        });
     state.remove_stack_trigger_meta(stack_id);
 
     match entry.kind {
+        StackEntryKind::Triggered {
+            source, ref lki, ..
+        } if chapter.is_some() => {
+            let (chapter, face) = chapter.unwrap_or_default();
+            let last = crate::faces::saga_final_chapter(state.db(), lki.card_def, face);
+            emit_event(
+                state,
+                AtomicEventKind::SagaChapterResolved {
+                    object: source,
+                    controller: entry.controller,
+                    chapters: smallvec::smallvec![chapter],
+                    is_final: chapter == last,
+                },
+            );
+        }
         StackEntryKind::Spell { object } => {
             let is_permanent = spell_resolves_as_permanent(state, object, &entry.choices);
             let attach_target = if entry.choices.bestowed || is_aura_spell(state, object) {
@@ -448,10 +471,16 @@ fn finalize_resolved_stack_entry(
                 let is_adventure = entry.choices.alt_cast_kind == AltCastKind::AdventureHalf;
                 let dest = if is_adventure || entry.choices.exile_on_leave_stack {
                     Zone::Exile
+                } else if entry.choices.alt_cast_kind == AltCastKind::OmenHalf {
+                    Zone::Library
                 } else {
                     Zone::Graveyard
                 };
+                let owner = state.object(object).map_or(entry.controller, |o| o.owner);
                 let mv = move_object(state, object, dest, MoveRawOptions::default(), None)?;
+                if dest == Zone::Library {
+                    crate::zones::shuffle_library(state, owner, 0)?;
+                }
                 if matches!(mv, MoveObjectOutcome::Paused { .. }) {
                     state.set_pending_replacement_resume(Some(
                         ReplacementResumeHook::StackResolutionFinish {
@@ -882,6 +911,7 @@ fn extract_resolution_payload(
     }
 }
 
+/// The steps of the modes that were chosen, one after the other.
 fn assemble_modal_steps(
     modal: Option<&ModalDef>,
     chosen_modes: &[u16],
@@ -891,10 +921,14 @@ fn assemble_modal_steps(
         return base_effect.to_vec();
     };
     let mut out = Vec::new();
+    let mut targets = 0;
     out.extend(modal.prefix_effect.iter().cloned());
     for &idx in chosen_modes {
         if let Some(mode) = modal.modes.get(usize::from(idx)) {
-            out.extend(mode.effect.iter().cloned());
+            let steps = out.len();
+            let moved = |step: &EffectStep| renumbered(step, targets, steps);
+            out.extend(mode.effect.iter().map(moved));
+            targets += mode.targets.len();
         }
     }
     out.extend(modal.suffix_effect.iter().cloned());
@@ -902,6 +936,44 @@ fn assemble_modal_steps(
         out.extend(base_effect.iter().cloned());
     }
     out
+}
+
+/// A mode counts its targets as if it were the only one chosen, and its steps from zero. Behind another mode's they come later.
+fn renumbered(step: &EffectStep, targets: usize, steps: usize) -> EffectStep {
+    fn walk(v: &mut serde_json::Value, targets: usize, steps: usize) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (key, x) in m {
+                    let by = match key.as_str() {
+                        "index" | "target_index" => targets,
+                        "step_index" | "if_preceding_accepted" | "if_preceding_declined" => steps,
+                        _ => 0,
+                    };
+                    match x.as_u64() {
+                        Some(n) if by > 0 => *x = (n + by as u64).into(),
+                        _ => walk(x, targets, steps),
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, targets, steps)),
+            // A binding, "b0": another mode has one of that name.
+            serde_json::Value::String(s)
+                if s.strip_prefix('b')
+                    .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+            {
+                *s = format!("{s}_{steps}");
+            }
+            _ => {}
+        }
+    }
+    if targets == 0 && steps == 0 {
+        return step.clone();
+    }
+    let moved = serde_json::to_value(step).and_then(|mut v| {
+        walk(&mut v, targets, steps);
+        serde_json::from_value(v)
+    });
+    moved.unwrap_or_else(|_| step.clone())
 }
 
 fn fallback_activated_ability_from_lki<'a>(

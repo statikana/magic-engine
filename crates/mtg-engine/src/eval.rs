@@ -2463,7 +2463,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                     .bindings
                     .iter()
                     .rev()
-                    .find(|b| b.name == *name)
+                    .find(|b| b.name == *name && !b.expected)
                     .map_or(0, |b| b.objects.len().max(b.lki.len()) as i32)
             } else {
                 child_ctx.last_effect_amount
@@ -5892,9 +5892,14 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .is_some_and(|s| s.returned_filter_to_hand_this_way)
         }
         Condition::DiscardedNonlandThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.discarded_nonland_this_way)
+            // Or it was discarded to cast the spell.
+            let as_cost = child_ctx.cost_lki().iter().any(|c| {
+                c.last_zone == Zone::Hand && !c.types.contains(CardTypeMask::LAND)
+            });
+            as_cost
+                || child_ctx
+                    .step_way_stats
+                    .is_some_and(|s| s.discarded_nonland_this_way)
         }
         Condition::DiscardedCreatureThisWay => {
             child_ctx
@@ -6069,9 +6074,11 @@ fn eval_stat_ref(
     prefer_lki: bool,
     ctx: &EvalContext<'_>,
 ) -> i32 {
-    if !prefer_lki
-        && let Some(id) = resolve_ref(state, r, ctx)
-        && state.object(id).is_some()
+    // CR 608.2h: how it is now while it's there, and how it last was once it's gone.
+    if let Some(id) = resolve_ref(state, r, ctx)
+        && state
+            .object(id)
+            .is_some_and(|o| !prefer_lki || o.zone == Zone::Battlefield)
     {
         return read_object_stat(state, id, stat, ctx).unwrap_or(0);
     }
@@ -6903,6 +6910,7 @@ mod tests {
                 },
                 &EvalContext {
                     bindings: &[ResolutionBinding {
+                        expected: false,
                         name: "x".into(),
                         objects: vec![duelist_h],
                         lki: vec![],

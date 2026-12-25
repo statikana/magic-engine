@@ -99,7 +99,16 @@ fn describe(s: &MatchSession) -> String {
             names(&p.exile)
         );
         let mut l: Vec<String> = Vec::new();
-        for &id in &p.battlefield {
+        for id in st
+            .players()
+            .iter()
+            .flat_map(|q| q.battlefield.iter().copied())
+        {
+            if st.object(id).unwrap().is_phased_out()
+                || board.get(id).is_none_or(|e| e.controller != p.id)
+            {
+                continue;
+            }
             let o = st.object(id).unwrap();
             let e = board.get(id).unwrap();
             let mut s = name(id);
@@ -186,14 +195,11 @@ fn ends(start: MatchSession, first: Vec<Action>) -> Result<BTreeSet<String>, Str
             all.retain(|a| {
                 !matches!(
                     a,
-                    Action::Concede
-                        | Action::CancelCast
-                        | Action::TapMana { .. }
-                        | Action::SelectCostAid { .. }
+                    Action::Concede | Action::CancelCast | Action::TapMana { .. }
                 )
             });
             if all.contains(&Action::PayFromPool) {
-                all = vec![Action::PayFromPool];
+                all.retain(|a| matches!(a, Action::PayFromPool | Action::SelectCostAid { .. }));
             }
             if all.len() == 1 {
                 if s.apply_action(who, all.remove(0)).is_err() {
@@ -238,6 +244,35 @@ fn start(db: &Arc<CardDatabase>, board: &Board, card: CardDefId) -> MatchSession
     s
 }
 
+/// Each thing with whose it is and where: "my table: Grizzly Bears 2/2".
+fn words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (who, player) in ["my", "their"].iter().zip(s.split(" || ")) {
+        for part in player.split(']') {
+            let (zone, list) = part.split_once('[').unwrap_or((part, ""));
+            let mut zone = zone.trim();
+            if let Some((numbers, z)) = zone.rsplit_once(' ').filter(|_| zone.contains("life")) {
+                out.push(format!("{who} {numbers}"));
+                zone = z;
+            }
+            let list = list.split([';', ',']).map(str::trim);
+            out.extend(
+                list.filter(|w| !w.is_empty())
+                    .map(|w| format!("{who} {zone}: {w}")),
+            );
+        }
+    }
+    out
+}
+
+/// What only the first has, and what only the second has.
+fn apart(a: &[String], b: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut b = b.to_vec();
+    let mut only = a.to_vec();
+    only.retain(|w| b.iter().position(|x| x == w).map(|i| b.remove(i)).is_none());
+    (only, b)
+}
+
 fn check(
     db: &Arc<CardDatabase>,
     board: &Board,
@@ -262,19 +297,9 @@ fn check(
                 return ("same".into(), String::new());
             }
             // What sets the nearest of ours apart.
-            let words = |s: &str| {
-                s.split(['[', ']', ';', ',', '|'])
-                    .map(|w| w.trim().to_string())
-                    .collect::<Vec<_>>()
-            };
-            let far = |a: &str, b: &str| {
-                let (mut a, mut b) = (words(a), words(b));
-                a.retain(|w| b.iter().position(|x| x == w).map(|i| b.remove(i)).is_none());
-                (a, b)
-            };
             let (a, b) = ours
                 .iter()
-                .map(|o| far(odd[0], o))
+                .map(|o| apart(&words(odd[0]), &words(o)))
                 .min_by_key(|(a, b)| a.len() + b.len())
                 .unwrap_or_default();
             (
@@ -294,6 +319,21 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let db = Arc::new(CardDatabase::decode_bytes(&std::fs::read(&args[0]).unwrap()).unwrap());
     let board = read_board(&db, &std::fs::read_to_string(&args[1]).unwrap());
+    // With a card's name: how it can end here, as what changed.
+    if let Some(name) = args.get(3) {
+        let card = db.id_by_name(name).expect("a card's name");
+        let s = start(&db, &board, card);
+        let was: Vec<String> = words(&describe(&s));
+        let object = *s.state().players()[0].hand.last().unwrap();
+        let mut first = s.legal_actions(ME);
+        first.retain(|a| matches!(a, Action::BeginCast { object: o, .. } | Action::PlayLand { object: o, .. } if *o == object));
+        println!("{} ways to play it", first.len());
+        for end in ends(s, first).unwrap_or_default() {
+            let (gone, new) = apart(&was, &words(&end));
+            println!("+ {}  - {}", new.join("; "), gone.join("; "));
+        }
+        return;
+    }
     let mut theirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut failed: BTreeMap<String, String> = BTreeMap::new();
     for l in std::fs::read_to_string(&args[2]).unwrap().lines() {

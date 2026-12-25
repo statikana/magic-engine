@@ -211,6 +211,11 @@ pub(crate) fn advance_active_pc(state: &mut GameState) {
 }
 
 pub(crate) fn record_step_acceptance(state: &mut GameState, acc: StepAcceptance) {
+    if acc == StepAcceptance::Declined
+        && let Some(step) = current_step_cloned(state)
+    {
+        note_not_put(state, &step);
+    }
     if let Some(vm) = state.resolution_vms_mut().last_mut()
         && vm.subframes.is_empty()
     {
@@ -335,6 +340,22 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
         }
         Selector::Player { .. } | Selector::PlayerRef { .. } | Selector::None => Vec::new(),
     }
+}
+
+/// What the step is about: like its subject, but "the top five cards" are five.
+pub(crate) fn resolve_step_objects(state: &GameState, step: &EffectStep) -> Vec<ObjectId> {
+    let Selector::LibraryTop { player } = &step.subject else {
+        return resolve_selector_objects(state, &step.subject);
+    };
+    let whose = player
+        .as_ref()
+        .and_then(|p| with_vm_eval(state, |ctx, _| resolve_player_ref(state, p, ctx)))
+        .unwrap_or_else(|| resolve_step_actor(state, step));
+    let count = resolve_step_amount(state, step, 1).max(0) as usize;
+    state
+        .player(whose)
+        .map(|p| p.library.iter().rev().take(count).copied().collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn resolve_selector_targets(state: &GameState, subject: &Selector) -> Vec<TargetRef> {
@@ -693,13 +714,66 @@ pub(crate) fn record_step_bindings(
         if let Some(existing) = fr.bindings.iter_mut().find(|b| b.name == name) {
             existing.objects = objects;
             existing.lki = lki;
+            existing.expected = false;
         } else {
             fr.bindings.push(ResolutionBinding {
+                expected: false,
                 name: name.to_string(),
                 objects,
                 lki,
             });
         }
+    }
+}
+
+/// "If you don't put the card onto the battlefield": it wasn't a land, or nobody wanted to.
+fn note_not_put(state: &mut GameState, step: &EffectStep) {
+    let onto_battlefield = matches!(
+        &step.op,
+        mtg_ir::EffectOp::Move {
+            to: Some(Zone::Battlefield),
+            ..
+        }
+    );
+    if onto_battlefield && let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.step_way_stats.didnt_put_onto_bf_this_way = true;
+        vm.step_way_stats.not_put_onto_bf_by_this_ability = true;
+    }
+}
+
+/// See [`ResolutionBinding::expected`].
+fn expect_binding(state: &mut GameState, step: &EffectStep) {
+    let (Some(name), true) = (
+        step.bind_as.as_deref(),
+        matches!(
+            step.subject,
+            Selector::Target { .. }
+                | Selector::SelfObj
+                | Selector::EventObject
+                | Selector::AttachedTo
+                | Selector::Binding { .. }
+        ),
+    ) else {
+        return;
+    };
+    let known = |f: &crate::state::ResolutionFrame| f.bindings.iter().any(|b| b.name == name);
+    if state.resolution_frames().last().is_none_or(known) {
+        return;
+    }
+    let objects = resolve_selector_objects(state, &step.subject);
+    let lki = objects
+        .iter()
+        .filter_map(|&id| snapshot_for_binding(state, id))
+        .collect();
+    if let Some(fr) = state.resolution_frames_mut().last_mut()
+        && !objects.is_empty()
+    {
+        fr.bindings.push(ResolutionBinding {
+            expected: true,
+            name: name.to_string(),
+            objects,
+            lki,
+        });
     }
 }
 
@@ -720,6 +794,10 @@ pub(crate) fn append_step_binding(
     let snap = maybe_snap.or_else(|| snapshot_for_binding(state, id));
     if let Some(fr) = state.resolution_frames_mut().last_mut() {
         if let Some(existing) = fr.bindings.iter_mut().find(|b| b.name == name) {
+            if std::mem::take(&mut existing.expected) {
+                existing.objects.clear();
+                existing.lki.clear();
+            }
             existing.objects.push(id);
             if let Some(s) = snap {
                 existing.lki.push(s);
@@ -730,6 +808,7 @@ pub(crate) fn append_step_binding(
                 lki.push(s);
             }
             fr.bindings.push(ResolutionBinding {
+                expected: false,
                 name: name.to_string(),
                 objects: vec![id],
                 lki,
@@ -1066,6 +1145,8 @@ pub(crate) fn execute_single_step_with_op(
         vm.step_acted_ids.clear();
         vm.pending_continuation = None;
     }
+
+    expect_binding(state, step);
 
     // 1. Check StepGate
     if !skip_optional_prompt

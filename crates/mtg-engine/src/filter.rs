@@ -76,7 +76,13 @@ pub fn matches_object_filter(
     }
 
     let flags = filter.flags;
-    if flags.contains(FilterFlags::OTHER) && child_ctx.source == Some(id) {
+    // "Each other creature with the same name as that creature": other than that one.
+    let than = if filter.extra.contains(&ObjectPredicate::SameNameAsAffected) {
+        child_ctx.affected
+    } else {
+        child_ctx.source
+    };
+    if flags.contains(FilterFlags::OTHER) && than == Some(id) {
         return false;
     }
     if !check_simple_object_flags(state, id, obj, eff_zone, stack_entry, flags, &child_ctx) {
@@ -2306,7 +2312,13 @@ fn matches_object_predicate(
             let Some(TargetRef::Object { id: tid }) = ctx.target_at(*index) else {
                 return false;
             };
-            let t_name = object_name_in_ctx(state, tid, ctx);
+            let mut t_name = object_name_in_ctx(state, tid, ctx);
+            // The first half of the spell may have destroyed it.
+            if t_name.is_empty()
+                && let Some(last) = state.lki(tid)
+            {
+                t_name.clone_from(&last.name);
+            }
             !t_name.is_empty() && chars.matches_name(state, id, obj, eff_zone, &t_name, ctx)
         }
         ObjectPredicate::SharesTypeWithCommander => {
@@ -2529,9 +2541,11 @@ fn matches_object_predicate(
             let Some(obj_val) = read_object_stat(state, id, *stat, ctx) else {
                 return false;
             };
+            // Among what this one's controller has.
+            let theirs = state.object(id).map_or(ctx.controller, |o| o.controller);
             let max_val = state
                 .players()
-                .get(usize::from(ctx.controller.0))
+                .get(usize::from(theirs.0))
                 .into_iter()
                 .flat_map(|p| p.battlefield.iter().copied())
                 .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
@@ -2549,9 +2563,11 @@ fn matches_object_predicate(
             let Some(obj_val) = read_object_stat(state, id, *stat, ctx) else {
                 return false;
             };
+            // Among what this one's controller has.
+            let theirs = state.object(id).map_or(ctx.controller, |o| o.controller);
             let min_val = state
                 .players()
-                .get(usize::from(ctx.controller.0))
+                .get(usize::from(theirs.0))
                 .into_iter()
                 .flat_map(|p| p.battlefield.iter().copied())
                 .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
