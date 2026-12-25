@@ -1332,6 +1332,9 @@ impl MatchSession {
             PromptOwner::Sba(SbaPromptKind::LegendRule { .. }) => {
                 (PromptPurposeView::LegendRule, true)
             }
+            PromptOwner::Sba(SbaPromptKind::PlaceAura { .. }) => {
+                (PromptPurposeView::PlaceAura, true)
+            }
             PromptOwner::Sba(SbaPromptKind::CommanderReturn { .. }) => {
                 (PromptPurposeView::CommanderZoneChoice, true)
             }

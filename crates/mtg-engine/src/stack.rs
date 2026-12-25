@@ -477,7 +477,7 @@ fn finalize_resolved_stack_entry(
 
 /// CR 303.4b: a resolving Aura enters attached to what its spell targeted: a permanent, a card in
 /// a graveyard ("enchant creature card in a graveyard") or a player, who is then its chosen player.
-fn attach_as_it_enters(state: &mut GameState, id: ObjectId, target: Option<TargetRef>) {
+pub(crate) fn attach_as_it_enters(state: &mut GameState, id: ObjectId, target: Option<TargetRef>) {
     let bestowed = |o: &GameObject| o.flags.contains(ObjectFlags::BESTOWED);
     match target {
         Some(TargetRef::Object { id: host })

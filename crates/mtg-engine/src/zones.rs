@@ -556,6 +556,9 @@ pub(crate) fn finalize_zone_move(
         && !raw.ceased_to_exist
         && let Some(new_id) = raw.new_id
     {
+        if raw.from_zone != Zone::Stack {
+            ask_what_it_enchants(state, new_id);
+        }
         if mods.enters_prepared
             && let Some(obj) = state.object_mut(new_id)
         {
@@ -921,6 +924,27 @@ pub fn create_token_raw(
     create_token_arc_raw(state, controller, Arc::new(spec), opts)
 }
 
+/// Notes that an Aura enters without a spell that says what it enchants (CR 303.4f). The next
+/// check of state-based actions asks.
+fn ask_what_it_enchants(state: &mut GameState, id: ObjectId) {
+    let is_aura = state.object(id).is_some_and(|o| {
+        !o.is_face_down()
+            && state
+                .db()
+                .get(o.card_def)
+                .and_then(|c| c.faces.get(usize::from(o.active_face_index)))
+                .is_some_and(|f| {
+                    state
+                        .db()
+                        .subtype_id("Aura")
+                        .is_some_and(|aura| f.characteristics.subtypes.contains(&aura))
+                })
+    });
+    if is_aura && let Some(rare) = state.rare_or_default(id) {
+        rare.unplaced_aura = true;
+    }
+}
+
 /// Creates a token copy of `source` on `controller`'s battlefield (CR 707.2 / 111.3).
 pub fn create_token_copy_raw(
     state: &mut GameState,
@@ -1006,6 +1030,7 @@ pub fn create_token_copy_raw(
         state.add_counter(oid, cid, cnt);
     }
     crate::effects::give_token_abilities(state, oid);
+    ask_what_it_enchants(state, oid);
     Ok(oid)
 }
 
@@ -1085,6 +1110,8 @@ pub fn create_token_copy_from_lki_raw(
     for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
         state.add_counter(oid, cid, cnt);
     }
+    crate::effects::give_token_abilities(state, oid);
+    ask_what_it_enchants(state, oid);
     Ok(oid)
 }
 

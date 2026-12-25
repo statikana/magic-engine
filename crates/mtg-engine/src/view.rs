@@ -197,6 +197,7 @@ pub enum PromptPurposeView {
     CleanupDiscard,
     CommanderZoneChoice,
     LegendRule,
+    PlaceAura,
     SearchLibrary,
     ReorderLibrary,
     DigPick,

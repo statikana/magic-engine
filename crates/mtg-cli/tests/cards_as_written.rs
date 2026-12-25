@@ -5,7 +5,9 @@
 mod table;
 
 use mtg_compiler::RawCardInput;
-use mtg_engine::{Action, AttackTarget, DecisionState, ObjectFlags, ObjectId, TargetRef};
+use mtg_engine::{
+    Action, AttackTarget, ChoiceAnswer, DecisionState, ObjectFlags, ObjectId, TargetRef,
+};
 use mtg_ir::{CardTypeMask, Zone};
 use table::*;
 
@@ -439,4 +441,131 @@ fn when_you_do_also_follows_what_was_not_optional() {
         .unwrap();
     t.settle();
     assert!(t.tapped(theirs));
+}
+
+#[test]
+fn an_aura_that_comes_back_asks_what_it_enchants() {
+    let aura = card(
+        "t_aura",
+        "Test Aura",
+        "{0}",
+        "Enchantment — Aura",
+        "Enchant creature\nEnchanted creature gets +2/+2.",
+    );
+    let back = card(
+        "t_back",
+        "Test Back",
+        "{0}",
+        "Sorcery",
+        "Return target enchantment card from your graveyard to the battlefield.",
+    );
+    let twin = card(
+        "t_twin",
+        "Test Twin",
+        "{0}",
+        "Sorcery",
+        "Create a token that's a copy of target enchantment.",
+    );
+    let mut t = Table::new(
+        &[bear(), kill(), shatter(), aura, back, twin],
+        &[
+            &[
+                "t_bear",
+                "t_aura",
+                "t_shatter",
+                "t_back",
+                "t_twin",
+                "t_kill",
+            ],
+            &["t_bear"],
+        ],
+    );
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    t.play(ME, "t_bear", vec![]);
+    let (mine, theirs) = (
+        t.on_table(ME, "t_bear").unwrap(),
+        t.on_table(THEM, "t_bear").unwrap(),
+    );
+    t.play(ME, "t_aura", vec![object(mine)]);
+    let on_table = t.on_table(ME, "t_aura").unwrap();
+    t.play(ME, "t_shatter", vec![object(on_table)]);
+    let gone = t.in_graveyard(ME, "t_aura").unwrap();
+    for (spell, target, wanted) in [("t_back", None, theirs), ("t_twin", Some(()), mine)] {
+        let target = if target.is_none() {
+            gone
+        } else {
+            t.on_table(ME, "t_aura").unwrap()
+        };
+        t.play(ME, spell, vec![object(target)]);
+        assert!(
+            matches!(t.drv.decision(), DecisionState::Prompt { .. }),
+            "{:?}",
+            t.drv.decision()
+        );
+        let pick = t.drv.session.legal_actions(ME).into_iter()
+            .find(|a| matches!(a, Action::Answer { answer: ChoiceAnswer::PickObject { id }, .. } if *id == wanted)).unwrap();
+        t.drv.step(ME, pick).unwrap();
+        assert_eq!(t.size(wanted), (4, 4));
+    }
+    // It doesn't look for another when its creature dies.
+    t.play(ME, "t_kill", vec![object(theirs)]);
+    assert!(matches!(t.drv.decision(), DecisionState::Priority));
+    assert!(t.in_graveyard(ME, "t_aura").is_some());
+}
+
+#[test]
+fn one_ability_at_two_prices() {
+    let shard = card(
+        "t_shard",
+        "Test Shard",
+        "{0}",
+        "Artifact",
+        "{3}, {T} or {B}, {T}: You gain 1 life.",
+    );
+    let mut t = Table::new(
+        &[bear(), mana(), shard],
+        &[&["t_shard", "t_mana"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_shard", vec![]);
+    t.mana(ME);
+    let shard = t.on_table(ME, "t_shard").unwrap();
+    let mut ways = t.drv.session.legal_actions(ME);
+    ways.retain(|a| matches!(a, Action::BeginActivate { object, .. } if *object == shard));
+    assert_eq!(ways.len(), 2);
+    let before = t.drv.session.state().players()[0].life;
+    t.drv.step(ME, ways[1].clone()).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::Priority) {
+        t.drv.step(ME, Action::PayFromPool).unwrap();
+    }
+    t.settle();
+    let me = &t.drv.session.state().players()[0];
+    assert_eq!(me.life, before + 1);
+    assert_eq!(me.mana_pool.iter().sum::<u32>(), 4);
+}
+
+#[test]
+fn it_is_the_enchanted_creature() {
+    let aura = card(
+        "t_mutation",
+        "Test Mutation",
+        "{0}",
+        "Enchantment — Aura",
+        "Enchant creature\nEnchanted creature is a Turtle with base power and toughness 0/1. It can't attack and loses all abilities.",
+    );
+    let flyer = creature("t_flyer", "Test Flyer", "2", "Flying");
+    let mut t = Table::new(
+        &[bear(), aura, flyer],
+        &[&["t_flyer", "t_mutation"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_flyer", vec![]);
+    let flyer = t.on_table(ME, "t_flyer").unwrap();
+    t.play(ME, "t_mutation", vec![object(flyer)]);
+    assert!(t.on_table(ME, "t_mutation").is_some());
+    assert_eq!(t.size(flyer), (0, 1));
+    let board = t.drv.session.state().evaluate_board();
+    assert!(board.get(flyer).unwrap().keywords.is_empty());
 }

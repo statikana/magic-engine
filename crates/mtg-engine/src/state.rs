@@ -395,6 +395,8 @@ pub struct RareObjectState {
     pub kicked_tags: SmallVec<[String; 2]>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
+    /// An Aura that entered without being cast: its controller still says what it enchants.
+    pub unplaced_aura: bool,
 }
 
 impl RareObjectState {
@@ -453,6 +455,7 @@ impl RareObjectState {
             && self.kicked_tags.is_empty()
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
+            && !self.unplaced_aura
     }
 }
 
@@ -1491,6 +1494,10 @@ pub enum SbaPromptKind {
         owner: PlayerId,
         commander: ObjectId,
         from_zone: Zone,
+    },
+    PlaceAura {
+        aura: ObjectId,
+        candidates: Vec<ObjectId>,
     },
 }
 
@@ -4160,6 +4167,12 @@ impl GameState {
                     }
                     SbaPromptKind::CommanderReturn { commander, .. } => {
                         push_oid(&mut keep, *commander);
+                    }
+                    SbaPromptKind::PlaceAura { aura, candidates } => {
+                        push_oid(&mut keep, *aura);
+                        for &id in candidates {
+                            push_oid(&mut keep, id);
+                        }
                     }
                 },
                 PromptOwner::Turn(tp) => match tp {

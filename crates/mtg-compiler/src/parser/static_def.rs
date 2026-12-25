@@ -10515,9 +10515,7 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
     let rewrite_it_to_attached = condition
         .as_ref()
         .is_some_and(condition_refers_to_attached_permanent)
-        && (starts_with_ci(body_str, "it ")
-            || starts_with_ci(body_str, "it's ")
-            || starts_with_ci(body_str, "its "));
+        && starts_with_it(body_str);
 
     let mut out_items = out_items;
     let may_be_combat_or_act = contains_ci(body_str, "untap")
@@ -10586,24 +10584,7 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
 
     if let Some(mut items) = out_items {
         if rewrite_it_to_attached {
-            for it in &mut items {
-                if let StaticItem::Static(st) = it {
-                    match &mut st.body {
-                        StaticBody::Continuous { affected, .. }
-                        | StaticBody::Restriction { affected, .. }
-                        | StaticBody::CantActivateAbilities { affected, .. }
-                        | StaticBody::CombatRule { affected, .. }
-                        | StaticBody::AssignCombatDamageByToughness { affected }
-                        | StaticBody::MayChooseNotToUntap { affected }
-                        | StaticBody::UntapDuringOtherUntapSteps { affected }
-                            if matches!(affected, Affected::SelfObj) =>
-                        {
-                            *affected = Affected::AttachedTo;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            mean_the_host(&mut items);
         }
         if let Some(az) = active_zone {
             for it in &mut items {
@@ -10619,6 +10600,30 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
 
     ctx.interner.rollback(cp);
     None
+}
+
+/// "It" was the enchanted or equipped permanent, not the Aura or Equipment itself.
+fn mean_the_host(items: &mut [StaticItem]) {
+    for it in items {
+        if let StaticItem::Static(st) = it
+            && let StaticBody::Continuous { affected, .. }
+            | StaticBody::Restriction { affected, .. }
+            | StaticBody::CantActivateAbilities { affected, .. }
+            | StaticBody::CombatRule { affected, .. }
+            | StaticBody::AssignCombatDamageByToughness { affected }
+            | StaticBody::MayChooseNotToUntap { affected }
+            | StaticBody::UntapDuringOtherUntapSteps { affected } = &mut st.body
+            && matches!(affected, Affected::SelfObj)
+        {
+            *affected = Affected::AttachedTo;
+        }
+    }
+}
+
+fn starts_with_it(s: &str) -> bool {
+    ["it ", "it's ", "its "]
+        .iter()
+        .any(|w| starts_with_ci(s, w))
 }
 
 fn condition_refers_to_attached_permanent(c: &Condition) -> bool {
@@ -10698,6 +10703,7 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
     }
 
     let mut i = 0usize;
+    let mut about_the_host = false;
     while i < sentences.len() {
         let sent = &sentences[i];
         let s_trim = sent.text.trim();
@@ -10707,6 +10713,13 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
         }
         let s_cleaned = normalize_and_strip(s_trim);
         let s_norm = trim_sentence(&s_cleaned);
+        let body = strip_prefix_ci(s_norm, "otherwise, ").unwrap_or(s_norm);
+        if starts_with_ci(body, "enchanted ") || starts_with_ci(body, "equipped ") {
+            about_the_host = true;
+        } else if !starts_with_it(body) {
+            about_the_host = false;
+        }
+        let it_is_the_host = about_the_host && starts_with_it(body);
 
         if !result.items.is_empty() {
             // Multi-sentence fusion 1: "This effect doesn't remove ~ / Auras / Auras you control ..."
@@ -11157,6 +11170,9 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                         _ => {}
                     }
                 }
+                if it_is_the_host {
+                    mean_the_host(&mut items);
+                }
                 result.items.extend(items);
                 i += 1;
                 continue;
@@ -11168,7 +11184,10 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
             i += 1;
             continue;
         }
-        if let Some(items) = parse_sentence_cleaned(&s_cleaned, ctx) {
+        if let Some(mut items) = parse_sentence_cleaned(&s_cleaned, ctx) {
+            if it_is_the_host {
+                mean_the_host(&mut items);
+            }
             result.items.extend(items);
         } else {
             result.unparsed.push(sent.span);

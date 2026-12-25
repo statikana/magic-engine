@@ -4655,6 +4655,45 @@ fn activated_line(
     wave4_flags: Wave4FaceFlags,
     quoted_compiler: &dyn QuotedAbilityCompiler,
 ) -> Option<Vec<AbilityDef>> {
+    let abilities = activated_line_as_written(ctx, group, wave4_flags, quoted_compiler)?;
+    Some(abilities.into_iter().flat_map(two_ways_to_tap).collect())
+}
+
+/// "{3}, {T} or {U}, {T}: ..." is the same ability at two prices.
+fn two_ways_to_tap(ability: AbilityDef) -> Vec<AbilityDef> {
+    if let AbilityDef::Activated(a) = &ability
+        && let [first, CostDef::Choice { options, .. }, CostDef::TapSelf] = &a.cost[..]
+        && let [tap, second] = &options[..]
+        && matches!(tap[..], [CostDef::TapSelf])
+    {
+        let priced = |id: String, mut cost: Vec<CostDef>, half: usize| {
+            cost.push(CostDef::TapSelf);
+            let mut a = a.clone();
+            a.id = id;
+            a.cost = cost;
+            a.text = a.text.map(|t| match t.split_once(':') {
+                Some((costs, rest)) => match costs.split(" or ").nth(half) {
+                    Some(price) => format!("{price}:{rest}"),
+                    None => t,
+                },
+                None => t,
+            });
+            AbilityDef::Activated(a)
+        };
+        return vec![
+            priced(a.id.clone(), vec![first.clone()], 0),
+            priced(format!("{}_or", a.id), second.clone(), 1),
+        ];
+    }
+    vec![ability]
+}
+
+fn activated_line_as_written(
+    ctx: &mut ParseCtx<'_>,
+    group: &[NormalizedLine],
+    wave4_flags: Wave4FaceFlags,
+    quoted_compiler: &dyn QuotedAbilityCompiler,
+) -> Option<Vec<AbilityDef>> {
     let line = &group[0];
     let colon = cost_colon(&line.body)?;
     let first_word = line

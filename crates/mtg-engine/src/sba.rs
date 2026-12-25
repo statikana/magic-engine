@@ -23,6 +23,7 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{
     enchant_legality_for_aura, has_indestructible, has_protection_from, has_umbra_armor,
 };
+use crate::stack::attach_as_it_enters;
 use crate::state::{
     DirtyMask, EngineError, GameState, ObjectFlags, PendingPromptContext, PendingSbaBatchState,
     PromptOwner, ReplacementResumeHook, SbaPromptKind, StackEntryKind,
@@ -104,6 +105,30 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
         // Step 2: Counter annihilation (+1/+1 and -1/-1 cancel, CR 704.5q).
         if annihilate_plus_minus_counters(state) {
             any_taken = true;
+        }
+
+        // CR 303.4f: an Aura that wasn't cast enchants what its controller chooses.
+        if let Some((aura, chooser, candidates)) = take_unplaced_aura(state) {
+            if let [only] = candidates[..] {
+                attach_as_it_enters(state, aura, Some(TargetRef::Object { id: only }));
+                continue;
+            }
+            let prompt_id = state.allocate_prompt_id();
+            let req = ChoiceRequest::ChooseObjects {
+                prompt_id,
+                candidates: candidates.clone(),
+                min: 1,
+                max: 1,
+            };
+            state.set_pending_sba_in_cleanup(in_cleanup);
+            state.set_pending_prompt(Some(PendingPromptContext {
+                prompt_id,
+                chooser,
+                request: req.clone(),
+                owner: PromptOwner::Sba(SbaPromptKind::PlaceAura { aura, candidates }),
+            }));
+            state.set_decision(DecisionState::Prompt { request: req });
+            return Ok(SbaOutcome::Paused { prompt_id, chooser });
         }
 
         // Step 3: Check attachments (Aura / Equipment / Fortification, CR 704.5m-n, 702.103f)
@@ -209,6 +234,43 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
     Ok(SbaOutcome::Done)
 }
 
+/// The next Aura that entered without being cast and isn't on anything, whose choice it is, and
+/// what it could enchant. Without anything to enchant it goes to the graveyard like any other.
+fn take_unplaced_aura(state: &mut GameState) -> Option<(ObjectId, PlayerId, Vec<ObjectId>)> {
+    let waiting: Vec<ObjectId> = state
+        .players()
+        .iter()
+        .flat_map(|p| p.battlefield.iter().copied())
+        .filter(|&id| state.rare(id).is_some_and(|r| r.unplaced_aura))
+        .collect();
+    for aura in waiting {
+        let on_someone = state
+            .rare_or_default(aura)
+            .is_some_and(|r| std::mem::take(&mut r.unplaced_aura) && r.chosen_player.is_some());
+        let Some(obj) = state.object(aura) else {
+            continue;
+        };
+        if on_someone || obj.attached_to.is_some() {
+            continue;
+        }
+        let chooser = obj.controller;
+        let candidates: Vec<ObjectId> = state
+            .players()
+            .iter()
+            .flat_map(|p| p.battlefield.iter().chain(&p.graveyard).copied())
+            .filter(|&id| {
+                id != aura
+                    && enchant_legality_for_aura(state, aura, TargetRef::Object { id })
+                    && !has_protection_from(state, id, aura, true)
+            })
+            .collect();
+        if !candidates.is_empty() {
+            return Some((aura, chooser, candidates));
+        }
+    }
+    None
+}
+
 /// Resumes `SbaPromptKind::{LegendRule, CommanderReturn}` from `Action::Answer`.
 pub fn resume_sba_prompt(
     state: &mut GameState,
@@ -259,6 +321,21 @@ pub fn resume_sba_prompt(
                     return Ok(paused);
                 }
             }
+        }
+        SbaPromptKind::PlaceAura { aura, candidates } => {
+            let ChoiceAnswer::PickObject { id } = answer else {
+                return Err(EngineError::IllegalAction(
+                    "pick what the Aura enchants".into(),
+                ));
+            };
+            if !candidates.contains(&id) {
+                return Err(EngineError::IllegalAction(
+                    "the Aura can't enchant that".into(),
+                ));
+            }
+            state.set_pending_prompt(None);
+            state.set_decision(DecisionState::Priority);
+            attach_as_it_enters(state, aura, Some(TargetRef::Object { id }));
         }
         SbaPromptKind::CommanderReturn {
             owner: _,
