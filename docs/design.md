@@ -22,7 +22,9 @@ Scryfall oracle-cards.jsonl  --mtg-compiler-->  card IR  --mtg-ir-->  cards.bin 
 4. **Keywords** (`parser/keyword.rs`, `parser/shorthand.rs`): many are compiled from the sentence they stand for. `NOT_PLAYED` in `shorthand.rs` lists those nobody plays yet.
 5. **Report** (`support.rs`): what wasn't understood, for the coverage numbers and for players.
 
-What a card gives to something else (a token's "Sacrifice this token: Add {C}", a quote handed out until end of turn, an emblem) stays text on the card. `quoted.rs` compiles each such text once into `CardDatabase::quoted`, and the engine looks it up when it's given. Treasure, Food and the other tokens known by name are in `NAMED_TOKENS`. A keyword that stands for a sentence, like prowess, is given together with its sentence. The same file marks cards that ask for something the engine has no code for (`LEFT_OUT`).
+What a card gives to something else (a token's "Sacrifice this token: Add {C}", a quote handed out until end of turn, an emblem) stays text on the card. `quoted.rs` compiles each such text once into `CardDatabase::quoted`, and the engine looks it up when it's given. Treasure, Food and the other tokens known by name are in `NAMED_TOKENS`. A keyword that stands for a sentence, like prowess, is given together with its sentence. 
+
+**No part is skipped in silence.** `tests/engine_reads_all.rs` reads the source of the card language and of the engine, and lists every variant and field no engine code looks at in `src/unread.txt`. The compiler marks each card that uses one: it does what it can, and says it isn't automatic. When you teach the engine something, the test fails until the list is written again. It can't see code that reads a part and gets it wrong.
 
 ### `cards.bin`
 

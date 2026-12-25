@@ -5,6 +5,9 @@
 //! Also the last look at a finished card: whether it asks for something the engine doesn't do yet.
 //! Then the card says so, instead of leaving that part out without a word.
 
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
 use mtg_ir::{
     AbilityDef, CardDef, HANDED_RULES, KeywordId, LayerMod, NAMED_TOKENS, Quoted, StaticBody,
     UnsupportedReason,
@@ -16,106 +19,12 @@ use crate::input::RawCardInput;
 use crate::intern::Interner;
 use crate::parser::card::{compile_quoted, unsupported_ability};
 use crate::parser::shorthand::{Handed, handed};
+use crate::parts;
 
-/// Parts of an effect the engine has no code for: the effect, and the fields that ask for them.
-/// Take one out when it's done, with a test that plays it.
-const LEFT_OUT: &[(&str, &[&str])] = &[
-    (
-        "grant",
-        &[
-            "assigns_no_combat_damage_this_turn",
-            "cant_be_blocked_by_opponents_creatures",
-            "cant_block_self_this_turn",
-            "exile_resolving_spell_to_linked",
-            "gambit_combat_directive",
-            "grant_suspend_if_missing",
-            "grant_trigger_spell_sunburst",
-            "must_block_self_this_turn",
-            "pay_any_mana_for_damage",
-            "pay_up_to_life_gained_mana_to_draw",
-        ],
-    ),
-    (
-        "animate",
-        &[
-            "choose_basic_land_type",
-            "choose_color",
-            "choose_creature_type",
-        ],
-    ),
-    ("damage", &["soulfire_exile_damage_per_target"]),
-    (
-        "move",
-        &[
-            "choose_at_random_from_exiled_with_self",
-            "leave_chosen_in_graveyard_rest_to_hand",
-            "split_exiled_cost_cards_to_bottom_and_battlefield",
-        ],
-    ),
-    ("phaseOut", &["cant_phase_in_while_source_controlled"]),
-    (
-        "putCounters",
-        &[
-            "allow_exile_counters",
-            "cast_bolas_bonus_loyalty",
-            "choose_counter_on_subject_and_add_one",
-            "conditional_counter_on_type",
-        ],
-    ),
-    ("attach", &["attach_equipment_from_self_lki"]),
-    ("connive", &["for_each_convoking_creature_steps"]),
-    (
-        "copySpell",
-        &[
-            "copy_all_controlled_spells_and_other_abilities",
-            "copy_event_ability",
-            "copy_per_sacrificed_cost",
-            "except_colors",
-            "non_legendary",
-        ],
-    ),
-    ("counterSpell", &["on_countered_steal_filter"]),
-    (
-        "forEachPlayerLoop",
-        &["choose_object_to_bind", "exclude_attacked_last_combat"],
-    ),
-    (
-        "partitionKeepByTypes",
-        &[
-            "all_types",
-            "chooser_you",
-            "nonland_only",
-            "put_vow_counter",
-        ],
-    ),
-    (
-        "delayedTrigger",
-        &["return_target_and_sacrificed_at_upkeep"],
-    ),
-    (
-        "grantPlayer",
-        &[
-            "attack_tax_until_your_next_turn",
-            "double_tokens_this_turn",
-            "extra_loyalty_activations_this_turn",
-            "flash_cast_condition",
-            "next_creature_enters_with_plus_counters",
-            "next_spell_cascade",
-            "next_spell_cost_reduction_generic",
-            "next_spell_types",
-            "opponents_spells_cost_more_until_next_turn",
-            "planar_action",
-            "spend_mana_as_any_color_top_of_library",
-            "steal_opponent_entering_creatures_until_eot",
-        ],
-    ),
-    ("grantPlayFromExile", &["cast_spell_cost_tax_for_opponents"]),
-    (
-        "grantGraveyardCast",
-        &["grant_adventure_until_end_of_next_turn"],
-    ),
-    ("castFree", &["at_random", "cast_any_number_from_exiled"]),
-];
+/// What the card language can say and the engine never looks at. `tests/engine_reads_all.rs` finds
+/// these in the engine's source and keeps the list true.
+static UNREAD: LazyLock<BTreeSet<&str>> =
+    LazyLock::new(|| include_str!("unread.txt").lines().collect());
 
 /// Compiles every ability that is given to something else, and marks the cards that give one
 /// nobody can carry out.
@@ -135,61 +44,74 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 .collect();
             face.abilities.extend(more);
         }
-        for ab in card.faces.iter_mut().flat_map(|f| f.abilities.iter_mut()) {
-            if matches!(ab, AbilityDef::Unsupported(_)) {
-                card.fully_supported = false;
-                continue;
-            }
-            let Ok(mut all) = serde_json::to_value(&*ab) else {
-                continue;
-            };
-            let mut found = Found::default();
-            if spell_out(&mut all, interner, &mut found.left_out) {
-                match serde_json::from_value(all.clone()) {
-                    Ok(more) => *ab = more,
-                    Err(_) => found.left_out = true,
+        for face in &mut card.faces {
+            let mut also = Vec::new();
+            for ab in &mut face.abilities {
+                if matches!(ab, AbilityDef::Unsupported(_)) {
+                    card.fully_supported = false;
+                    continue;
                 }
-            }
-            walk(&all, &mut found);
-            let mut missing = found.left_out;
-            for text in found.texts_of_statics {
-                table
-                    .entry(text)
-                    .or_insert_with_key(|t| compile_quoted(t, interner));
-            }
-            for emblem in found.emblems {
-                let text = emblem.join("\n");
-                if !emblems.iter().any(|e| e.oracle_id == text) {
-                    emblems.push(emblem_card(&text, interner));
-                }
-                missing |= emblems
-                    .iter()
-                    .any(|e| e.oracle_id == text && !e.fully_supported);
-            }
-            for text in found.texts {
-                let compiled = table
-                    .entry(text)
-                    .or_insert_with_key(|t| compile_quoted(t, interner));
-                missing |= compiled.is_empty()
-                    || compiled
-                        .iter()
-                        .any(|a| matches!(a, AbilityDef::Unsupported(_)));
-            }
-            if missing {
-                let (text, span) = match &*ab {
-                    AbilityDef::Activated(a) => (a.text.clone(), a.span),
-                    AbilityDef::Triggered(t) => (t.text.clone(), t.span),
-                    AbilityDef::Spell(s) => (None, s.span),
-                    _ => (None, mtg_ir::Span::default()),
+                let Ok(mut all) = serde_json::to_value(&*ab) else {
+                    continue;
                 };
-                *ab = unsupported_ability(
-                    UnsupportedReason::Unparsed,
-                    text.unwrap_or_default(),
-                    span,
-                    vec![span],
-                );
-                card.fully_supported = false;
+                let mut found = Found::default();
+                if spell_out(&mut all, interner, &mut found.left_out) {
+                    match serde_json::from_value(all.clone()) {
+                        Ok(more) => *ab = more,
+                        Err(_) => found.left_out = true,
+                    }
+                }
+                walk(&all, &mut found);
+                found.left_out |= parts::used_by(&*ab)
+                    .iter()
+                    .any(|p| UNREAD.contains(p.as_str()));
+                let mut missing = found.left_out;
+                for text in found.texts_of_statics {
+                    table
+                        .entry(text)
+                        .or_insert_with_key(|t| compile_quoted(t, interner));
+                }
+                for emblem in found.emblems {
+                    let text = emblem.join("\n");
+                    if !emblems.iter().any(|e| e.oracle_id == text) {
+                        emblems.push(emblem_card(&text, interner));
+                    }
+                    missing |= emblems
+                        .iter()
+                        .any(|e| e.oracle_id == text && !e.fully_supported);
+                }
+                for text in found.texts {
+                    let compiled = table
+                        .entry(text)
+                        .or_insert_with_key(|t| compile_quoted(t, interner));
+                    missing |= compiled.is_empty()
+                        || compiled
+                            .iter()
+                            .any(|a| matches!(a, AbilityDef::Unsupported(_)));
+                }
+                if missing {
+                    let (text, span) = match &*ab {
+                        AbilityDef::Activated(a) => (a.text.clone(), a.span),
+                        AbilityDef::Triggered(t) => (t.text.clone(), t.span),
+                        AbilityDef::Spell(s) => (None, s.span),
+                        _ => (None, mtg_ir::Span::default()),
+                    };
+                    let left_out = unsupported_ability(
+                        UnsupportedReason::Unparsed,
+                        text.unwrap_or_default(),
+                        span,
+                        vec![span],
+                    );
+                    // A spell is played by hand then. Anything else does what it can, and says so.
+                    if matches!(ab, AbilityDef::Spell(_)) {
+                        *ab = left_out;
+                    } else {
+                        also.push(left_out);
+                    }
+                    card.fully_supported = false;
+                }
             }
+            face.abilities.extend(also);
         }
     }
     table.retain(|_, abilities| {
@@ -371,25 +293,10 @@ fn walk(v: &Value, found: &mut Found) {
                 {
                     found.texts_of_statics.push(t.to_string());
                 }
-                if let Some((_, fields)) = LEFT_OUT.iter().find(|(op, _)| op == key) {
-                    found.left_out |= fields.iter().any(|f| x.get(f).is_some_and(asks));
-                }
                 walk(x, found);
             }
         }
         Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
         _ => {}
-    }
-}
-
-/// Whether a field says anything but its default.
-fn asks(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(_) => true,
     }
 }

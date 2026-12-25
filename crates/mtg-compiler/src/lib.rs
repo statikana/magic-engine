@@ -5,6 +5,7 @@ pub mod lexer;
 pub mod normalize;
 pub mod overrides;
 pub mod parser;
+pub mod parts;
 mod quoted;
 pub mod support;
 
