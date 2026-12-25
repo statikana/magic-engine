@@ -12,9 +12,7 @@ use mtg_engine::{
 use mtg_engine_e2e::assertions::{
     assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
 };
-use mtg_engine_e2e::cli::{
-    TempDir, run_build_db, run_diff_test, run_inspect_db, run_node_script,
-};
+use mtg_engine_e2e::cli::{TempDir, run_build_db, run_diff_test, run_inspect_db, run_node_script};
 use mtg_engine_e2e::driver::SessionDriver;
 use mtg_engine_e2e::synth::{
     SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
