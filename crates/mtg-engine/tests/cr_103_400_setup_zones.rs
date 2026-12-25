@@ -8,7 +8,7 @@ use common::{
 };
 use mtg_engine::{
     Action, AltCastKind, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec, GameConfig,
-    MacroAction, PlayerId, TargetRef, enumerate_cast_options,
+    MacroAction, MatchSession, PlayerId, TargetRef, enumerate_cast_options,
 };
 use mtg_ir::{
     Amount, CardLayout, CardTypeMask, ColorMask, EffectOp, EffectStep, EventDetail, EventFilter,
@@ -1267,4 +1267,37 @@ fn synth_cr307_4_mdfc_sorcery_front_land_back_enters_battlefield() {
         })
         .count();
     assert_eq!(bf_count, 1);
+}
+
+#[test]
+fn cr_103_8_the_first_turn_is_a_whole_turn_and_only_two_players_skip_its_draw() {
+    for (players, hand) in [(2u8, 7usize), (3, 8), (4, 8)] {
+        let mut b = SynthBundleBuilder::new();
+        let plains = b.add_synth_basic_land("synth_first", "Synth First", "Plains", ManaColor::W);
+        let deck = DeckSpec {
+            commanders: vec![],
+            mainboard: vec![plains; 60],
+            sideboard: vec![],
+        };
+        let mut cfg = GameConfig::standard_1v1();
+        cfg.player_count = players;
+        let mut s =
+            MatchSession::new(b.build_db(), cfg, vec![deck; usize::from(players)], 11).unwrap();
+        for seat in 0..players {
+            s.apply_action(PlayerId(seat), Action::KeepHand).unwrap();
+        }
+        assert_eq!(s.state().phase(), GamePhase::Upkeep);
+        assert_eq!(s.state().players()[0].hand.len(), 7);
+        while s.state().phase() != GamePhase::Main1 {
+            let actor = s.current_actor().unwrap();
+            s.apply_action(actor, Action::PassPriority).unwrap();
+        }
+        let hands: Vec<usize> = s.state().players().iter().map(|p| p.hand.len()).collect();
+        assert_eq!(
+            (s.state().turn_number(), hands[0]),
+            (1, hand),
+            "{players} players"
+        );
+        assert!(hands[1..].iter().all(|&n| n == 7));
+    }
 }

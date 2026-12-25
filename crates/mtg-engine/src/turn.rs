@@ -80,6 +80,14 @@ pub fn begin_opening_mulligans(state: &mut GameState) -> Result<(), EngineError>
     Ok(())
 }
 
+/// For tests that start in the first main phase: everyone passes through the first upkeep and draw step.
+#[cfg(test)]
+pub(crate) fn skip_to_first_main(state: &mut GameState) {
+    while state.phase() != GamePhase::Main1 {
+        pass_priority(state, state.priority_player()).unwrap();
+    }
+}
+
 pub fn legal_turn_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
     let mut actions = Vec::new();
     match state.decision() {
@@ -279,19 +287,11 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
         }
     }
 
-    state.set_phase(GamePhase::Main1);
     state.set_turn_number(1);
     state.set_turn_serial(1);
     state.set_last_normal_turn_player(Some(active));
-    state.clear_passed_priority();
-    emit_event(
-        state,
-        AtomicEventKind::PhaseStepEntered {
-            phase: GamePhase::Main1,
-            active_player: active,
-        },
-    );
-    let _ = grant_priority_with_sba_and_triggers(state)?;
+    // A turn like any other. Only the draw is special (CR 103.8a), see `execute_draw_step`.
+    let _ = enter_phase(state, GamePhase::Untap)?;
     Ok(true)
 }
 
@@ -1367,9 +1367,8 @@ fn collect_untap_step_candidates(
 
 pub(crate) fn execute_draw_step(state: &mut GameState) -> Result<TurnAdvanceOutcome, EngineError> {
     let active = state.active_player();
-    // Clear `doesnt_untap_next_untap`? It already prevented untap in untap step; clear once expired on that player's untap! Actually clear in untap? Wait: let's clear it in untap if already skipped; here draw step checks:
-    let skip_first_turn_2p =
-        state.turn_number() == 1 && active == PlayerId(0) && state.players().len() == 2;
+    // CR 103.8a: whoever starts a two-player game skips this draw. With more players nobody does (103.8c).
+    let skip_first_turn_2p = state.turn_number() == 1 && state.players().len() == 2;
     let skip_once = state.player(active).is_some_and(|p| p.skip_draw_step_once);
     if skip_once && let Some(p) = state.player_mut(active) {
         p.skip_draw_step_once = false;
@@ -2297,7 +2296,9 @@ mod tests {
         );
         assert_eq!(state.mulligan_bottom_remaining(PlayerId(0)), 0);
         assert_eq!(state.player(PlayerId(0)).unwrap().hand.len(), 6);
-        assert_eq!(state.phase(), GamePhase::Main1);
+        assert_eq!(state.phase(), GamePhase::Upkeep);
+        skip_to_first_main(&mut state);
+        assert_eq!(state.player(PlayerId(0)).unwrap().hand.len(), 6);
         assert_eq!(state.decision(), &DecisionState::Priority);
         assert_eq!(state.active_player(), PlayerId(0));
         assert_eq!(state.priority_player(), PlayerId(0));
@@ -2628,6 +2629,7 @@ mod tests {
         begin_opening_mulligans(&mut state).unwrap();
         apply_mulligan_action(&mut state, PlayerId(0), &Action::KeepHand).unwrap();
         apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
+        skip_to_first_main(&mut state);
 
         // Enter BeginCombat -> DeclareAttackers (0 attackers) with 1 additional combat + additional main after combat.
         state.set_additional_combat_phases(1);
@@ -2765,6 +2767,7 @@ mod tests {
         apply_concede(&mut state, PlayerId(0)).unwrap();
         apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
         assert!(apply_mulligan_action(&mut state, PlayerId(2), &Action::KeepHand).unwrap());
+        skip_to_first_main(&mut state);
         assert_eq!(state.phase(), GamePhase::Main1);
         assert_eq!(state.active_player(), PlayerId(1));
         assert_eq!(state.last_normal_turn_player(), Some(PlayerId(1)));
@@ -3824,6 +3827,7 @@ mod tests {
             begin_opening_mulligans(&mut state).unwrap();
             apply_mulligan_action(&mut state, PlayerId(0), &Action::KeepHand).unwrap();
             apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
+            skip_to_first_main(&mut state);
 
             let bf_obj = synth_put_card_on_bf(&mut state, PlayerId(1), CardDefId(0));
             let p0_hand_card = state.player(PlayerId(0)).unwrap().hand[0];
@@ -4039,6 +4043,7 @@ mod tests {
             begin_opening_mulligans(&mut state).unwrap();
             apply_mulligan_action(&mut state, PlayerId(0), &Action::KeepHand).unwrap();
             apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
+            skip_to_first_main(&mut state);
 
             let w1 = synth_put_card_on_bf(&mut state, PlayerId(0), CardDefId(1));
             state
@@ -4153,6 +4158,7 @@ mod tests {
             begin_opening_mulligans(&mut state).unwrap();
             apply_mulligan_action(&mut state, PlayerId(0), &Action::KeepHand).unwrap();
             apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
+            skip_to_first_main(&mut state);
 
             let p0_hand_card = state.player(PlayerId(0)).unwrap().hand[0];
             let pid1 = state.allocate_prompt_id();

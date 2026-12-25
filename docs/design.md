@@ -71,7 +71,7 @@ Everything outside goes through this one type (`session.rs`): the CLI, WebAssemb
 The same decks, seed and moves give the same game, byte for byte, on every machine. Kept games are only their moves, so this can't break:
 
 - No clock, no unseeded randomness and no `HashMap` order in anything that affects a game.
-- The random numbers are part of the state (`rng.rs`): `SplitMix64` for games, `Mulberry32` for replays recorded with the old TypeScript engine.
+- The random numbers are part of the state (`rng.rs`): `SplitMix64` for games. `Mulberry32` is still there for games kept from before.
 - A rules fix can change how an old game replays. Whoever keeps games should note the engine's commit with each one.
 
 ## Toward an AI
@@ -84,7 +84,3 @@ What's there:
 - In `mtg-py`: `VecEnvCore`, many games stepped together. Python itself can only load a card database so far.
 
 Not built yet, in the order planned: tree search over determinized games (ISMCTS) with one win chance per player, so it also works at a table of four; Python bindings for `VecEnvCore`; then a network trained on kept games and self-play, plugged in as a `StateEvaluator`.
-
-## The old TypeScript engine
-
-This engine replaced one in TypeScript. `mtg-cli diff-test` and `replay.rs` replay games recorded there and compare the two after every move. Where they differ on purpose, the comments in `replay.rs` say so. Nothing records new games of that kind any more.

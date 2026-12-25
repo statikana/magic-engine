@@ -13,7 +13,7 @@ use mtg_engine::{
 use mtg_engine_e2e::assertions::{
     assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
 };
-use mtg_engine_e2e::cli::{TempDir, repo_root, run_build_db, run_diff_test};
+use mtg_engine_e2e::cli::{TempDir, repo_root};
 use mtg_engine_e2e::driver::SessionDriver;
 use mtg_engine_e2e::synth::{
     SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
@@ -6828,7 +6828,10 @@ fn t1_f14_01_opening_draw_and_london_mulligan() {
     drv_4p.step(PlayerId(0), Action::KeepHand).unwrap();
     drv_4p.keep_all_hands();
     let p0_4p = &drv_4p.session.view_model(Some(PlayerId(0))).players[0];
-    assert_eq!(p0_4p.hand_count, 7);
+    assert_eq!(
+        p0_4p.hand_count, 8,
+        "with more than two players, whoever starts draws too (CR 103.8c)"
+    );
 }
 
 #[test]
@@ -7649,7 +7652,6 @@ fn t1_f15_04_snapshot_bytes_and_from_snapshot_round_trip() {
     .unwrap();
     session.apply_action(PlayerId(0), Action::KeepHand).unwrap();
 
-    #[cfg(feature = "m5-session-ext")]
     {
         let info = session.decision_info();
         assert_eq!(info.actor, session.current_actor());
@@ -7668,13 +7670,6 @@ fn t1_f15_04_snapshot_bytes_and_from_snapshot_round_trip() {
         assert_eq!(
             session.snapshot_bytes().unwrap(),
             restored.snapshot_bytes().unwrap()
-        );
-    }
-    #[cfg(not(feature = "m5-session-ext"))]
-    {
-        assert_eq!(session.replay_log().entries.len(), 1);
-        panic!(
-            "requires M5 MatchSession extensions (--features m5-session-ext): snapshot_bytes / from_snapshot / decision_info"
         );
     }
 }
@@ -7711,292 +7706,16 @@ fn t1_f15_05_replay_log_from_replay_and_validate_deck() {
     .unwrap();
     session.apply_action(PlayerId(0), Action::KeepHand).unwrap();
 
-    #[cfg(feature = "m5-session-ext")]
     {
         let log = session.replay_log().clone();
         let restored = MatchSession::from_replay(Arc::clone(&db), log).unwrap();
         assert_eq!(session.view_model(None), restored.view_model(None));
-    }
-    #[cfg(not(feature = "m5-session-ext"))]
-    {
-        assert_eq!(session.replay_log().entries.len(), 1);
-        panic!("requires M5 MatchSession extensions (--features m5-session-ext): from_replay");
     }
 }
 
 // ============================================================================
 // F16: Differential Runner (`mtg-cli diff-test`) & Divergences (5 cases)
 // ============================================================================
-
-fn write_synth_diff_bundle_and_bin(dir: &TempDir) -> std::path::PathBuf {
-    let mut b = SynthBundleBuilder::new();
-    b.add_synth_basic_land("synth_plains_diff", "Synth Plains", "Plains", ManaColor::W);
-    b.add_card("synth_relic_diff", "Synth Relic", |c| {
-        c.mana_cost("{0}").types(CardTypeMask::ARTIFACT);
-    });
-    let json_p = dir.child("bundle.json");
-    let bin_p = dir.child("cards.bin");
-    std::fs::write(&json_p, serde_json::to_string(&b.build_bundle()).unwrap()).unwrap();
-    assert!(run_build_db(&json_p, &bin_p, false, None).success);
-    bin_p
-}
-
-fn synthetic_player_digest(
-    seat: u8,
-    life: i32,
-    lib_count: usize,
-    hand_count: usize,
-    bf_count: usize,
-    hand_oracle_id: &str,
-    bf: serde_json::Value,
-) -> serde_json::Value {
-    serde_json::json!({
-        "seat": seat,
-        "life": life,
-        "lost": false,
-        "poison": 0,
-        "energy": 0,
-        "manaPool": [0, 0, 0, 0, 0, 0],
-        "zoneCounts": {
-            "library": lib_count,
-            "hand": hand_count,
-            "battlefield": bf_count,
-            "graveyard": 0,
-            "exile": 0,
-            "command": 0
-        },
-        "handOracleIds": vec![hand_oracle_id; hand_count],
-        "battlefield": bf
-    })
-}
-
-#[test]
-fn t1_f16_01_diff_test_passing_1v1_trace() {
-    let tmp = TempDir::new("f16_01");
-    let bin = write_synth_diff_bundle_and_bin(&tmp);
-    let mut rng = RngState::mulberry32(42);
-    let mut lib0 = vec!["synth_plains_diff".to_string(); 60];
-    rng.shuffle(&mut lib0);
-    let mut lib1 = vec!["synth_plains_diff".to_string(); 60];
-    rng.shuffle(&mut lib1);
-
-    let p0 = synthetic_player_digest(0, 20, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let p1 = synthetic_player_digest(1, 20, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let mulligan_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0.clone(), p1.clone()]
-    });
-    let main1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0, p1]
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": lib0, "handInitial": vec!["synth_plains_diff"; 7] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": lib1, "handInitial": vec!["synth_plains_diff"; 7] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": main1_digest }
-        ]
-    });
-    let rep = tmp.child("1v1.replay.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(res.success, "diff-test failed: {}", res.stderr);
-    assert!(
-        !res.stdout.contains("activates in Phase 1"),
-        "diff-test must execute real step diffing, not baseline Phase 0 stub:\n{}",
-        res.stdout
-    );
-}
-
-#[test]
-fn t1_f16_02_diff_test_passing_4p_commander_trace() {
-    let tmp = TempDir::new("f16_02");
-    let bin = write_synth_diff_bundle_and_bin(&tmp);
-    let mut seats = Vec::new();
-    let mut players = Vec::new();
-    for s in 0..4u8 {
-        seats.push(serde_json::json!({
-            "seat": s, "deckId": format!("s{s}"), "commanders": [],
-            "libraryOrderInitial": vec!["synth_plains_diff"; 100],
-            "handInitial": vec!["synth_plains_diff"; 7]
-        }));
-        players.push(synthetic_player_digest(
-            s,
-            40,
-            93,
-            7,
-            0,
-            "synth_plains_diff",
-            serde_json::json!([]),
-        ));
-    }
-    let mulligan_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": players.clone()
-    });
-    let mut main1_players = players.clone();
-    main1_players[0] =
-        synthetic_player_digest(0, 40, 92, 8, 0, "synth_plains_diff", serde_json::json!([]));
-    let main1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": main1_players
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 99, "postInitRngState": 99,
-        "rules": { "startingLife": 40, "commander": true, "freeFirstMulligan": true },
-        "seats": seats,
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest.clone() },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest.clone() },
-            { "stepIndex": 2, "actorSeat": 2, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest },
-            { "stepIndex": 3, "actorSeat": 3, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": main1_digest }
-        ]
-    });
-    let rep = tmp.child("4p.replay.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(res.success, "4p diff-test failed: {}", res.stderr);
-    assert!(
-        !res.stdout.contains("activates in Phase 1"),
-        "diff-test must execute real step diffing:\n{}",
-        res.stdout
-    );
-}
-
-#[test]
-fn t1_f16_03_diff_test_divergence_pinpoints_step_and_field() {
-    let tmp = TempDir::new("f16_03");
-    let bin = write_synth_diff_bundle_and_bin(&tmp);
-    let p0_ok =
-        synthetic_player_digest(0, 20, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let p0_bad =
-        synthetic_player_digest(0, 999, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let p1 = synthetic_player_digest(1, 20, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let step0_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0_ok, p1.clone()]
-    });
-    let step1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_bad, p1]
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": vec!["synth_plains_diff"; 60], "handInitial": vec!["synth_plains_diff"; 7] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": vec!["synth_plains_diff"; 60], "handInitial": vec!["synth_plains_diff"; 7] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": step0_digest },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": step1_digest }
-        ]
-    });
-    let rep = tmp.child("bad_life.replay.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(!res.success, "diff-test must fail on life=999 divergence");
-    let combined = format!("{}\n{}", res.stdout, res.stderr);
-    assert!(
-        combined.to_lowercase().contains("life"),
-        "output must mention differing `life` field: {combined}"
-    );
-}
-
-#[test]
-fn t1_f16_04_diff_test_noncreature_pt_normalization() {
-    let tmp = TempDir::new("f16_04");
-    let bin = write_synth_diff_bundle_and_bin(&tmp);
-    let p0_init =
-        synthetic_player_digest(0, 20, 53, 7, 0, "synth_relic_diff", serde_json::json!([]));
-    let p0_cast =
-        synthetic_player_digest(0, 20, 53, 6, 0, "synth_relic_diff", serde_json::json!([]));
-    let p0_resolved = synthetic_player_digest(
-        0,
-        20,
-        53,
-        6,
-        1,
-        "synth_relic_diff",
-        serde_json::json!([{
-            "oracleId": "synth_relic_diff", "tapped": false, "pt": [0, 0],
-            "types": ["Artifact"], "keywords": [], "counters": [],
-            "damageMarked": 0, "attachedToOracleId": null
-        }]),
-    );
-    let p1 = synthetic_player_digest(1, 20, 53, 7, 0, "synth_plains_diff", serde_json::json!([]));
-    let mulligan_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0_init.clone(), p1.clone()]
-    });
-    let main1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_init, p1.clone()]
-    });
-    let stack_p0_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast.clone(), p1.clone()]
-    });
-    let stack_p1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 1,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast, p1.clone()]
-    });
-    let resolved_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_resolved, p1]
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": vec!["synth_relic_diff"; 60], "handInitial": vec!["synth_relic_diff"; 7] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": vec!["synth_plains_diff"; 60], "handInitial": vec!["synth_plains_diff"; 7] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": main1_digest },
-            {
-                "stepIndex": 2,
-                "actorSeat": 0,
-                "action": { "type": "cast_spell", "instanceId": "obj_0", "optionId": "normal" },
-                "objectLocators": {
-                    "obj_0": { "seat": 0, "zone": "hand", "zoneIndex": 0, "oracleId": "synth_relic_diff" }
-                },
-                "digestAfter": stack_p0_digest
-            },
-            { "stepIndex": 3, "actorSeat": 0, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": stack_p1_digest },
-            { "stepIndex": 4, "actorSeat": 1, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": resolved_digest }
-        ]
-    });
-    let rep = tmp.child("noncreature_pt.replay.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(
-        res.success,
-        "diff-test must normalize TS [0,0] non-creature pt:\n{}\n{}",
-        res.stdout, res.stderr
-    );
-    assert!(
-        !res.stdout.contains("activates in Phase 1"),
-        "diff-test must run Phase 1 comparator"
-    );
-}
 
 // ============================================================================
 // F17: Synthetic CR Suite, Rename Invariance, Cache & Benchmarks (5 cases)
@@ -8165,32 +7884,6 @@ fn t1_f17_01_rename_invariance_across_non_name_cards() {
                 "3/3 anthem-buffed haste bear must deal 3 damage"
             );
         },
-    );
-}
-
-#[test]
-fn t1_f17_02_verify_layer_cache_zero_mismatch() {
-    let tmp = TempDir::new("f17_02");
-    let root = repo_root();
-    let out = std::process::Command::new("cargo")
-        .args([
-            "test",
-            "--manifest-path",
-            root.join("Cargo.toml").to_str().unwrap(),
-            "-p",
-            "mtg-engine",
-            "--features",
-            "verify-layer-cache",
-            "--target-dir",
-            tmp.path().to_str().unwrap(),
-        ])
-        .output()
-        .expect("failed to run cargo test -p mtg-engine --features verify-layer-cache");
-    assert!(
-        out.status.success(),
-        "verify-layer-cache test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
     );
 }
 

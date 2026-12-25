@@ -1097,6 +1097,16 @@ impl SessionDriver {
                 _ => break,
             }
         }
+        // On through the first upkeep and draw step, to where lands can be played.
+        while self.session.state().turn_number() == 1
+            && matches!(
+                self.session.state().phase(),
+                mtg_ir::GamePhase::Upkeep | mtg_ir::GamePhase::Draw
+            )
+            && self.decision() == DecisionState::Priority
+        {
+            self.pass_priority();
+        }
     }
 
     pub fn pass_priority(&mut self) -> StepOutcome {

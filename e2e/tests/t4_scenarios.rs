@@ -12,9 +12,7 @@ use mtg_engine::{
 use mtg_engine_e2e::assertions::{
     assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
 };
-use mtg_engine_e2e::cli::{
-    TempDir, run_build_db, run_diff_test, run_inspect_db_release, run_node_script,
-};
+use mtg_engine_e2e::cli::{TempDir, run_build_db, run_inspect_db_release};
 use mtg_engine_e2e::driver::{SessionDriver, play_deterministic_random_game};
 use mtg_engine_e2e::synth::{
     SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
@@ -637,7 +635,6 @@ fn t4_05_snapshot_persistence_and_replay_recovery_simulation() {
     drv.keep_all_hands();
     drv.advance_to(4, GamePhase::Main1, 256).unwrap();
 
-    #[cfg(feature = "m5-session-ext")]
     {
         let tmp = TempDir::new("t4_05");
         let snap_path = tmp.child("match.snap");
@@ -657,11 +654,6 @@ fn t4_05_snapshot_persistence_and_replay_recovery_simulation() {
         }
         assert_eq!(drv.session.view_model(None), from_snap.view_model(None));
         assert_eq!(drv.session.view_model(None), from_rep.view_model(None));
-    }
-    #[cfg(not(feature = "m5-session-ext"))]
-    {
-        assert!(drv.session.state().turn_number() >= 4);
-        panic!("requires M5 MatchSession extensions (--features m5-session-ext)");
     }
 }
 
@@ -1395,64 +1387,6 @@ fn t4_08_multiface_and_alternate_casting_mechanics_showcase() {
     drv.pass_priority();
     drv.pass_priority();
     assert!(drv.find_battlefield_object(PlayerId(0), adv).is_some());
-}
-
-#[test]
-fn t4_09_full_ts_bridge_to_rust_diff_test_pipeline() {
-    let tmp = TempDir::new("t4_09");
-    let precons_json = tmp.child("precons.ir-v2.json");
-    let precons_bin = tmp.child("precons.cards.bin");
-    let r_1v1 = tmp.child("1v1.replay.json");
-    let r_4p = tmp.child("4p.replay.json");
-
-    let exp = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &[
-            "--precons",
-            "--out",
-            precons_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(exp.success, "export-ir-v2 --precons failed: {}", exp.stderr);
-    assert!(run_build_db(&precons_json, &precons_bin, false, Some(3)).success);
-    let ins = run_inspect_db_release(&precons_bin, true);
-    assert!(ins.success);
-    assert!(ins.stdout.contains("Bundled decks:   41"));
-    assert!(ins.stdout.contains("0 missing, 0 unsupported"));
-
-    assert!(
-        run_node_script(
-            "scripts/record-ts-replay.ts",
-            &[
-                "--mode",
-                "1v1",
-                "--seed",
-                "42",
-                "--out",
-                r_1v1.to_string_lossy().as_ref()
-            ]
-        )
-        .success
-    );
-    assert!(
-        run_node_script(
-            "scripts/record-ts-replay.ts",
-            &[
-                "--mode",
-                "4p",
-                "--seed",
-                "99",
-                "--out",
-                r_4p.to_string_lossy().as_ref()
-            ]
-        )
-        .success
-    );
-
-    let d1 = run_diff_test(&precons_bin, &r_1v1);
-    assert!(d1.success && !d1.stdout.contains("activates in Phase 1"));
-    let d4 = run_diff_test(&precons_bin, &r_4p);
-    assert!(d4.success && !d4.stdout.contains("activates in Phase 1"));
 }
 
 #[test]

@@ -72,19 +72,8 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-pub fn peckhamr_root() -> Option<PathBuf> {
-    if let Ok(val) = std::env::var("PECKHAMR_DIR") {
-        let p = PathBuf::from(val);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let sibling = repo_root().parent()?.join("peckhamr.com");
-    if sibling.exists() {
-        Some(sibling)
-    } else {
-        None
-    }
+fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| repo_root().join("target"), PathBuf::from)
 }
 
 pub fn mtg_cli_binary() -> &'static PathBuf {
@@ -108,7 +97,7 @@ pub fn mtg_cli_binary() -> &'static PathBuf {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        root.join("target").join("debug").join("mtg-cli")
+        target_dir().join("debug").join("mtg-cli")
     })
 }
 
@@ -131,7 +120,7 @@ pub fn mtg_cli_release_binary() -> &'static PathBuf {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        root.join("target").join("release").join("mtg-cli")
+        target_dir().join("release").join("mtg-cli")
     })
 }
 
@@ -179,48 +168,6 @@ fn run_inspect_db_with_bin(bin: &Path, db_bin: &Path, verify_precons: bool) -> C
         args.push("--verify-precons");
     }
     run_bin(bin, &args)
-}
-
-pub fn run_diff_test(db_bin: &Path, replay_json: &Path) -> CliOutput {
-    let bin = mtg_cli_binary();
-    let db_s = db_bin.to_string_lossy().into_owned();
-    let rep_s = replay_json.to_string_lossy().into_owned();
-    run_bin(bin, &["diff-test", &db_s, &rep_s])
-}
-
-pub fn run_node_script(script_rel_path: &str, args: &[&str]) -> CliOutput {
-    let root = peckhamr_root().expect("peckhamr.com repository must exist on disk for TS bridge");
-    let script = root.join(script_rel_path);
-    let out = Command::new("node")
-        .current_dir(&root)
-        .arg(&script)
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run node {}: {e}", script.display()));
-    CliOutput {
-        status_code: out.status.code(),
-        success: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
-}
-
-/// Verifies the target Node bridge script exists on disk and did not fail due to
-/// `MODULE_NOT_FOUND` (preventing negative CLI tests from passing vacuously when absent).
-pub fn assert_node_script_present(script_rel_path: &str, res: &CliOutput) {
-    let root = peckhamr_root().expect("peckhamr.com repository must exist on disk");
-    let script = root.join(script_rel_path);
-    assert!(
-        script.exists(),
-        "TS bridge script {} does not exist yet",
-        script.display()
-    );
-    assert!(
-        !res.stderr.contains("MODULE_NOT_FOUND") && !res.stderr.contains("Cannot find module"),
-        "Node failed to load {}:\n{}",
-        script.display(),
-        res.stderr
-    );
 }
 
 /// Writes a synthetic UTF-8 JSONL string as a `.jsonl.gz` file inside `TempDir` using Node's

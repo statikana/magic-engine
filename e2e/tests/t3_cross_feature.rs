@@ -12,7 +12,7 @@ use mtg_engine::{
 use mtg_engine_e2e::assertions::{
     assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
 };
-use mtg_engine_e2e::cli::{TempDir, run_build_db, run_diff_test, run_inspect_db, run_node_script};
+use mtg_engine_e2e::cli::{TempDir, run_build_db, run_inspect_db};
 use mtg_engine_e2e::driver::SessionDriver;
 use mtg_engine_e2e::synth::{
     SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
@@ -1671,18 +1671,12 @@ fn t3_12_mulberry32_compat_replay_and_snapshot_equivalence() {
     drv.keep_all_hands();
     drv.advance_to(3, GamePhase::Main1, 32).unwrap();
 
-    #[cfg(feature = "m5-session-ext")]
     {
         let snap = drv.session.snapshot_bytes().unwrap();
         let from_snap = MatchSession::from_snapshot(Arc::clone(&db), &snap).unwrap();
         let from_rep = MatchSession::from_replay(db, drv.session.replay_log().clone()).unwrap();
         assert_eq!(drv.session.view_model(None), from_snap.view_model(None));
         assert_eq!(drv.session.view_model(None), from_rep.view_model(None));
-    }
-    #[cfg(not(feature = "m5-session-ext"))]
-    {
-        assert!(!drv.session.replay_log().entries.is_empty());
-        panic!("requires M5 MatchSession extensions (--features m5-session-ext)");
     }
 }
 
@@ -2500,139 +2494,4 @@ fn t3_18_cr613_8_dependency_and_combat_flying_reach_legality() {
         matches!(blk_res, Err(EngineError::IllegalAction(_))),
         "CR 613.8a: ground Bear cannot block Artifact Creature that gained Construct -> Bird -> Flying (expected IllegalAction, got {blk_res:?})"
     );
-}
-
-#[test]
-fn t3_19_ts_replay_diff_test_and_known_cr_divergences_allowlist() {
-    let tmp = TempDir::new("t3_19");
-    let mut b = SynthBundleBuilder::new();
-    b.add_synth_basic_land("synth_plains_t3_19", "Synth Plains", "Plains", ManaColor::W);
-    b.add_card("synth_relic_t3_19", "Synth Relic", |c| {
-        c.mana_cost("{0}").types(CardTypeMask::ARTIFACT);
-    });
-    let j = tmp.child("b.json");
-    let bin = tmp.child("b.bin");
-    std::fs::write(&j, serde_json::to_string(&b.build_bundle()).unwrap()).unwrap();
-    assert!(run_build_db(&j, &bin, false, None).success);
-
-    let p0_init = serde_json::json!({
-        "seat": 0, "life": 20, "lost": false, "poison": 0, "energy": 0,
-        "manaPool": [0, 0, 0, 0, 0, 0],
-        "zoneCounts": { "library": 53, "hand": 7, "battlefield": 0, "graveyard": 0, "exile": 0, "command": 0 },
-        "handOracleIds": vec!["synth_relic_t3_19"; 7],
-        "battlefield": []
-    });
-    let p1_init = serde_json::json!({
-        "seat": 1, "life": 20, "lost": false, "poison": 0, "energy": 0,
-        "manaPool": [0, 0, 0, 0, 0, 0],
-        "zoneCounts": { "library": 53, "hand": 7, "battlefield": 0, "graveyard": 0, "exile": 0, "command": 0 },
-        "handOracleIds": vec!["synth_plains_t3_19"; 7],
-        "battlefield": []
-    });
-    let d0 = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0_init.clone(), p1_init.clone()]
-    });
-    let d1 = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_init, p1_init.clone()]
-    });
-    let p0_cast = serde_json::json!({
-        "seat": 0, "life": 20, "lost": false, "poison": 0, "energy": 0,
-        "manaPool": [0, 0, 0, 0, 0, 0],
-        "zoneCounts": { "library": 53, "hand": 6, "battlefield": 0, "graveyard": 0, "exile": 0, "command": 0 },
-        "handOracleIds": vec!["synth_relic_t3_19"; 6],
-        "battlefield": []
-    });
-    let d2 = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast.clone(), p1_init.clone()]
-    });
-    let d3 = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 1,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast, p1_init.clone()]
-    });
-    let p0_bf = serde_json::json!({
-        "seat": 0, "life": 20, "lost": false, "poison": 0, "energy": 0,
-        "manaPool": [0, 0, 0, 0, 0, 0],
-        "zoneCounts": { "library": 53, "hand": 6, "battlefield": 1, "graveyard": 0, "exile": 0, "command": 0 },
-        "handOracleIds": vec!["synth_relic_t3_19"; 6],
-        "battlefield": [{
-            "oracleId": "synth_relic_t3_19", "tapped": false, "pt": [0, 0],
-            "types": ["Artifact"], "keywords": [], "counters": [],
-            "damageMarked": 0, "attachedToOracleId": null
-        }]
-    });
-    let d4 = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_bf, p1_init]
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": vec!["synth_relic_t3_19"; 60], "handInitial": vec!["synth_relic_t3_19"; 7] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": vec!["synth_plains_t3_19"; 60], "handInitial": vec!["synth_plains_t3_19"; 7] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": d0 },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": d1 },
-            {
-                "stepIndex": 2, "actorSeat": 0,
-                "action": { "type": "cast_spell", "instanceId": "c_relic_0", "optionId": "normal" },
-                "objectLocators": { "c_relic_0": { "seat": 0, "zone": "hand", "zoneIndex": 0, "oracleId": "synth_relic_t3_19" } },
-                "digestAfter": d2
-            },
-            { "stepIndex": 3, "actorSeat": 0, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": d3 },
-            { "stepIndex": 4, "actorSeat": 1, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": d4 }
-        ]
-    });
-    let rep = tmp.child("trace.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(res.success, "diff-test failed: {}", res.stderr);
-    assert!(!res.stdout.contains("activates in Phase 1"));
-}
-
-#[test]
-fn t3_20_full_ir_bridge_smoke_pipeline() {
-    let tmp = TempDir::new("t3_20");
-    let ir_json = tmp.child("precons.ir-v2.json");
-    let cards_bin = tmp.child("precons.cards.bin");
-    let replay_json = tmp.child("1v1.replay.json");
-
-    let exp = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &["--precons", "--out", ir_json.to_string_lossy().as_ref()],
-    );
-    assert!(exp.success, "export-ir-v2 failed: {}", exp.stderr);
-    assert!(run_build_db(&ir_json, &cards_bin, false, Some(3)).success);
-    let ins = run_inspect_db(&cards_bin, true);
-    assert!(
-        ins.success,
-        "inspect-db --verify-precons failed: {}",
-        ins.stderr
-    );
-
-    let rec = run_node_script(
-        "scripts/record-ts-replay.ts",
-        &[
-            "--mode",
-            "1v1",
-            "--seed",
-            "42",
-            "--out",
-            replay_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(rec.success, "record-ts-replay failed: {}", rec.stderr);
-
-    let diff = run_diff_test(&cards_bin, &replay_json);
-    assert!(diff.success, "diff-test failed: {}", diff.stderr);
-    assert!(!diff.stdout.contains("activates in Phase 1"));
 }

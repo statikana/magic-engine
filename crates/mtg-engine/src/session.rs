@@ -141,6 +141,15 @@ impl MatchSession {
         state_current_actor(&self.state)
     }
 
+    /// See `turn::skip_to_first_main`.
+    #[cfg(test)]
+    pub(crate) fn skip_to_first_main(&mut self) {
+        while self.state.phase() != mtg_ir::GamePhase::Main1 {
+            let actor = self.current_actor().unwrap();
+            self.apply_action(actor, Action::PassPriority).unwrap();
+        }
+    }
+
     pub fn decision_info(&self) -> DecisionInfo {
         let actor = self.current_actor();
         let state_kind = match current_decision_state(&self.state) {
@@ -2290,6 +2299,7 @@ mod tests {
                 },
             )
             .unwrap();
+        session.skip_to_first_main();
         assert_eq!(session.state().players()[0].hand.len(), 6);
         assert_eq!(session.current_actor(), Some(PlayerId(0)));
 
@@ -2495,6 +2505,7 @@ mod tests {
         .unwrap();
         session.apply_action(PlayerId(0), Action::KeepHand).unwrap();
         session.apply_action(PlayerId(1), Action::KeepHand).unwrap();
+        session.skip_to_first_main();
 
         // Put Synth Hand Spy, Synth Lens, and a Forest onto P0's battlefield (find in hand or library).
         let find_p0 = |s: &GameState, def: CardDefId| -> ObjectId {
@@ -2701,6 +2712,7 @@ mod tests {
         for seat in 0..4u8 {
             s4.apply_action(PlayerId(seat), Action::KeepHand).unwrap();
         }
+        s4.skip_to_first_main();
         let p2_card = s4.state().players()[2].hand[0];
         let _ = move_object_raw(
             &mut s4.state,
@@ -3256,6 +3268,7 @@ mod tests {
         for seat in 0..4u8 {
             s.apply_action(PlayerId(seat), Action::KeepHand).unwrap();
         }
+        s.skip_to_first_main();
         s
     }
 
@@ -3708,6 +3721,7 @@ mod tests {
         for seat in 0..4u8 {
             s2.apply_action(PlayerId(seat), Action::KeepHand).unwrap();
         }
+        s2.skip_to_first_main();
         let p2_spell = s2.state().players()[0].hand[0];
         s2.apply_macro_action(
             PlayerId(0),
@@ -4110,6 +4124,7 @@ mod tests {
             .unwrap();
             s.apply_action(PlayerId(0), Action::KeepHand).unwrap();
             s.apply_action(PlayerId(1), Action::KeepHand).unwrap();
+            s.skip_to_first_main();
             s
         };
 
@@ -4583,6 +4598,7 @@ mod tests {
         .unwrap();
         s.apply_action(PlayerId(0), Action::KeepHand).unwrap();
         s.apply_action(PlayerId(1), Action::KeepHand).unwrap();
+        s.skip_to_first_main();
 
         // Move P0's commander from Command zone to Battlefield, spawn Synth Sacrifice Copier on BF, and Synth Sac Spell in hand.
         let cmd_in_cmd = s.state().player(PlayerId(0)).unwrap().command[0];

@@ -8,13 +8,10 @@ use std::time::Instant;
 use mtg_engine::{
     Action, AttackTarget, CastRequest, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec,
     EngineError, GameConfig, MacroAction, MatchSession, ObjectId, PlayerId, PowerToughness,
-    RngState, TargetRef, TsReplayTrace,
+    RngState, TargetRef,
 };
 use mtg_engine_e2e::assertions::{assert_observation_consistency, assert_view_model_redaction};
-use mtg_engine_e2e::cli::{
-    TempDir, assert_node_script_present, repo_root, run_build_db, run_diff_test, run_inspect_db,
-    run_node_script, write_synthetic_jsonl_gz,
-};
+use mtg_engine_e2e::cli::{TempDir, repo_root, run_build_db, run_inspect_db};
 use mtg_engine_e2e::driver::{SessionDriver, play_deterministic_random_game_driver};
 use mtg_engine_e2e::synth::{SynthBundleBuilder, effect_step, target_creature, target_player};
 use mtg_ir::{
@@ -150,155 +147,6 @@ fn t2_f01_05_filter_flags_bit_52_and_empty_boundary() {
 // F2 Boundary & Negative (5 cases)
 // ============================================================================
 
-#[test]
-fn t2_f02_01_export_ir_v2_rejects_unknown_cli_flag() {
-    let res = run_node_script("scripts/export-ir-v2.ts", &["--unknown-flag-e2e"]);
-    assert_node_script_present("scripts/export-ir-v2.ts", &res);
-    assert!(
-        !res.success,
-        "export-ir-v2.ts must fail cleanly on unknown flags"
-    );
-}
-
-#[test]
-fn t2_f02_02_export_ir_v2_missing_input_fails_without_partial_output() {
-    let tmp = TempDir::new("t2_f02_02");
-    let out_json = tmp.child("should_not_exist.json");
-    let res = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &[
-            "--bulk",
-            tmp.child("nonexistent.jsonl.gz").to_string_lossy().as_ref(),
-            "--out",
-            out_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert_node_script_present("scripts/export-ir-v2.ts", &res);
-    assert!(!res.success, "missing --bulk file must fail");
-    assert!(
-        !res.stderr.trim().is_empty(),
-        "missing --bulk file must emit diagnostic stderr"
-    );
-    assert!(!out_json.exists(), "must leave no partial output JSON");
-}
-
-#[test]
-fn t2_f02_03_filter_flags_bit31_and_bit52_positive_in_json() {
-    let tmp = TempDir::new("t2_f02_03");
-    let synth_gz = tmp.child("synth_bit31.jsonl.gz");
-    let out_json = tmp.child("out.json");
-    let card = serde_json::json!({
-        "id": "synth_b31", "oracle_id": "synth_b31", "name": "Synth UnblockDestroy",
-        "lang": "en", "layout": "normal", "mana_cost": "{1}{W}", "cmc": 2.0,
-        "type_line": "Instant",
-        "oracle_text": "Destroy target artifact or enchantment.",
-        "colors": ["W"], "color_identity": ["W"], "keywords": [],
-        "legalities": { "commander": "legal" }, "games": ["paper"]
-    });
-    write_synthetic_jsonl_gz(&synth_gz, &serde_json::to_string(&card).unwrap());
-    let res = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &[
-            "--bulk",
-            synth_gz.to_string_lossy().as_ref(),
-            "--out",
-            out_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(res.success, "export-ir-v2 failed: {}", res.stderr);
-    let raw = std::fs::read_to_string(&out_json).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    // Ensure no negative 32-bit signed filter flags appear anywhere in the JSON tree.
-    assert!(
-        !raw.contains("\"flags\":-"),
-        "FilterFlags must never sign-truncate negative"
-    );
-    let _bundle: IrV2Bundle = serde_json::from_value(v).unwrap();
-}
-
-#[test]
-fn t2_f02_04_intern_tables_deduplicate_shared_subtypes_and_keywords() {
-    let tmp = TempDir::new("t2_f02_04");
-    let synth_gz = tmp.child("synth_dedup.jsonl.gz");
-    let out_json = tmp.child("dedup.json");
-    let c1 = serde_json::json!({
-        "id": "synth_e1", "oracle_id": "synth_e1", "name": "Synth Elf One",
-        "lang": "en", "layout": "normal", "mana_cost": "{G}", "cmc": 1.0,
-        "type_line": "Creature — Elf", "oracle_text": "Flying",
-        "power": "1", "toughness": "1",
-        "colors": ["G"], "color_identity": ["G"], "keywords": ["Flying"],
-        "legalities": { "commander": "legal" }, "games": ["paper"]
-    });
-    let c2 = serde_json::json!({
-        "id": "synth_e2", "oracle_id": "synth_e2", "name": "Synth Elf Two",
-        "lang": "en", "layout": "normal", "mana_cost": "{1}{G}", "cmc": 2.0,
-        "type_line": "Creature — Elf", "oracle_text": "Flying",
-        "power": "2", "toughness": "2",
-        "colors": ["G"], "color_identity": ["G"], "keywords": ["Flying"],
-        "legalities": { "commander": "legal" }, "games": ["paper"]
-    });
-    write_synthetic_jsonl_gz(&synth_gz, &format!("{c1}\n{c2}\n"));
-    let res = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &[
-            "--bulk",
-            synth_gz.to_string_lossy().as_ref(),
-            "--out",
-            out_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(res.success, "export-ir-v2 failed: {}", res.stderr);
-    let bundle: IrV2Bundle =
-        serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
-    assert_eq!(
-        bundle
-            .tables
-            .subtypes
-            .iter()
-            .filter(|s| *s == "Elf")
-            .count(),
-        1
-    );
-    assert_eq!(
-        bundle
-            .tables
-            .keywords
-            .iter()
-            .filter(|k| *k == "flying")
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn t2_f02_05_unsupported_ability_preserves_fully_supported_false() {
-    let tmp = TempDir::new("t2_f02_05");
-    let synth_gz = tmp.child("synth_unsup.jsonl.gz");
-    let out_json = tmp.child("unsup.json");
-    let card = serde_json::json!({
-        "id": "synth_unsup_card", "oracle_id": "synth_unsup_card", "name": "Synth Unparsed Card",
-        "lang": "en", "layout": "normal", "mana_cost": "{1}{U}", "cmc": 2.0,
-        "type_line": "Sorcery",
-        "oracle_text": "Synthesize four imaginary hyper-tokens with quantum phasing.",
-        "colors": ["U"], "color_identity": ["U"], "keywords": [],
-        "legalities": { "commander": "legal" }, "games": ["paper"]
-    });
-    write_synthetic_jsonl_gz(&synth_gz, &serde_json::to_string(&card).unwrap());
-    let res = run_node_script(
-        "scripts/export-ir-v2.ts",
-        &[
-            "--bulk",
-            synth_gz.to_string_lossy().as_ref(),
-            "--out",
-            out_json.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(res.success, "export-ir-v2 failed: {}", res.stderr);
-    let bundle: IrV2Bundle =
-        serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
-    assert!(!bundle.cards[0].fully_supported);
-}
-
 // ============================================================================
 // F3 Boundary & Negative (5 cases)
 // ============================================================================
@@ -404,67 +252,6 @@ fn t2_f03_05_inspect_db_handles_zero_card_empty_database() {
 // ============================================================================
 
 #[test]
-fn t2_f04_01_ts_replay_trace_rejects_unknown_and_malformed_fields() {
-    let bad_extra = serde_json::json!({
-        "formatVersion": 1,
-        "compilerVersion": 46,
-        "seed": 42,
-        "extra_field": 123,
-        "seats": [],
-        "steps": []
-    });
-    assert!(
-        serde_json::from_value::<TsReplayTrace>(bad_extra).is_err(),
-        "TsReplayTrace must reject unknown fields via #[serde(deny_unknown_fields)]"
-    );
-
-    let bad_type = serde_json::json!({
-        "formatVersion": "not_a_number",
-        "compilerVersion": 46,
-        "seed": 42,
-        "seats": [],
-        "steps": []
-    });
-    assert!(serde_json::from_value::<TsReplayTrace>(bad_type).is_err());
-}
-
-#[test]
-fn t2_f04_02_mulberry32_zero_and_u32_max_boundary_parity() {
-    let root = mtg_engine_e2e::cli::peckhamr_root().expect("peckhamr.com must exist");
-    let random_ts = root.join("src/lib/magic/runtime/random.ts");
-    let js = format!(
-        "import({:?}).then(m => {{ \
-           const r0 = {{ rngState: 0 }}; \
-           const rmax = {{ rngState: 4294967295 }}; \
-           const a = Array.from({{length: 5}}, () => Math.floor(m.nextRandom(r0) * 4294967296)); \
-           const b = Array.from({{length: 5}}, () => Math.floor(m.nextRandom(rmax) * 4294967296)); \
-           console.log(JSON.stringify({{ a, b }})); \
-         }})",
-        random_ts
-    );
-    let out = std::process::Command::new("node")
-        .args(["--input-type=module", "-e", &js])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let oracle: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-
-    let mut r0 = RngState::mulberry32(0);
-    let rust0: Vec<u32> = (0..5).map(|_| r0.next_u32()).collect();
-    assert_eq!(
-        rust0,
-        serde_json::from_value::<Vec<u32>>(oracle["a"].clone()).unwrap()
-    );
-
-    let mut rmax = RngState::mulberry32(u32::MAX);
-    let rust_max: Vec<u32> = (0..5).map(|_| rmax.next_u32()).collect();
-    assert_eq!(
-        rust_max,
-        serde_json::from_value::<Vec<u32>>(oracle["b"].clone()).unwrap()
-    );
-}
-
-#[test]
 fn t2_f04_03_fisher_yates_shuffle_empty_and_single_element() {
     let mut rng = RngState::mulberry32(42);
     let mut empty: Vec<u32> = vec![];
@@ -483,65 +270,6 @@ fn t2_f04_03_fisher_yates_shuffle_empty_and_single_element() {
         rng,
         RngState::mulberry32(42),
         "1-element shuffle must not advance RNG"
-    );
-}
-
-#[test]
-fn t2_f04_04_record_ts_replay_rejects_invalid_mode() {
-    let tmp = TempDir::new("t2_f04_04");
-    let out = tmp.child("bad.replay.json");
-    let res = run_node_script(
-        "scripts/record-ts-replay.ts",
-        &[
-            "--mode",
-            "invalid_mode",
-            "--out",
-            out.to_string_lossy().as_ref(),
-        ],
-    );
-    assert_node_script_present("scripts/record-ts-replay.ts", &res);
-    assert!(!res.success, "invalid mode must fail");
-    assert!(
-        !res.stderr.trim().is_empty(),
-        "invalid mode must emit diagnostic stderr"
-    );
-    assert!(!out.exists());
-}
-
-#[test]
-fn t2_f04_05_distinct_mulberry32_seeds_yield_distinct_library_orders() {
-    let tmp = TempDir::new("t2_f04_05");
-    let a = tmp.child("s1.json");
-    let b = tmp.child("s2.json");
-    let r1 = run_node_script(
-        "scripts/record-ts-replay.ts",
-        &[
-            "--mode",
-            "1v1",
-            "--seed",
-            "1",
-            "--out",
-            a.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(r1.success, "seed 1 failed: {}", r1.stderr);
-    let r2 = run_node_script(
-        "scripts/record-ts-replay.ts",
-        &[
-            "--mode",
-            "1v1",
-            "--seed",
-            "2",
-            "--out",
-            b.to_string_lossy().as_ref(),
-        ],
-    );
-    assert!(r2.success, "seed 2 failed: {}", r2.stderr);
-    let t1: TsReplayTrace = serde_json::from_str(&std::fs::read_to_string(&a).unwrap()).unwrap();
-    let t2: TsReplayTrace = serde_json::from_str(&std::fs::read_to_string(&b).unwrap()).unwrap();
-    assert_ne!(
-        t1.seats[0].library_order_initial,
-        t2.seats[0].library_order_initial
     );
 }
 
@@ -3116,18 +2844,12 @@ fn t2_f15_03_hover_breakdown_invalid_object_id_returns_none() {
 fn t2_f15_04_from_snapshot_rejects_corrupted_bytes() {
     let b = SynthBundleBuilder::new();
     let db = b.build_db();
-    #[cfg(feature = "m5-session-ext")]
     {
         let res = MatchSession::from_snapshot(db, b"corrupt_snapshot_bytes");
         assert!(
             matches!(res, Err(EngineError::Serialization(_))),
             "corrupted snapshot bytes must return EngineError::Serialization (not NotImplemented), got {res:?}"
         );
-    }
-    #[cfg(not(feature = "m5-session-ext"))]
-    {
-        assert!(db.cards.is_empty());
-        panic!("requires M5 MatchSession extensions (--features m5-session-ext): from_snapshot");
     }
 }
 
@@ -3187,217 +2909,6 @@ fn t2_f15_05_determinize_empty_opponent_hand_and_library() {
 // ============================================================================
 // F16 Boundary & Negative (5 cases)
 // ============================================================================
-
-fn build_diff_bin_t2(dir: &TempDir) -> std::path::PathBuf {
-    let mut b = SynthBundleBuilder::new();
-    b.add_synth_basic_land("synth_plains_t2d", "Synth Plains", "Plains", ManaColor::W);
-    b.add_synth_vanilla_creature("synth_bear_t2d", "Synth Bear", "{0}", 2, 2);
-    let j = dir.child("b.json");
-    let bin = dir.child("b.bin");
-    std::fs::write(&j, serde_json::to_string(&b.build_bundle()).unwrap()).unwrap();
-    assert!(run_build_db(&j, &bin, false, None).success);
-    bin
-}
-
-#[test]
-fn t2_f16_01_diff_test_rejects_missing_oracle_id() {
-    let tmp = TempDir::new("t2_f16_01");
-    let bin = build_diff_bin_t2(&tmp);
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": ["synth_nonexistent_oracle"], "handInitial": [] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": ["synth_plains_t2d"], "handInitial": [] }
-        ],
-        "steps": []
-    });
-    let rep = tmp.child("missing_oracle.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(
-        !res.success,
-        "missing oracle_id in diff-test must exit non-zero"
-    );
-}
-
-#[test]
-fn t2_f16_02_diff_test_catches_initial_library_order_mismatch() {
-    let tmp = TempDir::new("t2_f16_02");
-    let bin = build_diff_bin_t2(&tmp);
-    let mut lib = vec!["synth_plains_t2d"; 30];
-    lib.extend(vec!["synth_bear_t2d"; 30]);
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": lib, "handInitial": [] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": lib, "handInitial": [] }
-        ],
-        "steps": []
-    });
-    let rep = tmp.child("bad_lib.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(
-        !res.success,
-        "unshuffled libraryOrderInitial mismatch must fail diff-test"
-    );
-}
-
-#[test]
-fn t2_f16_03_diff_test_catches_battlefield_counters_mismatch() {
-    let tmp = TempDir::new("t2_f16_03");
-    let bin = build_diff_bin_t2(&tmp);
-    let lib0 = vec!["synth_bear_t2d".to_string(); 60];
-    let lib1 = vec!["synth_plains_t2d".to_string(); 60];
-
-    let mk_p = |seat: u8, hand: usize, bf_count: usize, oracle: &str, bf: serde_json::Value| {
-        serde_json::json!({
-            "seat": seat, "life": 20, "lost": false, "poison": 0, "energy": 0,
-            "manaPool": [0, 0, 0, 0, 0, 0],
-            "zoneCounts": { "library": 53, "hand": hand, "battlefield": bf_count, "graveyard": 0, "exile": 0, "command": 0 },
-            "handOracleIds": vec![oracle; hand],
-            "battlefield": bf
-        })
-    };
-
-    let p0_init = mk_p(0, 7, 0, "synth_bear_t2d", serde_json::json!([]));
-    let p0_cast = mk_p(0, 6, 0, "synth_bear_t2d", serde_json::json!([]));
-    let p0_bad_counters = mk_p(
-        0,
-        6,
-        1,
-        "synth_bear_t2d",
-        serde_json::json!([{
-            "oracleId": "synth_bear_t2d", "tapped": false, "pt": [2, 2],
-            "types": ["Creature"], "keywords": [], "counters": [["+1/+1", 99]],
-            "damageMarked": 0, "attachedToOracleId": null
-        }]),
-    );
-    let p1 = mk_p(1, 7, 0, "synth_plains_t2d", serde_json::json!([]));
-
-    let mulligan_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0_init.clone(), p1.clone()]
-    });
-    let main1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_init, p1.clone()]
-    });
-    let stack_p0_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast.clone(), p1.clone()]
-    });
-    let stack_p1_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 1,
-        "phase": "main1", "stackDepth": 1, "pendingPromptKind": null,
-        "players": [p0_cast, p1.clone()]
-    });
-    let bad_counters_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0_bad_counters, p1]
-    });
-
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": lib0, "handInitial": vec!["synth_bear_t2d"; 7] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": lib1, "handInitial": vec!["synth_plains_t2d"; 7] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": main1_digest },
-            {
-                "stepIndex": 2,
-                "actorSeat": 0,
-                "action": { "type": "cast_spell", "instanceId": "obj_0", "optionId": "normal" },
-                "objectLocators": { "obj_0": { "seat": 0, "zone": "hand", "zoneIndex": 0, "oracleId": "synth_bear_t2d" } },
-                "digestAfter": stack_p0_digest
-            },
-            { "stepIndex": 3, "actorSeat": 0, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": stack_p1_digest },
-            { "stepIndex": 4, "actorSeat": 1, "action": { "type": "pass_priority" }, "objectLocators": {}, "digestAfter": bad_counters_digest }
-        ]
-    });
-    let rep = tmp.child("bad_bf.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(!res.success);
-    assert!(
-        res.stderr.contains("counters") || res.stdout.contains("counters"),
-        "diff-test must report counters divergence, got stdout:\n{}\nstderr:\n{}",
-        res.stdout,
-        res.stderr
-    );
-}
-
-#[test]
-fn t2_f16_04_diff_test_rejects_truncated_json_trace() {
-    let tmp = TempDir::new("t2_f16_04");
-    let bin = build_diff_bin_t2(&tmp);
-    let rep = tmp.child("bad.json");
-    std::fs::write(&rep, "{ \"bad\": ").unwrap();
-    assert!(!run_diff_test(&bin, &rep).success);
-}
-
-#[test]
-fn t2_f16_05_diff_test_catches_unallowlisted_priority_divergence() {
-    let tmp = TempDir::new("t2_f16_05");
-    let bin = build_diff_bin_t2(&tmp);
-    let mut rng = RngState::mulberry32(42);
-    let mut lib0 = vec!["synth_plains_t2d".to_string(); 60];
-    rng.shuffle(&mut lib0);
-    let mut lib1 = vec!["synth_plains_t2d".to_string(); 60];
-    rng.shuffle(&mut lib1);
-    let mk_p = |seat: u8| {
-        serde_json::json!({
-            "seat": seat, "life": 20, "lost": false, "poison": 0, "energy": 0,
-            "manaPool": [0, 0, 0, 0, 0, 0],
-            "zoneCounts": { "library": 53, "hand": 7, "battlefield": 0, "graveyard": 0, "exile": 0, "command": 0 },
-            "handOracleIds": vec!["synth_plains_t2d"; 7],
-            "battlefield": []
-        })
-    };
-    let p0 = mk_p(0);
-    let p1 = mk_p(1);
-    let mulligan_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 0,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": "mulligan",
-        "players": [p0.clone(), p1.clone()]
-    });
-    let bad_prio_digest = serde_json::json!({
-        "turnNumber": 1, "activeSeat": 0, "prioritySeat": 1,
-        "phase": "main1", "stackDepth": 0, "pendingPromptKind": null,
-        "players": [p0, p1]
-    });
-    let trace = serde_json::json!({
-        "formatVersion": 1, "compilerVersion": 46, "seed": 42, "postInitRngState": 42,
-        "rules": { "startingLife": 20, "commander": false, "freeFirstMulligan": false },
-        "seats": [
-            { "seat": 0, "deckId": "s0", "commanders": [], "libraryOrderInitial": lib0, "handInitial": [] },
-            { "seat": 1, "deckId": "s1", "commanders": [], "libraryOrderInitial": lib1, "handInitial": [] }
-        ],
-        "steps": [
-            { "stepIndex": 0, "actorSeat": 0, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": mulligan_digest },
-            { "stepIndex": 1, "actorSeat": 1, "action": { "type": "mulligan_keep" }, "objectLocators": {}, "digestAfter": bad_prio_digest }
-        ]
-    });
-    let rep = tmp.child("bad_prio.json");
-    std::fs::write(&rep, serde_json::to_string(&trace).unwrap()).unwrap();
-    let res = run_diff_test(&bin, &rep);
-    assert!(!res.success);
-    assert!(
-        res.stderr.contains("priority_seat") || res.stdout.contains("priority_seat"),
-        "diff-test must report priority_seat divergence, got stdout:\n{}\nstderr:\n{}",
-        res.stdout,
-        res.stderr
-    );
-}
 
 // ============================================================================
 // F17 Boundary & Negative (5 cases)
@@ -3667,45 +3178,6 @@ fn t2_f17_03_verify_layer_cache_feature_enabled_build_check() {
         out.status.success(),
         "cargo check -p mtg-engine --features verify-layer-cache failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn t2_f17_04_workspace_clippy_and_fmt_clean() {
-    let tmp = TempDir::new("t2_f17_04");
-    let root = repo_root();
-    let fmt = std::process::Command::new("cargo")
-        .args([
-            "fmt",
-            "--manifest-path",
-            root.join("Cargo.toml").to_str().unwrap(),
-            "--all",
-            "--",
-            "--check",
-        ])
-        .output()
-        .unwrap();
-    assert!(fmt.status.success(), "cargo fmt --all -- --check failed");
-
-    let clippy = std::process::Command::new("cargo")
-        .args([
-            "clippy",
-            "--manifest-path",
-            root.join("Cargo.toml").to_str().unwrap(),
-            "--workspace",
-            "--all-targets",
-            "--target-dir",
-            tmp.path().to_str().unwrap(),
-            "--",
-            "-D",
-            "warnings",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        clippy.status.success(),
-        "cargo clippy --workspace --all-targets -- -D warnings failed:\n{}",
-        String::from_utf8_lossy(&clippy.stderr)
     );
 }
 

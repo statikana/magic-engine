@@ -8,6 +8,7 @@ members = [
     "crates/mtg-cli",
     "crates/mtg-wasm",
     "crates/mtg-py",
+    "e2e",
 ]
 
 [workspace.package]

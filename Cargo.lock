@@ -335,6 +335,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtg-engine-e2e"
+version = "0.1.0"
+dependencies = [
+ "mtg-engine",
+ "mtg-ir",
+ "postcard",
+ "serde",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
 name = "mtg-ir"
 version = "0.1.0"
 dependencies = [

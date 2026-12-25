@@ -92,7 +92,8 @@ impl SessionDriver {
         }
     }
 
-    /// Keeps hands for all players during opening mulligans (fails if stuck in a loop).
+    /// Keeps hands for all players during opening mulligans (fails if stuck in a loop), then goes on
+    /// to the first main phase.
     pub fn keep_all_hands(&mut self) {
         let mut guard = 0usize;
         while matches!(self.decision(), DecisionState::Mulligan) {
@@ -105,6 +106,13 @@ impl SessionDriver {
                 "mulligan did not finish within 16 KeepHand steps"
             );
         }
+        self.advance_to_first_main();
+    }
+
+    /// Passes through the first upkeep and draw step, up to where lands can be played.
+    pub fn advance_to_first_main(&mut self) {
+        self.advance_to(1, GamePhase::Main1, 64)
+            .expect("the first main phase must come");
     }
 
     /// Passes priority once for the current actor (or resolves simple priority passes).

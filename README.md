@@ -16,7 +16,7 @@ How it works: [docs/design.md](docs/design.md). Hard rules cases to test: [docs/
 | `crates/mtg-wasm` | The engine for browsers, without the compiler |
 | `crates/mtg-ai` | What a computer player needs: a simple evaluator and a random player. No search yet |
 | `crates/mtg-py` | The start of Python bindings, for training |
-| `e2e/` | Older tests in a workspace of their own. Some need the TypeScript engine this one replaced, and fail without it |
+| `e2e/` | Tests that use the engine from outside, the way an app does |
 
 ## Use it
 

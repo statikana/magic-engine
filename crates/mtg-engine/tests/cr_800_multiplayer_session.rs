@@ -631,6 +631,8 @@ fn synth_observe_redaction_seat_rotation_and_flat_encoding() {
     let p0_deck = DeckSpec {
         commanders: vec![cmd],
         mainboard: vec![
+            // two, so that one is in the opening hand whatever the order
+            hand_viewer,
             hand_viewer,
             bear,
             plains,

@@ -1,20 +1,16 @@
-//! `mtg-cli`: Build and inspect `cards.bin`, and replay games recorded with the old TypeScript
-//! engine.
+//! `mtg-cli`: Build and inspect `cards.bin`.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use std::sync::Arc;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use mtg_compiler::{
     RawCardInput, ScryfallJsonCard, compile_bundle, is_non_game_layout, normalize_scryfall_card,
 };
-use mtg_engine::TsReplayTrace;
-use mtg_engine::replay::run_ts_diff_test;
 use mtg_ir::{CardDatabase, DeckDef, IrV2Bundle};
 
 #[derive(Debug, Parser)]
@@ -58,16 +54,6 @@ enum Command {
         /// Verify every card referenced by bundled `decks` resolves cleanly.
         #[arg(long)]
         verify_precons: bool,
-    },
-    /// Replay a TS-recorded `ts-replay.json` trace against Rust `mtg-engine` (Phase 1–2).
-    DiffTest {
-        /// Path to `cards.bin`.
-        db: PathBuf,
-        /// Path to `ts-replay.json`.
-        replay: PathBuf,
-        /// Print additional timing and trace metadata on success.
-        #[arg(short, long)]
-        verbose: bool,
     },
 }
 
@@ -193,41 +179,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 println!("  Precon verify:   {missing} missing, {unsupported} unsupported");
                 if missing > 0 || unsupported > 0 {
-                    std::process::exit(1);
-                }
-            }
-        }
-        Command::DiffTest {
-            db: db_path,
-            replay,
-            verbose,
-        } => {
-            let t0 = Instant::now();
-            let db = Arc::new(CardDatabase::decode_bytes(&fs::read(&db_path)?)?);
-            let trace: TsReplayTrace = serde_json::from_str(&fs::read_to_string(&replay)?)?;
-            match run_ts_diff_test(Arc::clone(&db), &trace) {
-                Ok(report) => {
-                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    println!(
-                        "PASS: diff-test replayed {} steps ({} seats, seed={}, end=T{} {:?}) in {:.2} ms with 0 divergences.",
-                        report.steps_replayed,
-                        report.seat_count,
-                        report.seed,
-                        report.final_turn,
-                        report.final_phase,
-                        elapsed_ms
-                    );
-                    if verbose {
-                        println!(
-                            "  DB cards: {} | compiler v{} | trace format v{}",
-                            db.cards.len(),
-                            trace.compiler_version,
-                            trace.format_version
-                        );
-                    }
-                }
-                Err(failure) => {
-                    eprintln!("FAIL: diff-test divergence: {failure}");
                     std::process::exit(1);
                 }
             }

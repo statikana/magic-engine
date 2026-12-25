@@ -11435,6 +11435,7 @@ mod tests {
             .unwrap();
             session.apply_action(PlayerId(0), Action::KeepHand).unwrap();
             session.apply_action(PlayerId(1), Action::KeepHand).unwrap();
+            session.skip_to_first_main();
 
             let find_hand = |s: &MatchSession, def: CardDefId| -> ObjectId {
                 s.state().players()[0]
