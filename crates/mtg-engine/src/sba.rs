@@ -863,23 +863,31 @@ fn check_attachment_sbas(state: &mut GameState, graveyard_batch: &mut Vec<Object
                     && fort_sid.is_some_and(|sid| eval.subtypes.contains(&sid));
 
                 if is_aura {
-                    let invalid = match obj.attached_to {
-                        None => true,
-                        Some(host) if host == id => true,
-                        Some(_) if eval.types.contains(CardTypeMask::CREATURE) => true,
-                        Some(host) => {
-                            let host_ok = state.object(host).is_some_and(|ho| {
-                                ho.zone == Zone::Battlefield && !ho.is_phased_out()
-                            });
-                            !host_ok
-                                || !enchant_legality_for_aura(
-                                    state,
-                                    id,
-                                    TargetRef::Object { id: host },
-                                )
-                                || has_protection_from(state, host, id, true)
-                        }
-                    };
+                    let invalid =
+                        match obj.attached_to {
+                            None => !state.rare(id).and_then(|r| r.chosen_player).is_some_and(
+                                |player| {
+                                    enchant_legality_for_aura(
+                                        state,
+                                        id,
+                                        TargetRef::Player { id: player },
+                                    )
+                                },
+                            ),
+                            Some(host) if host == id => true,
+                            Some(_) if eval.types.contains(CardTypeMask::CREATURE) => true,
+                            Some(host) => {
+                                // Where the host may be is the Aura's to say: a few enchant a card in
+                                // a graveyard.
+                                !state.object(host).is_some_and(|ho| !ho.is_phased_out())
+                                    || !enchant_legality_for_aura(
+                                        state,
+                                        id,
+                                        TargetRef::Object { id: host },
+                                    )
+                                    || has_protection_from(state, host, id, true)
+                            }
+                        };
                     if invalid {
                         if obj.flags.contains(ObjectFlags::BESTOWED) {
                             if let Some(host) = obj.attached_to {

@@ -601,7 +601,8 @@ impl<'a> PermWorkState<'a> {
         source_label: Option<&str>,
         collect_notes: bool,
     ) {
-        if let Some(t) = new_types {
+        // No types at all means the text doesn't say ("enchanted land is an Island"): it keeps its own.
+        if let Some(t) = new_types.filter(|t| !t.is_empty()) {
             // CR 205.1a: Instant & Sorcery types persist; supertypes are untouched (CR 205.4b).
             let retained_spell_types =
                 self.eval.types & (CardTypeMask::INSTANT | CardTypeMask::SORCERY);

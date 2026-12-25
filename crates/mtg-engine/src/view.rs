@@ -84,6 +84,7 @@ pub struct ObjectView {
     pub chosen_player: Option<PlayerId>,
     pub chosen_card_type: Option<CardTypeMask>,
     pub chosen_number: Option<i32>,
+    pub chosen_card_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

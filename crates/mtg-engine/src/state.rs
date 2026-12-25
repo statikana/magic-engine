@@ -1609,7 +1609,7 @@ pub enum TurnReplacementContext {
 pub enum ReplacementResumeHook {
     ResolutionFrame,
     StackResolutionFinish {
-        attach_target: Option<ObjectId>,
+        attach_target: Option<TargetRef>,
         is_adventure: bool,
     },
     CombatDamageStep,
@@ -4290,7 +4290,7 @@ impl GameState {
 
         match self.pending_replacement_resume {
             Some(ReplacementResumeHook::StackResolutionFinish {
-                attach_target: Some(at),
+                attach_target: Some(TargetRef::Object { id: at }),
                 ..
             }) => {
                 push_oid(&mut keep, at);

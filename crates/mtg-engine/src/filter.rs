@@ -2171,7 +2171,12 @@ fn matches_object_predicate(
                 AttachedHostRef::HostOfSelf => {
                     ctx.source.and_then(|s| state.object(s)?.attached_to) == Some(id)
                 }
-                AttachedHostRef::ReanimatedBySelf => false,
+                AttachedHostRef::ReanimatedBySelf => {
+                    ctx.source.is_some()
+                        && state
+                            .rare(id)
+                            .is_some_and(|r| r.created_by_source == ctx.source)
+                }
             }
         }
         ObjectPredicate::HasAnotherAuraAttached => {

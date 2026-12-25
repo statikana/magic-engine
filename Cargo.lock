@@ -306,6 +306,7 @@ dependencies = [
  "mtg-ir",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

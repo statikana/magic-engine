@@ -166,6 +166,34 @@ fn has_keyword(face: &FaceDef, db: &mtg_ir::CardDatabase, name: &str) -> bool {
     find_keyword(face, db, name).is_some()
 }
 
+/// CR 303.4a: an Aura spell targets what it will enchant. None for anything else.
+pub(crate) fn aura_target_spec(
+    db: &mtg_ir::CardDatabase,
+    card_def: mtg_ir::CardDefId,
+    face_index: u8,
+) -> Option<TargetSpec> {
+    let face = db.get(card_def)?.faces.get(usize::from(face_index))?;
+    let aura = db.subtype_id("Aura")?;
+    if !face.characteristics.subtypes.contains(&aura) {
+        return None;
+    }
+    let enchant = find_keyword(face, db, "enchant")?;
+    let mut spec = bestow_target_spec();
+    if let Some(player) = &enchant.enchant_player {
+        spec.kind = mtg_ir::TargetKind::Player;
+        spec.filter = mtg_ir::ObjectFilter::default();
+        spec.zones = ZoneMask::empty();
+        spec.player = Some(*player);
+    } else {
+        spec.filter = enchant.enchant_filter.as_deref()?.clone();
+        if spec.filter.zones.is_empty() {
+            spec.filter.zones = ZoneMask::BATTLEFIELD;
+        }
+        spec.zones = spec.filter.zones;
+    }
+    Some(spec)
+}
+
 pub(crate) fn bestow_target_spec() -> TargetSpec {
     TargetSpec {
         kind: mtg_ir::TargetKind::Object,
@@ -1780,11 +1808,17 @@ fn can_cast_spell_option_with_bound(
         return None;
     }
 
+    let enchants = match opt.alt_kind {
+        AltCastKind::Bestow => Some(bestow_target_spec()),
+        AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown => None,
+        _ => aura_target_spec(state.db(), eff_def, opt.face_idx),
+    };
     let spell_ok_at_x = |x_val: Option<u32>| -> bool {
-        if opt.alt_kind == AltCastKind::Bestow {
+        if let Some(spec) = &enchants {
             let info =
                 build_spell_target_source_info_cached(state, player, object, x_val, &[], cache);
-            if !has_legal_target_assignment_cached(state, &[bestow_target_spec()], &info, cache) {
+            if !has_legal_target_assignment_cached(state, std::slice::from_ref(spec), &info, cache)
+            {
                 return false;
             }
         }

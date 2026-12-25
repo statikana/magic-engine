@@ -205,6 +205,13 @@ pub(crate) fn apply_post_zone_move_effects(
                     state.add_counter(final_id, cid, u32::from(cnt));
                 }
                 if raw.to_zone == Zone::Battlefield {
+                    // "Enchant creature put onto the battlefield with this Aura" asks for it.
+                    if raw.from_zone == Zone::Graveyard
+                        && src.is_some()
+                        && let Some(r) = state.rare_or_default(final_id)
+                    {
+                        r.created_by_source = src;
+                    }
                     if (*tapped || *enters_tapped_and_attacking)
                         && let Some(o) = state.object_mut(final_id)
                         && !o.flags.contains(ObjectFlags::TAPPED)

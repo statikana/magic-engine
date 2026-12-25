@@ -391,6 +391,11 @@ fn finalize_resolved_stack_entry(
     match entry.kind {
         StackEntryKind::Spell { object } => {
             let is_permanent = spell_resolves_as_permanent(state, object, &entry.choices);
+            let attach_target = if entry.choices.bestowed || is_aura_spell(state, object) {
+                entry.targets.first().copied()
+            } else {
+                None
+            };
             if entry.choices.is_copy {
                 if is_permanent {
                     let token_id =
@@ -402,6 +407,7 @@ fn finalize_resolved_stack_entry(
                             object: token_id,
                         },
                     );
+                    attach_as_it_enters(state, token_id, attach_target);
                 }
                 let _ = state.remove_object(object);
             } else if is_permanent {
@@ -419,15 +425,6 @@ fn finalize_resolved_stack_entry(
                         entry.choices.mutate_under,
                     )?;
                 } else {
-                    let attach_target = if entry.choices.bestowed || is_aura_spell(state, object) {
-                        entry.targets.first().copied()
-                    } else {
-                        None
-                    };
-                    let attach_obj = attach_target.and_then(|t| match t {
-                        TargetRef::Object { id } => Some(id),
-                        _ => None,
-                    });
                     let opts = MoveRawOptions {
                         controller: Some(entry.controller),
                         preserve_cast_state: false,
@@ -437,13 +434,13 @@ fn finalize_resolved_stack_entry(
                     if matches!(mv, MoveObjectOutcome::Paused { .. }) {
                         state.set_pending_replacement_resume(Some(
                             ReplacementResumeHook::StackResolutionFinish {
-                                attach_target: attach_obj,
+                                attach_target,
                                 is_adventure: false,
                             },
                         ));
                         return Ok(false);
                     }
-                    complete_stack_resolution_after_replacement(state, mv, attach_obj, false)?;
+                    complete_stack_resolution_after_replacement(state, mv, attach_target, false)?;
                     return Ok(true);
                 }
             } else {
@@ -478,42 +475,57 @@ fn finalize_resolved_stack_entry(
     Ok(true)
 }
 
+/// CR 303.4b: a resolving Aura enters attached to what its spell targeted: a permanent, a card in
+/// a graveyard ("enchant creature card in a graveyard") or a player, who is then its chosen player.
+fn attach_as_it_enters(state: &mut GameState, id: ObjectId, target: Option<TargetRef>) {
+    let bestowed = |o: &GameObject| o.flags.contains(ObjectFlags::BESTOWED);
+    match target {
+        Some(TargetRef::Object { id: host })
+            if state.object(host).is_some_and(|h| {
+                h.zone == Zone::Battlefield
+                    || (h.zone == Zone::Graveyard && !state.object(id).is_some_and(bestowed))
+            }) =>
+        {
+            if let Some(obj) = state.object_mut(id) {
+                obj.attached_to = Some(host);
+            }
+            state.mark_dirty(DirtyMask::TOPOLOGY);
+            emit_event(
+                state,
+                AtomicEventKind::AttachmentChanged {
+                    attachment: id,
+                    host,
+                    attached: true,
+                },
+            );
+        }
+        Some(TargetRef::Player { id: player }) => {
+            if let Some(rare) = state.rare_or_default(id) {
+                rare.chosen_player = Some(player);
+            }
+            state.mark_dirty(DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY);
+        }
+        Some(_) if state.object(id).is_some_and(bestowed) => {
+            if let Some(obj) = state.object_mut(id) {
+                obj.flags.remove(ObjectFlags::BESTOWED);
+            }
+            state.mark_dirty(DirtyMask::DESIGNATIONS);
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn complete_stack_resolution_after_replacement(
     state: &mut GameState,
     mv: MoveObjectOutcome,
-    attach_target: Option<ObjectId>,
+    attach_target: Option<TargetRef>,
     is_adventure: bool,
 ) -> Result<(), EngineError> {
     if let MoveObjectOutcome::Moved(raw) = mv {
         if raw.to_zone == Zone::Battlefield
             && let Some(new_id) = raw.new_id
-            && let Some(host) = attach_target
         {
-            if state
-                .object(host)
-                .is_some_and(|h| h.zone == Zone::Battlefield)
-            {
-                if let Some(obj) = state.object_mut(new_id) {
-                    obj.attached_to = Some(host);
-                }
-                state.mark_dirty(DirtyMask::TOPOLOGY);
-                emit_event(
-                    state,
-                    AtomicEventKind::AttachmentChanged {
-                        attachment: new_id,
-                        host,
-                        attached: true,
-                    },
-                );
-            } else if state
-                .object(new_id)
-                .is_some_and(|o| o.flags.contains(ObjectFlags::BESTOWED))
-            {
-                if let Some(obj) = state.object_mut(new_id) {
-                    obj.flags.remove(ObjectFlags::BESTOWED);
-                }
-                state.mark_dirty(DirtyMask::DESIGNATIONS);
-            }
+            attach_as_it_enters(state, new_id, attach_target);
         }
         if is_adventure
             && raw.to_zone == Zone::Exile
@@ -585,6 +597,13 @@ fn target_specs_for_stack_entry(state: &GameState, entry: &StackEntry) -> Vec<Ta
                 && let Some(opts) = face_opts_for_object(state, *object)
             {
                 let eff_def = opts.copiable_state.map_or(obj.card_def, |c| c.card_def);
+                if !entry.choices.bestowed && !obj.is_face_down() {
+                    out.extend(crate::legality::aura_target_spec(
+                        state.db(),
+                        eff_def,
+                        entry.choices.face_index,
+                    ));
+                }
                 if let Some(spell) = active_stack_spell_ability(state.db(), eff_def, &opts) {
                     out.extend(spell.targets.iter().cloned());
                     if let Some(modal) = &spell.modal {
@@ -1511,7 +1530,7 @@ mod tests {
         assert_eq!(
             state.pending_replacement_resume(),
             Some(ReplacementResumeHook::StackResolutionFinish {
-                attach_target: Some(host),
+                attach_target: Some(TargetRef::Object { id: host }),
                 is_adventure: false,
             })
         );

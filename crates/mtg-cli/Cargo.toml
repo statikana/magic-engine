@@ -17,3 +17,6 @@ mtg-engine.workspace = true
 mtg-ir.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+smallvec.workspace = true

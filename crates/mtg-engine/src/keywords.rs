@@ -2567,6 +2567,26 @@ pub fn enchant_legality_for_aura(
         }
     }
 
+    // Animate Dead and its kind: from "creature card in a graveyard", or not being an Aura at all, to
+    // "creature put onto the battlefield with this Aura".
+    if let TargetRef::Object { id: host } = attached_to
+        && enchant_defs.iter().all(|k| {
+            k.enchant_filter
+                .as_deref()
+                .is_some_and(|f| f.zones == ZoneMask::GRAVEYARD)
+        })
+        && state
+            .object(host)
+            .is_some_and(|h| h.zone == Zone::Battlefield)
+    {
+        return state
+            .rare(host)
+            .is_some_and(|r| r.created_by_source == Some(aura))
+            && cache
+                .get(host)
+                .is_some_and(|h| h.types.contains(CardTypeMask::CREATURE))
+            && !has_protection_from(state, host, aura, true);
+    }
     if enchant_defs.is_empty() {
         return false;
     }

@@ -364,7 +364,7 @@ fn test_lexer_tokens_and_byte_spans() {
 
 #[test]
 fn test_all_38_overrides_validate_and_remap() {
-    assert_eq!(OVERRIDES.len(), 38);
+    assert_eq!(OVERRIDES.len(), 37);
     let mut seen_oids = HashSet::new();
 
     for slot in &OVERRIDES {
@@ -496,7 +496,7 @@ fn test_interner_counter_norm_and_bundle_codec_roundtrip() {
     assert_eq!(normalize_counter_name("creature"), None);
     assert_eq!(normalize_counter_name("x"), None);
 
-    // Exhaustive remap check + CardDatabase binary roundtrip with all 38 overrides + synthetic cards
+    // Exhaustive remap check + CardDatabase binary roundtrip with all 37 overrides + synthetic cards
     let mut cards = Vec::new();
     let mut interner = Interner::new();
     for slot in &OVERRIDES {
@@ -539,7 +539,7 @@ fn test_interner_counter_norm_and_bundle_codec_roundtrip() {
     assert_eq!(bundle.cards.len(), 2);
     assert!(bundle.cards.iter().all(|c| c.fully_supported));
 
-    // Merge the 38 override cards into a bundle as well
+    // Merge the 37 override cards into a bundle as well
     let (tables, remap) = interner.into_sorted_tables_and_remap().unwrap();
     for c in &mut cards {
         remap_card_ids(c, &mut remap.clone()).unwrap();

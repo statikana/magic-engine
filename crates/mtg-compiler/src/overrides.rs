@@ -31,8 +31,8 @@ macro_rules! override_slot {
     };
 }
 
-/// All 38 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
-pub static OVERRIDES: [EmbeddedOverride; 38] = [
+/// All 37 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
+pub static OVERRIDES: [EmbeddedOverride; 37] = [
     override_slot!("0636b6c3-0662-420a-b30d-f0a14e7c512d", "db593f4b"), // Mirkwood Bats
     override_slot!("08becc07-28bc-4a2f-a6b0-28a2998d2f50", "b1259b19"), // Windfall
     override_slot!("1313da2f-92bb-4862-9153-373972cc1520", "383f70b9"), // Descent into Avernus
@@ -48,7 +48,6 @@ pub static OVERRIDES: [EmbeddedOverride; 38] = [
     override_slot!("4ff07b7c-e97a-4b57-bcf1-2f22c37a8bd6", "97adf131"), // Flare of Fortitude
     override_slot!("5f15125e-ae89-471e-b055-226a783bc7c1", "085536f8"), // Aetherflux Reservoir
     override_slot!("699b192c-f3f2-4ac5-9ca9-e35bcf08ad8a", "7214e43b"), // Necromancy
-    override_slot!("6f4ac4a4-53ec-4bc9-8f5c-d4b801d867b2", "7b12f81a"), // Grave Pact
     override_slot!("723a66c3-2c2c-411c-bba5-922e8601981b", "8244ea97"), // Indominus Rex, Alpha
     override_slot!("85ccae95-92c4-41ff-96fd-dcb515dc568e", "f4542288"), // Path of the Animist
     override_slot!("8f351961-69e3-4637-b010-d13f19daca39", "a855a569"), // Bigger on the Inside

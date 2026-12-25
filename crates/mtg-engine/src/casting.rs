@@ -33,7 +33,7 @@ use crate::faces::{
 };
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::{
-    bestow_target_spec, build_mana_spend_context_cached, can_activate_ability,
+    aura_target_spec, bestow_target_spec, build_mana_spend_context_cached, can_activate_ability,
     can_cast_spell_option, can_play_land, enumerate_cast_options_cached, find_keyword,
     hand_foretell_cost, resolve_activated_abilities_cached, spell_can_be_paid_with_x_cached,
 };
@@ -131,6 +131,12 @@ fn base_target_specs_cached(
                     .rare(cs.object)
                     .and_then(|r| r.copiable.as_deref())
                     .map_or(obj.card_def, |c| c.card_def);
+                if !matches!(
+                    cs.alt_kind,
+                    AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
+                ) {
+                    specs.extend(aura_target_spec(state.db(), eff_def, cs.face_idx));
+                }
                 if let Some(sa) =
                     find_spell_ability(state, eff_def, cs.face_idx, cs.cleaved, cs.gift_promised)
                 {

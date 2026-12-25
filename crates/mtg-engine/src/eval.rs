@@ -1006,7 +1006,9 @@ fn apply_layer4_self_cda(
             types: set_t,
             subtypes: set_s,
         } => {
-            *types = *set_t;
+            if !set_t.is_empty() {
+                *types = *set_t;
+            }
             *subtypes = set_s.iter().copied().collect();
         }
         LayerMod::SetSubtypes { subtypes: set_s } => {

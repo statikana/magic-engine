@@ -863,6 +863,9 @@ impl MatchSession {
                     defense,
                     mana_value,
                     mana_cost,
+                    chosen_card_name: rare
+                        .filter(|_| !hide_identity)
+                        .and_then(|r| r.chosen_card_name.clone()),
                     deathtouch_damage_marked: obj.deathtouch_damage_marked,
                     attachments,
                     is_token: obj.is_token(),

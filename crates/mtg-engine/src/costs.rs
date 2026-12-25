@@ -364,12 +364,8 @@ fn matches_who_player_filter(
     ctx: &EvalContext<'_>,
 ) -> bool {
     if who_enchanted_player {
-        let host_player = state
-            .object(source_id)
-            .and_then(|o| o.attached_to)
-            .and_then(|h| state.object(h))
-            .map(|h| h.controller);
-        return host_player == Some(caster_or_activator);
+        let enchanted = state.rare(source_id).and_then(|r| r.chosen_player);
+        return enchanted == Some(caster_or_activator);
     }
     let _ = source_controller;
     matches_player_filter(state, caster_or_activator, who, ctx)
