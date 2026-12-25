@@ -439,15 +439,7 @@ const FINE: &[(&str, &str)] = &[
     ("PlayFromExileDuration::asLongAsExiled", "it never ends"),
     // Without a way of their own these count what the last effect did.
     (
-        "CountedThisWayKind::destroyedThisWay",
-        "what the last effect did",
-    ),
-    (
         "CountedThisWayKind::sacrificedThisWay",
-        "what the last effect did",
-    ),
-    (
-        "CountedThisWayKind::discardedThisWay",
         "what the last effect did",
     ),
     (

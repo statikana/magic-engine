@@ -1,0 +1,56 @@
+0 battlefield Forest
+0 battlefield Island
+0 battlefield Swamp
+0 battlefield Mountain
+0 battlefield Plains
+0 battlefield Grizzly Bears
+0 battlefield Serra Angel
+0 battlefield Ornithopter
+0 battlefield Jayemdae Tome
+0 battlefield Seal of Cleansing
+0 battlefield Bonesplitter
+1 battlefield Forest
+1 battlefield Island
+1 battlefield Swamp
+1 battlefield Mountain
+1 battlefield Plains
+1 battlefield Hill Giant
+1 battlefield Wind Drake
+1 battlefield Ornithopter
+1 battlefield Jayemdae Tome
+1 battlefield Seal of Fire
+0 graveyard Shock
+0 graveyard Runeclaw Bear
+0 graveyard Forest
+1 graveyard Divination
+1 graveyard Gray Ogre
+0 hand Forest
+0 hand Air Elemental
+0 hand Shock
+1 hand Island
+1 hand Scathe Zombies
+1 hand Opt
+0 library Craw Wurm
+0 library Island
+0 library Lightning Bolt
+0 library Elvish Visionary
+0 library Plains
+0 library Ornithopter
+0 library Pacifism
+0 library Swamp
+0 library Giant Growth
+0 library Mountain
+0 library Goblin Piker
+0 library Forest
+1 library Mountain
+1 library Coral Merfolk
+1 library Swamp
+1 library Naturalize
+1 library Fugitive Wizard
+1 library Island
+1 library Short Sword
+1 library Forest
+1 library Cancel
+1 library Plains
+1 library Bog Imp
+1 library Swamp

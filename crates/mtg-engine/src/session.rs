@@ -1468,6 +1468,47 @@ impl MatchSession {
         Ok(session)
     }
 
+    /// A position to try something on: clears the table and puts these cards where they're said to
+    /// be, untouched since long ago. A library is listed from the top. Everyone starts with `mana`
+    /// of each color in their pool.
+    pub fn arrange(&mut self, cards: &[(PlayerId, mtg_ir::Zone, mtg_ir::CardDefId)], mana: u32) {
+        let old: Vec<ObjectId> = self.state.objects().iter().map(|(id, _)| id).collect();
+        for id in old {
+            self.state.remove_object(id);
+        }
+        for i in 0..self.state.players().len() {
+            if let Some(p) = self.state.player_mut(PlayerId(i as u8)) {
+                for zone in [
+                    &mut p.library,
+                    &mut p.hand,
+                    &mut p.battlefield,
+                    &mut p.graveyard,
+                    &mut p.exile,
+                    &mut p.command,
+                ] {
+                    zone.clear();
+                }
+                p.mana_pool = [mana; 6];
+            }
+        }
+        for &(who, zone, card) in cards {
+            let ts = self.state.allocate_timestamp();
+            let obj = GameObject::new(card, who, zone, ts, ObjectFlags::empty());
+            let id = self.state.insert_object(obj, None);
+            if let Some(p) = self.state.player_mut(who) {
+                match zone {
+                    mtg_ir::Zone::Library => p.library.insert(0, id),
+                    mtg_ir::Zone::Hand => p.hand.push(id),
+                    mtg_ir::Zone::Graveyard => p.graveyard.push(id),
+                    mtg_ir::Zone::Exile => p.exile.push(id),
+                    mtg_ir::Zone::Command => p.command.push(id),
+                    _ => p.battlefield.push(id),
+                }
+            }
+        }
+        self.state.mark_dirty(crate::state::DirtyMask::all());
+    }
+
     pub fn snapshot_bytes(&self) -> Result<Vec<u8>, EngineError> {
         let snap = MatchSessionSnapshot {
             state: self.state.to_snapshot(),

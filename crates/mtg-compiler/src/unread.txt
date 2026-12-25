@@ -91,7 +91,9 @@ CountedThisWayKind::convokedCreaturesCount
 CountedThisWayKind::creaturesDealtDamageThisWay
 CountedThisWayKind::damagePrevented
 CountedThisWayKind::destroyedControlledByPlayerThisWay
+CountedThisWayKind::destroyedThisWay
 CountedThisWayKind::discardedHandPlayersThisWay
+CountedThisWayKind::discardedThisWay
 CountedThisWayKind::exiledFromHand
 CountedThisWayKind::greatestDiscarded
 CountedThisWayKind::landCardsMilledThisWay
