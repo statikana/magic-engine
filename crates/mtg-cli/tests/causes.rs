@@ -320,3 +320,121 @@ fn it_attacks_the_player_it_has_to() {
     t.drv.step(ME, attacks[0].clone()).unwrap();
     t.drv.step(ME, Action::ConfirmAttackers).unwrap();
 }
+
+/// Attacks with it on turn 3, unblocked, to the end of combat. The first choice is taken.
+fn hits(text: &str, theirs: &[&str]) -> Table {
+    let hitter = creature("t_hitter", "Test Hitter", "3", text);
+    let mut t = Table::new(&[bear(), mana(), hitter], &[&["t_hitter"], theirs]);
+    t.main(1);
+    t.play(ME, "t_hitter", vec![]);
+    t.main(2);
+    for id in theirs {
+        t.play(THEM, id, vec![]);
+    }
+    t.main(3);
+    let it = t.on_table(ME, "t_hitter").unwrap();
+    let mut attacked = false;
+    while t.drv.session.state().phase() != mtg_ir::GamePhase::Main2 {
+        let who = t.drv.session.current_actor().unwrap();
+        let all = t.drv.session.legal_actions(who);
+        let attack =
+            |a: &&Action| matches!(a, Action::AssignAttacker { attacker, .. } if *attacker == it);
+        let a = match t.drv.decision() {
+            DecisionState::DeclareAttackers if !attacked => {
+                attacked = true;
+                all.iter().find(attack).unwrap().clone()
+            }
+            DecisionState::DeclareAttackers => Action::ConfirmAttackers,
+            DecisionState::DeclareBlockers => Action::ConfirmBlockers,
+            DecisionState::Priority => Action::PassPriority,
+            _ => all[0].clone(),
+        };
+        t.drv.step(who, a).unwrap();
+    }
+    t
+}
+
+/// CR 608.2b: the target is still "that player's" when the ability resolves.
+#[test]
+fn a_target_that_player_controls_stays_legal() {
+    let t = hits(
+        "Whenever this creature deals combat damage to a player, destroy target artifact that player controls.",
+        &["t_mana"],
+    );
+    assert!(t.on_table(THEM, "t_mana").is_none());
+}
+
+/// It was the player who was dealt damage.
+#[test]
+fn dealing_damage_is_not_being_dealt_damage() {
+    let t = hits(
+        "Whenever this creature is dealt damage, you gain 50 life.",
+        &["t_bear"],
+    );
+    assert_eq!((life(&t, 0), life(&t, 1)), (20, 17));
+}
+
+#[test]
+fn that_much_is_the_damage_and_not_the_attackers() {
+    let t = hits(
+        "Whenever one or more creatures you control deal combat damage to a player, you gain that much life.",
+        &["t_bear"],
+    );
+    assert_eq!(life(&t, 0), 23);
+}
+
+/// CR 605.3a: mana abilities can be used to pay for what's asked while something resolves.
+#[test]
+fn unless_they_pay_can_be_paid_from_lands() {
+    let tax = card(
+        "t_tax",
+        "Test Tax",
+        "{0}",
+        "Enchantment",
+        "Whenever an opponent casts a spell, you may draw a card unless that player pays {1}.",
+    );
+    for pays in [true, false] {
+        let mut t = Table::new(
+            &[bear(), mana(), tax.clone()],
+            &[&["t_tax"], &["t_mana", "t_bear"]],
+        );
+        t.main(1);
+        t.play(ME, "t_tax", vec![]);
+        t.main(2);
+        t.play(THEM, "t_mana", vec![]);
+        // Without mana there's nothing to ask, so the first one draws.
+        while !(matches!(t.drv.decision(), DecisionState::Priority)
+            && t.drv.session.state().stack().is_empty())
+        {
+            let who = t.drv.session.current_actor().unwrap();
+            let a = t.drv.session.legal_actions(who)[0].clone();
+            t.drv.step(who, a).unwrap();
+        }
+        let before = t.drv.session.state().players()[0].hand.len();
+        t.cast(THEM, "t_bear", vec![]);
+        let mut asked = false;
+        while !(matches!(t.drv.decision(), DecisionState::Priority)
+            && t.drv.session.state().stack().is_empty())
+        {
+            let who = t.drv.session.current_actor().unwrap();
+            let all = t.drv.session.legal_actions(who);
+            let wanted = |a: &&Action| match a {
+                Action::Answer {
+                    answer: ChoiceAnswer::PickMode { index },
+                    ..
+                } => *index == u16::from(pays),
+                Action::Answer {
+                    answer: ChoiceAnswer::YesNo { value },
+                    ..
+                } => *value,
+                _ => false,
+            };
+            asked |= who == THEM && matches!(t.drv.decision(), DecisionState::Prompt { .. });
+            let a = all.iter().find(wanted).unwrap_or(&all[0]).clone();
+            t.drv.step(who, a).unwrap();
+        }
+        assert!(asked, "they have an artifact that makes mana");
+        let drew = t.drv.session.state().players()[0].hand.len() - before;
+        assert_eq!(drew, usize::from(!pays));
+    }
+}

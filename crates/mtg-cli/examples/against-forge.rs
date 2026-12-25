@@ -192,9 +192,10 @@ fn ends(
         loop {
             let over = matches!(s.state().decision(), DecisionState::GameOver { .. });
             let quiet = matches!(s.state().decision(), DecisionState::Priority);
-            let there = mode != Mode::Round
-                || (s.state().turn_number() == until && s.state().phase() == GamePhase::Main1);
-            if over || (quiet && there && s.state().stack().is_empty()) {
+            let round = mode == Mode::Round;
+            let there =
+                s.state().turn_number() == until && s.state().phase() == GamePhase::BeginCombat;
+            if over || (round && there) || (!round && quiet && s.state().stack().is_empty()) {
                 out.insert(describe(&s));
                 break;
             }

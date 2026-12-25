@@ -94,7 +94,8 @@ pub enum AtomicEventKind {
     },
     CombatDamageBatchPlayer {
         damaged_player: PlayerId,
-        attackers: Vec<ObjectId>,
+        /// With the damage each dealt.
+        attackers: Vec<(ObjectId, u32)>,
     },
     PhaseStepEntered {
         phase: GamePhase,

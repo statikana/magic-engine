@@ -105,8 +105,7 @@ pub(crate) fn exec_counter_spell(
             ..Default::default()
         };
         let spend_ctx = crate::mana::ManaSpendContext::for_generic_cost(target_ctrl);
-        if generic > 0 && crate::mana::can_pay_mana_from_pool(state, target_ctrl, &cost, &spend_ctx)
-        {
+        if generic > 0 && crate::auto_tap::could_pay(state, target_ctrl, &cost, &spend_ctx) {
             let prompt_id = state.allocate_prompt_id();
             if let Some(vm) = state.resolution_vms_mut().last_mut() {
                 vm.pause_state = Some(StepPauseState::ChooseNumber {
@@ -162,8 +161,8 @@ pub(crate) fn resume_counter_unless_pays(
             ..Default::default()
         };
         let spend_ctx = crate::mana::ManaSpendContext::for_generic_cost(chooser);
-        if crate::mana::can_pay_mana_from_pool(state, chooser, &cost, &spend_ctx) {
-            crate::mana::deduct_mana_for_context(state, chooser, &cost, &spend_ctx, &[])?;
+        if crate::auto_tap::could_pay(state, chooser, &cost, &spend_ctx) {
+            crate::auto_tap::pay_or_tap(state, chooser, &cost, &spend_ctx)?;
             return Ok(StepExecOutcome::Done);
         }
     }

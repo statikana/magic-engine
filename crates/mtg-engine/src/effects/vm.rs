@@ -1029,7 +1029,7 @@ pub(crate) fn can_pay_cost_list(
     }
     if !total_mana.is_empty() {
         let spend_ctx = mana::ManaSpendContext::for_generic_cost(payer);
-        if !mana::can_pay_mana_from_pool(state, payer, &total_mana, &spend_ctx) {
+        if !crate::auto_tap::could_pay(state, payer, &total_mana, &spend_ctx) {
             return false;
         }
     }
@@ -1057,7 +1057,7 @@ pub(crate) fn pay_cost_list_sync(
                     eff.x_count = 0;
                 }
                 let spend_ctx = mana::ManaSpendContext::for_generic_cost(payer);
-                mana::deduct_mana_for_context(state, payer, &eff, &spend_ctx, &[])?;
+                crate::auto_tap::pay_or_tap(state, payer, &eff, &spend_ctx)?;
             }
             CostDef::Choice { options, forage } if !*forage => {
                 let Some(branch) = options

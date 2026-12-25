@@ -5,7 +5,6 @@ use mtg_ir::{
 use smallvec::SmallVec;
 
 use crate::action::{Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
-use crate::auto_tap::{AutoTapPolicy, execute_auto_tap_plan, plan_auto_tap};
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::choices::ReplacementResumeOutcome;
 use crate::commander::{is_commander_object, record_commander_combat_damage};
@@ -21,9 +20,7 @@ use crate::keywords::{
     has_lifelink, has_protection_from, has_trample, has_trample_over_planeswalkers, has_wither,
 };
 use crate::layers::predicates::GrantedAbilityEntry;
-use crate::mana::{
-    ManaSpendContext, ManaSpendContextKind, can_pay_mana_from_pool, deduct_mana_for_context,
-};
+use crate::mana::{ManaSpendContext, ManaSpendContextKind};
 use crate::replace::{ReplacementOutcome, ReplacementResult, resolve_damage, resolve_life_gain};
 use crate::sba::{SbaOutcome, check_sbas};
 use crate::state::{
@@ -1767,13 +1764,14 @@ fn apply_resolved_combat_damage_packet(
                         .iter_mut()
                         .find(|(p, _)| *p == player_id)
                     {
-                        if !list.contains(&src_id) {
-                            list.push(src_id);
+                        match list.iter_mut().find(|(id, _)| *id == src_id) {
+                            Some((_, dealt)) => *dealt += amt,
+                            None => list.push((src_id, amt)),
                         }
                     } else {
                         pending
                             .combat_damaged_players
-                            .push((player_id, vec![src_id]));
+                            .push((player_id, vec![(src_id, amt)]));
                     }
                 }
             }
@@ -4160,12 +4158,8 @@ fn can_afford_mana_cost(
         kind: ManaSpendContextKind::WardOrCost,
         ..Default::default()
     };
-    if can_pay_mana_from_pool(state, player, cost, &ctx) {
-        return true;
-    }
     let _ = cache;
-    let plan = plan_auto_tap(state, player, cost, &ctx, AutoTapPolicy::default());
-    plan.can_pay
+    crate::auto_tap::could_pay(state, player, cost, &ctx)
 }
 
 fn pay_combat_tax_mana(
@@ -4181,17 +4175,7 @@ fn pay_combat_tax_mana(
         kind: ManaSpendContextKind::WardOrCost,
         ..Default::default()
     };
-    if !can_pay_mana_from_pool(state, player, cost, &ctx) {
-        let plan = plan_auto_tap(state, player, cost, &ctx, AutoTapPolicy::default());
-        if !plan.can_pay {
-            return Err(EngineError::IllegalAction(
-                "insufficient mana to pay combat tax".into(),
-            ));
-        }
-        execute_auto_tap_plan(state, player, &plan)?;
-    }
-    deduct_mana_for_context(state, player, cost, &ctx, &[])?;
-    Ok(())
+    crate::auto_tap::pay_or_tap(state, player, cost, &ctx)
 }
 
 fn compute_attack_tax(

@@ -580,7 +580,17 @@ pub(crate) fn on_event_with_granted(
                 continue;
             }
 
-            let sub_events = extract_matching_subevents(state, alt, &event.kind);
+            let mut sub_events = extract_matching_subevents(state, alt, &event.kind);
+            // "One or more Rogues": once, for those that are, with the damage they did together.
+            if alt.event == EventKind::CombatDamageBatchPlayer {
+                sub_events
+                    .retain(|s| matches_event_filter_and_detail(state, &cand, alt, s, &event.kind));
+                let together = sub_events.iter().filter_map(|s| s.event_amount).sum();
+                sub_events.truncate(1);
+                if let Some(s) = sub_events.first_mut() {
+                    s.event_amount = Some(together);
+                }
+            }
             if sub_events.is_empty() {
                 continue;
             }
@@ -1690,8 +1700,12 @@ fn extract_matching_subevents(
             {
                 let (ev_obj, ev_player) = match *target {
                     TargetRef::Object { id } => (Some(id), Some(*source_controller)),
-                    TargetRef::Player { id } => (*source, Some(id)),
-                    TargetRef::Stack { .. } => (*source, Some(*source_controller)),
+                    // What was dealt damage is a player, not the creature that dealt it.
+                    TargetRef::Player { id } => {
+                        let about_players = trig.filter.object.is_none();
+                        (source.filter(|_| about_players), Some(id))
+                    }
+                    TargetRef::Stack { .. } => (None, Some(*source_controller)),
                 };
                 out.push(MatchedSubEvent {
                     event_object: ev_obj,
@@ -1709,13 +1723,15 @@ fn extract_matching_subevents(
                 attackers,
             } = ev
             {
-                out.push(MatchedSubEvent {
-                    event_object: attackers.first().copied(),
-                    event_player: Some(*damaged_player),
-                    event_amount: Some(attackers.len() as i32),
-                    is_combat_damage: true,
-                    ..Default::default()
-                });
+                for &(attacker, dealt) in attackers {
+                    out.push(MatchedSubEvent {
+                        event_object: Some(attacker),
+                        event_player: Some(*damaged_player),
+                        event_amount: Some(dealt as i32),
+                        is_combat_damage: true,
+                        ..Default::default()
+                    });
+                }
             }
         }
         EventKind::PhaseBegin => {

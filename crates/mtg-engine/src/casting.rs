@@ -2829,7 +2829,8 @@ pub fn resume_casting_prompt(
                             "cannot finish cost object selection before minimum".into(),
                         ));
                     }
-                    true
+                    // Not enough yet: it goes on asking.
+                    crate::costs::picked_enough(state, usize::from(*cost_index), picked)
                 }
                 _ => {
                     return Err(EngineError::IllegalAction(

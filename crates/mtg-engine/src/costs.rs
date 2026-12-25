@@ -5032,12 +5032,30 @@ pub(crate) fn picked_enough(state: &GameState, cost_index: usize, picked: &[Obje
         .payment_plan
         .as_ref()
         .and_then(|p| p.remaining_non_mana_costs.get(cost_index));
-    let Some(CostDef::TapSubsetSum { min_total, .. }) = cost else {
-        return true;
-    };
     let mut ctx = EvalContext::for_source(cs.caster, cs.object)
         .with_board(BoardView::Cached(state.evaluate_board()));
     ctx.x_value = cs.x_value;
+    // "Remove three counters from among": one with seven will do, one with one won't.
+    if let Some(CostDef::RemoveCounters {
+        counter,
+        count,
+        among: true,
+        one_or_more: false,
+        ..
+    }) = cost
+    {
+        let on = |id: &ObjectId| match counter {
+            CounterTarget::Specific(c) => state.counter_count(*id, *c),
+            CounterTarget::Any | CounterTarget::Each => {
+                state.counters(*id).iter().map(|(_, n)| *n).sum()
+            }
+        };
+        let need = evaluate_amount(state, count, &ctx).max(0) as u32;
+        return picked.iter().map(on).sum::<u32>() >= need;
+    }
+    let Some(CostDef::TapSubsetSum { min_total, .. }) = cost else {
+        return true;
+    };
     let power = |&id: &ObjectId| crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0));
     picked.iter().filter_map(power).sum::<i32>() >= evaluate_amount(state, min_total, &ctx)
 }

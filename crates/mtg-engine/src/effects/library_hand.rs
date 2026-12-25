@@ -1980,8 +1980,8 @@ pub(crate) fn exec_pay_cost(
         ..Default::default()
     };
     let spend_ctx = mana::ManaSpendContext::for_generic_cost(actor);
-    if mana::can_pay_mana_from_pool(state, actor, &cost, &spend_ctx) {
-        mana::deduct_mana_for_context(state, actor, &cost, &spend_ctx, &[])?;
+    if crate::auto_tap::could_pay(state, actor, &cost, &spend_ctx) {
+        crate::auto_tap::pay_or_tap(state, actor, &cost, &spend_ctx)?;
         return Ok(StepExecOutcome::Done);
     }
     Ok(StepExecOutcome::Declined)

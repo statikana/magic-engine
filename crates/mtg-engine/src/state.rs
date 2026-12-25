@@ -1588,7 +1588,8 @@ pub struct PendingCombatDamageState {
     pub blocker_cursor: usize,
     pub lifelink_gains: Vec<(PlayerId, u32)>,
     pub lifelink_idx: usize,
-    pub combat_damaged_players: Vec<(PlayerId, Vec<ObjectId>)>,
+    /// Who was dealt combat damage by what, and how much.
+    pub combat_damaged_players: Vec<(PlayerId, Vec<(ObjectId, u32)>)>,
     pub is_first_strike_step: bool,
     pub chosen_allocations: Vec<(ObjectId, ObjectId, u32)>,
     pub chosen_super_trample: Vec<(ObjectId, bool)>,

@@ -3381,7 +3381,9 @@ fn parse_add_mana_core(
     if let Some(idx) = find_word_ci(body_main, "mana in any combination of") {
         let count_raw = body_main[..idx].trim();
         let after = body_main[idx + "mana in any combination of".len()..].trim();
-        let amt = parse_amount_str(count_raw, ctx, state).unwrap_or(Amount::Const { n: 1 });
+        let Some(amt) = parse_amount_str(count_raw, ctx, state) else {
+            return false;
+        };
         if eq_ci(after, "colors") || eq_ci(after, "any colors") {
             state.push_step(
                 make_mana_step(
@@ -3553,9 +3555,13 @@ fn parse_add_mana_core(
         let cnt_str = body_main[..idx].trim();
         let after = body_main[idx + "mana of ".len()..].trim();
         let amt = if cnt_str.is_empty() {
-            Amount::Const { n: 1 }
+            Some(Amount::Const { n: 1 })
         } else {
-            parse_amount_str(cnt_str, ctx, state).unwrap_or(Amount::Const { n: 1 })
+            parse_amount_str(cnt_str, ctx, state)
+        };
+        // Better no mana ability than one with a guessed amount.
+        let Some(amt) = amt else {
+            return false;
         };
         let a_low = after.to_ascii_lowercase();
         let kind = if a_low == "any color" || a_low == "any one color" {
@@ -4123,10 +4129,8 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             | EventKind::LoseLife
             | EventKind::CounterPlaced
             | EventKind::CounterRemoved
-            | EventKind::Attacks => return Amount::EventAmount,
-            EventKind::CombatDamageBatchPlayer if trig.filter.one_or_more => {
-                return Amount::Const { n: 1 };
-            }
+            | EventKind::Attacks
+            | EventKind::CombatDamageBatchPlayer => return Amount::EventAmount,
             EventKind::ZoneChange => {
                 if matches!(
                     trig.filter.detail.as_ref(),
@@ -22007,7 +22011,10 @@ fn parse_extra_precon_ops(
             Amount::Const { n: 1 }
         } else if let Some(after_top) = strip_prefix_word_ci(rest, "the top") {
             let num_w = after_top.split_whitespace().next().unwrap_or("");
-            parse_count_word(num_w).unwrap_or(Amount::Const { n: 1 })
+            let Some(n) = parse_count_word(num_w) else {
+                return false;
+            };
+            n
         } else {
             Amount::Const { n: 1 }
         };

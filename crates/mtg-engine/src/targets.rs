@@ -227,11 +227,11 @@ pub(crate) fn build_ability_target_source_info_cached<'a>(
 }
 
 pub fn build_stack_entry_target_source_info<'a>(
-    state: &GameState,
+    state: &'a GameState,
     entry: &'a StackEntry,
     targets_by_spec: &'a [Vec<TargetRef>],
 ) -> TargetSourceInfo<'a> {
-    match &entry.kind {
+    let mut info = match &entry.kind {
         StackEntryKind::Spell { object } => build_spell_target_source_info(
             state,
             entry.controller,
@@ -247,9 +247,19 @@ pub fn build_stack_entry_target_source_info<'a>(
             Some(lki.as_ref()),
             Some(entry.x_value),
             targets_by_spec,
-            &[],
+            state
+                .stack_trigger_meta(entry.id)
+                .map_or(&[][..], |m| m.bindings.as_slice()),
         ),
+    };
+    // "Target artifact that player controls" is still about the player it was about (CR 608.2b).
+    if let Some(meta) = state.stack_trigger_meta(entry.id) {
+        info.event_object = meta.event_object;
+        info.event_lki = meta.event_lki.as_deref();
+        info.event_player = meta.event_player;
+        info.defending_player = meta.defending_player;
     }
+    info
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1453,6 +1453,38 @@ pub fn preview_auto_tap_for_request(
     }
 }
 
+/// Whether a player could pay this while something resolves: from their pool, or with mana abilities
+/// they may use to pay (CR 605.3a).
+pub(crate) fn could_pay(
+    state: &GameState,
+    player: PlayerId,
+    cost: &ManaCost,
+    ctx: &ManaSpendContext,
+) -> bool {
+    mana::can_pay_mana_from_pool(state, player, cost, ctx)
+        || plan_auto_tap(state, player, cost, ctx, AutoTapPolicy::default()).can_pay
+}
+
+/// Pays it. What isn't in the pool is tapped for, as when casting.
+pub(crate) fn pay_or_tap(
+    state: &mut GameState,
+    player: PlayerId,
+    cost: &ManaCost,
+    ctx: &ManaSpendContext,
+) -> Result<(), EngineError> {
+    if mana::can_pay_mana_from_pool(state, player, cost, ctx) {
+        mana::deduct_mana_for_context(state, player, cost, ctx, &[])?;
+        return Ok(());
+    }
+    let plan = plan_auto_tap(state, player, cost, ctx, AutoTapPolicy::default());
+    if !plan.can_pay {
+        return Err(EngineError::IllegalAction("not enough mana".into()));
+    }
+    execute_auto_tap_plan(state, player, &plan)?;
+    mana::deduct_mana_for_context(state, player, cost, ctx, &plan.phyrexian_life_flags)?;
+    Ok(())
+}
+
 pub fn execute_auto_tap_plan(
     state: &mut GameState,
     player: PlayerId,

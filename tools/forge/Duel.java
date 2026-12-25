@@ -5,7 +5,7 @@ import java.io.*; import java.nio.file.*; import java.util.*;
 
 /**
  * Plays one card on a fixed board in Forge and writes down what came of it. It's cast, or it's on the
- * table already and dies, is used, or goes round once: attacks, both turns pass, until my next main phase.
+ * table already and dies, is used, or goes round once: attacks, both turns pass, until my next combat.
  */
 public class Duel {
     static final String[] KW = {"Flying","First Strike","Double Strike","Deathtouch","Haste","Hexproof","Indestructible","Lifelink","Menace","Reach","Trample","Vigilance","Defender","Shroud"};
@@ -117,6 +117,8 @@ public class Duel {
             it = put(g, me, card, ZoneType.Battlefield);
             if (it == null) return "ERROR unknown card";
             if (!it.isPermanent()) return "ERROR doesn't stay";
+            // Put there without having entered, these fall off or start wrong.
+            if (it.isAura() || it.isSaga()) return "ERROR has to enter";
             c = mode.equals("die") ? put(g, me, "Murder", ZoneType.Hand) : it;
         }
         if (c == null) return "ERROR unknown card";
@@ -127,7 +129,7 @@ public class Duel {
             me.getManaPool().resetPool();
             PhaseHandler ph = g.getPhaseHandler();
             int turn = ph.getTurn();
-            for (int i = 0; i < 5000 && !g.isGameOver() && !(ph.getTurn() == turn + 2 && ph.is(PhaseType.MAIN1) && g.getStack().isEmpty()); i++) ph.mainLoopStep();
+            for (int i = 0; i < 5000 && !g.isGameOver() && !(ph.getTurn() == turn + 2 && ph.is(PhaseType.COMBAT_BEGIN)); i++) ph.mainLoopStep();
             return describe(g);
         }
         List<SpellAbility> ways = new ArrayList<>();
