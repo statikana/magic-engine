@@ -71,7 +71,7 @@ Everything outside goes through this one type (`session.rs`): the CLI, WebAssemb
 The same decks, seed and moves give the same game, byte for byte, on every machine. Kept games are only their moves, so this can't break:
 
 - No clock, no unseeded randomness and no `HashMap` order in anything that affects a game.
-- The random numbers are part of the state (`rng.rs`): `SplitMix64` for games. `Mulberry32` is still there for games kept from before.
+- The random numbers are part of the state (`rng.rs`): `SplitMix64` for games. `Mulberry32` is there for tests that need fixed numbers.
 - A rules fix can change how an old game replays. Whoever keeps games should note the engine's commit with each one.
 
 ## Toward an AI

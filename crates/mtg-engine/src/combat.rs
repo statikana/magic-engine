@@ -2429,6 +2429,48 @@ fn can_creature_block_with_cache(
     check_evasion_can_block(state, blocker, attacker).is_ok()
 }
 
+/// How much is taken from each creature by effects like "enchanted creature can't attack or block"
+/// or "doesn't untap": one for attacking, one for blocking, two for staying tapped. Creatures
+/// nothing holds back are left out. For judging a board, not for the rules.
+pub fn held_back(state: &GameState) -> Vec<(ObjectId, u32)> {
+    let cache = state.evaluate_board();
+    let creatures: Vec<ObjectId> = state
+        .players()
+        .iter()
+        .flat_map(|p| p.battlefield.iter().copied())
+        .filter(|&id| {
+            cache
+                .get(id)
+                .is_some_and(|ev| ev.types.contains(CardTypeMask::CREATURE))
+        })
+        .collect();
+    let mut held = vec![0u32; creatures.len()];
+    for_each_combat_static(state, cache, |src_id, src_ctrl, st| {
+        let StaticBody::Restriction {
+            affected,
+            restriction,
+        } = &st.body
+        else {
+            return;
+        };
+        let by = match restriction {
+            RestrictionKind::CantAttack | RestrictionKind::CantBlock => 1,
+            RestrictionKind::CantAttackOrBlock | RestrictionKind::DoesntUntap => 2,
+            _ => return,
+        };
+        for (n, &id) in held.iter_mut().zip(&creatures) {
+            if affected_matches(state, cache, src_id, src_ctrl, affected, id) {
+                *n += by;
+            }
+        }
+    });
+    creatures
+        .into_iter()
+        .zip(held)
+        .filter(|&(_, n)| n > 0)
+        .collect()
+}
+
 /// Creatures of the active player that have to attack this combat and can, for telling the player.
 /// [`Action::ConfirmAttackers`] is what decides; limits on the number of attackers may excuse some.
 pub fn attackers_that_must(state: &GameState) -> Vec<ObjectId> {
