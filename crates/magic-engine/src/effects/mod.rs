@@ -124,6 +124,7 @@ pub(crate) fn do_at_once(
     source: ObjectId,
     source_lki: Option<Arc<LkiSnapshot>>,
     step: &EffectStep,
+    x_value: u32,
 ) -> Result<(), EngineError> {
     let mut done = state.clone();
     let outcome = begin_resolution_frame(
@@ -132,7 +133,7 @@ pub(crate) fn do_at_once(
         controller,
         Some(source),
         source_lki.clone(),
-        0,
+        x_value,
         Vec::new(),
         Vec::new(),
         SmallVec::new(),
@@ -164,7 +165,7 @@ pub(crate) fn do_at_once(
             event_player: None,
             event_amount: None,
             bindings: Vec::new(),
-            x_value: 0,
+            x_value,
         },
     );
     Ok(())

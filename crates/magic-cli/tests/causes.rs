@@ -747,3 +747,117 @@ fn a_choice_after_making_mana_is_still_asked() {
     let me = &t.drv.session.state().players()[0];
     assert_eq!((me.life, me.hand.len()), (30, hand + 1));
 }
+
+/// Turn 1: three bears and this artifact. Taps it for mana with these answers: a number, or a bear.
+fn mana_with(text: &str, x: i32) -> Table {
+    let source = card("t_x", "Test X", "{0}", "Artifact", text);
+    let hand = ["t_bear", "t_bear", "t_bear", "t_x"];
+    let mut t = Table::new(&[bear(), source], &[&hand, &["t_bear"]]);
+    t.main(1);
+    for id in hand {
+        t.play(ME, id, vec![]);
+    }
+    let source = t.on_table(ME, "t_x").unwrap();
+    let legal = t.drv.session.legal_actions(ME);
+    let index = legal.iter().find_map(|a| match a {
+        Action::TapMana {
+            object,
+            ability_index,
+            ..
+        } if *object == source => Some(*ability_index),
+        _ => None,
+    });
+    let tap = Action::TapMana {
+        object: source,
+        ability_index: index.unwrap(),
+        preferred_color: Some(magic_ir::ManaColor::G),
+    };
+    t.drv.step(ME, tap).unwrap();
+    while let DecisionState::Prompt { request } = t.drv.decision() {
+        let (prompt_id, answer) = match request {
+            ChoiceRequest::ChooseNumber { prompt_id, max, .. } => {
+                assert_eq!(max, 3, "{text}");
+                (prompt_id, ChoiceAnswer::PickNumber { value: x })
+            }
+            ChoiceRequest::ChooseObjects {
+                prompt_id,
+                candidates,
+                ..
+            } => (prompt_id, ChoiceAnswer::PickObject { id: candidates[0] }),
+            other => panic!("{other:?}"),
+        };
+        let answer = Action::Answer { prompt_id, answer };
+        t.drv.step(ME, answer).unwrap();
+    }
+    t
+}
+
+/// X is the player's to say. It once took everything there was, and gave nothing.
+#[test]
+fn mana_that_costs_x_asks_for_x() {
+    let green = |t: &Table| t.drv.session.state().players()[0].mana_pool[4];
+    for x in 0..=3 {
+        let gone = mana_with(
+            "{T}, Sacrifice X creatures: Add X mana of any one color. You gain X life.",
+            x,
+        );
+        let left = gone.count(ME, "t_bear");
+        assert_eq!((green(&gone), left as i32), (x as u32, 3 - x));
+        assert_eq!(life(&gone, 0), 20 + x);
+        let tapped = mana_with(
+            "{T}, Tap X untapped creatures you control: Add X mana of any one color.",
+            x,
+        );
+        let bears = tapped.all(ME, "t_bear");
+        let down = bears.iter().filter(|&&b| tapped.tapped(b)).count();
+        assert_eq!((green(&tapped), down as i32), (x as u32, x));
+        let counters = mana_with(
+            "This artifact enters with three charge counters on it.\n{T}, Remove any number of charge counters from this artifact: Add {G} for each charge counter removed this way.",
+            x,
+        );
+        assert_eq!(green(&counters), x as u32);
+    }
+}
+
+/// CR 701.59a: any number of cards worth three together. Not the whole graveyard, and not none.
+#[test]
+fn evidence_for_mana_is_picked_card_by_card() {
+    let source = card(
+        "t_x",
+        "Test X",
+        "{0}",
+        "Artifact",
+        "{T}, Collect evidence 3: Add one mana of any color.",
+    );
+    let clue = card(
+        "t_clue",
+        "Test Clue",
+        "{B}{B}",
+        "Sorcery",
+        "You gain 1 life.",
+    );
+    let hand = ["t_mana", "t_clue", "t_clue", "t_clue", "t_x"];
+    let mut t = Table::new(&[mana(), clue, source], &[&hand, &["t_x"]]);
+    t.main(1);
+    t.play(ME, "t_mana", vec![]);
+    t.play(ME, "t_clue", vec![]);
+    t.play(ME, "t_clue", vec![]);
+    t.main(3);
+    t.play(ME, "t_clue", vec![]);
+    t.play(ME, "t_x", vec![]);
+    let tap = Action::TapMana {
+        object: t.on_table(ME, "t_x").unwrap(),
+        ability_index: 0,
+        preferred_color: Some(magic_ir::ManaColor::G),
+    };
+    t.drv.step(ME, tap).unwrap();
+    let mut asked = 0;
+    while matches!(t.drv.decision(), DecisionState::Prompt { .. }) {
+        asked += 1;
+        let first = t.drv.session.legal_actions(ME)[0].clone();
+        t.drv.step(ME, first).unwrap();
+    }
+    let me = &t.drv.session.state().players()[0];
+    assert_eq!((asked, me.graveyard.len(), me.exile.len()), (2, 1, 2));
+    assert_eq!(me.mana_pool[4], 1);
+}

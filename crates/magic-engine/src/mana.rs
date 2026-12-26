@@ -208,7 +208,12 @@ impl ManaAbilityCandidate {
             .collect();
         let most = self.max_any_color_amount as usize;
         if most == 0 {
-            return fixed;
+            // It depends on what's paid: "remove any number of counters".
+            return if fixed.is_empty() {
+                "X mana".to_string()
+            } else {
+                fixed
+            };
         }
         if self.produces_colors.contains(ColorMask::ALL_COLORS) {
             let how_many = if most > 1 {
@@ -2012,6 +2017,7 @@ pub(crate) fn activate_mana_ability_with_bundle(
                     single_colors,
                     bundle_options,
                     cost: None,
+                    x: None,
                     resume_decision,
                     resume_priority_player,
                 }),
@@ -2032,6 +2038,7 @@ pub(crate) fn activate_mana_ability_with_bundle(
             let said = ManaChoices {
                 color: chosen_color,
                 bundle: bundle_index,
+                x: None,
                 costs: Vec::new(),
             };
             pay_and_make_mana(state, player, object, ability_index, &act, is_land, said)
@@ -2128,6 +2135,21 @@ pub fn resume_mana_color_choice(
             "pending prompt is not a mana ability color choice".into(),
         ));
     };
+    if let Some(mut said) = mp.x.clone() {
+        let ChoiceRequest::ChooseNumber { min, max, .. } = pending.request else {
+            return Err(EngineError::IllegalAction("it asked for a number".into()));
+        };
+        let ChoiceAnswer::PickNumber { value } = answer else {
+            return Err(EngineError::IllegalAction("it asked for a number".into()));
+        };
+        if value < min || value > max {
+            return Err(EngineError::IllegalAction("X can't be that".into()));
+        }
+        said.x = Some(value as u32);
+        let back = (mp.resume_decision.clone(), mp.resume_priority_player);
+        let (who, source, index) = (mp.controller, mp.source, mp.ability_index);
+        return go_on_with_mana(state, who, source, index, back, said);
+    }
     if let Some(pick) = mp.cost.clone() {
         let mp = mp.clone();
         return resume_mana_cost_pick(state, mp, pick, answer);
@@ -2181,6 +2203,7 @@ pub fn resume_mana_color_choice(
     let said = ManaChoices {
         color: chosen_color,
         bundle: Some(idx),
+        x: None,
         costs: Vec::new(),
     };
     pay_and_make_mana(
@@ -2204,6 +2227,30 @@ fn pay_and_make_mana(
     is_land: bool,
     mut said: ManaChoices,
 ) -> Result<ManaActivationOutcome, EngineError> {
+    // Evidence is any number of cards too, but there it's their mana value that counts.
+    let evidence = |c: &CostDef| match c {
+        CostDef::ExileFrom {
+            min_total_mana_value,
+            ..
+        } => *min_total_mana_value,
+        _ => None,
+    };
+    let uses_x = |c: &CostDef| costs::cost_uses_x(c) && evidence(c).is_none();
+    if said.x.is_none() && act.cost.iter().any(uses_x) {
+        let cache = state.evaluate_board();
+        let most = costs::max_x_for_cost_list_cached(state, player, object, &act.cost, cache);
+        if most > 0 && most < i32::MAX {
+            return Ok(ask_for_mana_x(
+                state,
+                player,
+                object,
+                ability_index,
+                said,
+                most,
+            ));
+        }
+        said.x = Some(0);
+    }
     for (cost_index, cost) in act.cost.iter().enumerate() {
         if said.costs.iter().any(|(i, _)| *i == cost_index) {
             continue;
@@ -2214,16 +2261,22 @@ fn pay_and_make_mana(
             object,
             cost,
             &act.cost,
-            None,
+            said.x,
             costs::CostListSelfContext::default(),
             state.evaluate_board(),
         );
-        let Some((kind, mut candidates, min, max)) = asked else {
+        let Some((kind, mut candidates, mut min, mut max)) = asked else {
             continue;
         };
+        let worth = evidence(cost).map(u32::from);
+        if worth.is_some() {
+            (min, max) = (1, 1);
+        }
         candidates.retain(|id| !said.costs.iter().any(|(_, ids)| ids.contains(id)));
-        if candidates.len() <= usize::from(min) || max == 0 {
-            // All of them, or none.
+        if max == 0 {
+            continue;
+        }
+        if candidates.len() <= usize::from(min) && worth.is_none() {
             said.costs.push((cost_index, candidates));
             continue;
         }
@@ -2234,6 +2287,7 @@ fn pay_and_make_mana(
             min,
             max,
             picked: Vec::new(),
+            worth,
             so_far: said,
         };
         let back = (state.decision().clone(), state.priority_player());
@@ -2247,6 +2301,45 @@ fn pay_and_make_mana(
         ));
     }
     execute_mana_ability_body(state, player, object, ability_index, act, is_land, &said)
+}
+
+fn ask_for_mana_x(
+    state: &mut GameState,
+    player: PlayerId,
+    source: ObjectId,
+    ability_index: u16,
+    so_far: ManaChoices,
+    max: i32,
+) -> ManaActivationOutcome {
+    let prompt_id = state.allocate_prompt_id();
+    let request = ChoiceRequest::ChooseNumber {
+        prompt_id,
+        min: 0,
+        max,
+    };
+    let owner = PromptOwner::ManaAbility(ManaAbilityPromptState {
+        source,
+        ability_index,
+        controller: player,
+        single_colors: SmallVec::new(),
+        bundle_options: Vec::new(),
+        cost: None,
+        x: Some(so_far),
+        resume_decision: state.decision().clone(),
+        resume_priority_player: state.priority_player(),
+    });
+    state.set_pending_prompt(Some(PendingPromptContext {
+        prompt_id,
+        chooser: player,
+        request: request.clone(),
+        owner,
+    }));
+    state.set_decision(DecisionState::Prompt { request });
+    state.set_priority_player(player);
+    ManaActivationOutcome::Paused {
+        prompt_id,
+        chooser: player,
+    }
 }
 
 fn ask_for_mana_cost(
@@ -2279,6 +2372,7 @@ fn ask_for_mana_cost(
             single_colors: SmallVec::new(),
             bundle_options: Vec::new(),
             cost: Some(pick),
+            x: None,
             resume_decision,
             resume_priority_player,
         }),
@@ -2302,7 +2396,15 @@ fn resume_mana_cost_pick(
             if pick.candidates.contains(&id) && !pick.picked.contains(&id) =>
         {
             pick.picked.push(id);
-            pick.picked.len() >= usize::from(pick.max).min(pick.candidates.len())
+            let all = pick.picked.len() == pick.candidates.len();
+            match pick.worth {
+                Some(n) => {
+                    let ctx = EvalContext::for_source(mp.controller, mp.source);
+                    let value = |&id: &ObjectId| crate::eval::object_mana_value(state, id, &ctx);
+                    all || pick.picked.iter().map(value).sum::<u32>() >= n
+                }
+                None => all || pick.picked.len() >= usize::from(pick.max),
+            }
         }
         ChoiceAnswer::DonePicking if pick.picked.len() >= usize::from(pick.min) => true,
         _ => {
@@ -2322,17 +2424,36 @@ fn resume_mana_cost_pick(
             back,
         ));
     }
-    state.take_pending_prompt();
-    state.set_decision(back.0);
-    state.set_priority_player(back.1);
     let mut said = pick.so_far;
     said.costs.push((pick.cost_index, pick.picked));
-    let (act, is_land) = mana_ability_now(state, mp.controller, mp.source, mp.ability_index)?;
-    pay_and_make_mana(
+    go_on_with_mana(
         state,
         mp.controller,
         mp.source,
         mp.ability_index,
+        back,
+        said,
+    )
+}
+
+/// Back to where the mana was asked for, with one more answer.
+fn go_on_with_mana(
+    state: &mut GameState,
+    controller: PlayerId,
+    source: ObjectId,
+    ability_index: u16,
+    back: (DecisionState, PlayerId),
+    said: ManaChoices,
+) -> Result<ManaActivationOutcome, EngineError> {
+    state.take_pending_prompt();
+    state.set_decision(back.0);
+    state.set_priority_player(back.1);
+    let (act, is_land) = mana_ability_now(state, controller, source, ability_index)?;
+    pay_and_make_mana(
+        state,
+        controller,
+        source,
+        ability_index,
         &act,
         is_land,
         said,
@@ -2497,7 +2618,7 @@ fn execute_mana_ability_body(
                     object,
                     other,
                     with.map_or(&[], |(_, ids)| ids),
-                    None,
+                    said.x,
                     None,
                 )? {
                     costs::CostStepOutcome::Paused { prompt_id, chooser } => {
@@ -2558,6 +2679,9 @@ fn execute_mana_ability_body(
             let mut eff_ctx =
                 EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
             eff_ctx.sacrificed_cost_lki = &paid_with;
+            eff_ctx.x_value = said.x;
+            // "For each counter removed this way": there's no other X among these costs.
+            eff_ctx.counters_removed_this_way = said.x.unwrap_or(0) as i32;
             if let Some(magic_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {
@@ -2638,7 +2762,14 @@ fn execute_mana_ability_body(
             EffectOp::ChooseDesignation {
                 kind: magic_ir::DesignationKind::Color,
             } if chosen_color.is_some() => {}
-            _ => crate::effects::do_at_once(state, player, object, before.clone(), step)?,
+            _ => crate::effects::do_at_once(
+                state,
+                player,
+                object,
+                before.clone(),
+                step,
+                said.x.unwrap_or(0),
+            )?,
         }
     }
 

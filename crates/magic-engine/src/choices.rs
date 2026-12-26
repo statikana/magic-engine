@@ -125,7 +125,10 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     CostPromptKind::ObjectSelection { picked, .. } => picked.as_slice(),
                     _ => &[],
                 },
-                PromptOwner::ManaAbility(ma) => ma.cost.as_ref().map_or(&[], |c| &c.picked),
+                PromptOwner::ManaAbility(ma) => match &ma.cost {
+                    Some(c) if c.worth.is_none() => &c.picked,
+                    _ => &[],
+                },
                 PromptOwner::ResolutionFrame => crate::effects::active_selection_picked(state),
                 _ => &[],
             };

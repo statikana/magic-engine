@@ -1445,6 +1445,9 @@ pub struct ManaAbilityPromptState {
     /// Set when it asks what to pay with, and not for a color.
     #[serde(default)]
     pub cost: Option<ManaCostPick>,
+    /// Set when it asks for X, with what was said before.
+    #[serde(default)]
+    pub x: Option<ManaChoices>,
     pub resume_decision: DecisionState,
     pub resume_priority_player: PlayerId,
 }
@@ -1458,6 +1461,8 @@ pub struct ManaCostPick {
     pub min: u16,
     pub max: u16,
     pub picked: Vec<ObjectId>,
+    /// "Collect evidence 3": one card after another, until they're worth this much.
+    pub worth: Option<u32>,
     pub so_far: ManaChoices,
 }
 
@@ -1466,6 +1471,8 @@ pub struct ManaCostPick {
 pub struct ManaChoices {
     pub color: Option<ManaColor>,
     pub bundle: Option<usize>,
+    /// "Remove X counters", or any number of them.
+    pub x: Option<u32>,
     /// By the place of the cost in the ability.
     pub costs: Vec<(usize, Vec<ObjectId>)>,
 }
