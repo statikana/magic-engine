@@ -23,10 +23,11 @@ use crate::filter::{matches_object_filter, matches_plain_mana_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::synthesize_keyword_activated_ability;
 use crate::layers::predicates::GrantedAbilityEntry;
+use crate::payment::{self, After, Payment};
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, LkiSnapshot, ManaAbilityPromptState,
-    ManaChoices, ManaCostPick, ObjectFlags, PendingManaDelayedRider, PendingPromptContext,
-    PlayerState, PromptOwner, RestrictedManaBucket,
+    ObjectFlags, PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner,
+    RestrictedManaBucket,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions};
@@ -2023,8 +2024,6 @@ pub(crate) fn activate_mana_ability_with_bundle(
                     controller: player,
                     single_colors,
                     bundle_options,
-                    cost: None,
-                    x: None,
                     resume_decision,
                     resume_priority_player,
                 }),
@@ -2042,13 +2041,16 @@ pub(crate) fn activate_mana_ability_with_bundle(
             mana_as_any,
         } => {
             let _ = mana_as_any; // preserved on ManaSpendContext during casting/activation
-            let said = ManaChoices {
-                color: chosen_color,
-                bundle: bundle_index,
-                x: None,
-                costs: Vec::new(),
-            };
-            pay_and_make_mana(state, player, object, ability_index, &act, is_land, said)
+            pay_and_make_mana(
+                state,
+                player,
+                object,
+                ability_index,
+                &act,
+                chosen_color,
+                bundle_index,
+                is_land,
+            )
         }
     }
 }
@@ -2142,25 +2144,6 @@ pub fn resume_mana_color_choice(
             "pending prompt is not a mana ability color choice".into(),
         ));
     };
-    if let Some(mut said) = mp.x.clone() {
-        let ChoiceRequest::ChooseNumber { min, max, .. } = pending.request else {
-            return Err(EngineError::IllegalAction("it asked for a number".into()));
-        };
-        let ChoiceAnswer::PickNumber { value } = answer else {
-            return Err(EngineError::IllegalAction("it asked for a number".into()));
-        };
-        if value < min || value > max {
-            return Err(EngineError::IllegalAction("X can't be that".into()));
-        }
-        said.x = Some(value as u32);
-        let back = (mp.resume_decision.clone(), mp.resume_priority_player);
-        let (who, source, index) = (mp.controller, mp.source, mp.ability_index);
-        return go_on_with_mana(state, who, source, index, back, said);
-    }
-    if let Some(pick) = mp.cost.clone() {
-        let mp = mp.clone();
-        return resume_mana_cost_pick(state, mp, pick, answer);
-    }
     let ChoiceAnswer::PickMode { index } = answer else {
         return Err(EngineError::IllegalAction(
             "expected PickMode answer for mana color choice".into(),
@@ -2207,263 +2190,70 @@ pub fn resume_mana_color_choice(
         .zip(chosen_bundle)
         .and_then(|(all, b)| all.iter().position(|o| *o == b))
         .unwrap_or(idx);
-    let said = ManaChoices {
-        color: chosen_color,
-        bundle: Some(idx),
-        x: None,
-        costs: Vec::new(),
-    };
     pay_and_make_mana(
         state,
         controller,
         source,
         ability_index,
         &act_clone,
+        chosen_color,
+        Some(idx),
         is_land,
-        said,
     )
 }
 
 /// Asks what to sacrifice, tap or discard for it, where there's a choice. Then it's done.
+#[allow(clippy::too_many_arguments)]
 fn pay_and_make_mana(
     state: &mut GameState,
     player: PlayerId,
     object: ObjectId,
     ability_index: u16,
     act: &magic_ir::ActivatedAbility,
+    color: Option<ManaColor>,
+    bundle: Option<usize>,
     is_land: bool,
-    mut said: ManaChoices,
 ) -> Result<ManaActivationOutcome, EngineError> {
-    // Evidence is any number of cards too, but there it's their mana value that counts.
-    let evidence = |c: &CostDef| match c {
-        CostDef::ExileFrom {
-            min_total_mana_value,
-            ..
-        } => *min_total_mana_value,
-        _ => None,
-    };
-    let uses_x = |c: &CostDef| costs::cost_uses_x(c) && evidence(c).is_none();
-    if said.x.is_none() && act.cost.iter().any(uses_x) {
-        let cache = state.evaluate_board();
-        let most = costs::max_x_for_cost_list_cached(state, player, object, &act.cost, cache);
-        if most > 0 && most < i32::MAX {
-            return Ok(ask_for_mana_x(
-                state,
-                player,
-                object,
-                ability_index,
-                said,
-                most,
-            ));
-        }
-        said.x = Some(0);
-    }
-    for (cost_index, cost) in act.cost.iter().enumerate() {
-        if said.costs.iter().any(|(i, _)| *i == cost_index) {
-            continue;
-        }
-        let asked = costs::non_mana_cost_candidates_in_list_with_ctx_cached(
-            state,
-            player,
-            object,
-            cost,
-            &act.cost,
-            said.x,
-            costs::CostListSelfContext::default(),
-            state.evaluate_board(),
-        );
-        let Some((kind, mut candidates, mut min, mut max)) = asked else {
-            continue;
-        };
-        let worth = evidence(cost).map(u32::from);
-        if worth.is_some() {
-            (min, max) = (1, 1);
-        }
-        candidates.retain(|id| !said.costs.iter().any(|(_, ids)| ids.contains(id)));
-        if max == 0 {
-            continue;
-        }
-        if candidates.len() <= usize::from(min) && worth.is_none() {
-            said.costs.push((cost_index, candidates));
-            continue;
-        }
-        let pick = ManaCostPick {
-            cost_index,
-            kind,
-            candidates,
-            min,
-            max,
-            picked: Vec::new(),
-            worth,
-            so_far: said,
-        };
-        let back = (state.decision().clone(), state.priority_player());
-        return Ok(ask_for_mana_cost(
-            state,
-            player,
-            object,
-            ability_index,
-            pick,
-            back,
-        ));
-    }
-    execute_mana_ability_body(state, player, object, ability_index, act, is_land, &said)
-}
-
-fn ask_for_mana_x(
-    state: &mut GameState,
-    player: PlayerId,
-    source: ObjectId,
-    ability_index: u16,
-    so_far: ManaChoices,
-    max: i32,
-) -> ManaActivationOutcome {
-    let prompt_id = state.allocate_prompt_id();
-    let request = ChoiceRequest::ChooseNumber {
-        prompt_id,
-        min: 0,
-        max,
-    };
-    let owner = PromptOwner::ManaAbility(ManaAbilityPromptState {
-        source,
+    let mut payment = Payment::new(player, object, act.cost.clone(), None);
+    payment.taps_for_mana = false;
+    let after = After::ManaAbility {
         ability_index,
-        controller: player,
-        single_colors: SmallVec::new(),
-        bundle_options: Vec::new(),
-        cost: None,
-        x: Some(so_far),
-        resume_decision: state.decision().clone(),
-        resume_priority_player: state.priority_player(),
-    });
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: player,
-        request: request.clone(),
-        owner,
-    }));
-    state.set_decision(DecisionState::Prompt { request });
-    state.set_priority_player(player);
-    ManaActivationOutcome::Paused {
-        prompt_id,
-        chooser: player,
-    }
-}
-
-fn ask_for_mana_cost(
-    state: &mut GameState,
-    player: PlayerId,
-    source: ObjectId,
-    ability_index: u16,
-    pick: ManaCostPick,
-    (resume_decision, resume_priority_player): (DecisionState, PlayerId),
-) -> ManaActivationOutcome {
-    let prompt_id = state.allocate_prompt_id();
-    let left = pick
-        .candidates
-        .iter()
-        .filter(|id| !pick.picked.contains(id));
-    let request = ChoiceRequest::ChooseObjects {
-        prompt_id,
-        candidates: left.copied().collect(),
-        min: pick.min,
-        max: pick.max,
+        color,
+        bundle,
     };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: player,
-        request: request.clone(),
-        owner: PromptOwner::ManaAbility(ManaAbilityPromptState {
-            source,
-            ability_index,
-            controller: player,
-            single_colors: SmallVec::new(),
-            bundle_options: Vec::new(),
-            cost: Some(pick),
-            x: None,
-            resume_decision,
-            resume_priority_player,
-        }),
-    }));
-    state.set_decision(DecisionState::Prompt { request });
-    state.set_priority_player(player);
-    ManaActivationOutcome::Paused {
-        prompt_id,
-        chooser: player,
+    match payment.go_on(state, after)? {
+        payment::Outcome::Asks { prompt_id, chooser } => {
+            Ok(ManaActivationOutcome::Paused { prompt_id, chooser })
+        }
+        payment::Outcome::Ready(payment) => {
+            let made = (color, bundle);
+            make_mana(state, payment, ability_index, act, is_land, made)
+        }
     }
 }
 
-fn resume_mana_cost_pick(
+/// When everything `pay_and_make_mana` asked is answered.
+pub(crate) fn make_mana_after_all(
     state: &mut GameState,
-    mp: ManaAbilityPromptState,
-    mut pick: ManaCostPick,
-    answer: ChoiceAnswer,
+    after: &After,
+    payment: Payment,
 ) -> Result<ManaActivationOutcome, EngineError> {
-    let done = match answer {
-        ChoiceAnswer::PickObject { id }
-            if pick.candidates.contains(&id) && !pick.picked.contains(&id) =>
-        {
-            pick.picked.push(id);
-            let all = pick.picked.len() == pick.candidates.len();
-            match pick.worth {
-                Some(n) => {
-                    let ctx = EvalContext::for_source(mp.controller, mp.source);
-                    let value = |&id: &ObjectId| crate::eval::object_mana_value(state, id, &ctx);
-                    all || pick.picked.iter().map(value).sum::<u32>() >= n
-                }
-                None => all || pick.picked.len() >= usize::from(pick.max),
-            }
-        }
-        ChoiceAnswer::DonePicking if pick.picked.len() >= usize::from(pick.min) => true,
-        _ => {
-            return Err(EngineError::IllegalAction(
-                "that can't pay for the mana ability".into(),
-            ));
-        }
+    let After::ManaAbility {
+        ability_index,
+        color,
+        bundle,
+    } = *after
+    else {
+        return Err(EngineError::IllegalAction("that wasn't for mana".into()));
     };
-    let back = (mp.resume_decision, mp.resume_priority_player);
-    if !done {
-        return Ok(ask_for_mana_cost(
-            state,
-            mp.controller,
-            mp.source,
-            mp.ability_index,
-            pick,
-            back,
-        ));
-    }
-    let mut said = pick.so_far;
-    said.costs.push((pick.cost_index, pick.picked));
-    go_on_with_mana(
+    let (act, is_land) = mana_ability_now(state, payment.payer, payment.source, ability_index)?;
+    make_mana(
         state,
-        mp.controller,
-        mp.source,
-        mp.ability_index,
-        back,
-        said,
-    )
-}
-
-/// Back to where the mana was asked for, with one more answer.
-fn go_on_with_mana(
-    state: &mut GameState,
-    controller: PlayerId,
-    source: ObjectId,
-    ability_index: u16,
-    back: (DecisionState, PlayerId),
-    said: ManaChoices,
-) -> Result<ManaActivationOutcome, EngineError> {
-    state.take_pending_prompt();
-    state.set_decision(back.0);
-    state.set_priority_player(back.1);
-    let (act, is_land) = mana_ability_now(state, controller, source, ability_index)?;
-    pay_and_make_mana(
-        state,
-        controller,
-        source,
+        payment,
         ability_index,
         &act,
         is_land,
-        said,
+        (color, bundle),
     )
 }
 
@@ -2494,148 +2284,26 @@ fn mana_ability_now(
     Ok((act.into_owned(), is_land))
 }
 
-fn execute_mana_ability_body(
+/// Pays for it, and adds the mana. All of it happens at once (CR 605.3b).
+fn make_mana(
     state: &mut GameState,
-    player: PlayerId,
-    object: ObjectId,
+    payment: Payment,
     ability_index: u16,
     act: &magic_ir::ActivatedAbility,
     is_land: bool,
-    said: &ManaChoices,
+    (chosen_color, bundle_idx): (Option<ManaColor>, Option<usize>),
 ) -> Result<ManaActivationOutcome, EngineError> {
-    let (chosen_color, bundle_idx) = (said.color, said.bundle);
-    // "Mana equal to the sacrificed creature's mana value" still knows what it was.
-    let paid_with: Vec<Arc<LkiSnapshot>> = said
-        .costs
-        .iter()
-        .flat_map(|(_, ids)| ids)
-        .filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id))
-        .collect();
-    let mut requires_tap = false;
-    let mut life_paid: u32 = 0;
-    // Before the costs: it may be sacrificed for them.
+    let (player, object) = (payment.payer, payment.source);
+    // It may be sacrificed for the mana, and still deals its damage.
     let before = act
         .effect
         .iter()
         .any(|s| !matches!(s.op, EffectOp::AddMana { .. }))
         .then(|| crate::effects::vm::snapshot_for_binding(state, object))
         .flatten();
-
-    // 1. Pay activation costs: pay TapSelf / UntapSelf / Mana before PayLife / other
-    // non-mana costs (CR 118.3; prevents [TapOthers, TapSelf] or [Sacrifice, TapSelf]
-    // from double-using or prematurely removing `object`).
-    for cost in &act.cost {
-        match cost {
-            CostDef::TapSelf => {
-                if state.object(object).is_none_or(|o| {
-                    o.zone != Zone::Battlefield || o.flags.contains(ObjectFlags::TAPPED)
-                }) {
-                    return Err(EngineError::IllegalAction(
-                        "cannot tap self for mana ability".into(),
-                    ));
-                }
-                requires_tap = true;
-                if let Some(obj) = state.object_mut(object) {
-                    obj.flags.insert(ObjectFlags::TAPPED);
-                }
-                state.mark_dirty(DirtyMask::TAPPED);
-                emit_event(
-                    state,
-                    AtomicEventKind::TapStateChanged {
-                        object,
-                        now_tapped: true,
-                        actor: Some(player),
-                    },
-                );
-            }
-            CostDef::UntapSelf { .. } => {
-                if state.object(object).is_none_or(|o| {
-                    o.zone != Zone::Battlefield || !o.flags.contains(ObjectFlags::TAPPED)
-                }) {
-                    return Err(EngineError::IllegalAction(
-                        "cannot untap self for mana ability".into(),
-                    ));
-                }
-                match crate::replace::resolve_untap(state, object)? {
-                    crate::replace::ReplacementResult::Paused { prompt_id, chooser } => {
-                        return Ok(ManaActivationOutcome::Paused { prompt_id, chooser });
-                    }
-                    crate::replace::ReplacementResult::Resolved(out) => {
-                        if !out.mods.skipped {
-                            if let Some(obj) = state.object_mut(object) {
-                                obj.flags.remove(ObjectFlags::TAPPED);
-                            }
-                            state.mark_dirty(DirtyMask::TAPPED);
-                            emit_event(
-                                state,
-                                AtomicEventKind::TapStateChanged {
-                                    object,
-                                    now_tapped: false,
-                                    actor: Some(player),
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            CostDef::Mana { cost: mc, .. } => {
-                let spend_ctx = ManaSpendContext::for_generic_cost(player);
-                deduct_mana_for_context(state, player, mc, &spend_ctx, &[])?;
-            }
-            _ => {}
-        }
-    }
-
-    for (cost_index, cost) in act.cost.iter().enumerate() {
-        match cost {
-            CostDef::TapSelf | CostDef::UntapSelf { .. } | CostDef::Mana { .. } => {}
-            CostDef::PayLife {
-                amount,
-                half_life_rounded_up,
-            } => {
-                let amt = if *half_life_rounded_up {
-                    let cur = state.player(player).map_or(0, |p| p.life).max(0);
-                    ((cur + 1) / 2) as u32
-                } else {
-                    let cache = state.evaluate_board();
-                    let ctx = EvalContext::for_source(player, object)
-                        .with_board(BoardView::Cached(cache));
-                    evaluate_amount(state, amount, &ctx).max(0) as u32
-                };
-                if let Some(p) = state.player_mut(player) {
-                    p.life -= amt as i32;
-                }
-                life_paid = life_paid.saturating_add(amt);
-                state.mark_dirty(DirtyMask::LIFE);
-                if amt > 0 {
-                    emit_event(
-                        state,
-                        AtomicEventKind::LifeChange {
-                            player,
-                            delta: -(amt as i32),
-                        },
-                    );
-                }
-            }
-            other => {
-                let with = said.costs.iter().find(|(i, _)| *i == cost_index);
-                match costs::execute_non_mana_cost_step(
-                    state,
-                    player,
-                    object,
-                    other,
-                    with.map_or(&[], |(_, ids)| ids),
-                    said.x,
-                    None,
-                )? {
-                    costs::CostStepOutcome::Paused { prompt_id, chooser } => {
-                        return Ok(ManaActivationOutcome::Paused { prompt_id, chooser });
-                    }
-                    costs::CostStepOutcome::Paid => {}
-                }
-            }
-        }
-    }
+    let requires_tap = act.cost.contains(&CostDef::TapSelf);
+    let paid = payment.pay(state)?;
+    let life_paid = paid.life;
 
     // Track once-per-turn / once-per-game usage (read-only check before CoW allocation)
     let is_once_turn = act
@@ -2685,10 +2353,10 @@ fn execute_mana_ability_body(
             let cache = state.evaluate_board();
             let mut eff_ctx =
                 EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
-            eff_ctx.sacrificed_cost_lki = &paid_with;
-            eff_ctx.x_value = said.x;
+            eff_ctx.sacrificed_cost_lki = &paid.gone;
+            eff_ctx.x_value = Some(paid.x);
             // "For each counter removed this way": there's no other X among these costs.
-            eff_ctx.counters_removed_this_way = said.x.unwrap_or(0) as i32;
+            eff_ctx.counters_removed_this_way = paid.x as i32;
             if let Some(magic_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {
@@ -2769,14 +2437,7 @@ fn execute_mana_ability_body(
             EffectOp::ChooseDesignation {
                 kind: magic_ir::DesignationKind::Color,
             } if chosen_color.is_some() => {}
-            _ => crate::effects::do_at_once(
-                state,
-                player,
-                object,
-                before.clone(),
-                step,
-                said.x.unwrap_or(0),
-            )?,
+            _ => crate::effects::do_at_once(state, player, object, before.clone(), step, paid.x)?,
         }
     }
 

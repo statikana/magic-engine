@@ -5107,6 +5107,28 @@ fn fallback_lki(state: &GameState, id: ObjectId) -> LkiSnapshot {
     }
 }
 
+/// What a cost takes when nobody was asked: only right if there was nothing to choose. The engine
+/// never picks for a player, so more than it needs is a mistake in whoever is paying: they have to
+/// ask (`payment.rs`, or the casting steps).
+trait NoChoice {
+    fn no_choice(self, need: usize) -> Result<Vec<ObjectId>, EngineError>;
+}
+
+impl<I: Iterator<Item = ObjectId>> NoChoice for I {
+    fn no_choice(self, need: usize) -> Result<Vec<ObjectId>, EngineError> {
+        if need == 0 {
+            return Ok(Vec::new());
+        }
+        let all: Vec<ObjectId> = self.collect();
+        if all.len() > need {
+            return Err(EngineError::IllegalAction(
+                "nobody was asked what to pay with".into(),
+            ));
+        }
+        Ok(all)
+    }
+}
+
 pub fn execute_non_mana_cost_step(
     state: &mut GameState,
     payer: PlayerId,
@@ -5232,8 +5254,7 @@ pub fn execute_non_mana_cost_step(
                                     .object(id)
                                     .is_some_and(|o| !o.flags.contains(ObjectFlags::TAPPED))
                         })
-                        .take(need)
-                        .collect()
+                        .no_choice(need)?
                 };
                 (need, targets)
             };
@@ -5290,8 +5311,7 @@ pub fn execute_non_mana_cost_step(
                                     .object(id)
                                     .is_some_and(|o| o.flags.contains(ObjectFlags::TAPPED))
                         })
-                        .take(need)
-                        .collect()
+                        .no_choice(need)?
                 };
                 (need, targets)
             };
@@ -5428,7 +5448,7 @@ pub fn execute_non_mana_cost_step(
                         } else {
                             evaluate_amount(state, count, &ctx).max(0) as usize
                         };
-                        cands.into_iter().take(need).collect()
+                        cands.into_iter().no_choice(need)?
                     }
                 };
                 let req_min = if *sacrifice_all {
@@ -5568,8 +5588,7 @@ pub fn execute_non_mana_cost_step(
                                     id,
                                 )
                             })
-                            .take(need)
-                            .collect(),
+                            .no_choice(need)?,
                     )
                 }
             };
@@ -6085,7 +6104,7 @@ pub fn execute_non_mana_cost_step(
                             })
                             .unwrap_or_default(),
                     };
-                    cands.into_iter().take(need).collect()
+                    cands.into_iter().no_choice(need)?
                 };
                 let first_mv = if *collect_evidence {
                     targets
@@ -6192,8 +6211,7 @@ pub fn execute_non_mana_cost_step(
                                 id,
                             )
                         })
-                        .take(need)
-                        .collect()
+                        .no_choice(need)?
                 };
                 (need, targets)
             };
@@ -6502,8 +6520,7 @@ pub fn execute_non_mana_cost_step(
                         cache,
                     )
                     .into_iter()
-                    .take(need)
-                    .collect()
+                    .no_choice(need)?
                 };
                 (need, targets)
             };
@@ -6620,8 +6637,7 @@ pub fn execute_non_mana_cost_step(
                                 .filter(|&id| {
                                     !self_ctx.excludes_object_in_zone(source, Zone::Hand, None, id)
                                 })
-                                .take(need)
-                                .collect()
+                                .no_choice(need)?
                         }
                         None => state
                             .player(payer)
@@ -6637,9 +6653,9 @@ pub fn execute_non_mana_cost_step(
                                             id,
                                         )
                                     })
-                                    .take(need)
-                                    .collect()
+                                    .no_choice(need)
                             })
+                            .transpose()?
                             .unwrap_or_default(),
                     }
                 };
@@ -6719,8 +6735,7 @@ pub fn execute_non_mana_cost_step(
                         .filter(|&id| {
                             !self_ctx.excludes_object_in_zone(source, *from, target.as_ref(), id)
                         })
-                        .take(need)
-                        .collect()
+                        .no_choice(need)?
                 };
                 (need, targets)
             };

@@ -1446,39 +1446,8 @@ pub struct ManaAbilityPromptState {
     pub controller: PlayerId,
     pub single_colors: SmallVec<[ManaColor; 6]>,
     pub bundle_options: Vec<SmallVec<[ManaColor; 3]>>,
-    /// Set when it asks what to pay with, and not for a color.
-    #[serde(default)]
-    pub cost: Option<ManaCostPick>,
-    /// Set when it asks for X, with what was said before.
-    #[serde(default)]
-    pub x: Option<ManaChoices>,
     pub resume_decision: DecisionState,
     pub resume_priority_player: PlayerId,
-}
-
-/// "Sacrifice a creature: Add {C}{C}": which one?
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManaCostPick {
-    pub cost_index: usize,
-    pub kind: CostSelectionKind,
-    pub candidates: Vec<ObjectId>,
-    pub min: u16,
-    pub max: u16,
-    pub picked: Vec<ObjectId>,
-    /// "Collect evidence 3": one card after another, until they're worth this much.
-    pub worth: Option<u32>,
-    pub so_far: ManaChoices,
-}
-
-/// What its player has said about a mana ability that is being activated.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManaChoices {
-    pub color: Option<ManaColor>,
-    pub bundle: Option<usize>,
-    /// "Remove X counters", or any number of them.
-    pub x: Option<u32>,
-    /// By the place of the cost in the ability.
-    pub costs: Vec<(usize, Vec<ObjectId>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1579,6 +1548,7 @@ pub enum PromptOwner {
     Replacement,
     Casting(CastingPromptKind),
     ManaAbility(ManaAbilityPromptState),
+    Payment(Box<crate::payment::PaymentPrompt>),
     CostPayment(CostPaymentPromptState),
     TriggerOrder,
     ResolutionFrame,
@@ -1979,6 +1949,9 @@ pub struct ResolutionVmState {
     pub coin_heads_count: i32,
     pub counters_removed_this_way: i32,
     pub step_way_stats: StepWayStats,
+    /// What was sacrificed, discarded or tapped to pay in the middle of it.
+    #[serde(with = "vec_arc_serde")]
+    pub paid_with: Vec<Arc<LkiSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4188,9 +4161,14 @@ impl GameState {
                 },
                 PromptOwner::ManaAbility(ma) => {
                     push_oid(&mut keep, ma.source);
-                    if let Some(c) = &ma.cost {
-                        let said = c.so_far.costs.iter().flat_map(|(_, ids)| ids);
-                        for &id in c.candidates.iter().chain(&c.picked).chain(said) {
+                }
+                PromptOwner::Payment(p) => {
+                    push_oid(&mut keep, p.payment.source);
+                    for &id in p.payment.chosen.iter().flat_map(|(_, ids)| ids) {
+                        push_oid(&mut keep, id);
+                    }
+                    if let crate::payment::Question::Objects { candidates, .. } = &p.question {
+                        for &id in candidates {
                             push_oid(&mut keep, id);
                         }
                     }
@@ -5557,6 +5535,7 @@ mod tests {
 
         let sid = state.allocate_stack_id();
         state.resolution_vms.push(ResolutionVmState {
+            paid_with: Vec::new(),
             stack_item: sid,
             controller: PlayerId(0),
             source: Some(obj_id),

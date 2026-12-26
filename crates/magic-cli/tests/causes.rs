@@ -932,3 +932,80 @@ fn whoever_a_card_means_is_there() {
     let json = serde_json::to_string(&bundle.cards[0]).unwrap();
     assert!(!bundle.cards[0].fully_supported || !json.contains("eventPlayer"));
 }
+
+/// In turn 3, with cards in hand and on the table, casts the spell and answers whatever it asks: yes,
+/// this number, or the thing with this name. Says what it was asked.
+fn answering(text: &str, want: &[&str], number: i32) -> (Table, Vec<String>) {
+    let big = creature("t_big", "Test Big", "9", "");
+    let mut t = with_bears(text, &[big, mana()], &["t_big", "t_big", "t_mana"]);
+    t.play(ME, "t_big", vec![]);
+    t.play(ME, "t_mana", vec![]);
+    let wanted: Vec<_> = want.iter().map(|w| t.def(w)).collect();
+    let mut asked = Vec::new();
+    respond(&mut t, "t_spell");
+    for _ in 0..40 {
+        let quiet = matches!(t.drv.decision(), DecisionState::Priority);
+        if quiet && t.drv.session.state().stack().is_empty() {
+            return (t, asked);
+        }
+        let who = t.drv.session.current_actor().unwrap();
+        let all = t.drv.session.legal_actions(who);
+        let is = |a: &&Action| match a {
+            Action::Answer { answer, .. } => match answer {
+                ChoiceAnswer::YesNo { value } => *value,
+                ChoiceAnswer::PickNumber { value } => *value == number,
+                ChoiceAnswer::PickObject { id } => {
+                    let o = t.drv.session.state().object(*id).unwrap();
+                    wanted.contains(&o.card_def)
+                }
+                ChoiceAnswer::PickMode { index } => *index == 1,
+                _ => false,
+            },
+            _ => false,
+        };
+        let a = if quiet {
+            Action::PassPriority
+        } else {
+            all.iter().find(is).unwrap_or(&all[0]).clone()
+        };
+        if let DecisionState::Prompt { request } = t.drv.decision() {
+            asked.push(format!("{request:?}").split(' ').next().unwrap().into());
+        }
+        t.drv.step(who, a).unwrap();
+    }
+    panic!("it never ends");
+}
+
+/// "You may sacrifice a creature": which one is up to whoever does it, and it's remembered.
+#[test]
+fn what_you_may_pay_with_is_yours_to_pick() {
+    let text = "You may sacrifice a creature. If you do, you gain life equal to the sacrificed creature's power.";
+    for (what, gained) in [("t_bear", 2), ("t_big", 9)] {
+        let (t, asked) = answering(text, &[what], 0);
+        assert_eq!(asked, ["YesNo", "ChooseObjects"], "{text}");
+        assert_eq!(life(&t, 0), 20 + gained);
+        assert!(t.on_table(ME, what).is_none());
+    }
+    let text = "You may discard a card. If you do, you gain 4 life.";
+    let (t, asked) = answering(text, &["t_big"], 0);
+    assert_eq!((life(&t, 0), asked.len()), (24, 2));
+    assert!(t.in_graveyard(ME, "t_big").is_some());
+}
+
+/// "Draw three cards. Then discard two unless you discard an artifact."
+#[test]
+fn what_an_unless_costs_is_yours_to_pick() {
+    let text = "You lose 5 life unless you sacrifice a creature.";
+    let (t, asked) = answering(text, &["t_bear"], 0);
+    assert_eq!(asked, ["ChooseMode", "ChooseObjects"]);
+    assert_eq!(life(&t, 0), 20);
+    assert!(t.on_table(ME, "t_bear").is_none() && t.on_table(ME, "t_big").is_some());
+}
+
+#[test]
+fn you_may_pay_x_asks_for_x() {
+    let text = "You may pay {X}. If you do, you gain X life.";
+    let (t, asked) = answering(text, &[], 3);
+    assert_eq!(asked, ["YesNo", "ChooseNumber"]);
+    assert_eq!(life(&t, 0), 23);
+}

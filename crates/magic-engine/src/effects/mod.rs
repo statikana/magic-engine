@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
 use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
+use crate::payment::{After, Payment};
 use crate::replace::ReplacementOutcome;
 use crate::state::{
     ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ModePausePurpose,
@@ -109,6 +110,7 @@ pub fn begin_resolution_frame(
         coin_heads_count: 0,
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
+        paid_with: Vec::new(),
         pending_continuation: None,
     };
     state.resolution_frames_mut().push(frame);
@@ -216,6 +218,7 @@ pub fn begin_guided_resolution_frame(
         coin_heads_count: 0,
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
+        paid_with: Vec::new(),
         pending_continuation: None,
     };
     state.resolution_frames_mut().push(frame);
@@ -238,6 +241,61 @@ pub fn begin_guided_resolution_frame(
         prompt_id,
         chooser: controller,
     })
+}
+
+/// Goes on when what a step asked to pay is all chosen, or when who should pay has left (`None`).
+pub(crate) fn resume_after_payment(
+    state: &mut GameState,
+    after: &After,
+    payment: Option<Payment>,
+) -> Result<FrameOutcome, EngineError> {
+    let Some(step) = current_step_cloned(state) else {
+        return Err(EngineError::IllegalAction(
+            "no step that asked for it".into(),
+        ));
+    };
+    let paid = payment.is_some();
+    let payer = payment.as_ref().map(|p| p.payer);
+    if let Some(payment) = payment {
+        vm::note_paid(state, payment)?;
+    }
+    let outcome = match after {
+        After::Optional { is_unless } => {
+            vm::finish_optional(state, &step, paid != *is_unless, dispatch_effect_op)?
+        }
+        After::Unless => {
+            let EffectOp::PunisherChoice { spec } = &step.op else {
+                return Err(EngineError::IllegalAction("it had no unless".into()));
+            };
+            let payer = payer.unwrap_or_else(|| {
+                vm::with_vm_eval(state, |ctx, _| {
+                    let who = crate::eval::resolve_player_ref(state, &spec.unless_who, ctx);
+                    who.unwrap_or(ctx.controller)
+                })
+            });
+            match stack_control::after_unless(state, spec, payer, paid) {
+                StepExecOutcome::Done => {
+                    finish_accepted_step(state, &step);
+                    advance_active_pc(state);
+                    None
+                }
+                other => Some(other),
+            }
+        }
+        After::ManaAbility { .. } => {
+            return Err(EngineError::IllegalAction("that was for mana".into()));
+        }
+    };
+    match outcome {
+        Some(StepExecOutcome::Paused { prompt_id, chooser }) => {
+            Ok(FrameOutcome::Paused { prompt_id, chooser })
+        }
+        Some(StepExecOutcome::GameOver { winner }) => {
+            pop_active_frame(state);
+            Ok(FrameOutcome::GameOver { winner })
+        }
+        _ => run_vm_loop(state),
+    }
 }
 
 /// Resumes a paused [`ResolutionFrame`] with `answer` from `actor`.
@@ -4486,6 +4544,16 @@ mod tests {
             forage: false,
         }];
 
+        // Nothing to choose, so it's paid without a question.
+        let pay_all = |state: &mut GameState, cost: &[magic_ir::CostDef], x: u32| {
+            let none = crate::state::NONE_OBJECT_ID;
+            let payment = Payment::new(PlayerId(1), none, cost.to_vec(), Some(x));
+            match payment.go_on(state, After::Unless).unwrap() {
+                crate::payment::Outcome::Ready(p) => p.pay(state).is_ok(),
+                crate::payment::Outcome::Asks { .. } => false,
+            }
+        };
+
         // Case 1: Only {B} available -> can pay!
         state.player_mut(PlayerId(1)).unwrap().mana_pool = [0, 0, 1, 0, 0, 0];
         assert!(vm::can_pay_cost_list(
@@ -4495,16 +4563,7 @@ mod tests {
             &choice_cost,
             0,
         ));
-        assert!(
-            vm::pay_cost_list_sync(
-                &mut state,
-                PlayerId(1),
-                crate::state::NONE_OBJECT_ID,
-                &choice_cost,
-                0,
-            )
-            .is_ok()
-        );
+        assert!(pay_all(&mut state, &choice_cost, 0));
         assert_eq!(state.player(PlayerId(1)).unwrap().mana_pool, [0; 6]);
 
         // Case 2: Only {W}{W}{W} available -> can pay {3} branch!
@@ -4516,16 +4575,7 @@ mod tests {
             &choice_cost,
             0,
         ));
-        assert!(
-            vm::pay_cost_list_sync(
-                &mut state,
-                PlayerId(1),
-                crate::state::NONE_OBJECT_ID,
-                &choice_cost,
-                0,
-            )
-            .is_ok()
-        );
+        assert!(pay_all(&mut state, &choice_cost, 0));
         assert_eq!(state.player(PlayerId(1)).unwrap().mana_pool, [0; 6]);
 
         // Case 3: {W}{U} only -> neither {B} nor {3} payable!
@@ -4554,16 +4604,7 @@ mod tests {
             3,
         ));
         state.player_mut(PlayerId(1)).unwrap().mana_pool = [0, 0, 0, 3, 0, 0];
-        assert!(
-            vm::pay_cost_list_sync(
-                &mut state,
-                PlayerId(1),
-                crate::state::NONE_OBJECT_ID,
-                &x_cost,
-                3,
-            )
-            .is_ok()
-        );
+        assert!(pay_all(&mut state, &x_cost, 3));
         assert_eq!(state.player(PlayerId(1)).unwrap().mana_pool, [0; 6]);
 
         // Case 5: TargetRef::Stack resolves to the stack spell's controller.
@@ -4600,6 +4641,7 @@ mod tests {
             pending_prompt_id: None,
         };
         let vm_state = crate::state::ResolutionVmState {
+            paid_with: Vec::new(),
             stack_item: StackItemId(501),
             controller: PlayerId(0),
             source: None,

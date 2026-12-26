@@ -6,6 +6,7 @@ use crate::casting::{
 use crate::events::{AtomicEventKind, emit_event};
 use crate::id::PlayerId;
 use crate::mana::{ManaActivationOutcome, resume_mana_color_choice};
+use crate::payment::{self, After};
 pub use crate::replace::ReplacementResumeOutcome;
 use crate::replace::{legal_replacement_actions, resume_and_finalize_replacement};
 use crate::state::{
@@ -63,6 +64,30 @@ pub fn current_actor(state: &GameState) -> Option<PlayerId> {
 }
 
 /// Returns all legal [`Action`]s for `player` when a prompt is active.
+/// Mana made while casting goes on with the cast.
+fn after_mana(state: &mut GameState, made: ManaActivationOutcome) -> Result<(), EngineError> {
+    if matches!(made, ManaActivationOutcome::Produced)
+        && let Some(cs) = state.casting()
+    {
+        let caster = cs.caster;
+        state.set_decision(DecisionState::CastingSequence);
+        state.set_priority_player(caster);
+        advance_casting_state_machine(state)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn after_resolution(
+    state: &mut GameState,
+    outcome: crate::effects::FrameOutcome,
+) -> Result<(), EngineError> {
+    if matches!(outcome, crate::effects::FrameOutcome::Completed) {
+        crate::stack::finish_or_resume_stack_resolution(state)?;
+        let _ = crate::turn::grant_priority_with_sba_and_triggers(state)?;
+    }
+    Ok(())
+}
+
 pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
     if state.pending_replacement().is_some() {
         return legal_replacement_actions(state, player);
@@ -125,8 +150,13 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     CostPromptKind::ObjectSelection { picked, .. } => picked.as_slice(),
                     _ => &[],
                 },
-                PromptOwner::ManaAbility(ma) => match &ma.cost {
-                    Some(c) if c.worth.is_none() => &c.picked,
+                PromptOwner::Payment(p) => match &p.question {
+                    // Card after card, until they're worth enough.
+                    crate::payment::Question::Objects {
+                        picked,
+                        worth: None,
+                        ..
+                    } => picked,
                     _ => &[],
                 },
                 PromptOwner::ResolutionFrame => crate::effects::active_selection_picked(state),
@@ -500,31 +530,28 @@ pub fn apply_choice_answer(
 
     match &pp.owner {
         PromptOwner::ManaAbility(_) => {
-            match resume_mana_color_choice(state, player, prompt_id, answer)? {
-                ManaActivationOutcome::Paused { .. } => Ok(()),
-                ManaActivationOutcome::Produced => {
-                    if let Some(cs) = state.casting() {
-                        let caster = cs.caster;
-                        state.set_decision(DecisionState::CastingSequence);
-                        state.set_priority_player(caster);
-                        advance_casting_state_machine(state)?;
-                    }
-                    Ok(())
-                }
+            let made = resume_mana_color_choice(state, player, prompt_id, answer)?;
+            after_mana(state, made)
+        }
+        PromptOwner::Payment(_) => {
+            let (prompt, outcome) = payment::answer(state, player, prompt_id, answer)?;
+            let payment::Outcome::Ready(payment) = outcome else {
+                return Ok(());
+            };
+            if matches!(prompt.after, After::ManaAbility { .. }) {
+                let made = crate::mana::make_mana_after_all(state, &prompt.after, payment)?;
+                return after_mana(state, made);
             }
+            let outcome =
+                crate::effects::resume_after_payment(state, &prompt.after, Some(payment))?;
+            after_resolution(state, outcome)
         }
         PromptOwner::Casting(_) => resume_casting_prompt(state, player, prompt_id, answer),
         PromptOwner::CostPayment(_) => resume_cost_payment_prompt(state, player, prompt_id, answer),
         PromptOwner::ResolutionFrame => {
-            match crate::effects::resume_resolution_frame(state, player, prompt_id, answer)? {
-                crate::effects::FrameOutcome::Completed => {
-                    crate::stack::finish_or_resume_stack_resolution(state)?;
-                    let _ = crate::turn::grant_priority_with_sba_and_triggers(state)?;
-                    Ok(())
-                }
-                crate::effects::FrameOutcome::Paused { .. }
-                | crate::effects::FrameOutcome::GameOver { .. } => Ok(()),
-            }
+            let outcome =
+                crate::effects::resume_resolution_frame(state, player, prompt_id, answer)?;
+            after_resolution(state, outcome)
         }
         PromptOwner::Sba(_) => {
             let in_cleanup = state.pending_sba_in_cleanup();

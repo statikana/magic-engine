@@ -13,6 +13,7 @@ use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::find_objects;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
+use crate::payment::{self, After, Payment};
 use crate::state::{
     ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, EngineError, GameState, ModePausePurpose,
     PendingPromptContext, PlayableFromExileState, PromptOwner, StackEntryKind, StepPauseState,
@@ -22,10 +23,10 @@ use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones;
 
 use super::vm::{
-    SelectionResult, StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list,
-    pay_cost_list_sync, rare_turn_state_mut, resolve_selection_mod, resolve_selector_objects,
-    resolve_selector_targets, resolve_step_actor, resolve_target_players, snapshot_for_binding,
-    vm_controller, vm_source, with_vm_eval,
+    SelectionResult, StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, note_paid,
+    rare_turn_state_mut, resolve_selection_mod, resolve_selector_objects, resolve_selector_targets,
+    resolve_step_actor, resolve_target_players, snapshot_for_binding, vm_controller, vm_source,
+    with_vm_eval,
 };
 
 fn resolve_stack_item_for_target(state: &GameState, tref: TargetRef) -> Option<StackItemId> {
@@ -538,18 +539,37 @@ pub(crate) fn resume_punisher_choice(
     chooser: PlayerId,
     picked_index: u16,
 ) -> Result<StepExecOutcome, EngineError> {
-    let sub_steps = if picked_index == 1 {
+    if picked_index != 1 {
+        return Ok(after_unless(state, spec, chooser, false));
+    }
+    if !spec.unless_cost.is_empty() {
         let src = vm_source(state).unwrap_or(crate::state::NONE_OBJECT_ID);
-        let x_val = state.resolution_vms().last().map_or(0, |v| v.x_value);
-        if !spec.unless_cost.is_empty() {
-            pay_cost_list_sync(state, chooser, src, &spec.unless_cost, x_val)?;
+        let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
+        let payment = Payment::new(chooser, src, spec.unless_cost.clone(), Some(x));
+        match payment.go_on(state, After::Unless)? {
+            payment::Outcome::Asks { prompt_id, chooser } => {
+                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+            }
+            payment::Outcome::Ready(payment) => note_paid(state, payment)?,
         }
+    }
+    Ok(after_unless(state, spec, chooser, true))
+}
+
+/// What follows from paying, or from not paying.
+pub(crate) fn after_unless(
+    state: &mut GameState,
+    spec: &PunisherSpec,
+    chooser: PlayerId,
+    paid: bool,
+) -> StepExecOutcome {
+    let sub_steps = if paid {
         spec.unless_effect.clone()
     } else {
         spec.default_steps.clone()
     };
     if sub_steps.is_empty() {
-        return Ok(StepExecOutcome::Done);
+        return StepExecOutcome::Done;
     }
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         vm.subframes.push(ControlFlowFrame::SubSteps {
@@ -560,7 +580,7 @@ pub(crate) fn resume_punisher_choice(
             event_amount: None,
         });
     }
-    Ok(StepExecOutcome::EnterSubframe)
+    StepExecOutcome::EnterSubframe
 }
 
 pub(crate) fn exec_partition_keep_by_types(

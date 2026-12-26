@@ -1361,12 +1361,13 @@ impl MatchSession {
                 (PromptPurposeView::GuidedResolution, false)
             }
             PromptOwner::Casting(_) => (PromptPurposeView::CastingChoice, false),
-            PromptOwner::ManaAbility(ma) => match &ma.cost {
-                Some(c) => (
+            PromptOwner::ManaAbility(_) => (PromptPurposeView::ManaChoice, false),
+            PromptOwner::Payment(p) => match &p.question {
+                crate::payment::Question::Objects { kind, .. } => (
                     PromptPurposeView::CostPayment,
-                    is_public_cost_selection(c.kind),
+                    is_public_cost_selection(*kind),
                 ),
-                None => (PromptPurposeView::ManaChoice, false),
+                _ => (PromptPurposeView::CostPayment, true),
             },
             PromptOwner::CostPayment(cp) => match &cp.kind {
                 CostPromptKind::ObjectSelection { kind, .. } => (

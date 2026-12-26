@@ -7,7 +7,7 @@ use magic_ir::{
 use smallvec::SmallVec;
 
 use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
-use crate::costs::{self, CostStepOutcome};
+use crate::costs;
 use crate::eval::{
     BoardView, EvalContext, evaluate_amount, evaluate_condition, resolve_player_ref,
 };
@@ -15,6 +15,7 @@ use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::mana;
+use crate::payment::{self, After, Payment};
 use crate::replace::ReplacementOutcome;
 use crate::state::{
     ControlFlowFrame, EngineError, GameState, LayerCache, LkiSnapshot, NONE_OBJECT_ID,
@@ -114,6 +115,7 @@ pub(crate) fn with_vm_eval<R>(
         ctx.coin_heads_count = v.coin_heads_count;
         ctx.counters_removed_this_way = v.counters_removed_this_way;
         ctx.step_way_stats = Some(&v.step_way_stats);
+        ctx.sacrificed_cost_lki = &v.paid_with;
         if let Some(ControlFlowFrame::SubSteps {
             event_object,
             event_player,
@@ -1039,60 +1041,53 @@ pub(crate) fn can_pay_cost_list(
     true
 }
 
-pub(crate) fn pay_cost_list_sync(
-    state: &mut GameState,
-    payer: PlayerId,
-    source: ObjectId,
-    cost_defs: &[CostDef],
-    x_value: u32,
-) -> Result<(), EngineError> {
-    for c in cost_defs {
-        match c {
-            CostDef::Mana { cost, .. } => {
-                let mut eff = cost.clone();
-                if eff.x_count > 0 {
-                    eff.generic = eff
-                        .generic
-                        .saturating_add(x_value.saturating_mul(u32::from(eff.x_count)));
-                    eff.x_count = 0;
-                }
-                let spend_ctx = mana::ManaSpendContext::for_generic_cost(payer);
-                crate::auto_tap::pay_or_tap(state, payer, &eff, &spend_ctx)?;
-            }
-            CostDef::Choice { options, forage } if !*forage => {
-                let Some(branch) = options
-                    .iter()
-                    .find(|b| can_pay_cost_list(state, payer, source, b, x_value))
-                    .cloned()
-                else {
-                    return Err(EngineError::IllegalAction(
-                        "no payable option in Choice cost".into(),
-                    ));
-                };
-                pay_cost_list_sync(state, payer, source, &branch, x_value)?;
-            }
-            CostDef::Optional { cost: inner } => {
-                if can_pay_cost_list(state, payer, source, inner, x_value) {
-                    pay_cost_list_sync(state, payer, source, inner, x_value)?;
-                }
-            }
-            other => {
-                let outcome = costs::execute_non_mana_cost_step(
-                    state,
-                    payer,
-                    source,
-                    other,
-                    &[],
-                    Some(x_value),
-                    None,
-                )?;
-                if let CostStepOutcome::Paused { .. } = outcome {
-                    // Best-effort inline: costs during optional resolution should not dangle.
-                }
-            }
+/// Pays, and remembers with what: "equal to the sacrificed creature's power".
+pub(crate) fn note_paid(state: &mut GameState, payment: Payment) -> Result<(), EngineError> {
+    let counters = payment
+        .costs
+        .iter()
+        .any(|c| matches!(c, CostDef::RemoveCounters { .. }));
+    let paid = payment.pay(state)?;
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.x_value = paid.x;
+        if counters {
+            vm.counters_removed_this_way += paid.x as i32;
+        }
+        if !paid.gone.is_empty() {
+            vm.paid_with = paid.gone;
         }
     }
     Ok(())
+}
+
+/// What comes after "you may": the step, if they did.
+pub(crate) fn finish_optional(
+    state: &mut GameState,
+    step: &EffectStep,
+    accepted: bool,
+    dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
+) -> Result<Option<StepExecOutcome>, EngineError> {
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.step_way_stats.did_last_optional_step = accepted;
+    }
+    if !accepted {
+        record_step_acceptance(state, StepAcceptance::Declined);
+        advance_active_pc(state);
+        return Ok(None);
+    }
+    match dispatch_op(state, step)? {
+        StepExecOutcome::Done => {
+            finish_accepted_step(state, step);
+            advance_active_pc(state);
+            Ok(None)
+        }
+        StepExecOutcome::Declined => {
+            record_step_acceptance(state, StepAcceptance::Declined);
+            advance_active_pc(state);
+            Ok(None)
+        }
+        other => Ok(Some(other)),
+    }
 }
 
 pub(crate) fn push_optional_prompt(
@@ -1602,38 +1597,23 @@ pub(crate) fn handle_vm_pause_answer(
                 YesNoPausePurpose::OptionalSpec { is_unless } => {
                     let step = current_step_cloned(state)
                         .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-                    let accepted = if is_unless { !value } else { value };
-                    let paid = value;
-                    if paid
-                        && let Some(opt) = step.optional.as_ref()
-                        && !opt.cost.is_empty()
-                    {
+                    let cost = step.optional.as_ref().map(|o| o.cost.clone());
+                    if value && let Some(cost) = cost.filter(|c| !c.is_empty()) {
                         let src = vm_source(state).unwrap_or(NONE_OBJECT_ID);
-                        let x_val = state.resolution_vms().last().map_or(0, |v| v.x_value);
-                        pay_cost_list_sync(state, chooser, src, &opt.cost, x_val)?;
+                        // The spell's own X, or one to choose now ("you may pay {X}").
+                        let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
+                        let payment = Payment::new(chooser, src, cost, (x > 0).then_some(x));
+                        return match payment.go_on(state, After::Optional { is_unless })? {
+                            payment::Outcome::Asks { prompt_id, chooser } => {
+                                Ok(Some(StepExecOutcome::Paused { prompt_id, chooser }))
+                            }
+                            payment::Outcome::Ready(payment) => {
+                                note_paid(state, payment)?;
+                                finish_optional(state, &step, !is_unless, dispatch_op)
+                            }
+                        };
                     }
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.step_way_stats.did_last_optional_step = accepted;
-                    }
-                    if !accepted {
-                        record_step_acceptance(state, StepAcceptance::Declined);
-                        advance_active_pc(state);
-                        return Ok(None);
-                    }
-                    let outcome = dispatch_op(state, &step)?;
-                    match outcome {
-                        StepExecOutcome::Done => {
-                            finish_accepted_step(state, &step);
-                            advance_active_pc(state);
-                            Ok(None)
-                        }
-                        StepExecOutcome::Declined => {
-                            record_step_acceptance(state, StepAcceptance::Declined);
-                            advance_active_pc(state);
-                            Ok(None)
-                        }
-                        other => Ok(Some(other)),
-                    }
+                    finish_optional(state, &step, value != is_unless, dispatch_op)
                 }
                 YesNoPausePurpose::MayShuffleAfterMoveOrLook => {
                     if value {
