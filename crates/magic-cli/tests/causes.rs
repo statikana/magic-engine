@@ -1086,3 +1086,36 @@ fn everyone_picks_what_they_keep() {
         assert_eq!(t.count(ME, "t_bear"), 0, "{text}");
     }
 }
+
+/// "Of an opponent's choice": you say which opponent.
+#[test]
+fn you_say_which_opponent_chooses() {
+    let text = "Return a creature card of an opponent's choice from your graveyard to your hand.";
+    let cards = [
+        bear(),
+        spell(text),
+        kill(),
+        creature("t_big", "Test Big", "9", ""),
+    ];
+    let hand = ["t_bear", "t_big", "t_kill", "t_kill", "t_spell"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"], &["t_bear"]]);
+    t.main(1);
+    for what in ["t_bear", "t_big"] {
+        t.play(ME, what, vec![]);
+        let it = object(t.on_table(ME, what).unwrap());
+        t.play(ME, "t_kill", vec![it]);
+    }
+    t.play(ME, "t_spell", vec![]);
+    assert_eq!(t.drv.session.current_actor(), Some(ME));
+    let DecisionState::Prompt { request } = t.drv.decision() else {
+        panic!("nobody was asked");
+    };
+    let ChoiceRequest::ChooseMode { prompt_id, .. } = request else {
+        panic!("{request:?}");
+    };
+    let answer = ChoiceAnswer::PickMode { index: 1 };
+    t.drv
+        .step(ME, Action::Answer { prompt_id, answer })
+        .unwrap();
+    assert_eq!(t.pick(), (THIRD, 2));
+}

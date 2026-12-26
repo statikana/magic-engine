@@ -1043,10 +1043,10 @@ pub(crate) fn can_pay_cost_list_with(
             other => non_mana.push(other.clone()),
         }
     }
-    if !total_mana.is_empty() {
-        if !crate::auto_tap::could_pay(state, payer, &total_mana, spend_ctx) {
-            return false;
-        }
+    if !total_mana.is_empty()
+        && !crate::auto_tap::could_pay(state, payer, &total_mana, spend_ctx)
+    {
+        return false;
     }
     if !non_mana.is_empty() {
         return costs::can_pay_non_mana_costs(state, payer, source, &non_mana, Some(x_value));

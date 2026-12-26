@@ -8195,6 +8195,23 @@ fn parse_return_clause(
                     tz.intersects(ZoneMask::GRAVEYARD | ZoneMask::EXILE)
                         && !tz.contains(ZoneMask::BATTLEFIELD)
                 }));
+            if chooser_override.is_some() {
+                // An opponent who picks a target does it when it goes on the stack: nothing asks
+                // them there yet.
+                if matches!(obj, ParsedObj::Target(_)) {
+                    return false;
+                }
+                // Which opponent is up to you.
+                let who = EffectOp::ForEachPlayerLoop {
+                    players: LoopPlayersKind::ChooseOpponent,
+                    steps: Vec::new(),
+                    choose_random_opponent: false,
+                    exclude_attacked_last_combat: false,
+                    exclude_event_player: false,
+                    choose_object_to_bind: None,
+                };
+                state.push_step(make_step(who, Selector::None, span), false);
+            }
             if (trig_from_zone.is_some() && trig_from_zone != Some(Zone::Battlefield))
                 || is_non_bf_target
             {

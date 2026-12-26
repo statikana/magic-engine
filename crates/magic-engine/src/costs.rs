@@ -6002,8 +6002,7 @@ pub fn execute_non_mana_cost_step(
                         cache,
                     )
                     .into_iter()
-                    .take(1)
-                    .collect()
+                    .no_choice(1)?
                 };
                 let Some(&target) = targets.first() else {
                     return Err(EngineError::IllegalAction(
