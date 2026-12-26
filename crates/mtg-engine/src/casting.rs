@@ -3260,6 +3260,35 @@ pub struct PaysWith {
     pub adds: String,
 }
 
+/// Whether the spell being paid for can still be paid for once this has made that mana.
+pub(crate) fn can_pay_after(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    ability_index: u16,
+    color: Option<ManaColor>,
+    bundle: Option<usize>,
+) -> bool {
+    let paying = |s: &GameState| s.casting().is_some_and(|c| c.step == CastStep::PayCosts);
+    if !paying(state) {
+        return false;
+    }
+    let mut then = state.clone();
+    let made = crate::mana::activate_mana_ability_with_bundle(
+        &mut then,
+        player,
+        source,
+        ability_index,
+        color,
+        bundle,
+    );
+    if !matches!(made, Ok(ManaActivationOutcome::Produced)) || !paying(&then) {
+        return false;
+    }
+    let legal = legal_casting_actions(&then, player);
+    legal.contains(&Action::PayFromPool) || legal.contains(&Action::AutoPayMana)
+}
+
 /// What the player can pay with, when that's theirs to say: it matters, or paying can't be done
 /// for them. Empty otherwise.
 pub fn pays_with(state: &GameState, legal: &[Action]) -> Vec<PaysWith> {
@@ -3281,12 +3310,29 @@ pub fn pays_with(state: &GameState, legal: &[Action]) -> Vec<PaysWith> {
             .find(|c| (c.object, c.ability_index) == (*object, *ability_index)),
         _ => None,
     });
-    taps.map(|c| PaysWith {
+    let taps: Vec<&crate::mana::ManaAbilityCandidate> = taps.collect();
+    let pays = |c: &&&crate::mana::ManaAbilityCandidate| {
+        let after =
+            |color, bundle| can_pay_after(state, player, c.object, c.ability_index, color, bundle);
+        if !c.bundle_options.is_empty() {
+            let mut all = c.bundle_options.iter().enumerate();
+            return all.any(|(i, b)| after(b.first().copied(), Some(i)));
+        }
+        if c.max_any_color_amount == 0 {
+            return after(None, None);
+        }
+        let mut colors = crate::mana::colors_from_mask(c.produces_colors).into_iter();
+        colors.any(|color| after(Some(color), None))
+    };
+    // Not a land that would leave the spell unpaid, unless there's nothing better.
+    let good: Vec<&crate::mana::ManaAbilityCandidate> = taps.iter().filter(pays).copied().collect();
+    let offered = if good.is_empty() { taps } else { good };
+    let offered = offered.into_iter().map(|c| PaysWith {
         object: c.object,
         ability_index: c.ability_index,
         adds: c.adds(),
-    })
-    .collect()
+    });
+    offered.collect()
 }
 
 /// Whether the player should be asked what to pay with: the spell counts it, and there's more
@@ -3300,18 +3346,31 @@ pub fn asks_which_mana(state: &GameState) -> bool {
         return false;
     };
     let cost = &plan.remaining_mana;
-    let open = cost.generic > 0
-        || cost
-            .pips
-            .iter()
-            .any(|p| !matches!(p, ManaPip::Colored { .. } | ManaPip::Phyrexian { .. }));
-    if !open || !counts_which_mana(state, cs, cache) {
+    if !counts_which_mana(state, cs, cache) {
         return false;
     }
     let ctx = build_casting_spend_ctx_cached(state, cs, cache);
     let pool = crate::mana::SimulatedManaPool::from_state_cached(state, cs.caster, &ctx, cache);
     if crate::mana::solve_pool_deduction(&pool, cost, &plan.phyrexian_pay_life, true).is_some() {
         return !colors_to_spend(state, cs, plan, &ctx, cache).is_empty();
+    }
+    // What's floating goes in. Is there more than one way to pay the rest?
+    let mut floating = pool.all();
+    let mut specific = 0;
+    let mut open = cost.generic;
+    for pip in &cost.pips {
+        match pip {
+            ManaPip::Colored { color } | ManaPip::Phyrexian { color } => {
+                let there = &mut floating[*color as usize];
+                specific += u32::from(*there == 0);
+                *there = there.saturating_sub(1);
+            }
+            _ => open += 1,
+        }
+    }
+    open = open.saturating_sub(floating.iter().sum());
+    if open == 0 {
+        return false;
     }
     let rest = plan.remaining_non_mana_costs.get(plan.non_mana_cursor..);
     let limits = auto_tap_constraints_for_costs_cached(
@@ -3322,8 +3381,8 @@ pub fn asks_which_mana(state: &GameState) -> bool {
         cs.x_value,
         cache,
     );
-    let mut colors = pool.colors();
-    let mut mana = pool.total();
+    let mut colors = ColorMask::empty();
+    let mut mana = 0;
     let mut one_way = true;
     for land in enumerate_mana_abilities_cached(state, cs.caster, cache) {
         if land.only_as_instant
@@ -3338,7 +3397,7 @@ pub fn asks_which_mana(state: &GameState) -> bool {
         let most = land.produces_amounts.iter().sum::<u32>();
         mana += most.max(land.max_any_color_amount).max(1);
     }
-    colors.bits().count_ones() > 1 && !(one_way && mana <= cost.mana_value())
+    colors.bits().count_ones() > 1 && !(one_way && mana <= open + specific)
 }
 
 fn casting_object_has_keyword_cached(

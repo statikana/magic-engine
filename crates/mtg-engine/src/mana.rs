@@ -1964,9 +1964,29 @@ pub(crate) fn activate_mana_ability_with_bundle(
             Ok(ManaActivationOutcome::Produced)
         }
         ManaPreActivation::ChoiceRequired {
-            single_colors,
-            bundle_options,
+            mut single_colors,
+            mut bundle_options,
         } => {
+            // While paying for a spell, only what still pays for it.
+            let pays = |color, bundle| {
+                crate::casting::can_pay_after(state, player, object, ability_index, color, bundle)
+            };
+            if !bundle_options.is_empty() {
+                let all = bundle_options.iter().enumerate();
+                let good: Vec<_> = all
+                    .filter(|(i, b)| pays(b.first().copied(), Some(*i)))
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                if !good.is_empty() {
+                    bundle_options = good;
+                }
+            } else {
+                let all = single_colors.iter().copied();
+                let good: SmallVec<[ManaColor; 6]> = all.filter(|&c| pays(Some(c), None)).collect();
+                if !good.is_empty() {
+                    single_colors = good;
+                }
+            }
             let total_options = if !bundle_options.is_empty() {
                 bundle_options.len()
             } else {
@@ -2132,6 +2152,7 @@ pub fn resume_mana_color_choice(
         };
         Some(c)
     };
+    let chosen_bundle = mp.bundle_options.get(idx).cloned();
     let source = mp.source;
     let ability_index = mp.ability_index;
     let controller = mp.controller;
@@ -2164,7 +2185,18 @@ pub fn resume_mana_color_choice(
         (act.into_owned(), is_land)
     };
 
-    // If a bundle was chosen specifically by index (e.g. [W, B] vs [W, W]), pass bundle directly
+    // Which of the ability's own bundles it is: not all of them may have been offered.
+    let own = act_clone.effect.iter().find_map(|s| match &s.op {
+        EffectOp::AddMana {
+            production: ManaProduction::Bundles { options },
+            ..
+        } => Some(options),
+        _ => None,
+    });
+    let idx = own
+        .zip(chosen_bundle)
+        .and_then(|(all, b)| all.iter().position(|o| *o == b))
+        .unwrap_or(idx);
     execute_mana_ability_body_with_bundle_idx(
         state,
         controller,
@@ -3236,7 +3268,8 @@ pub(crate) struct SimulatedManaPool {
 }
 
 impl SimulatedManaPool {
-    fn all(&self) -> [u32; 6] {
+    /// How much of each: W, U, B, R, G, colorless.
+    pub(crate) fn all(&self) -> [u32; 6] {
         let mut n = self.unrestricted;
         for b in &self.buckets {
             for (sum, more) in n.iter_mut().zip(b.colors) {
@@ -3248,19 +3281,6 @@ impl SimulatedManaPool {
 
     pub(crate) fn total(&self) -> u32 {
         self.all().iter().sum()
-    }
-
-    pub(crate) fn colors(&self) -> ColorMask {
-        let colors = [
-            ColorMask::W,
-            ColorMask::U,
-            ColorMask::B,
-            ColorMask::R,
-            ColorMask::G,
-            ColorMask::C,
-        ];
-        let there = colors.into_iter().zip(self.all()).filter(|(_, n)| *n > 0);
-        there.fold(ColorMask::empty(), |mask, (c, _)| mask | c)
     }
 
     pub(crate) fn from_state_cached(

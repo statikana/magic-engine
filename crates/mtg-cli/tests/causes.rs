@@ -609,3 +609,19 @@ fn a_land_that_stays_tapped_does() {
     t.main(5);
     assert!(!t.tapped(source));
 }
+
+/// A wrong pick would leave the lands tapped and the spell unpaid.
+#[test]
+fn only_what_still_pays_is_offered() {
+    let mut t = paying("{1}{R}", CONVERGE, &['W', 'U', 'R']);
+    begin(&mut t);
+    let offers = |t: &Table| -> Vec<String> {
+        let legal = t.drv.session.legal_actions(ME);
+        let all = t.drv.session.pays_with(&legal);
+        all.into_iter().map(|p| p.adds).collect()
+    };
+    assert_eq!(offers(&t), ["{W}", "{U}", "{R}"]);
+    tap(&mut t, 'W');
+    assert_eq!(offers(&t), Vec::<String>::new(), "only red is left to pay");
+    assert!(!t.drv.session.asks_which_mana());
+}
