@@ -3333,24 +3333,26 @@ fn parse_add_mana_core(
     if contains_word_ci(body_main, "mana of that color")
         || contains_word_ci(body_main, "mana of the chosen color")
     {
+        let (head, rest) = body_main.split_once("mana of ").unwrap_or(("", ""));
+        let rest = rest.split_once("color").map_or("", |(_, more)| more.trim());
+        // "Unless any player pays {1}", or whatever else follows, isn't to be passed over.
+        if !rest.is_empty() && !rest.starts_with("equal to") && !rest.starts_with("for each") {
+            return false;
+        }
         let mut amt = Amount::Const { n: 1 };
-        let head = body_main.split("mana of ").next().unwrap_or("").trim();
+        let head = head.trim();
         if !head.is_empty()
             && let Some(parsed_a) = parse_amount_str(head, ctx, state)
         {
             amt = parsed_a;
         }
-        let is_chosen_amount_phrase = body_main.contains("equal to")
-            || body_main.contains("for each")
-            || !matches!(amt, Amount::Const { n: 1 });
+        let is_chosen_amount_phrase = !rest.is_empty() || !matches!(amt, Amount::Const { n: 1 });
         if is_chosen_amount_phrase {
-            if let Some(pos) = find_word_ci(body_main, "equal to") {
-                if let Some(parsed_a) = parse_amount_str(&body_main[pos + 8..], ctx, state) {
-                    amt = parsed_a;
-                }
-            } else if let Some(pos) = find_word_ci(body_main, "for each")
-                && let Some(parsed_a) = parse_amount_str(&body_main[pos..], ctx, state)
-            {
+            if !rest.is_empty() {
+                let count = rest.strip_prefix("equal to").unwrap_or(rest).trim();
+                let Some(parsed_a) = parse_amount_str(count, ctx, state) else {
+                    return false;
+                };
                 amt = parsed_a;
             }
             let mut st = make_mana_step(

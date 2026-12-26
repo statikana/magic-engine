@@ -249,6 +249,11 @@ pub enum Action {
         object: ObjectId,
     },
     CancelCast,
+    /// Pay the next generic mana with this color, from what's floating. Only offered when the
+    /// spell counts what it was paid with.
+    SpendMana {
+        color: ManaColor,
+    },
 }
 
 /// Convenience batch actions submitted by human UIs and lowered atomically into `Vec<Action>`.

@@ -10,8 +10,8 @@ use crate::action::{
 };
 use crate::auto_tap::preview_auto_tap_for_request;
 use crate::casting::{
-    apply_casting_action, apply_play_land, apply_special_action, begin_activate_ability,
-    begin_cast_spell, legal_casting_actions,
+    PaysWith, apply_casting_action, apply_play_land, apply_special_action, asks_which_mana,
+    begin_activate_ability, begin_cast_spell, legal_casting_actions, pays_with,
 };
 use crate::choices::{
     apply_choice_answer, current_actor as state_current_actor, current_decision_state,
@@ -168,6 +168,16 @@ impl MatchSession {
             state_kind,
             legal_count,
         }
+    }
+
+    /// See `casting::asks_which_mana`.
+    pub fn asks_which_mana(&self) -> bool {
+        asks_which_mana(&self.state)
+    }
+
+    /// See `casting::pays_with`; `legal` is what `legal_actions` gave.
+    pub fn pays_with(&self, legal: &[Action]) -> Vec<PaysWith> {
+        pays_with(&self.state, legal)
     }
 
     pub fn legal_actions(&self, player: PlayerId) -> Vec<Action> {
@@ -554,6 +564,8 @@ impl MatchSession {
                             CastStep::ChooseDivisions => {
                                 break;
                             }
+                            // The player says what to pay with.
+                            CastStep::PayCosts if asks_which_mana(&self.state) => break,
                             CastStep::PayCosts => {
                                 self.apply_action_guarded(player, Action::AutoPayMana, false)?;
                             }
@@ -1661,6 +1673,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             },
@@ -1688,6 +1701,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: false,
             },
@@ -1776,6 +1790,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -1806,6 +1821,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -1841,6 +1857,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -1877,6 +1894,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -1948,6 +1966,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -2879,6 +2898,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -2911,6 +2931,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -2952,6 +2973,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3001,6 +3023,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3060,6 +3083,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3111,6 +3135,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3173,6 +3198,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3212,6 +3238,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3277,6 +3304,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -3971,6 +3999,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             }
@@ -4000,6 +4029,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4030,6 +4060,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4112,6 +4143,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4149,6 +4181,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4441,6 +4474,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4473,6 +4507,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4551,6 +4586,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4620,6 +4656,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };

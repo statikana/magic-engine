@@ -358,6 +358,7 @@ pub struct RareObjectState {
     pub cast_from_zone: Option<Zone>,
     pub paid_mana_colors: ColorMask,
     pub mana_spent_count: u32,
+    pub mana_spent_counts: [u32; 6],
     pub kicked_count: u16,
     pub chosen_color: Option<ColorMask>,
     pub chosen_subtype: Option<SubtypeId>,
@@ -1369,6 +1370,8 @@ pub struct CastingState {
     pub cant_be_countered_from_mana: bool,
     pub mana_commander_bonus_counters: u32,
     pub mana_spent_total: u32,
+    /// How much of each: W, U, B, R, G, colorless.
+    pub mana_spent_counts: [u32; 6],
     pub cast_option: Option<Box<CastOption>>,
     pub pre_cast_exile: Option<PreCastExileState>,
     /// See `StackChoices::given_ability`.
@@ -4915,6 +4918,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             });
@@ -5357,6 +5361,7 @@ mod tests {
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
+            mana_spent_counts: [0; 6],
             cast_option: None,
             pre_cast_exile: None,
         }));

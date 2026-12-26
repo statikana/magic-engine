@@ -4205,17 +4205,16 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             true
         }
         Condition::SameColorManaSpentAtLeast { min, color } => {
-            let mask = paid_mana_colors_for_ctx(state, &child_ctx);
-            if let Some(c) = color {
-                mask.contains(ColorMask::from_mana_color(*c))
-                    && child_ctx
-                        .source
-                        .and_then(|id| state.rare(id).map(|r| r.mana_spent_count))
-                        .unwrap_or(0)
-                        >= u32::from(*min)
-            } else {
-                !mask.is_empty() && *min <= 1
-            }
+            let spent = child_ctx
+                .source
+                .and_then(|id| state.rare(id))
+                .map_or([0; 6], |r| r.mana_spent_counts);
+            let most = match color {
+                Some(c) => spent[*c as usize],
+                // Colorless isn't a color.
+                None => spent[..5].iter().copied().max().unwrap_or(0),
+            };
+            most >= u32::from(*min)
         }
         Condition::ManaSpentGreaterThanSelfPower => {
             let Some(src_id) = child_ctx.source else {
@@ -6465,6 +6464,7 @@ mod tests {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         };
         let mk_kw = |kw_id: u16| {
             AbilityDef::Keyword(KeywordAbility {
@@ -7056,6 +7056,7 @@ mod tests {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         };
         let mk_kw = |kw_id: u16| {
             AbilityDef::Keyword(KeywordAbility {
@@ -8216,6 +8217,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -8371,6 +8373,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };

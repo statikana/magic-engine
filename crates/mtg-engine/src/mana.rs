@@ -190,6 +190,44 @@ pub struct ManaAbilityCandidate {
     pub priority_tier: u8,
 }
 
+impl ManaAbilityCandidate {
+    /// What it adds, as a card would say it: "{G}{G}", "{U} or {R}", "any color".
+    pub fn adds(&self) -> String {
+        const SYMBOLS: [&str; 6] = ["{W}", "{U}", "{B}", "{R}", "{G}", "{C}"];
+        if !self.bundle_options.is_empty() {
+            let bundle = |b: &SmallVec<[ManaColor; 3]>| -> String {
+                b.iter().map(|&c| SYMBOLS[c as usize]).collect()
+            };
+            let all: Vec<String> = self.bundle_options.iter().map(bundle).collect();
+            return all.join(" or ");
+        }
+        let fixed: String = SYMBOLS
+            .iter()
+            .zip(self.produces_amounts)
+            .map(|(s, n)| s.repeat(n as usize))
+            .collect();
+        let most = self.max_any_color_amount as usize;
+        if most == 0 {
+            return fixed;
+        }
+        if self.produces_colors.contains(ColorMask::ALL_COLORS) {
+            let how_many = if most > 1 {
+                format!("{most} ")
+            } else {
+                String::new()
+            };
+            return format!("{fixed}{how_many}any color");
+        }
+        let one_of: Vec<String> = SYMBOLS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.produces_colors.bits() & (1 << i) != 0)
+            .map(|(_, s)| s.repeat(most))
+            .collect();
+        one_of.join(" or ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManaPoolDeduction {
     pub spent_colors: ColorMask,
@@ -1407,6 +1445,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                 let mut restriction: Option<ManaSpendingRestriction> = None;
                 let mut has_tag_restriction = false;
                 let mut has_delayed_rider = false;
+                let mut costs_something = false;
 
                 let eff_ctx =
                     EvalContext::for_source(player, id).with_board(BoardView::Cached(cache));
@@ -1424,6 +1463,20 @@ pub(crate) fn enumerate_mana_abilities_cached(
                         ..
                     } = &step.op
                     else {
+                        let harm = match (&step.op, &step.subject) {
+                            (EffectOp::Damage { .. } | EffectOp::LoseLife, _) => {
+                                let n = step.amount.as_deref();
+                                n.map_or(1, |n| evaluate_amount(state, n, &eff_ctx).max(0) as u32)
+                            }
+                            _ => 0,
+                        };
+                        has_life_cost = has_life_cost.saturating_add(harm);
+                        costs_something |= !matches!(
+                            step.op,
+                            EffectOp::GainLife { .. }
+                                | EffectOp::Draw { .. }
+                                | EffectOp::ChooseDesignation { .. }
+                        );
                         continue;
                     };
                     has_delayed_rider |= delayed_rider.is_some();
@@ -1557,6 +1610,18 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                     produces_amounts[idx] = produces_amounts[idx]
                                         .saturating_add(n.saturating_mul(step_mult));
                                 }
+                            } else {
+                                // The color is chosen while it's activated.
+                                for c in FIVE_COLORS {
+                                    let mask = ColorMask::from_mana_color(c);
+                                    let n =
+                                        evaluate_chosen_color_amount(state, amount, mask, &eff_ctx);
+                                    let n = (n.max(0) as u32).saturating_mul(step_mult);
+                                    if n > 0 {
+                                        produces_colors |= mask;
+                                        bundle_options.push(SmallVec::from_elem(c, n as usize));
+                                    }
+                                }
                             }
                         }
                         ManaProduction::FromProducedEvent => {}
@@ -1578,6 +1643,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                         || has_life_cost > 0
                         || has_energy_cost > 0
                         || has_non_mana_downside
+                        || costs_something
                         || ev.types.contains(CardTypeMask::CREATURE)
                     {
                         3
@@ -2124,6 +2190,13 @@ fn execute_mana_ability_body_with_bundle_idx(
 ) -> Result<ManaActivationOutcome, EngineError> {
     let mut requires_tap = false;
     let mut life_paid: u32 = 0;
+    // Before the costs: it may be sacrificed for them.
+    let before = act
+        .effect
+        .iter()
+        .any(|s| !matches!(s.op, EffectOp::AddMana { .. }))
+        .then(|| crate::effects::vm::snapshot_for_binding(state, object))
+        .flatten();
 
     // 1. Pay activation costs: pay TapSelf / UntapSelf / Mana before PayLife / other
     // non-mana costs (CR 118.3; prevents [TapOthers, TapSelf] or [Sacrifice, TapSelf]
@@ -2364,7 +2437,11 @@ fn execute_mana_ability_body_with_bundle_idx(
                     state.mark_dirty(DirtyMask::PLAYER_STATE);
                 }
             }
-            _ => {}
+            // Asked when it was activated.
+            EffectOp::ChooseDesignation {
+                kind: mtg_ir::DesignationKind::Color,
+            } if chosen_color.is_some() => {}
+            _ => crate::effects::do_at_once(state, player, object, before.clone(), step)?,
         }
     }
 
@@ -3159,6 +3236,33 @@ pub(crate) struct SimulatedManaPool {
 }
 
 impl SimulatedManaPool {
+    fn all(&self) -> [u32; 6] {
+        let mut n = self.unrestricted;
+        for b in &self.buckets {
+            for (sum, more) in n.iter_mut().zip(b.colors) {
+                *sum += more;
+            }
+        }
+        n
+    }
+
+    pub(crate) fn total(&self) -> u32 {
+        self.all().iter().sum()
+    }
+
+    pub(crate) fn colors(&self) -> ColorMask {
+        let colors = [
+            ColorMask::W,
+            ColorMask::U,
+            ColorMask::B,
+            ColorMask::R,
+            ColorMask::G,
+            ColorMask::C,
+        ];
+        let there = colors.into_iter().zip(self.all()).filter(|(_, n)| *n > 0);
+        there.fold(ColorMask::empty(), |mask, (c, _)| mask | c)
+    }
+
     pub(crate) fn from_state_cached(
         state: &GameState,
         player: PlayerId,
@@ -4697,6 +4801,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         }
@@ -4727,6 +4832,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         }
@@ -4981,6 +5087,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -5026,6 +5133,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -5124,6 +5232,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -5210,6 +5319,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -6124,6 +6234,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -6222,6 +6333,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -6510,6 +6622,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             }
@@ -6597,6 +6710,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -6912,6 +7026,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -6996,6 +7111,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -7081,6 +7197,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -7415,6 +7532,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -7472,6 +7590,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -7723,6 +7842,7 @@ mod tests {
                         prototype_spec: None,
                         cleaved_spell_spec: None,
                         gift_promised_spell_spec: None,
+                        counts_which_mana: false,
                     }],
                     fully_supported: true,
                 }
@@ -7798,6 +7918,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };

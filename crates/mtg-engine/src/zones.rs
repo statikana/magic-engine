@@ -1733,6 +1733,7 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.cast_from_zone = None;
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
+    rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
     rare.chosen_color = None;
     rare.chosen_subtype = None;
@@ -1774,6 +1775,7 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.cast_from_zone = None;
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
+    rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
 }
 
@@ -2069,6 +2071,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             },
@@ -2097,6 +2100,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             },
@@ -2134,6 +2138,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             },
@@ -2162,6 +2167,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             },
@@ -3210,6 +3216,7 @@ mod tests {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         };
         let mk = |name: &str,
                   types: CardTypeMask,
@@ -3599,6 +3606,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             };
@@ -3882,6 +3890,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4143,6 +4152,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4170,6 +4180,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4197,6 +4208,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4245,6 +4257,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };

@@ -438,3 +438,174 @@ fn unless_they_pay_can_be_paid_from_lands() {
         assert_eq!(drew, usize::from(!pays));
     }
 }
+
+fn rock(color: char) -> RawCardInput {
+    let id = format!("t_{color}");
+    let text = format!("{{T}}: Add {{{color}}}.");
+    card(&id, &format!("Test Rock {color}"), "{0}", "Artifact", &text)
+}
+
+/// Turn 1 with these rocks on the table, the spell being cast, and nothing paid yet.
+fn paying(cost: &str, text: &str, rocks: &[char]) -> Table {
+    let mut cards: Vec<RawCardInput> = ['W', 'U', 'R'].map(rock).to_vec();
+    cards.push(card("t_spell", "Test Spell", cost, "Sorcery", text));
+    let ids: Vec<String> = rocks.iter().map(|c| format!("t_{c}")).collect();
+    let mut hand: Vec<&str> = ids.iter().map(String::as_str).collect();
+    hand.push("t_spell");
+    let mut t = Table::new(&cards, &[&hand, &["t_W"]]);
+    t.main(1);
+    for id in &ids {
+        t.play(ME, id, vec![]);
+    }
+    t
+}
+
+fn begin(t: &mut Table) {
+    let begin = Action::BeginCast {
+        object: t.in_hand(ME, "t_spell"),
+        option_id: 0,
+        from_zone: mtg_ir::Zone::Hand,
+    };
+    t.drv.step(ME, begin).unwrap();
+}
+
+fn tap(t: &mut Table, color: char) {
+    let rocks = t.all(ME, &format!("t_{color}"));
+    let object = rocks.into_iter().find(|&o| !t.tapped(o)).unwrap();
+    let tap = Action::TapMana {
+        object,
+        ability_index: 0,
+        preferred_color: None,
+    };
+    t.drv.step(ME, tap).unwrap();
+}
+
+const CONVERGE: &str =
+    "Converge — You gain X life, where X is the number of colors of mana spent to cast this spell.";
+
+#[test]
+fn what_to_pay_with_is_asked_when_the_spell_counts_it() {
+    for (taps, gained) in [("WW", 1), ("WU", 2)] {
+        let mut t = paying("{2}", CONVERGE, &['W', 'W', 'U']);
+        begin(&mut t);
+        assert!(t.drv.session.asks_which_mana());
+        for c in taps.chars() {
+            tap(&mut t, c);
+        }
+        assert!(!t.drv.session.asks_which_mana(), "it's all there");
+        t.drv.step(ME, Action::PayFromPool).unwrap();
+        t.settle();
+        assert_eq!(life(&t, 0), 20 + gained);
+    }
+}
+
+#[test]
+fn floating_mana_is_asked_about_too() {
+    use mtg_ir::ManaColor::{U, W};
+    for (second, gained) in [(W, 1), (U, 2)] {
+        let mut t = paying("{2}", CONVERGE, &['W', 'W', 'U']);
+        for c in ['W', 'W', 'U'] {
+            tap(&mut t, c);
+        }
+        begin(&mut t);
+        for color in [W, second] {
+            assert!(t.drv.session.asks_which_mana());
+            t.drv.step(ME, Action::SpendMana { color }).unwrap();
+        }
+        assert!(!t.drv.session.asks_which_mana());
+        t.drv.step(ME, Action::PayFromPool).unwrap();
+        t.settle();
+        assert_eq!(life(&t, 0), 20 + gained);
+    }
+}
+
+#[test]
+fn nothing_is_asked_when_it_cant_matter() {
+    for (cost, text, rocks) in [
+        ("{2}", "You gain 1 life.", "WWU"),
+        ("{2}", CONVERGE, "WWW"),
+        ("{2}", CONVERGE, "WU"),
+        ("{W}{U}", CONVERGE, "WWU"),
+    ] {
+        let rocks: Vec<char> = rocks.chars().collect();
+        let mut t = paying(cost, text, &rocks);
+        begin(&mut t);
+        assert!(!t.drv.session.asks_which_mana(), "{cost} {text} {rocks:?}");
+        t.drv.step(ME, Action::AutoPayMana).unwrap();
+    }
+}
+
+/// Three of that color, not three mana with that color among it.
+#[test]
+fn adamant_counts_each_color() {
+    let text =
+        "Adamant — If at least three red mana was spent to cast this spell, you gain 3 life.";
+    for (taps, gained) in [("RUU", 0), ("RRU", 0), ("RRR", 3)] {
+        let mut t = paying("{2}{R}", text, &['R', 'R', 'R', 'U', 'U']);
+        begin(&mut t);
+        assert!(t.drv.session.asks_which_mana());
+        for c in taps.chars() {
+            tap(&mut t, c);
+        }
+        t.drv.step(ME, Action::PayFromPool).unwrap();
+        t.settle();
+        assert_eq!(life(&t, 0), 20 + gained, "{taps}");
+    }
+}
+
+/// Turn 1: this artifact is on the table and "You gain 10 life" is paid for with it.
+fn paid_with(text: &str, cost: &str) -> Table {
+    let source = card("t_source", "Test Source", "{0}", "Artifact", text);
+    let gain = card(
+        "t_spell",
+        "Test Spell",
+        cost,
+        "Sorcery",
+        "You gain 10 life.",
+    );
+    let mut t = Table::new(&[source, gain], &[&["t_source", "t_spell"], &["t_source"]]);
+    t.main(1);
+    t.play(ME, "t_source", vec![]);
+    begin(&mut t);
+    t.drv.step(ME, Action::AutoPayMana).unwrap();
+    t.settle();
+    t
+}
+
+/// CR 605.1a: it's a mana ability whatever else it does, and 605.3b: all of it happens at once.
+#[test]
+fn a_painland_pays_for_spells() {
+    let pain = "{T}: Add {C}.\n{T}: Add {U} or {R}. This artifact deals 1 damage to you.";
+    assert_eq!(life(&paid_with(pain, "{R}"), 0), 29);
+    assert_eq!(life(&paid_with(pain, "{1}"), 0), 30, "no need to be hurt");
+    let sphere = paid_with(
+        "{T}, Sacrifice this artifact: Add one mana of any color. Draw a card.",
+        "{G}",
+    );
+    assert_eq!(life(&sphere, 0), 30);
+    let state = sphere.drv.session.state();
+    let (mine, theirs) = (&state.players()[0], &state.players()[1]);
+    assert_eq!(mine.library.len() + 1, theirs.library.len());
+}
+
+#[test]
+fn mana_for_devotion_is_mana() {
+    let t = paid_with(
+        "{T}: Choose a color. Add an amount of mana of that color equal to your devotion to that color.\n{T}: Add {C}.",
+        "{1}",
+    );
+    assert_eq!(life(&t, 0), 30);
+}
+
+#[test]
+fn a_land_that_stays_tapped_does() {
+    let mut t = paid_with(
+        "{T}: Add {B} or {R}. This artifact doesn't untap during your next untap step.",
+        "{B}",
+    );
+    let source = t.on_table(ME, "t_source").unwrap();
+    t.main(3);
+    assert!(t.tapped(source));
+    t.main(5);
+    assert!(!t.tapped(source));
+}

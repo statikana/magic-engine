@@ -1222,6 +1222,7 @@ pub fn begin_cast_spell(
                 cant_be_countered_from_mana: false,
                 mana_commander_bonus_counters: 0,
                 mana_spent_total: 0,
+                mana_spent_counts: [0; 6],
                 cast_option: Some(saved_opt),
                 pre_cast_exile,
             };
@@ -1272,6 +1273,7 @@ pub fn begin_cast_spell(
         cant_be_countered_from_mana: false,
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
+        mana_spent_counts: [0; 6],
         cast_option: Some(saved_opt),
         pre_cast_exile,
     };
@@ -1402,6 +1404,7 @@ pub fn begin_activate_ability(
         cant_be_countered_from_mana: false,
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
+        mana_spent_counts: [0; 6],
         cast_option: None,
         pre_cast_exile: None,
     };
@@ -1479,6 +1482,7 @@ pub fn begin_triggered_ability_targets(
         cant_be_countered_from_mana: false,
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
+        mana_spent_counts: [0; 6],
         cast_option: None,
         pre_cast_exile: None,
     };
@@ -2330,6 +2334,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 rare.cast_from_zone = Some(cs.from_zone);
                 rare.paid_mana_colors = cs.paid_mana_colors;
                 rare.mana_spent_count = cs.mana_spent_total;
+                rare.mana_spent_counts = cs.mana_spent_counts;
                 rare.kicked_count = kicked_count;
                 rare.bargained = cs.bargained;
                 rare.additional_cost_paid = cs.additional_cost_paid;
@@ -3133,6 +3138,9 @@ pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action>
                     );
                     if can_pay_pool {
                         actions.push(Action::PayFromPool);
+                        for color in colors_to_spend(state, cs, plan, &spend_ctx, cache) {
+                            actions.push(Action::SpendMana { color });
+                        }
                     } else {
                         if plan_auto_tap_with_constraints_cached(
                             state,
@@ -3187,6 +3195,150 @@ pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action>
     }
     actions.push(Action::Concede);
     actions
+}
+
+/// Whether what's being cast depends on which mana it's paid with (converge, sunburst, adamant).
+fn counts_which_mana(state: &GameState, cs: &CastingState, cache: &LayerCache) -> bool {
+    if cs.kind != CastKind::Spell {
+        return false;
+    }
+    let printed = state.object(cs.object).is_some_and(|obj| {
+        let def = state
+            .rare(cs.object)
+            .and_then(|r| r.copiable.as_deref())
+            .map_or(obj.card_def, |c| c.card_def);
+        let card = state.db().get(def);
+        card.and_then(|c| c.faces.get(usize::from(cs.face_idx)))
+            .is_some_and(|f| f.counts_which_mana)
+    });
+    printed || casting_object_has_keyword_cached(state, cs, "sunburst", cache)
+}
+
+/// The colors its caster can pick for the next generic mana, when it matters and more mana is
+/// floating than it takes. Empty when there's nothing to choose.
+fn colors_to_spend(
+    state: &GameState,
+    cs: &CastingState,
+    plan: &PendingCostPaymentPlan,
+    ctx: &ManaSpendContext,
+    cache: &LayerCache,
+) -> Vec<ManaColor> {
+    let cost = &plan.remaining_mana;
+    if cost.generic == 0 || !counts_which_mana(state, cs, cache) {
+        return Vec::new();
+    }
+    let pool = crate::mana::SimulatedManaPool::from_state_cached(state, cs.caster, ctx, cache);
+    if pool.any_color || pool.total() <= cost.mana_value() {
+        return Vec::new();
+    }
+    let all = [
+        ManaColor::W,
+        ManaColor::U,
+        ManaColor::B,
+        ManaColor::R,
+        ManaColor::G,
+        ManaColor::C,
+    ];
+    let mut can = all.to_vec();
+    can.retain(|&color| {
+        let mut with = cost.clone();
+        with.generic -= 1;
+        with.pips.push(ManaPip::Colored { color });
+        crate::mana::solve_pool_deduction(&pool, &with, &plan.phyrexian_pay_life, true).is_some()
+    });
+    if can.len() < 2 {
+        return Vec::new();
+    }
+    can
+}
+
+/// Something that can be tapped for mana now, and what it adds ("{U} or {R}").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaysWith {
+    pub object: ObjectId,
+    pub ability_index: u16,
+    pub adds: String,
+}
+
+/// What the player can pay with, when that's theirs to say: it matters, or paying can't be done
+/// for them. Empty otherwise.
+pub fn pays_with(state: &GameState, legal: &[Action]) -> Vec<PaysWith> {
+    let for_them = [Action::AutoPayMana, Action::PayFromPool];
+    if legal.iter().any(|a| for_them.contains(a)) && !asks_which_mana(state) {
+        return Vec::new();
+    }
+    let Some(player) = state.casting().map(|c| c.caster) else {
+        return Vec::new();
+    };
+    let sources = enumerate_mana_abilities_cached(state, player, state.evaluate_board());
+    let taps = legal.iter().filter_map(|a| match a {
+        Action::TapMana {
+            object,
+            ability_index,
+            ..
+        } => sources
+            .iter()
+            .find(|c| (c.object, c.ability_index) == (*object, *ability_index)),
+        _ => None,
+    });
+    taps.map(|c| PaysWith {
+        object: c.object,
+        ability_index: c.ability_index,
+        adds: c.adds(),
+    })
+    .collect()
+}
+
+/// Whether the player should be asked what to pay with: the spell counts it, and there's more
+/// than one way to pay. Paying is automatic otherwise.
+pub fn asks_which_mana(state: &GameState) -> bool {
+    let cache = state.evaluate_board();
+    let Some(cs) = state.casting().filter(|c| c.step == CastStep::PayCosts) else {
+        return false;
+    };
+    let Some(plan) = cs.payment_plan.as_deref() else {
+        return false;
+    };
+    let cost = &plan.remaining_mana;
+    let open = cost.generic > 0
+        || cost
+            .pips
+            .iter()
+            .any(|p| !matches!(p, ManaPip::Colored { .. } | ManaPip::Phyrexian { .. }));
+    if !open || !counts_which_mana(state, cs, cache) {
+        return false;
+    }
+    let ctx = build_casting_spend_ctx_cached(state, cs, cache);
+    let pool = crate::mana::SimulatedManaPool::from_state_cached(state, cs.caster, &ctx, cache);
+    if crate::mana::solve_pool_deduction(&pool, cost, &plan.phyrexian_pay_life, true).is_some() {
+        return !colors_to_spend(state, cs, plan, &ctx, cache).is_empty();
+    }
+    let rest = plan.remaining_non_mana_costs.get(plan.non_mana_cursor..);
+    let limits = auto_tap_constraints_for_costs_cached(
+        state,
+        cs.caster,
+        cs.object,
+        rest.unwrap_or(&[]),
+        cs.x_value,
+        cache,
+    );
+    let mut colors = pool.colors();
+    let mut mana = pool.total();
+    let mut one_way = true;
+    for land in enumerate_mana_abilities_cached(state, cs.caster, cache) {
+        if land.only_as_instant
+            || !can_activate_mana_candidate_now_cached(state, cs.caster, &land, cache)
+            || !limits.allows_mana_candidate(state, &land, cs.caster, cache)
+        {
+            continue;
+        }
+        let single = land.produces_colors.bits().count_ones() == 1;
+        one_way &= single && land.extra_mana_cost.is_none();
+        colors |= land.produces_colors;
+        let most = land.produces_amounts.iter().sum::<u32>();
+        mana += most.max(land.max_any_color_amount).max(1);
+    }
+    colors.bits().count_ones() > 1 && !(one_way && mana <= cost.mana_value())
 }
 
 fn casting_object_has_keyword_cached(
@@ -3678,6 +3830,27 @@ pub fn apply_casting_action(
                 ManaActivationOutcome::Paused { .. } => Ok(()),
             }
         }
+        Action::SpendMana { color } => {
+            let offered = {
+                let cache = state.evaluate_board();
+                let ctx = build_casting_spend_ctx_cached(state, cs_ref, cache);
+                cs_ref.step == CastStep::PayCosts
+                    && cs_ref.payment_plan.as_deref().is_some_and(|plan| {
+                        colors_to_spend(state, cs_ref, plan, &ctx, cache).contains(color)
+                    })
+            };
+            let plan = state.casting_mut().and_then(|cs| cs.payment_plan.as_mut());
+            let (true, Some(plan)) = (offered, plan) else {
+                return Err(EngineError::IllegalAction(
+                    "that mana can't be chosen now".into(),
+                ));
+            };
+            plan.remaining_mana.generic -= 1;
+            plan.remaining_mana
+                .pips
+                .push(ManaPip::Colored { color: *color });
+            Ok(())
+        }
         Action::PayFromPool => {
             let Some(mut cs) = state.take_casting() else {
                 return Err(EngineError::IllegalAction("no casting state".into()));
@@ -3741,6 +3914,9 @@ pub fn apply_casting_action(
             )?;
             cs.paid_mana_colors |= ded.spent_colors;
             cs.mana_spent_total = cs.mana_spent_total.saturating_add(ded.total_spent);
+            for (all, n) in cs.mana_spent_counts.iter_mut().zip(ded.spent_counts) {
+                *all += n;
+            }
             if ded.cant_be_countered_from_mana {
                 cs.cant_be_countered_from_mana = true;
                 plan.cant_be_countered_from_mana = true;
@@ -3844,6 +4020,9 @@ pub fn apply_casting_action(
             )?;
             cs.paid_mana_colors |= ded.spent_colors;
             cs.mana_spent_total = cs.mana_spent_total.saturating_add(ded.total_spent);
+            for (all, n) in cs.mana_spent_counts.iter_mut().zip(ded.spent_counts) {
+                *all += n;
+            }
             if ded.cant_be_countered_from_mana {
                 cs.cant_be_countered_from_mana = true;
                 plan.cant_be_countered_from_mana = true;
@@ -4687,6 +4866,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4770,6 +4950,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4917,6 +5098,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -4945,6 +5127,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 },
                 FaceDef {
                     name: "Synth Vault".into(),
@@ -4964,6 +5147,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 },
             ],
             fully_supported: true,
@@ -5024,6 +5208,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -5221,6 +5406,7 @@ mod tests {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }
     }
 
@@ -5724,6 +5910,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -5835,6 +6022,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 },
                 FaceDef {
                     name: "Synth Door B".into(),
@@ -5854,6 +6042,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 },
             ],
             fully_supported: true,
@@ -6816,6 +7005,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -10142,6 +10332,7 @@ mod tests {
                 cant_be_countered_from_mana: false,
                 mana_commander_bonus_counters: 0,
                 mana_spent_total: 0,
+                mana_spent_counts: [0; 6],
                 cast_option: Some(Box::new(opt)),
                 pre_cast_exile: None,
             }));
@@ -11994,6 +12185,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -12021,6 +12213,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -12850,6 +13043,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14011,6 +14205,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14041,6 +14236,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14233,6 +14429,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14277,6 +14474,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14488,6 +14686,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14528,6 +14727,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14660,6 +14860,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14700,6 +14901,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14731,6 +14933,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
@@ -14785,6 +14988,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };

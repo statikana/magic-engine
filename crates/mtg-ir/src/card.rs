@@ -441,6 +441,9 @@ pub struct FaceDef {
     pub cleaved_spell_spec: Option<Box<SpellAbility>>,
     #[serde(default)]
     pub gift_promised_spell_spec: Option<Box<SpellAbility>>,
+    /// It asks which mana it was cast with (converge, sunburst, adamant, "if {B} was spent").
+    #[serde(default)]
+    pub counts_which_mana: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

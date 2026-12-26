@@ -406,6 +406,7 @@ impl FaceDraft {
             prototype_spec: self.prototype_spec,
             cleaved_spell_spec: self.cleaved_spell_spec,
             gift_promised_spell_spec: self.gift_promised_spell_spec,
+            counts_which_mana: false,
         }
     }
 }

@@ -2328,16 +2328,13 @@ fn parse_granted_activated_ability(
     }
 
     let eff_parse = parse_effects(eff_body, 0, AbilityContext::Activated, None, ctx);
-    let is_mana = !eff_parse.steps.is_empty()
-        && eff_parse.unparsed.is_empty()
+    let is_mana = eff_parse.unparsed.is_empty()
         && eff_parse.targets.is_empty()
         && !has_loyalty
-        && eff_parse
-            .steps
-            .iter()
-            .all(|s| matches!(s.op, EffectOp::AddMana { .. }));
+        && super::card::adds_mana(&eff_parse.steps);
 
-    if !is_mana && !statically_interpretable(&eff_parse, false) {
+    let more = !is_mana || super::card::does_more_than_mana(&eff_parse.steps);
+    if more && !statically_interpretable(&eff_parse, false) {
         ctx.interner.rollback(cp);
         return None;
     }

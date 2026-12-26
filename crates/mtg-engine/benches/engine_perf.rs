@@ -96,6 +96,7 @@ fn make_basic_land(id: &str, name: &str, subtype: SubtypeId, color: ManaColor) -
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }],
         fully_supported: true,
     }
@@ -132,6 +133,7 @@ fn make_vanilla_creature(
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }],
         fully_supported: true,
     }
@@ -183,6 +185,7 @@ fn make_anthem_enchantment(id: &str, name: &str, p: i32, t: i32) -> CardDef {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }],
         fully_supported: true,
     }

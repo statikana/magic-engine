@@ -1070,6 +1070,7 @@ pub fn compile_faces(
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }]
     } else {
         let single = candidate_faces
@@ -1087,6 +1088,9 @@ pub fn compile_faces(
     };
 
     let mut faces = faces;
+    for f in &mut faces {
+        f.counts_which_mana = counts_which_mana(f);
+    }
     for ab in faces.iter_mut().flat_map(|f| f.abilities.iter_mut()) {
         if aims_at_nothing(ab) {
             let (text, span) = match ab {
@@ -1114,6 +1118,48 @@ pub fn compile_faces(
         faces,
         fully_supported,
     })
+}
+
+/// Whether an ability with this effect is a mana ability, if it has no target and isn't a loyalty
+/// ability (CR 605.1a). What else it does doesn't matter: a painland's damage, a Chromatic Sphere's
+/// card. Mana that hangs on something ("unless any player pays") is left to the stack, where it
+/// can be asked about.
+pub(crate) fn adds_mana(steps: &[EffectStep]) -> bool {
+    let sure = |s: &EffectStep| {
+        s.optional.is_none() && matches!(s.gate, None | Some(StepGate::Condition { .. }))
+    };
+    let mut mana = steps
+        .iter()
+        .filter(|s| matches!(s.op, EffectOp::AddMana { .. }))
+        .peekable();
+    mana.peek().is_some() && mana.all(sure)
+}
+
+pub(crate) fn does_more_than_mana(steps: &[EffectStep]) -> bool {
+    let mana = |s: &EffectStep| matches!(s.op, EffectOp::AddMana { .. });
+    !steps.iter().all(mana)
+}
+
+/// Whether what a card does depends on which mana was spent on it, and not just on how much.
+fn counts_which_mana(face: &FaceDef) -> bool {
+    fn walk(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => {
+                matches!(
+                    s.as_str(),
+                    "colorsOfManaSpentToCast" | "treasureManaSpentToCast"
+                )
+            }
+            serde_json::Value::Array(all) => all.iter().any(walk),
+            serde_json::Value::Object(m) => m.iter().any(|(k, inner)| match k.as_str() {
+                "sameColorManaSpentAtLeast" => true,
+                "manaColorSpentToCast" => !inner["color"].is_null(),
+                _ => walk(inner),
+            }),
+            _ => false,
+        }
+    }
+    serde_json::to_value(&face.abilities).is_ok_and(|v| walk(&v))
 }
 
 /// Whether an ability speaks of a target it never asks for. "You gain life equal to target
@@ -1183,6 +1229,7 @@ fn compile_single_face_with_quoted(
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         });
     }
 
@@ -1728,6 +1775,7 @@ fn compile_single_face_with_quoted(
         prototype_spec: ctx.prototype_spec,
         cleaved_spell_spec,
         gift_promised_spell_spec,
+        counts_which_mana: false,
     })
 }
 
@@ -5068,19 +5116,8 @@ fn activated_line_core_with_colon(
     );
     let is_mana = !is_loyalty
         && cost_keyword.is_none()
-        && !effect.steps.is_empty()
         && effect.targets.is_empty()
-        && effect
-            .steps
-            .iter()
-            .any(|s| matches!(s.op, EffectOp::AddMana { .. }))
-        && effect.steps.iter().all(|s| {
-            matches!(s.op, EffectOp::AddMana { .. })
-                || (matches!(s.op, EffectOp::FreezeUntap { .. })
-                    && matches!(s.subject, Selector::SelfObj)
-                    && s.optional.is_none()
-                    && s.gate.is_none())
-        });
+        && adds_mana(&effect.steps);
     let timing = if is_mana { Timing::Mana } else { res.timing };
     let activation_zones = forced_zones
         .unwrap_or_else(|| infer_activated_zones(&cost.defs, &effect.steps, res.explicit_zones));
@@ -5100,8 +5137,11 @@ fn activated_line_core_with_colon(
         format!("act_{}", line.raw_index)
     };
 
-    let effect_ok = if is_mana {
-        effect.unparsed.is_empty() && effect.steps.iter().all(mana_step_complete)
+    let only_mana = is_mana && effect.steps.iter().all(mana_step_complete);
+    let effect_ok = if only_mana {
+        effect.unparsed.is_empty()
+    } else if is_mana && !does_more_than_mana(&effect.steps) {
+        false
     } else {
         statically_interpretable(&effect, false)
     };
@@ -5118,11 +5158,7 @@ fn activated_line_core_with_colon(
                 });
             }
         }
-        let mana_steps = if is_mana && effect.steps.iter().all(mana_step_complete) {
-            effect.steps
-        } else {
-            Vec::new()
-        };
+        let mana_steps = if only_mana { effect.steps } else { Vec::new() };
         let ua = UnsupportedAbility {
             reason: UnsupportedReason::Unparsed,
             text: full_text,

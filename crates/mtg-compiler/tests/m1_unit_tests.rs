@@ -656,6 +656,7 @@ fn test_support_report_and_templater() {
             prototype_spec: None,
             cleaved_spell_spec: None,
             gift_promised_spell_spec: None,
+            counts_which_mana: false,
         }],
         fully_supported: false,
     };

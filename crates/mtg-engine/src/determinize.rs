@@ -845,6 +845,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             }
@@ -1131,6 +1132,7 @@ mod tests {
             cant_be_countered_from_mana: false,
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
+            mana_spent_counts: [0; 6],
             cast_option: None,
             pre_cast_exile: Some(PreCastExileState {
                 foretold: true,
@@ -1567,6 +1569,7 @@ mod tests {
                     prototype_spec: None,
                     cleaved_spell_spec: None,
                     gift_promised_spell_spec: None,
+                    counts_which_mana: false,
                 }],
                 fully_supported: true,
             };
@@ -1619,6 +1622,7 @@ mod tests {
                 prototype_spec: None,
                 cleaved_spell_spec: None,
                 gift_promised_spell_spec: None,
+                counts_which_mana: false,
             }],
             fully_supported: true,
         };
