@@ -1,0 +1,13 @@
+[package]
+name = "magic-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Agent and evaluator traits, a simple evaluator and a random player for magic-engine"
+
+[dependencies]
+magic-engine.workspace = true
+magic-ir = { workspace = true, default-features = false }
+serde.workspace = true
+smallvec.workspace = true

@@ -5,20 +5,20 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use mtg_engine::{
+use magic_e2e::assertions::{
+    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
+};
+use magic_e2e::cli::{TempDir, repo_root};
+use magic_e2e::driver::SessionDriver;
+use magic_e2e::synth::{
+    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
+};
+use magic_engine::{
     Action, AttackTarget, CastRequest, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec,
     EngineError, GameConfig, MacroAction, MatchSession, PlayerId, PowerToughness, RngState,
     SpecialActionKind, TargetRef,
 };
-use mtg_engine_e2e::assertions::{
-    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
-};
-use mtg_engine_e2e::cli::{TempDir, repo_root};
-use mtg_engine_e2e::driver::SessionDriver;
-use mtg_engine_e2e::synth::{
-    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
-};
-use mtg_ir::{
+use magic_ir::{
     Affected, Amount, CardDefId, CardLayout, CardTypeMask, ColorMask, CompareOp, Condition,
     CostDef, CostDelta, CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec,
     DamageScaleSpec, DrawScaleSpec, Duration, EffectOp, EffectStep, EtbChoiceSpec, EventDetail,
@@ -61,7 +61,7 @@ fn build_60_card_pair(
 fn find_first_land_in_hand(
     driver: &SessionDriver,
     player: PlayerId,
-) -> Option<mtg_engine::ObjectId> {
+) -> Option<magic_engine::ObjectId> {
     let vm = driver.session.view_model(Some(player));
     vm.players
         .iter()
@@ -75,7 +75,7 @@ fn find_first_land_in_hand(
 fn find_first_creature_in_hand(
     driver: &SessionDriver,
     player: PlayerId,
-) -> Option<mtg_engine::ObjectId> {
+) -> Option<magic_engine::ObjectId> {
     let vm = driver.session.view_model(Some(player));
     vm.players
         .iter()
@@ -680,7 +680,7 @@ fn t1_f05_05_phasing_preserves_id_counters_and_skips_triggers_cr702_26d() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -1632,7 +1632,7 @@ fn t1_f07_01_bitmask_object_filter_fast_path() {
                         colors_any: ColorMask::R,
                         controller: Some(RelativeControl::You),
                         flags: FilterFlags::NONTOKEN,
-                        mana_value: Some(mtg_ir::Compare {
+                        mana_value: Some(magic_ir::Compare {
                             op: CompareOp::Le,
                             value: Box::new(Amount::Const { n: 3 }),
                         }),
@@ -2961,7 +2961,7 @@ fn t1_f09_01_zone_change_replacement_tapped_and_exile_instead_of_gy() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -3017,7 +3017,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -3053,7 +3053,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -3090,7 +3090,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -3105,7 +3105,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 },
                 with: ReplacementWith::ZoneChange {
                     mod_spec: Box::new(ZoneChangeMod {
-                        copy: Some(mtg_ir::EtbCopySpec {
+                        copy: Some(magic_ir::EtbCopySpec {
                             filter: Box::new(ObjectFilter {
                                 zones: ZoneMask::BATTLEFIELD,
                                 types_any: CardTypeMask::CREATURE,
@@ -3794,7 +3794,7 @@ fn t1_f10_01_atomic_event_batch_pre_batch_lki_cr603_10a() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 flags: FilterFlags::OTHER,
@@ -3943,7 +3943,7 @@ fn t1_f10_02_apnap_trigger_stacking_cr603_3b() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -4197,8 +4197,8 @@ fn t1_f10_03_intervening_if_dual_check_cr603_4() {
         c.mana_cost("{R}")
             .types(CardTypeMask::ENCHANTMENT)
             .triggered_ability_if(
-                mtg_ir::TriggerDef {
-                    scope: Some(mtg_ir::TriggerScope::ControllerTurn),
+                magic_ir::TriggerDef {
+                    scope: Some(magic_ir::TriggerScope::ControllerTurn),
                     ..simple_trigger(
                         EventKind::PhaseBegin,
                         EventFilter {
@@ -4372,7 +4372,7 @@ fn t1_f10_04_state_trigger_fires_once_cr603_8() {
         c.mana_cost("{W}")
             .types(CardTypeMask::ENCHANTMENT)
             .triggered_ability(
-                mtg_ir::TriggerDef {
+                magic_ir::TriggerDef {
                     is_state_trigger: true,
                     ..simple_trigger(
                         EventKind::StateTriggered,
@@ -4460,15 +4460,15 @@ fn t1_f10_05_delayed_and_reflexive_triggers_cr603_7_12() {
                         player: PlayerRef::You,
                     },
                     amount: Some(Box::new(Amount::Const { n: 1 })),
-                    optional: Some(mtg_ir::OptionalSpec {
+                    optional: Some(magic_ir::OptionalSpec {
                         chooser: PlayerRef::You,
                         cost: vec![],
-                        mode: mtg_ir::OptionalMode::DoIfPaid,
+                        mode: magic_ir::OptionalMode::DoIfPaid,
                     }),
                     gate: None,
                     bind_as: None,
                     do_this_once_per_turn: false,
-                    reflexive_trigger: Some(Box::new(mtg_ir::ReflexiveTriggerSpec {
+                    reflexive_trigger: Some(Box::new(magic_ir::ReflexiveTriggerSpec {
                         targets: vec![target_player()],
                         effect: vec![effect_step(
                             EffectOp::Damage {
@@ -4487,7 +4487,7 @@ fn t1_f10_05_delayed_and_reflexive_triggers_cr603_7_12() {
                         )],
                         modal: None,
                         text: None,
-                        event_filter: Some(mtg_ir::ReflexiveEventFilter::WhenYouDo),
+                        event_filter: Some(magic_ir::ReflexiveEventFilter::WhenYouDo),
                         object_filter: None,
                     })),
                     actor: None,
@@ -4601,7 +4601,7 @@ fn t1_f11_01_restricted_mana_cr106_6() {
             "tap_crea_g",
             &[ManaColor::G],
             Some(Box::new(ManaSpendingRestriction {
-                allow_spells: Some(mtg_ir::AllowSpellsRestriction {
+                allow_spells: Some(magic_ir::AllowSpellsRestriction {
                     filter: Some(PlainManaFilter {
                         types_any: CardTypeMask::CREATURE,
                         ..Default::default()
@@ -4799,11 +4799,11 @@ fn t1_f11_03_cost_modifiers_cr601_2f() {
     let sac_draw = b.add_card("synth_sacdraw_33", "Synth SacDraw", |c| {
         c.mana_cost("{2}{U}")
             .types(CardTypeMask::SORCERY)
-            .spell_ability(mtg_ir::SpellAbility {
+            .spell_ability(magic_ir::SpellAbility {
                 id: None,
                 additional_costs: vec![CostDef::Sacrifice {
                     count: Box::new(Amount::Const { n: 1 }),
-                    target: mtg_ir::CostObjectTarget::Filter {
+                    target: magic_ir::CostObjectTarget::Filter {
                         filter: Box::new(ObjectFilter {
                             types_any: CardTypeMask::ARTIFACT,
                             ..Default::default()
@@ -4969,13 +4969,13 @@ fn t1_f11_04_alternative_and_kicker_costs() {
     let kbolt = b.add_card("synth_kbolt_34", "Synth KickerBolt", |c| {
         c.mana_cost("{R}")
             .types(CardTypeMask::INSTANT)
-            .keyword_def(mtg_ir::KeywordDef {
-                kicker_costs: vec![mtg_ir::KickerCostOption {
-                    cost: mtg_ir::ManaCost::parse("{R}"),
+            .keyword_def(magic_ir::KeywordDef {
+                kicker_costs: vec![magic_ir::KickerCostOption {
+                    cost: magic_ir::ManaCost::parse("{R}"),
                     cost_defs: vec![],
                     tags: vec![],
                 }],
-                ..mtg_engine_e2e::synth::empty_keyword_def(k_id)
+                ..magic_e2e::synth::empty_keyword_def(k_id)
             })
             .spell_effect(
                 vec![target_player()],
@@ -5112,7 +5112,7 @@ fn t1_f12_01_sequential_casting_sequence_substeps() {
     let modal_x = b.add_card("synth_modalx_36", "Synth ModalX", |c| {
         c.mana_cost("{X}{R}")
             .types(CardTypeMask::SORCERY)
-            .spell_ability(mtg_ir::SpellAbility {
+            .spell_ability(magic_ir::SpellAbility {
                 id: None,
                 additional_costs: vec![],
                 targets: vec![],
@@ -5704,7 +5704,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
     let modal = b.add_card("synth_modal_39", "Synth Charm", |c| {
         c.mana_cost("{0}")
             .types(CardTypeMask::INSTANT)
-            .spell_ability(mtg_ir::SpellAbility {
+            .spell_ability(magic_ir::SpellAbility {
                 id: None,
                 additional_costs: vec![],
                 targets: vec![],
@@ -5768,7 +5768,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -6298,7 +6298,7 @@ fn t1_f13_01_core_effect_op_domains() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
-                        token: Some(Box::new(mtg_ir::TokenSpec {
+                        token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Soldier".into(),
                             power: 2,
                             toughness: 2,
@@ -6374,7 +6374,7 @@ fn t1_f13_02_pausable_resolution_frame_cr608_2n() {
                 vec![
                     effect_step(
                         EffectOp::Search {
-                            spec: Box::new(mtg_ir::SearchSpec {
+                            spec: Box::new(magic_ir::SearchSpec {
                                 filter: Box::new(ObjectFilter {
                                     types_any: CardTypeMask::CREATURE,
                                     ..Default::default()
@@ -6382,7 +6382,7 @@ fn t1_f13_02_pausable_resolution_frame_cr608_2n() {
                                 count: 1,
                                 up_to: false,
                                 stated_quality: true,
-                                destinations: vec![mtg_ir::SearchDestination {
+                                destinations: vec![magic_ir::SearchDestination {
                                     zone: Zone::Hand,
                                     tapped: false,
                                     on_top: false,
@@ -7002,7 +7002,7 @@ fn t1_f14_03_iterative_sba_fixpoint_cr704_3() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::BATTLEFIELD,
                             to: Some(Zone::Graveyard),
@@ -7714,7 +7714,7 @@ fn t1_f15_05_replay_log_from_replay_and_validate_deck() {
 }
 
 // ============================================================================
-// F16: Differential Runner (`mtg-cli diff-test`) & Divergences (5 cases)
+// F16: Differential Runner (`magic-cli diff-test`) & Divergences (5 cases)
 // ============================================================================
 
 // ============================================================================
@@ -7902,7 +7902,7 @@ fn t1_f17_03_pure_zero_io_core_workspace_hygiene() {
 
     let root = repo_root();
     let forbidden = ["std::fs", "SystemTime", "Date::now", "tokio::", "reqwest"];
-    for crate_dir in ["crates/mtg-ir/src", "crates/mtg-engine/src"] {
+    for crate_dir in ["crates/magic-ir/src", "crates/magic-engine/src"] {
         let dir = root.join(crate_dir);
         visit_rs_files(&dir, &mut |path| {
             let text = std::fs::read_to_string(path).unwrap();
@@ -7922,17 +7922,17 @@ fn t1_f17_03_pure_zero_io_core_workspace_hygiene() {
             "--manifest-path",
             root.join("Cargo.toml").to_str().unwrap(),
             "-p",
-            "mtg-wasm",
+            "magic-wasm",
             "--features",
             "wasm",
             "--target-dir",
             tmp.path().to_str().unwrap(),
         ])
         .output()
-        .expect("failed to invoke cargo check -p mtg-wasm --features wasm");
+        .expect("failed to invoke cargo check -p magic-wasm --features wasm");
     assert!(
         wasm_chk.status.success(),
-        "mtg-wasm --features wasm failed:\n{}",
+        "magic-wasm --features wasm failed:\n{}",
         String::from_utf8_lossy(&wasm_chk.stderr)
     );
 }

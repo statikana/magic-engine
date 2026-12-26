@@ -1,0 +1,361 @@
+//! Abilities that aren't on the card itself: what tokens come with, what an effect hands out in
+//! quotes, emblems. All of them were once only words, and a Treasure couldn't be used.
+
+#[path = "table/mod.rs"]
+mod table;
+
+use magic_compiler::RawCardInput;
+use magic_engine::{Action, AttackTarget, DecisionState, ObjectId, PlayerId};
+use table::*;
+
+fn spell(text: &str) -> RawCardInput {
+    card("t_spell", "Test Spell", "{0}", "Sorcery", text)
+}
+
+/// I play the spell on turn 1. `more` is in my hand too.
+fn after(text: &str, more: &[&str]) -> Table {
+    let mut mine = vec!["t_spell"];
+    mine.extend(more);
+    let mut t = Table::new(
+        &[bear(), kill(), mana(), spell(text)],
+        &[&mine, &["t_bear", "t_kill"]],
+    );
+    t.main(1);
+    t
+}
+
+fn last(t: &Table, who: PlayerId) -> ObjectId {
+    *t.drv.session.state().players()[usize::from(who.0)]
+        .battlefield
+        .last()
+        .unwrap()
+}
+
+/// What this permanent can do now.
+fn uses(t: &Table, id: ObjectId) -> Vec<Action> {
+    let mut all = t.drv.session.legal_actions(ME);
+    all.retain(|a| {
+        matches!(a, Action::TapMana { object, .. } | Action::BeginActivate { object, .. } if *object == id)
+    });
+    all
+}
+
+fn use_it(t: &mut Table, id: ObjectId) {
+    let action = uses(t, id).first().cloned().expect("it can be used");
+    t.drv.step(ME, action).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::Priority) {
+        let legal = t.drv.session.legal_actions(ME);
+        let skip = |a: &&Action| !matches!(a, Action::CancelCast | Action::Concede);
+        t.drv
+            .step(ME, legal.iter().find(skip).unwrap().clone())
+            .unwrap();
+    }
+    t.settle();
+}
+
+fn life(t: &Table, who: PlayerId) -> i32 {
+    t.drv.session.state().players()[usize::from(who.0)].life
+}
+
+fn hand(t: &Table) -> usize {
+    t.drv.session.state().players()[0].hand.len()
+}
+
+#[test]
+fn a_treasure_is_worth_a_mana_and_then_gone() {
+    let mut t = after("Create two Treasure tokens.", &[]);
+    t.play(ME, "t_spell", vec![]);
+    assert_eq!(t.tokens(ME), 2);
+    let treasure = last(&t, ME);
+    use_it(&mut t, treasure);
+    assert_eq!(t.tokens(ME), 1);
+    let pool: u32 = t.drv.session.state().players()[0].mana_pool.iter().sum();
+    assert_eq!(pool, 1);
+}
+
+#[test]
+fn clues_draw_and_food_feeds() {
+    for (text, draws, gains) in [("Investigate.", 1, 0), ("Create a Food token.", 0, 3)] {
+        let mut t = after(text, &["t_mana"]);
+        t.play(ME, "t_spell", vec![]);
+        let token = last(&t, ME);
+        t.mana(ME);
+        let (cards, before) = (hand(&t), life(&t, ME));
+        use_it(&mut t, token);
+        assert_eq!(
+            (hand(&t) - cards, life(&t, ME) - before),
+            (draws, gains),
+            "{text}"
+        );
+        assert_eq!(t.tokens(ME), 0);
+    }
+}
+
+#[test]
+fn a_token_does_what_its_quotes_say() {
+    let mut t = after(
+        "Create a 0/1 colorless Eldrazi Spawn creature token with \"Sacrifice this token: Add {C}.\"",
+        &[],
+    );
+    t.play(ME, "t_spell", vec![]);
+    let spawn = last(&t, ME);
+    use_it(&mut t, spawn);
+    assert_eq!(t.tokens(ME), 0);
+
+    let mut t = after(
+        "Create a 1/1 white Spirit creature token with \"When this token dies, you gain 2 life.\"",
+        &["t_kill"],
+    );
+    t.play(ME, "t_spell", vec![]);
+    let (spirit, before) = (last(&t, ME), life(&t, ME));
+    t.play(ME, "t_kill", vec![object(spirit)]);
+    t.settle();
+    assert_eq!((t.tokens(ME), life(&t, ME) - before), (0, 2));
+}
+
+#[test]
+fn what_a_spell_hands_out_in_quotes_works_and_ends() {
+    let text =
+        "Target creature gains \"When this creature dies, you gain 4 life\" until end of turn.";
+    let mut t = after(text, &["t_bear", "t_kill"]);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_spell", vec![object(bear)]);
+    let before = life(&t, ME);
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.settle();
+    assert_eq!(life(&t, ME) - before, 4);
+
+    let mut t = after(text, &["t_bear", "t_kill"]);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_spell", vec![object(bear)]);
+    t.main(3);
+    let before = life(&t, ME);
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.settle();
+    assert_eq!(life(&t, ME) - before, 0, "it was only until end of turn");
+}
+
+#[test]
+fn an_emblem_counts() {
+    let mut t = after(
+        "You get an emblem with \"Creatures you control get +2/+2.\"",
+        &["t_bear"],
+    );
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    assert_eq!(t.size(bear), (2, 2));
+    t.play(ME, "t_spell", vec![]);
+    assert_eq!(t.size(bear), (4, 4));
+    let seen = t.drv.session.view_model(Some(ME));
+    let emblem = &seen.players[0].command[0];
+    assert!(emblem.is_emblem);
+    assert_eq!(
+        emblem.token_text.as_deref(),
+        Some("Creatures you control get +2/+2.")
+    );
+
+    let mut t = after(
+        "You get an emblem with \"Whenever you cast a creature spell, you gain 1 life.\"",
+        &["t_bear"],
+    );
+    t.play(ME, "t_spell", vec![]);
+    let before = life(&t, ME);
+    t.play(ME, "t_bear", vec![]);
+    t.settle();
+    assert_eq!(life(&t, ME) - before, 1);
+}
+
+#[test]
+fn a_card_nobody_can_carry_out_says_so() {
+    let automatic = |text: &str| {
+        magic_compiler::compile_bundle(&[spell(text)], vec![])
+            .unwrap()
+            .cards[0]
+            .fully_supported
+    };
+    assert!(automatic("Create a Treasure token."));
+    assert!(!automatic(
+        "Create a 1/1 white Spirit creature token with \"Flibber the wobbly things twice.\""
+    ));
+    assert!(!automatic(
+        "Target land becomes the basic land type of your choice until end of turn."
+    ));
+}
+
+/// A two player game on turn 3, with a creature on each side that has been there since turn 1 or 2.
+fn at_attackers(more: &[RawCardInput], mine: &[&str], prepare: impl Fn(&mut Table)) -> Table {
+    let mut cards = vec![bear()];
+    cards.extend(more.iter().cloned());
+    let mut t = Table::new(&cards, &[mine, &["t_bear"]]);
+    t.main(1);
+    for id in mine.iter().filter(|id| **id != "t_spell") {
+        t.play(ME, id, vec![]);
+    }
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    prepare(&mut t);
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+        t.drv.pass_priority();
+    }
+    t
+}
+
+fn attack(t: &mut Table, attacker: ObjectId) {
+    let target = AttackTarget::Player { id: THEM };
+    t.drv
+        .step(ME, Action::AssignAttacker { attacker, target })
+        .unwrap();
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::DeclareBlockers) {
+        t.drv.pass_priority();
+    }
+}
+
+#[test]
+fn a_spell_can_make_creatures_attack_and_be_blocked() {
+    let may_stay_home = |t: &Table| {
+        t.drv
+            .session
+            .legal_actions(ME)
+            .contains(&Action::ConfirmAttackers)
+    };
+    let aim = |t: &mut Table| {
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_spell", vec![object(bear)]);
+    };
+    let wall = creature(
+        "t_wall",
+        "Test Wall",
+        "2",
+        "Defender\n{0}: This creature can attack this turn as though it didn't have defender.",
+    );
+
+    // Without anything, both choices are free.
+    let harmless = spell("Target creature gains vigilance until end of turn.");
+    let mut t = at_attackers(&[harmless], &["t_bear", "t_spell"], aim);
+    assert!(may_stay_home(&t));
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    attack(&mut t, bear);
+    assert!(
+        t.drv
+            .session
+            .legal_actions(THEM)
+            .contains(&Action::ConfirmBlockers)
+    );
+
+    let forced = spell("Target creature attacks this turn if able.");
+    let t = at_attackers(&[forced], &["t_bear", "t_spell"], aim);
+    assert!(!may_stay_home(&t));
+
+    let lure = spell(
+        "Target creature gets +7/+7 and gains trample until end of turn. It must be blocked this turn if able.",
+    );
+    let mut t = at_attackers(&[lure], &["t_bear", "t_spell"], aim);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    attack(&mut t, bear);
+    assert!(
+        !t.drv
+            .session
+            .legal_actions(THEM)
+            .contains(&Action::ConfirmBlockers)
+    );
+
+    for used in [false, true] {
+        let t = at_attackers(std::slice::from_ref(&wall), &["t_wall"], |t| {
+            if used {
+                let wall = t.on_table(ME, "t_wall").unwrap();
+                use_it(t, wall);
+            }
+        });
+        let wall = t.on_table(ME, "t_wall").unwrap();
+        let target = AttackTarget::Player { id: THEM };
+        assert_eq!(
+            magic_engine::combat::can_creature_attack(t.drv.session.state(), wall, target),
+            used
+        );
+    }
+}
+
+#[test]
+fn an_emblem_can_have_two_abilities() {
+    let mut t = after(
+        "You get an emblem with \"Creatures you control get +1/+1\" and \"Whenever you cast a creature spell, you gain 1 life.\"",
+        &["t_bear"],
+    );
+    t.play(ME, "t_spell", vec![]);
+    let before = life(&t, ME);
+    t.play(ME, "t_bear", vec![]);
+    t.settle();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    assert_eq!((life(&t, ME) - before, t.size(bear)), (1, (3, 3)));
+}
+
+#[test]
+fn a_copy_of_a_treasure_is_a_treasure() {
+    let copy = card(
+        "t_copy",
+        "Test Copy",
+        "{0}",
+        "Sorcery",
+        "Create a token that's a copy of target artifact you control.",
+    );
+    let mut t = Table::new(
+        &[bear(), copy, spell("Create a Treasure token.")],
+        &[&["t_spell", "t_copy"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_spell", vec![]);
+    let treasure = last(&t, ME);
+    t.play(ME, "t_copy", vec![object(treasure)]);
+    let copy = last(&t, ME);
+    assert_ne!(copy, treasure);
+    use_it(&mut t, copy);
+    assert_eq!(t.tokens(ME), 1);
+}
+
+#[test]
+fn a_keyword_given_to_something_does_what_it_does_on_a_card() {
+    // Prowess on a token, from a spell, and from a permanent.
+    let growing = [
+        "Create a 1/1 red Monk creature token with prowess.",
+        "Target creature gains prowess until end of turn.",
+    ];
+    for text in growing {
+        let mut t = after(text, &["t_bear", "t_mana"]);
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        let aim = if text.starts_with("Target") {
+            vec![object(bear)]
+        } else {
+            vec![]
+        };
+        t.play(ME, "t_spell", aim);
+        let it = last(&t, ME);
+        let (power, _) = t.size(it);
+        t.play(ME, "t_mana", vec![]);
+        assert_eq!(t.size(it).0, power + 1, "{text}");
+    }
+
+    let lord = card(
+        "t_lord",
+        "Test Lord",
+        "{0}",
+        "Enchantment",
+        "Creatures you control have undying.",
+    );
+    let mut t = Table::new(
+        &[bear(), kill(), lord],
+        &[&["t_lord", "t_bear", "t_kill"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_lord", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.settle();
+    let back = t.on_table(ME, "t_bear").expect("it came back");
+    assert_eq!(t.size(back), (3, 3));
+}

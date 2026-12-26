@@ -1,0 +1,22 @@
+[package]
+name = "magic-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI for building and inspecting cards.bin"
+
+[[bin]]
+name = "magic-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+magic-compiler.workspace = true
+magic-ir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+magic-engine.workspace = true
+smallvec.workspace = true

@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/mtg-ir",
-    "crates/mtg-engine",
-    "crates/mtg-ai",
-    "crates/mtg-compiler",
-    "crates/mtg-cli",
-    "crates/mtg-wasm",
-    "crates/mtg-py",
+    "crates/magic-ir",
+    "crates/magic-engine",
+    "crates/magic-ai",
+    "crates/magic-compiler",
+    "crates/magic-cli",
+    "crates/magic-wasm",
+    "crates/magic-py",
     "e2e",
 ]
 
@@ -27,9 +27,9 @@ smallvec = { version = "1", features = ["serde"] }
 thiserror = "2"
 zstd = "0.13"
 
-mtg-ir = { path = "crates/mtg-ir" }
-mtg-engine = { path = "crates/mtg-engine" }
-mtg-compiler = { path = "crates/mtg-compiler" }
+magic-ir = { path = "crates/magic-ir" }
+magic-engine = { path = "crates/magic-engine" }
+magic-compiler = { path = "crates/magic-compiler" }
 
 [profile.release]
 lto = "thin"

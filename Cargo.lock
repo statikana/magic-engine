@@ -287,34 +287,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-ai"
+name = "magic-ai"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "serde",
  "smallvec",
 ]
 
 [[package]]
-name = "mtg-cli"
+name = "magic-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "mtg-compiler",
- "mtg-engine",
- "mtg-ir",
+ "magic-compiler",
+ "magic-engine",
+ "magic-ir",
  "serde",
  "serde_json",
  "smallvec",
 ]
 
 [[package]]
-name = "mtg-compiler"
+name = "magic-compiler"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "mtg-ir",
+ "magic-ir",
  "serde",
  "serde_json",
  "smallvec",
@@ -322,11 +322,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-engine"
+name = "magic-engine"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "mtg-ir",
+ "magic-ir",
  "postcard",
  "serde",
  "serde_json",
@@ -335,11 +335,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-engine-e2e"
+name = "magic-e2e"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "postcard",
  "serde",
  "serde_json",
@@ -347,7 +347,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-ir"
+name = "magic-ir"
 version = "0.1.0"
 dependencies = [
  "bitflags",
@@ -360,20 +360,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-py"
+name = "magic-py"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "pyo3",
 ]
 
 [[package]]
-name = "mtg-wasm"
+name = "magic-wasm"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "serde_json",
  "wasm-bindgen",
 ]

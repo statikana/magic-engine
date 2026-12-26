@@ -4,20 +4,20 @@
 
 use std::sync::Arc;
 
-use mtg_engine::{
+use magic_e2e::assertions::{
+    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
+};
+use magic_e2e::cli::{TempDir, run_build_db, run_inspect_db};
+use magic_e2e::driver::SessionDriver;
+use magic_e2e::synth::{
+    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
+};
+use magic_engine::{
     Action, AttackTarget, CastRequest, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec,
     EngineError, GameConfig, MacroAction, MatchSession, PlayerId, PowerToughness, RngMode,
     RngState, TargetRef,
 };
-use mtg_engine_e2e::assertions::{
-    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
-};
-use mtg_engine_e2e::cli::{TempDir, run_build_db, run_inspect_db};
-use mtg_engine_e2e::driver::SessionDriver;
-use mtg_engine_e2e::synth::{
-    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
-};
-use mtg_ir::{
+use magic_ir::{
     Affected, Amount, CardDatabase, CardDefId, CardTypeMask, ColorMask, Compare, CompareOp,
     CostDelta, CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec,
     DamageScaleSpec, DrawScaleSpec, Duration, EffectOp, EffectStep, EtbCopySpec, EventDetail,
@@ -47,7 +47,7 @@ fn build_60_pair(land: CardDefId, filler: CardDefId, specials: &[CardDefId]) -> 
     vec![d.clone(), d]
 }
 
-fn find_land(drv: &SessionDriver, p: PlayerId) -> Option<mtg_engine::ObjectId> {
+fn find_land(drv: &SessionDriver, p: PlayerId) -> Option<magic_engine::ObjectId> {
     drv.session.view_model(Some(p)).players[usize::from(p.0)]
         .hand
         .iter()
@@ -107,7 +107,7 @@ fn t3_01_layers_plus_etb_counter_replacement_cr613_cr614_12() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -232,7 +232,7 @@ fn t3_02_zone_funnel_pre_batch_lki_and_bind_as() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 power: Some(Compare {
@@ -431,7 +431,7 @@ fn t3_04_restricted_mana_casting_sequence_and_target_fizzle() {
             "tap_crea_g",
             &[ManaColor::G],
             Some(Box::new(ManaSpendingRestriction {
-                allow_spells: Some(mtg_ir::AllowSpellsRestriction {
+                allow_spells: Some(magic_ir::AllowSpellsRestriction {
                     filter: Some(PlainManaFilter {
                         types_any: CardTypeMask::CREATURE,
                         ..Default::default()
@@ -466,7 +466,7 @@ fn t3_04_restricted_mana_casting_sequence_and_target_fizzle() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -1085,7 +1085,7 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -1123,7 +1123,7 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -1813,7 +1813,7 @@ fn t3_15_reflexive_and_delayed_triggers_with_bind_as() {
                     },
                     effect_step(
                         EffectOp::DelayedTrigger {
-                            delayed: Some(mtg_ir::DelayedTriggerPayload {
+                            delayed: Some(magic_ir::DelayedTriggerPayload {
                                 trigger: Box::new(simple_trigger(
                                     EventKind::PhaseBegin,
                                     EventFilter {

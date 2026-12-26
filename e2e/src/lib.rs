@@ -1,4 +1,4 @@
-//! Standalone opaque-box E2E test harness for `mtg-ir`, `mtg-engine`, and `mtg-cli`.
+//! Standalone opaque-box E2E test harness for `magic-ir`, `magic-engine`, and `magic-cli`.
 //!
 //! All cards, oracle IDs, and decks constructed by this crate are 100% synthetic (`Synth *` /
 //! `synth_*`) with zero WotC/Scryfall intellectual property.

@@ -1,6 +1,6 @@
 # Rules worth testing
 
-Cases that break simple engines, with what has to come out. A checklist for `crates/mtg-engine/tests/`; it isn't recorded which ones have a test, so search there for the rule number first.
+Cases that break simple engines, with what has to come out. A checklist for `crates/magic-engine/tests/`; it isn't recorded which ones have a test, so search there for the rule number first.
 
 Card names here are only shorthand. Tests use made-up cards (this repo holds no real card data). Run them with `--features verify-layer-cache` too.
 
