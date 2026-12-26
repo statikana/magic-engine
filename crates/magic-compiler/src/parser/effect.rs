@@ -21453,7 +21453,11 @@ fn parse_wave10_11_sentence(
             Selector::None,
             span,
         );
-        st.actor = Some(PlayerRef::EachLoopPlayer);
+        st.subject = Selector::Player {
+            filter: PlayerFilter {
+                relation: PlayerRelation::EachOpponent,
+            },
+        };
         state.push_step(st, false);
         return true;
     }
@@ -21499,7 +21503,9 @@ fn parse_wave10_11_sentence(
                     span,
                 );
                 if is_event_player {
-                    st.actor = Some(PlayerRef::EventPlayer);
+                    st.subject = Selector::PlayerRef {
+                        player: PlayerRef::EventPlayer,
+                    };
                 }
                 state.push_step(st, false);
                 return true;

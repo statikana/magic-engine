@@ -1119,3 +1119,23 @@ fn you_say_which_opponent_chooses() {
         .unwrap();
     assert_eq!(t.pick(), (THIRD, 2));
 }
+
+/// "That player" is whose end step it is, and only they sacrifice.
+#[test]
+fn whose_end_step_it_is_picks_what_they_keep() {
+    let text = "At the beginning of each opponent's end step, that player chooses up to two creatures they control, then sacrifices the rest.";
+    let cards = [bear(), creature("t_fiend", "Test Fiend", "5", text)];
+    let mut t = Table::new(&cards, &[&["t_fiend", "t_bear"], &["t_bear"; 3]]);
+    t.main(1);
+    t.play(ME, "t_fiend", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    for _ in 0..3 {
+        t.play(THEM, "t_bear", vec![]);
+    }
+    t.drv.advance_to(2, magic_ir::GamePhase::EndStep, 64);
+    let asked = answer_all(&mut t, &["t_bear"], 0);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(t.count(THEM, "t_bear"), 2);
+    assert_eq!((t.count(ME, "t_fiend"), t.count(ME, "t_bear")), (1, 1));
+}
