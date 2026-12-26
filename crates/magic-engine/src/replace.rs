@@ -5791,6 +5791,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -9242,6 +9243,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
         let db = build_db(vec![
             make_card("Bear", CardTypeMask::CREATURE, vec![]), // CardDefId(0)
@@ -10894,6 +10896,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let red_pumper = CardDef {
             oracle_id: "synth_red_source".into(),
@@ -10925,6 +10928,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let player_prot_creatures = make_card(
             "Synth Emissary",
@@ -11107,6 +11111,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let make_convoke_kw = || {

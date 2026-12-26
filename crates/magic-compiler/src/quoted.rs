@@ -62,9 +62,7 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                     }
                 }
                 walk(&all, &mut found);
-                found.left_out |= parts::used_by(&*ab)
-                    .iter()
-                    .any(|p| UNREAD.contains(p.as_str()));
+                found.left_out |= says_something_unread(&*ab);
                 let mut missing = found.left_out;
                 for text in found.texts_of_statics {
                     table
@@ -85,9 +83,9 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                         .entry(text)
                         .or_insert_with_key(|t| compile_quoted(t, interner));
                     missing |= compiled.is_empty()
-                        || compiled
-                            .iter()
-                            .any(|a| matches!(a, AbilityDef::Unsupported(_)));
+                        || compiled.iter().any(|a| {
+                            matches!(a, AbilityDef::Unsupported(_)) || says_something_unread(a)
+                        });
                 }
                 if missing {
                     let (text, span) = match &*ab {
@@ -114,9 +112,7 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
             // The same spell, cast another way: cleave, overload, with a gift.
             for other in [&face.cleaved_spell_spec, &face.gift_promised_spell_spec] {
                 if let Some(spell) = other
-                    && parts::used_by(spell)
-                        .iter()
-                        .any(|p| UNREAD.contains(p.as_str()))
+                    && says_something_unread(spell)
                 {
                     also.push(unsupported_ability(
                         UnsupportedReason::Unparsed,
@@ -143,6 +139,12 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     }
 }
 
+/// Whether it uses a part of the card language that no code in the engine reads.
+fn says_something_unread<T: serde::Serialize>(what: &T) -> bool {
+    let parts = parts::used_by(what);
+    parts.iter().any(|p| UNREAD.contains(p.as_str()))
+}
+
 fn emblem_card(text: &str, interner: &mut Interner) -> CardDef {
     let raw = RawCardInput {
         oracle_id: text.to_string(),
@@ -159,8 +161,10 @@ fn emblem_card(text: &str, interner: &mut Interner) -> CardDef {
         layout: magic_ir::CardLayout::Normal,
         faces: Vec::new(),
         fully_supported: false,
+        not_planned: None,
     });
-    card.fully_supported &= card.faces.iter().any(|f| !f.abilities.is_empty());
+    let mut abilities = card.faces.iter().flat_map(|f| &f.abilities).peekable();
+    card.fully_supported &= abilities.peek().is_some() && !abilities.any(says_something_unread);
     // It has no types, colors or cost (CR 114.3).
     for f in &mut card.faces {
         f.characteristics.types = magic_ir::CardTypeMask::EMBLEM;

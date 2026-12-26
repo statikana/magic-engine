@@ -5892,8 +5892,9 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::DiscardedNonlandThisWay => {
             // Or it was discarded to cast the spell.
-            let as_cost = child_ctx.cost_lki().iter().any(|c| {
-                c.last_zone == Zone::Hand && !c.types.contains(CardTypeMask::LAND)
+            let as_cost = child_ctx.stack_item.is_some_and(|s| {
+                let mut gone = s.choices.discarded_lki.iter();
+                gone.any(|c| !c.types.contains(CardTypeMask::LAND))
             });
             as_cost
                 || child_ctx
@@ -6549,6 +6550,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Artifact Land
             CardDef {
@@ -6568,6 +6570,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: X-spell with Devoid ({X}{R}{R})
             CardDef {
@@ -6587,6 +6590,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: OffBattlefieldCharacteristics grantor (all creatures in graveyards/hand gain Elf)
             CardDef {
@@ -6625,6 +6629,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 4: Party creature with Cleric + Rogue, cost {W/U}{U}
             CardDef {
@@ -6648,6 +6653,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 5: Changeling Party creature + AllOffBattlefieldAndSpellsColorless
             CardDef {
@@ -6678,6 +6684,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 6: Self-referential recursive CDA (tests MAX_EVAL_DEPTH termination)
             CardDef {
@@ -6724,6 +6731,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
 
@@ -7120,6 +7128,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Artifact {2}
             CardDef {
@@ -7135,6 +7144,7 @@ mod tests {
                     ColorMask::empty(),
                 )],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: Equipment {1}
             CardDef {
@@ -7154,6 +7164,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: Aura {W}
             CardDef {
@@ -7169,6 +7180,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 4: Planeswalker loyalty=4
             CardDef {
@@ -7188,6 +7200,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 5: Emblem with AllOffBattlefieldAndSpellsColorless
             CardDef {
@@ -7218,6 +7231,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 6: Transform card (front 1/1 R, back 4/4 B Flying)
             CardDef {
@@ -7247,6 +7261,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 7: Adventure card
             CardDef {
@@ -7273,6 +7288,7 @@ mod tests {
                     mk_face("Synth Quest", "{U}", CardTypeMask::INSTANT, ColorMask::U),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 8: Split card
             CardDef {
@@ -7286,6 +7302,7 @@ mod tests {
                     mk_face("Synth Ash", "{2}{B}", CardTypeMask::SORCERY, ColorMask::B),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 9: Non-creature Spacecraft (5/5 printed but not a creature yet)
             CardDef {
@@ -7309,6 +7326,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 10: Devoid + Changeling + Battle defense=6
             CardDef {
@@ -7334,6 +7352,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
 
@@ -8220,6 +8239,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         tables.keywords.push("flying".into());
         let db = Arc::new(
@@ -8376,6 +8396,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

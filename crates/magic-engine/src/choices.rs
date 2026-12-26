@@ -343,12 +343,14 @@ pub fn apply_choice_answer(
                     Some(ReplacementResumeHook::StackResolutionFinish {
                         attach_target,
                         is_adventure,
+                        shuffle,
                     }) => {
                         crate::stack::complete_stack_resolution_after_replacement(
                             state,
                             mv,
                             attach_target,
                             is_adventure,
+                            shuffle,
                         )?;
                         let _ = crate::turn::grant_priority_with_sba_and_triggers(state)?;
                         Ok(())
@@ -600,6 +602,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -698,6 +701,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let x_spell = CardDef {
             oracle_id: "ch_x_gy".into(),
@@ -750,6 +754,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -867,6 +872,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let choice_spell = CardDef {
             oracle_id: "ch_choice_sp".into(),
@@ -926,6 +932,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

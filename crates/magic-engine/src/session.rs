@@ -1686,6 +1686,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_unsup".into(),
@@ -1714,6 +1715,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: false,
+                not_planned: None,
             },
         ];
         Arc::new(
@@ -1803,6 +1805,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_cub = CardDef {
             oracle_id: "synth_cub".into(),
@@ -1834,6 +1837,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_hand_spy = CardDef {
             oracle_id: "synth_hand_spy".into(),
@@ -1870,6 +1874,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_lens = CardDef {
             oracle_id: "synth_lens".into(),
@@ -1907,6 +1912,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_tutor = CardDef {
             oracle_id: "synth_tutor".into(),
@@ -1979,6 +1985,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         Arc::new(
@@ -2911,6 +2918,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(1): Synth Cub ({G}, 2/2)
@@ -2944,6 +2952,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(2): Synth Multi-Blocker (3/3, blocks 1 additional creature)
@@ -2986,6 +2995,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(3): Synth Discard ({0}, target opponent discards 1)
@@ -3036,6 +3046,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(4): Synth Unless Draw ({0}, draw 1 unless target opponent pays {2})
@@ -3096,6 +3107,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(5): Synth UpToDraw EachOpponent ({0}, each opponent may draw up to 2)
@@ -3148,6 +3160,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(6): Synth ForEachLoop Discard ({0}, each opponent discards 1)
@@ -3211,6 +3224,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(7): Synth Phase2 Spell ({0}, Phase 2 NotImplemented op)
@@ -3251,6 +3265,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(8): Synth Future Sight ({0}, look at & play spells from top of library)
@@ -3317,6 +3332,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         Arc::new(
@@ -4012,6 +4028,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             }
         };
 
@@ -4042,6 +4059,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let bear = CardDef {
             oracle_id: "synth_m_div_bear".into(),
@@ -4073,6 +4091,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let split3 = make_div_spell("synth_m_split3", "Synth Split 3", 3);
         let split4 = make_div_spell("synth_m_split4", "Synth Split 4", 4);
@@ -4156,6 +4175,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let nonmodal_opt = CardDef {
             oracle_id: "synth_m_nonmodal_opt".into(),
@@ -4194,6 +4214,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4487,6 +4508,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(1): Synth Elemental Commander (Legendary 3/3 Elemental)
@@ -4520,6 +4542,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(2): Synth Sacrifice Copier (0/4, "Whenever you sacrifice a nontoken Elemental, create a token copy of it")
@@ -4599,6 +4622,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // CardDefId(3): Synth Sac Spell ({0}, target creature you control is sacrificed)
@@ -4669,6 +4693,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(

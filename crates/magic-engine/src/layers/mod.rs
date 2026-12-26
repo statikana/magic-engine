@@ -2414,6 +2414,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -4466,6 +4467,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Dynamic MV filter in L7c: creatures with mana_value == power get +1/+1
             // AND SetBasePt(4/4) in L7b? Wait: let's test two L7c effects:
@@ -4766,6 +4768,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: AllOffBattlefieldAndSpellsColorless + OffBattlefieldCharacteristics(add_colors: U)
             make_card(
@@ -5166,6 +5169,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: OffBattlefieldCharacteristics with add_chosen_subtype
             make_card(
@@ -7153,6 +7157,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
         let cant_act = make_card(
             "Synth Suppression Totem",

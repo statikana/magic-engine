@@ -7456,6 +7456,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -7493,6 +7494,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -9146,6 +9148,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let mut state = boot(vec![eaten, swamp], InternTables::default());
@@ -9454,6 +9457,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let two_drop = make_spell("Synth TwoDrop", "{2}", CardTypeMask::CREATURE, vec![]);
         let three_drop = make_spell("Synth ThreeDrop", "{3}", CardTypeMask::CREATURE, vec![]);
@@ -9763,6 +9767,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let red_cre = make_creature("Synth Red Token", ColorMask::R);
@@ -9999,6 +10004,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut state = boot(
             vec![

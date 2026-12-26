@@ -848,6 +848,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             }
         };
 
@@ -1572,6 +1573,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
         let make_bf_rep =
             |oracle_id: &str, name: &str, mod_spec: magic_ir::ZoneChangeMod| CardDef {
@@ -1626,6 +1628,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
         let land = make_plain(
             "synth_search_land",

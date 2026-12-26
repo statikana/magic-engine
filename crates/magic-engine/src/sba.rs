@@ -1374,6 +1374,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let legend = CardDef {
             oracle_id: "synth_legend_hero".into(),
@@ -1405,6 +1406,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -1636,6 +1638,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -1729,6 +1732,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let anthem = CardDef {
             oracle_id: "synth_4p_anthem".into(),
@@ -1777,6 +1781,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

@@ -5403,6 +5403,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![face],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -7000,6 +7001,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![low_pw_face],
             fully_supported: true,
+            not_planned: None,
         };
 
         let mut high_pw_face = base_face("Synth HighPw", CardTypeMask::PLANESWALKER, ColorMask::U);
@@ -7012,6 +7014,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![high_pw_face],
             fully_supported: true,
+            not_planned: None,
         };
 
         let ench_player_watcher = make_card(

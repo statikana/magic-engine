@@ -2081,6 +2081,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Sorcery
             CardDef {
@@ -2110,6 +2111,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: Skullbriar-style creature (CountersRemainInNonHiddenZones)
             CardDef {
@@ -2148,6 +2150,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: Class enchantment
             CardDef {
@@ -2177,6 +2180,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
         Arc::new(
@@ -3236,6 +3240,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![simple_face(name, types, subtypes, abilities)],
             fully_supported: true,
+            not_planned: None,
         };
 
         let cards = vec![
@@ -3616,6 +3621,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
 
         let mult_card = |name: &str, factor: f32, delta: i16| {
@@ -3900,6 +3906,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let zc_self_bf = EventPattern {
@@ -4162,6 +4169,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let walker = CardDef {
             oracle_id: "synth_walker".into(),
@@ -4190,6 +4198,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let battle = CardDef {
             oracle_id: "synth_siege".into(),
@@ -4218,6 +4227,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let doubler = CardDef {
             oracle_id: "synth_doubler".into(),
@@ -4267,6 +4277,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(

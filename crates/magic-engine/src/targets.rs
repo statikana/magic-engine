@@ -2656,6 +2656,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let hexproof_creature = CardDef {
@@ -2723,6 +2724,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let shroud_creature = CardDef {
@@ -2790,6 +2792,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let prot_red_creature = CardDef {
@@ -2857,6 +2860,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let flagbearer_creature = CardDef {
@@ -2900,6 +2904,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3168,6 +3173,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = Arc::new(
@@ -3346,6 +3352,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         });
 
         // Card 6: Artifact (noncreature permanent)
@@ -3377,6 +3384,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = Arc::new(
@@ -3838,6 +3846,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let gy_artifact = CardDef {
             oracle_id: "t_gy_art".into(),
@@ -3866,6 +3875,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let heist_spell = CardDef {
             oracle_id: "t_heist".into(),
@@ -3894,6 +3904,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4162,6 +4173,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let prot_black = mk_card(
@@ -4461,6 +4473,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         });
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

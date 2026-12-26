@@ -1678,6 +1678,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_bear_ev".into(),
@@ -1709,6 +1710,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_lord_ev".into(),
@@ -1761,6 +1763,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_watch_ev".into(),
@@ -1846,6 +1849,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
 

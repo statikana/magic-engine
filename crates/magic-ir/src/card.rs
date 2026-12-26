@@ -458,6 +458,10 @@ pub struct CardDef {
     pub layout: CardLayout,
     pub faces: Vec<FaceDef>,
     pub fully_supported: bool,
+    /// Why nobody means to make it automatic (magic-compiler/src/not_planned.txt). Without this and
+    /// not `fully_supported`, it's still to come.
+    #[serde(default)]
+    pub not_planned: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

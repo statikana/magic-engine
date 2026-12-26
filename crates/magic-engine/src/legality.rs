@@ -3130,6 +3130,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
 
         let proto_card = CardDef {
@@ -3204,6 +3205,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let kicker_card = CardDef {
@@ -3272,6 +3274,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3450,6 +3453,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: enchantment granting a non-mana activated ability to creatures
@@ -3522,6 +3526,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3666,6 +3671,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: permanent granting GrantHandForetell { reduce_generic: 2 }
@@ -3708,6 +3714,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3855,6 +3862,7 @@ mod tests {
                         counts_which_mana: false,
                     }],
                     fully_supported: true,
+                    not_planned: None,
                 }
             };
 
@@ -3937,6 +3945,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4128,6 +4137,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Synth JointModalSpell (min 2, max 2: Mode 0 creature, Mode 1 other_target creature)
@@ -4199,6 +4209,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Synth DiffPlayerModal (min 2, max 2, different_player_targets_per_mode: true)
@@ -4270,6 +4281,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Synth SpreeSpell ({1}{R}, min 1, per_mode_costs: [[{R}], [{2}{R}]])
@@ -4392,6 +4404,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 4: Synth ModalAbilityArtifact ({1}: modal min 2 max 2 creature + other_target creature)
@@ -4481,6 +4494,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4600,6 +4614,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Synth ForageRelic ({0}: Forage (no mana cost))
@@ -4656,6 +4671,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Synth ForageSpell ({0} Sorcery with additional Forage cost)
@@ -4699,6 +4715,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4876,6 +4893,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 1: Synth Red Creature
@@ -4909,6 +4927,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 2: Synth Choice Aspirant ({W} + Choice([[Behold], [Mana({2})]]))
@@ -4965,6 +4984,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 3: Synth Plains
@@ -5037,6 +5057,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 4: Synth SetZero X CantBeZero ({X}{R}, x_cant_be_zero: true)
@@ -5077,6 +5098,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 5: Synth SetZero Emblem (SetZero for all your spells)
@@ -5135,6 +5157,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // 6: Synth NonMana X Scanner ({0} Sorcery, additional cost ExileFrom(GY, total_mana_value_equals_x: true) + target creature with divide_total: X, min: 1)
@@ -5212,6 +5235,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -5346,6 +5370,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mk_non_mana_ab = |cost: Vec<CostDef>, effect: Vec<magic_ir::EffectStep>| {
             AbilityDef::Activated(magic_ir::ActivatedAbility {
@@ -5550,6 +5575,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -5814,6 +5840,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 

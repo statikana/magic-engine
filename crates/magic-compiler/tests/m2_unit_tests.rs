@@ -92,6 +92,7 @@ fn make_card(
         color_indicator: None,
         faces,
         back_face: None,
+        ..Default::default()
     }
 }
 

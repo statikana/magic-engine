@@ -709,6 +709,9 @@ pub struct StackChoices {
     /// What was sacrificed or tapped to pay for it, as it was then: "the sacrificed creature's power".
     #[serde(with = "vec_arc_serde")]
     pub cost_lki: Vec<Arc<LkiSnapshot>>,
+    /// What was discarded for it. Apart, as "the sacrificed creature" isn't one of these.
+    #[serde(with = "vec_arc_serde")]
+    pub discarded_lki: Vec<Arc<LkiSnapshot>>,
     /// For an ability its source was given in quotes: its text, to find it by
     /// (`CardDatabase::quoted`) when the source is gone, like a Clue that was sacrificed for it.
     pub given_ability: Option<String>,
@@ -744,6 +747,7 @@ impl Default for StackChoices {
             modes_chosen: false,
             targets_chosen: false,
             cost_lki: Vec::new(),
+            discarded_lki: Vec::new(),
             given_ability: None,
         }
     }
@@ -1660,6 +1664,9 @@ pub enum ReplacementResumeHook {
     StackResolutionFinish {
         attach_target: Option<TargetRef>,
         is_adventure: bool,
+        /// Whose library to shuffle, for an Omen.
+        #[serde(default)]
+        shuffle: Option<PlayerId>,
     },
     CombatDamageStep,
     SbaLoop {
@@ -4960,6 +4967,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             });
         }
         Arc::new(

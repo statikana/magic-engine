@@ -99,6 +99,7 @@ fn make_basic_land(id: &str, name: &str, subtype: SubtypeId, color: ManaColor) -
             counts_which_mana: false,
         }],
         fully_supported: true,
+        not_planned: None,
     }
 }
 
@@ -136,6 +137,7 @@ fn make_vanilla_creature(
             counts_which_mana: false,
         }],
         fully_supported: true,
+        not_planned: None,
     }
 }
 
@@ -188,6 +190,7 @@ fn make_anthem_enchantment(id: &str, name: &str, p: i32, t: i32) -> CardDef {
             counts_which_mana: false,
         }],
         fully_supported: true,
+        not_planned: None,
     }
 }
 

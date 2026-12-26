@@ -63,6 +63,7 @@ fn test_utf16_hash_text_and_source_text() {
             cmc: Some(2.0),
         }],
         back_face: None,
+        ..Default::default()
     };
     let h1 = hash_text(&source_text(&card));
     card.defense = Some("9".into()); // top-level defense intentionally omitted in TS sourceText
@@ -659,6 +660,7 @@ fn test_support_report_and_templater() {
             counts_which_mana: false,
         }],
         fully_supported: false,
+        not_planned: None,
     };
 
     let rep = definition_support_report(&card);

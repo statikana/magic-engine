@@ -300,6 +300,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags",
  "magic-ir",
+ "quote",
  "serde",
  "serde_json",
  "smallvec",

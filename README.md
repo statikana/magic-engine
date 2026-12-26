@@ -2,7 +2,7 @@
 
 A Magic: The Gathering rules engine in Rust. It reads card text into a small language of its own, plays by the Comprehensive Rules, and plays the same game twice when given the same seed and moves. It runs [peckhamr.com/magic](https://peckhamr.com/magic). The lobbies, the table and the server around it are another repo, `magic-web`.
 
-- **Cards:** 23,272 of 35,132 play by themselves (December 2026). The others say what they can't do.
+- **Cards:** 35,132 (December 2026), each one of three things. 23,258 play by themselves. 9,568 should one day, and say what they can't do yet. 2,306 aren't planned: taking someone else's turn, jokes, digital-only cards and the like, each with its reason in [not_planned.txt](crates/magic-compiler/src/not_planned.txt).
 - **Formats:** two to eight players, with or without Commander.
 
 How it works: [docs/design.md](docs/design.md). Hard rules cases to test: [docs/rules-tests.md](docs/rules-tests.md). Checking cards against another engine: [docs/forge.md](docs/forge.md).

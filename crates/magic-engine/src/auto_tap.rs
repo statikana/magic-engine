@@ -669,6 +669,7 @@ fn candidate_step_penalty(cand: &ManaAbilityCandidate) -> u32 {
     if cand.has_life_cost > 0 {
         pen += cand.has_life_cost * 100;
     }
+    pen += cand.hurts * 100;
     if cand.has_energy_cost > 0 {
         pen += cand.has_energy_cost * 25;
     }
@@ -1604,6 +1605,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -1794,6 +1796,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut state = boot(vec![prism]);
         add_bf(&mut state, PlayerId(0), CardDefId(0));
@@ -1989,6 +1992,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut state = boot(vec![altar]);
         add_bf(&mut state, PlayerId(0), CardDefId(0));
@@ -2076,6 +2080,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let creature_only_dg_false = magic_ir::ManaSpendingRestriction {
@@ -2381,6 +2386,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let synth_nexus = CardDef {
@@ -2426,6 +2432,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let filler_perm = CardDef {
@@ -2455,6 +2462,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let creature_spell = CardDef {
@@ -2484,6 +2492,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let bundle = IrV2Bundle {
@@ -2685,6 +2694,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Synth Swamp ({T}: Add {B})
@@ -2743,6 +2753,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Synth Tinkercraft ({1}, Sacrifice an artifact: Draw 1)
@@ -2797,6 +2808,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 4: Synth Painland ({T}, Pay 1 life: Add {W})
@@ -2853,6 +2865,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3125,6 +3138,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let swamp_def = make_tap_mana_card(
             "Synth Swamp",
@@ -3419,6 +3433,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 

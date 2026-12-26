@@ -113,14 +113,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             fs::write(&out, &bytes)?;
             println!(
-                "Built {} ({} bytes) from {} cards ({} fully supported, {} decks) in {:.1} ms",
+                "Built {} ({} bytes) from {} cards ({} fully supported, {} not planned, {} decks) in {:.1} ms",
                 out.display(),
                 bytes.len(),
                 db.cards.len(),
                 db.fully_supported_count(),
+                db.not_planned_count(),
                 db.decks.len(),
                 t0.elapsed().as_secs_f64() * 1000.0
             );
+            let done = |n: &&str| {
+                let mut all = db.cards.iter();
+                all.any(|c| c.name == **n && c.fully_supported)
+            };
+            let done: Vec<&str> = magic_compiler::not_planned::names().filter(done).collect();
+            if !done.is_empty() {
+                println!(
+                    "Automatic, so not_planned.txt needn't name them: {}",
+                    done.join(", ")
+                );
+            }
         }
         Command::InspectDb {
             db: path,
@@ -147,6 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bytes.len()
             );
             println!("  Cards:           {total} ({supported} fully supported = {pct:.1}%)");
+            println!("  Not planned:     {}", db.not_planned_count());
             println!(
                 "  Intern tables:   {} subtypes, {} counters, {} keywords",
                 db.tables.subtypes.len(),

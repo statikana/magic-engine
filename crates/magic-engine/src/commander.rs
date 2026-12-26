@@ -1582,6 +1582,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Basic Plains
             CardDef {
@@ -1597,6 +1598,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: Mono-W Commander with Extort (CI must be W only, NOT WB!)
             CardDef {
@@ -1621,6 +1623,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: Devoid card with {2}{R} + back face {U} -> CI R|U, plus AddMana Any & Token Black (ignored!)
             CardDef {
@@ -1726,6 +1729,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 4: Colorless artifact with Condition::SameColorManaSpentAtLeast(R) and LayerMod::SetColors(B)
             // -> CI should be R only (NOT B!).
@@ -1762,6 +1766,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 5: Partner A (generic Partner, W)
             CardDef {
@@ -1783,6 +1788,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 6: Partner B (generic Partner, G)
             CardDef {
@@ -1804,6 +1810,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 7: Partner with "Partner Beta" (mismatch) vs 8/9 reciprocal Partner with
             CardDef {
@@ -1824,6 +1831,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "pw_y".into(),
@@ -1843,6 +1851,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 9: Choose a Background + 10: Legendary Enchantment - Background
             CardDef {
@@ -1859,6 +1868,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "bg".into(),
@@ -1874,6 +1884,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 11: Doctor's Companion + 12: Time Lord Doctor + 13: Time Lord Doctor with Changeling (illegal!)
             CardDef {
@@ -1890,6 +1901,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "tl_doc".into(),
@@ -1909,6 +1921,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "tl_doc_changeling".into(),
@@ -1929,6 +1942,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 14: Unlimited DeckCopyLimit card (Swarm Cat, W)
             CardDef {
@@ -1951,6 +1965,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 15: Synth Companion Cat + 16: Synth Companion Elk
             CardDef {
@@ -1980,6 +1995,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_comp_elk".into(),
@@ -2007,6 +2023,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 17: Non-Cat Human (fails Synth Companion Cat) + 18: CostDelta WUBRG (All-Color Reducer)
             CardDef {
@@ -2022,6 +2039,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "synth_all_color_red".into(),
@@ -2087,6 +2105,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 19: CommanderDesignation Planeswalker + 20: Legendary Spacecraft
             CardDef {
@@ -2114,6 +2133,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "space_cmd".into(),
@@ -2133,6 +2153,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 21: OptionalSpec cost in TriggeredAbility (Ashling style)
             CardDef {
@@ -2197,6 +2218,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
 
@@ -2532,6 +2554,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         db.cards.push(CardDef {
             oracle_id: "ff_b".into(),
@@ -2546,6 +2569,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +2: Partner—Survivors A, +3: Partner—Survivors B
         db.cards.push(CardDef {
@@ -2561,6 +2585,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         db.cards.push(CardDef {
             oracle_id: "surv_b".into(),
@@ -2575,6 +2600,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +4: Seven-Dwarves-style DeckCopyLimit { limit: Some(2) }
         db.cards.push(CardDef {
@@ -2595,6 +2621,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +5: Cost-2 Cat with equip (satisfies Lurrus, Kaheera, Gyruda, Zirda, Umori)
         db.cards.push(CardDef {
@@ -2615,6 +2642,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +6: Cost-3 Sorcery (satisfies Obosh, Keruga)
         db.cards.push(CardDef {
@@ -2630,6 +2658,7 @@ mod tests {
                 ColorMask::G,
             )],
             fully_supported: true,
+            not_planned: None,
         });
         // +7: Dummy companion card shell
         db.cards.push(CardDef {
@@ -2645,6 +2674,7 @@ mod tests {
                 ColorMask::empty(),
             )],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = CardDatabase::from_bundle(db).unwrap();
@@ -2837,6 +2867,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +1: Space-split Time Lord Doctor with extra creature type ["Time", "Lord", "Doctor", "Wizard"] (must FAIL)
         bundle.cards.push(CardDef {
@@ -2858,6 +2889,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +2: Colorless artifact with EffectOp::Grant { granted_ability_texts } containing {2}{G}{U}
         //     and reminder text in parens containing {R} (ignored per CR 903.4c)
@@ -2938,6 +2970,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +3: Synthetic 2-face CardLayout::Meld card (front colorless {5}, back {W}{U}): CR 903.4d excludes back face!
         bundle.cards.push(CardDef {
@@ -2961,6 +2994,7 @@ mod tests {
                 ),
             ],
             fully_supported: true,
+            not_planned: None,
         });
         // +4 & +5: Partner with multi-byte UTF-8 param ("é—Alpha") must never panic on byte index 4
         bundle.cards.push(CardDef {
@@ -2981,6 +3015,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         bundle.cards.push(CardDef {
             oracle_id: "syn_utf8_p2".into(),
@@ -3000,6 +3035,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +6: Colorless artifact with EffectOp::Animate { granted_ability_texts } containing {1}{B}
         //     and reminder text in parens containing {W} (ignored per CR 903.4c)
@@ -3075,6 +3111,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = CardDatabase::from_bundle(bundle).unwrap();

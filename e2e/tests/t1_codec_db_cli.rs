@@ -257,13 +257,27 @@ fn t1_f03_01_cli_build_db_zstd_mode() {
     let res = run_build_db(&json_path, &bin_path, false, Some(3));
     assert!(res.success, "build-db failed: {}", res.stderr);
     assert!(
-        res.stdout.contains("2 cards (2 fully supported, 1 decks)"),
+        res.stdout
+            .contains("2 cards (2 fully supported, 0 not planned, 1 decks)"),
         "stdout={}",
         res.stdout
     );
 
     let bytes = std::fs::read(&bin_path).unwrap();
-    assert_eq!(&bytes[0..9], &[b'M', b'T', b'G', b'C', 2, 0, 0, 0, 1]);
+    assert_eq!(
+        &bytes[0..9],
+        &[
+            b'M',
+            b'T',
+            b'G',
+            b'C',
+            magic_ir::IR_V2_VERSION as u8,
+            0,
+            0,
+            0,
+            1
+        ]
+    );
 }
 
 #[test]
@@ -284,7 +298,20 @@ fn t1_f03_02_cli_build_db_raw_mode() {
     assert!(res.success, "build-db --raw failed: {}", res.stderr);
 
     let bytes = std::fs::read(&bin_path).unwrap();
-    assert_eq!(&bytes[0..9], &[b'M', b'T', b'G', b'C', 2, 0, 0, 0, 0]);
+    assert_eq!(
+        &bytes[0..9],
+        &[
+            b'M',
+            b'T',
+            b'G',
+            b'C',
+            magic_ir::IR_V2_VERSION as u8,
+            0,
+            0,
+            0,
+            0
+        ]
+    );
     let db = CardDatabase::decode_bytes(&bytes).unwrap();
     assert_eq!(db.cards.len(), 1);
     assert_eq!(db.cards[0].name, "Synth Golem");
@@ -316,8 +343,10 @@ fn t1_f03_03_cli_inspect_db_summary_accuracy() {
     let res = run_inspect_db(&bin_path, false);
     assert!(res.success, "inspect-db failed: {}", res.stderr);
     assert!(
-        res.stdout
-            .contains("IR version:      v2 (source compiler v46)"),
+        res.stdout.contains(&format!(
+            "IR version:      v{} (source",
+            magic_ir::IR_V2_VERSION
+        )),
         "{}",
         res.stdout
     );

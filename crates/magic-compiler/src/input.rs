@@ -56,6 +56,15 @@ pub struct RawCardInput {
     pub color_indicator: Option<Vec<String>>,
     pub faces: Vec<RawFaceInput>,
     pub back_face: Option<RawFaceInput>,
+    /// Scryfall's layout, also the ones that aren't played with ("planar", "token").
+    #[serde(default)]
+    pub scryfall_layout: String,
+    /// "expansion", "funny", "alchemy"
+    #[serde(default)]
+    pub set_type: String,
+    /// Not allowed in Commander, and not banned there either: not a card for it.
+    #[serde(default)]
+    pub never_legal: bool,
 }
 
 fn deserialize_opt_string_or_num<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -139,6 +148,10 @@ pub struct ScryfallJsonCard {
     pub cmc: Option<f64>,
     #[serde(default)]
     pub card_faces: Option<Vec<ScryfallJsonFace>>,
+    #[serde(default)]
+    pub set_type: Option<String>,
+    #[serde(default)]
+    pub legalities: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Clamps raw Scryfall layout strings to the 10 supported `CardLayout`s.
@@ -346,6 +359,13 @@ pub fn normalize_scryfall_card(raw: &ScryfallJsonCard) -> RawCardInput {
     });
 
     RawCardInput {
+        scryfall_layout: raw.layout.clone().unwrap_or_default(),
+        set_type: raw.set_type.clone().unwrap_or_default(),
+        never_legal: raw
+            .legalities
+            .as_ref()
+            .and_then(|l| l.get("commander"))
+            .is_some_and(|l| l == "not_legal"),
         oracle_id,
         name,
         layout,

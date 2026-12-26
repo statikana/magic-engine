@@ -3,6 +3,7 @@ pub mod input;
 pub mod intern;
 pub mod lexer;
 pub mod normalize;
+pub mod not_planned;
 pub mod overrides;
 pub mod parser;
 pub mod parts;
@@ -58,6 +59,11 @@ pub fn compile_bundle(
     }
 
     let mut quoted = quoted::compile_all(&mut compiled, &mut interner);
+    for (raw, card) in cards.iter().zip(&mut compiled) {
+        if !card.fully_supported {
+            card.not_planned = not_planned::reason(raw).map(str::to_string);
+        }
+    }
 
     compiled.sort_by(|a, b| {
         a.oracle_id

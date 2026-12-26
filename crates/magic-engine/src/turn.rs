@@ -2241,6 +2241,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -2497,6 +2498,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let extra_draw_watcher = CardDef {
             oracle_id: "synth_draw_watcher".into(),
@@ -2569,6 +2571,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -3178,6 +3181,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let upkeep_relic = CardDef {
@@ -3239,6 +3243,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let discard_relic = CardDef {
@@ -3294,6 +3299,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -3545,6 +3551,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let optional_untap_watcher = CardDef {
@@ -3609,6 +3616,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let upkeep_relic = CardDef {
@@ -3670,6 +3678,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -4002,6 +4011,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let optional_relic = CardDef {
                 oracle_id: "synth_turn_retry_optional_relic".into(),
@@ -4038,6 +4048,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let db = Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {

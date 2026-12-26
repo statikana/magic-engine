@@ -1,0 +1,72 @@
+# Cards we don't plan to make automatic, and why. Every card is one of three things:
+#   automatic     the engine plays all of it
+#   planned       it should, one day (whatever is neither automatic nor in here)
+#   not planned   it's in here
+# A card that is automatic after all counts as automatic; build-db names those, so they can go.
+#
+# "== " starts a group with its reason, as players read it. Under it, a card's name on each line, or
+# what a kind of card has in common:
+#   layout: planar      its Scryfall layout
+#   type: Plane         a word in its type line
+#   set: funny          the kind of set it's from, as Scryfall has it
+#   text: {TK}          something its text says
+#   legal: never        it isn't allowed in Commander, and isn't banned either
+# The first group that fits is the reason.
+
+== One player would play another player's turn
+Construct a Cosmic Cube
+Emrakul, the Promised End
+Kindslaver
+Mindslaver
+Secret of Bloodbending
+Sorin Markov
+The Dominion Bracelet
+Word of Command
+Worst Fears
+
+== It starts another game, or this one again
+Karn Liberated
+Shahrazad
+
+== It plays for ante: winning means keeping the other's cards
+Amulet of Quoz
+Bronze Tablet
+Contract from Below
+Darkpact
+Demonic Attorney
+Jeweled Bird
+Rebirth
+Tempest Efreet
+Timmerian Fiends
+
+== It has to be thrown onto a real table
+Chaos Orb
+Falling Star
+
+== It needs stickers
+text: sticker
+text: {TK}
+
+== It needs a deck of Attractions
+text: Attraction
+type: Attraction
+
+== It only exists on Arena
+set: alchemy
+
+== It only does something while drafting
+text: draft
+type: Conspiracy
+
+== It isn't a card for a deck
+layout: art_series
+layout: double_faced_token
+layout: emblem
+layout: front_card
+layout: planar
+layout: scheme
+layout: token
+layout: vanguard
+
+== It isn't allowed in Commander
+legal: never

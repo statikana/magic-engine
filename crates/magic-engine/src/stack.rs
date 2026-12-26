@@ -465,11 +465,18 @@ fn finalize_resolved_stack_entry(
                             ReplacementResumeHook::StackResolutionFinish {
                                 attach_target,
                                 is_adventure: false,
+                                shuffle: None,
                             },
                         ));
                         return Ok(false);
                     }
-                    complete_stack_resolution_after_replacement(state, mv, attach_target, false)?;
+                    complete_stack_resolution_after_replacement(
+                        state,
+                        mv,
+                        attach_target,
+                        false,
+                        None,
+                    )?;
                     return Ok(true);
                 }
             } else {
@@ -483,20 +490,25 @@ fn finalize_resolved_stack_entry(
                     Zone::Graveyard
                 };
                 let owner = state.object(object).map_or(entry.controller, |o| o.owner);
+                let shuffle = (dest == Zone::Library).then_some(owner);
                 let mv = move_object(state, object, dest, MoveRawOptions::default(), None)?;
-                if dest == Zone::Library {
-                    crate::zones::shuffle_library(state, owner, 0)?;
-                }
                 if matches!(mv, MoveObjectOutcome::Paused { .. }) {
                     state.set_pending_replacement_resume(Some(
                         ReplacementResumeHook::StackResolutionFinish {
                             attach_target: None,
                             is_adventure,
+                            shuffle,
                         },
                     ));
                     return Ok(false);
                 }
-                complete_stack_resolution_after_replacement(state, mv, None, is_adventure)?;
+                complete_stack_resolution_after_replacement(
+                    state,
+                    mv,
+                    None,
+                    is_adventure,
+                    shuffle,
+                )?;
                 return Ok(true);
             }
         }
@@ -555,7 +567,12 @@ pub(crate) fn complete_stack_resolution_after_replacement(
     mv: MoveObjectOutcome,
     attach_target: Option<TargetRef>,
     is_adventure: bool,
+    shuffle: Option<PlayerId>,
 ) -> Result<(), EngineError> {
+    // An Omen goes into its owner's library and is shuffled in, wherever it ended up.
+    if let Some(owner) = shuffle {
+        crate::zones::shuffle_library(state, owner, 0)?;
+    }
     if let MoveObjectOutcome::Moved(raw) = mv {
         if raw.to_zone == Zone::Battlefield
             && let Some(new_id) = raw.new_id
@@ -946,28 +963,47 @@ fn assemble_modal_steps(
 
 /// A mode counts its targets as if it were the only one chosen, and its steps from zero. Behind another mode's they come later.
 fn renumbered(step: &EffectStep, targets: usize, steps: usize) -> EffectStep {
-    fn walk(v: &mut serde_json::Value, targets: usize, steps: usize) {
+    #[derive(Clone, Copy)]
+    struct By {
+        targets: u64,
+        steps: u64,
+        /// Bindings get this behind their name: another mode has a "b0" too.
+        mode: usize,
+    }
+    fn walk(v: &mut serde_json::Value, by: By) {
         match v {
             serde_json::Value::Object(m) => {
+                // An ability in the step ("when you do, destroy target creature") counts its own
+                // steps, and its own targets if it has any.
+                let mut by = by;
+                if m.contains_key("effect") {
+                    by.steps = 0;
+                    let own = m.get("targets").and_then(serde_json::Value::as_array);
+                    if own.is_some_and(|t| !t.is_empty()) {
+                        by.targets = 0;
+                    }
+                }
                 for (key, x) in m {
-                    let by = match key.as_str() {
-                        "index" | "target_index" => targets,
-                        "step_index" | "if_preceding_accepted" | "if_preceding_declined" => steps,
+                    // engine_reads_all.rs (NUMBERED) knows every field that counts these.
+                    let more = match key.as_str() {
+                        "index" | "target_index" => by.targets,
+                        "step_index" | "if_preceding_accepted" | "if_preceding_declined" => {
+                            by.steps
+                        }
                         _ => 0,
                     };
                     match x.as_u64() {
-                        Some(n) if by > 0 => *x = (n + by as u64).into(),
-                        _ => walk(x, targets, steps),
+                        Some(n) if more > 0 => *x = (n + more).into(),
+                        _ => walk(x, by),
                     }
                 }
             }
-            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, targets, steps)),
-            // A binding, "b0": another mode has one of that name.
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, by)),
             serde_json::Value::String(s)
                 if s.strip_prefix('b')
                     .is_some_and(|n| n.parse::<u32>().is_ok()) =>
             {
-                *s = format!("{s}_{steps}");
+                *s = format!("{s}_{}", by.mode);
             }
             _ => {}
         }
@@ -976,10 +1012,17 @@ fn renumbered(step: &EffectStep, targets: usize, steps: usize) -> EffectStep {
         return step.clone();
     }
     let moved = serde_json::to_value(step).and_then(|mut v| {
-        walk(&mut v, targets, steps);
+        let by = By {
+            targets: targets as u64,
+            steps: steps as u64,
+            mode: steps,
+        };
+        walk(&mut v, by);
         serde_json::from_value(v)
     });
-    moved.unwrap_or_else(|_| step.clone())
+    // What was read from this form can be written in it. With the old numbers the second mode would
+    // hit the first one's target.
+    moved.expect("an effect step survives being written and read")
 }
 
 fn fallback_activated_ability_from_lki<'a>(
@@ -1309,6 +1352,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let land = CardDef {
             oracle_id: "synth_stack_land".into(),
@@ -1337,6 +1381,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -1497,6 +1542,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let host_bear = CardDef {
             oracle_id: "synth_bestow_host".into(),
@@ -1528,6 +1574,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let bestow_card = CardDef {
             oracle_id: "synth_bestow_aura".into(),
@@ -1595,6 +1642,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -1673,6 +1721,7 @@ mod tests {
             Some(ReplacementResumeHook::StackResolutionFinish {
                 attach_target: Some(TargetRef::Object { id: host }),
                 is_adventure: false,
+                shuffle: None,
             })
         );
         crate::choices::apply_choice_answer(
@@ -1737,6 +1786,7 @@ mod tests {
             Some(ReplacementResumeHook::StackResolutionFinish {
                 attach_target: None,
                 is_adventure: false,
+                shuffle: None,
             })
         );
         crate::choices::apply_choice_answer(
@@ -1795,6 +1845,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let modal_def = ModalDef {
             min: 1,
@@ -1877,6 +1928,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let modal_creature = CardDef {
             oracle_id: "synth_modal_creature".into(),
@@ -1954,6 +2006,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -2084,6 +2137,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let adv = CardDef {
             oracle_id: "synth_adv_card".into(),
@@ -2162,6 +2216,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
         let make_exile_rep = |name: &str, tapped: bool| CardDef {
             oracle_id: name.to_ascii_lowercase(),
@@ -2219,6 +2274,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -2281,6 +2337,7 @@ mod tests {
             Some(ReplacementResumeHook::StackResolutionFinish {
                 attach_target: None,
                 is_adventure: true,
+                shuffle: None,
             })
         );
         crate::choices::apply_choice_answer(
@@ -2329,6 +2386,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let bear = CardDef {
             oracle_id: "synth_div_cr608_bear".into(),
@@ -2360,6 +2418,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut div_spec = simple_target_spec(TargetKind::Object, magic_ir::ZoneMask::BATTLEFIELD);
         div_spec.filter.types_any = CardTypeMask::CREATURE;
@@ -2425,6 +2484,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let div_ctr_spell = CardDef {
@@ -2486,6 +2546,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(

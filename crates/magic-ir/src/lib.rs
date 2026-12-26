@@ -496,6 +496,13 @@ impl CardDatabase {
             .map(KeywordId)
     }
 
+    pub fn not_planned_count(&self) -> usize {
+        self.cards
+            .iter()
+            .filter(|c| c.not_planned.is_some())
+            .count()
+    }
+
     pub fn fully_supported_count(&self) -> usize {
         self.cards.iter().filter(|c| c.fully_supported).count()
     }
@@ -1781,6 +1788,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             }],
             decks: vec![],
         };
@@ -2061,6 +2069,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: i % 2 == 0,
+                not_planned: None,
             });
         }
         let bundle = IrV2Bundle {
@@ -2086,7 +2095,10 @@ mod tests {
 
         let db = CardDatabase::from_bundle(bundle).unwrap();
         let raw = db.encode_raw().unwrap();
-        assert_eq!(&raw[0..9], &[b'M', b'T', b'G', b'C', 2, 0, 0, 0, 0]);
+        assert_eq!(
+            &raw[0..9],
+            &[b'M', b'T', b'G', b'C', IR_V2_VERSION as u8, 0, 0, 0, 0]
+        );
         let dec_raw = CardDatabase::decode_bytes(&raw).unwrap();
         assert_eq!(dec_raw.cards, db.cards);
         assert_eq!(dec_raw.decks, db.decks);
@@ -2104,7 +2116,10 @@ mod tests {
         #[cfg(feature = "zstd")]
         {
             let zst = db.encode_zstd(1).unwrap();
-            assert_eq!(&zst[0..9], &[b'M', b'T', b'G', b'C', 2, 0, 0, 0, 1]);
+            assert_eq!(
+                &zst[0..9],
+                &[b'M', b'T', b'G', b'C', IR_V2_VERSION as u8, 0, 0, 0, 1]
+            );
             let dec_zst = CardDatabase::decode_bytes(&zst).unwrap();
             assert_eq!(dec_zst.cards, db.cards);
             assert_eq!(dec_zst.id_by_oracle("oracle_04096"), Some(CardDefId(4096)));
@@ -2127,6 +2142,7 @@ mod tests {
                 layout: CardLayout::Normal,
                 faces: vec![],
                 fully_supported: true,
+                not_planned: None,
             }],
             decks: vec![],
         };
@@ -2185,6 +2201,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: i.is_multiple_of(2),
+            not_planned: None,
         }
     }
 

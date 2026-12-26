@@ -100,7 +100,9 @@ fn t2_f01_03_corrupted_cards_bin_headers_and_truncated_payload() {
         Err(IrCodecError::UnsupportedVersion(99))
     ));
     assert!(matches!(
-        CardDatabase::decode_bytes(b"MTGC\x02\x00\x00\x00\x09"),
+        CardDatabase::decode_bytes(
+            &[&b"MTGC"[..], &magic_ir::IR_V2_VERSION.to_le_bytes(), &[9]].concat()
+        ),
         Err(IrCodecError::UnsupportedCompression(9))
     ));
     assert!(matches!(

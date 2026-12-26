@@ -1792,6 +1792,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Modal DFC (front Instant {1}{U}, back Land)
             CardDef {
@@ -1805,6 +1806,7 @@ mod tests {
                     make_face("Island Back", "", CardTypeMask::LAND, ColorMask::empty()),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: Flip (front 1/1 {R}, back 3/3 R)
             CardDef {
@@ -1842,6 +1844,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: Split with Fuse (Synth Blaze {1}{R} // Synth Frost {1}{U})
             CardDef {
@@ -1895,6 +1898,7 @@ mod tests {
                     make_face("Synth Frost", "{1}{U}", CardTypeMask::INSTANT, ColorMask::U),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 4: Split with Aftermath (Front {W} // Aftermath {2}{B})
             CardDef {
@@ -1948,6 +1952,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 5: Room (Split with Room subtype)
             CardDef {
@@ -1979,6 +1984,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 6: Adventure (Creature {2}{G} // Sorcery {G})
             CardDef {
@@ -2004,6 +2010,7 @@ mod tests {
                     make_face("Synth Stomp", "{G}", CardTypeMask::SORCERY, ColorMask::G),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 7: Omen & Prepare
             CardDef {
@@ -2025,6 +2032,7 @@ mod tests {
                     make_face("OmenSpell", "{1}{R}", CardTypeMask::INSTANT, ColorMask::R),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "prepare".into(),
@@ -2045,6 +2053,7 @@ mod tests {
                     make_face("LessonCopy", "{U}", CardTypeMask::SORCERY, ColorMask::U),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             // 9 & 10: Meld pair
             CardDef {
@@ -2078,6 +2087,7 @@ mod tests {
                     },
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
             CardDef {
                 oracle_id: "meld_b".into(),
@@ -2092,6 +2102,7 @@ mod tests {
                     ColorMask::W,
                 )],
                 fully_supported: true,
+                not_planned: None,
             },
             // 11: Prototype + Devoid + Bestow-testable creature with Human & Food subtypes
             CardDef {
@@ -2120,6 +2131,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 12: Devoid + Bestow target (Creature Enchantment — Human Food)
             CardDef {
@@ -2179,6 +2191,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 13: Non-creature Spacecraft + Class + Saga + Battle + Leveler
             CardDef {
@@ -2202,6 +2215,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 14: Class + Saga + Battle metadata card
             CardDef {
@@ -2251,6 +2265,7 @@ mod tests {
                     make_face("Back Instant", "", CardTypeMask::INSTANT, ColorMask::G),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
         Arc::new(
@@ -2814,6 +2829,7 @@ mod tests {
                 make_face("Rev B", "{U}", CardTypeMask::CREATURE, ColorMask::U),
             ],
             fully_supported: true,
+            not_planned: None,
         });
         // 16: Cleave + Gift spell
         let mut sp_face = make_face("Base Spell", "{1}{W}", CardTypeMask::INSTANT, ColorMask::W);
@@ -2858,6 +2874,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![sp_face],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = CardDatabase::from_bundle(IrV2Bundle {
@@ -3049,6 +3066,7 @@ mod tests {
                 ColorMask::W,
             )],
             fully_supported: true,
+            not_planned: None,
         });
         // +1: 1-face Meld front half B ({4}{W}{W}{W} = MV 7)
         bundle.cards.push(CardDef {
@@ -3064,6 +3082,7 @@ mod tests {
                 ColorMask::W,
             )],
             fully_supported: true,
+            not_planned: None,
         });
         // +2: 1-face Melded back card (faces.len() == 1, mana_cost: "")
         bundle.cards.push(CardDef {
@@ -3079,6 +3098,7 @@ mod tests {
                 ColorMask::W,
             )],
             fully_supported: true,
+            not_planned: None,
         });
         // +3: Omen card exported as CardLayout::Adventure with face 1 subtype "Omen"
         bundle.cards.push(CardDef {
@@ -3097,6 +3117,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         });
         // +4: Land Creature (CR 305.9: playable as land, NOT castable as spell)
         bundle.cards.push(CardDef {
@@ -3120,6 +3141,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
         // +5: Bestow creature carrying non-creature subtypes Siege & Omen
         bundle.cards.push(CardDef {
@@ -3139,6 +3161,7 @@ mod tests {
                 f
             }],
             fully_supported: true,
+            not_planned: None,
         });
 
         let db = Arc::new(CardDatabase::from_bundle(bundle).unwrap());
@@ -3343,6 +3366,7 @@ mod tests {
             layout: CardLayout::Normal,
             faces: vec![comp_face],
             fully_supported: true,
+            not_planned: None,
         });
 
         let mut tables = make_faces_db().tables.clone();

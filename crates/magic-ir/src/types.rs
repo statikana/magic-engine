@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 /// Schema version for `magic-ir` v2 binary and JSON interchange artifacts.
-pub const IR_V2_VERSION: u32 = 2;
+pub const IR_V2_VERSION: u32 = 3;
 
 /// Dense identifier for a compiled [`crate::CardDef`] inside a [`crate::CardDatabase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

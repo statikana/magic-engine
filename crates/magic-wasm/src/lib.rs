@@ -185,6 +185,7 @@ mod tests {
                         counts_which_mana: false,
                     }],
                     fully_supported: true,
+                    not_planned: None,
                 },
                 CardDef {
                     oracle_id: "synth_wasm_bear".into(),
@@ -216,6 +217,7 @@ mod tests {
                         counts_which_mana: false,
                     }],
                     fully_supported: true,
+                    not_planned: None,
                 },
             ],
             decks: vec![],

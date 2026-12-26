@@ -4625,6 +4625,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -4895,6 +4896,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let pw_def = CardDef {
             oracle_id: "synth_pw_card".into(),
@@ -4923,6 +4925,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -5062,6 +5065,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let make_lg_rep = |name: &str, double: bool, add_n: Option<i32>| CardDef {
             oracle_id: name.to_ascii_lowercase(),
@@ -5112,6 +5116,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -5220,6 +5225,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -5466,6 +5472,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -5738,6 +5745,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -6283,6 +6291,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let tax_ench = CardDef {
                 oracle_id: "s_block_tax".into(),
@@ -6326,6 +6335,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let db = Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {
@@ -6731,6 +6741,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let cant_attack_you = CardDef {
                 oracle_id: "synth_adc_moat".into(),
@@ -6773,6 +6784,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let attack_tax = CardDef {
                 oracle_id: "synth_adc_tax".into(),
@@ -6819,6 +6831,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
             let db = Arc::new(
                 CardDatabase::from_bundle(IrV2Bundle {
@@ -7273,6 +7286,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let transform_dfc = CardDef {
             oracle_id: "synth_fec_dfc".into(),
@@ -7338,6 +7352,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
         let emblem_card = CardDef {
             oracle_id: "synth_fec_emblem".into(),
@@ -7381,6 +7396,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let pacifist_card = CardDef {
             oracle_id: "synth_fec_pacifist".into(),
@@ -7421,6 +7437,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -7653,6 +7670,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -7745,6 +7763,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let trig_attacker = CardDef {
             oracle_id: "synth_becomes_blocked_attacker".into(),
@@ -7817,6 +7836,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -7964,6 +7984,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let dying_blocker = CardDef {
             oracle_id: "synth_dying_blocker".into(),
@@ -8045,6 +8066,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

@@ -182,6 +182,9 @@ pub struct ManaAbilityCandidate {
     pub has_sacrifice_self: bool,
     pub has_sacrifice_other: bool,
     pub has_life_cost: u32,
+    /// What using it does to its player: a painland's damage. Not a payment (CR 119.4), so it's
+    /// possible when life can't be paid, but something to avoid.
+    pub hurts: u32,
     pub has_energy_cost: u32,
     pub has_non_mana_downside: bool,
     pub only_as_instant: bool,
@@ -1284,6 +1287,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                         has_sacrifice_self: false,
                         has_sacrifice_other: false,
                         has_life_cost: 0,
+                        hurts: 0,
                         has_energy_cost: 0,
                         has_non_mana_downside: false,
                         only_as_instant: false,
@@ -1451,6 +1455,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                 let mut has_tag_restriction = false;
                 let mut has_delayed_rider = false;
                 let mut costs_something = false;
+                let mut hurts: u32 = 0;
 
                 let eff_ctx =
                     EvalContext::for_source(player, id).with_board(BoardView::Cached(cache));
@@ -1468,14 +1473,15 @@ pub(crate) fn enumerate_mana_abilities_cached(
                         ..
                     } = &step.op
                     else {
-                        let harm = match (&step.op, &step.subject) {
-                            (EffectOp::Damage { .. } | EffectOp::LoseLife, _) => {
-                                let n = step.amount.as_deref();
-                                n.map_or(1, |n| evaluate_amount(state, n, &eff_ctx).max(0) as u32)
-                            }
-                            _ => 0,
-                        };
-                        has_life_cost = has_life_cost.saturating_add(harm);
+                        let you = matches!(
+                            &step.subject,
+                            magic_ir::Selector::Player { filter } if filter.relation == magic_ir::PlayerRelation::You
+                        );
+                        if you && matches!(step.op, EffectOp::Damage { .. } | EffectOp::LoseLife) {
+                            let n = step.amount.as_deref();
+                            let n = n.map_or(1, |n| evaluate_amount(state, n, &eff_ctx));
+                            hurts = hurts.saturating_add(n.max(0) as u32);
+                        }
                         costs_something |= !matches!(
                             step.op,
                             EffectOp::GainLife { .. }
@@ -1681,6 +1687,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                     has_sacrifice_self,
                     has_sacrifice_other,
                     has_life_cost,
+                    hurts,
                     has_energy_cost,
                     has_non_mana_downside,
                     only_as_instant,
@@ -5120,6 +5127,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -5151,6 +5159,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -5406,6 +5415,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let humility_keep_mana = CardDef {
             oracle_id: "oracle_hum".into(),
@@ -5452,6 +5462,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let mut state = boot_state(vec![dual_card, blood_moon, humility_keep_mana], tables);
@@ -5551,6 +5562,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut state = boot_state(vec![choice_land], InternTables::default());
         state.set_decision(DecisionState::Priority);
@@ -5638,6 +5650,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mut state = boot_state(vec![forest, doubler], tables);
         let f_id = put_on_battlefield(&mut state, PlayerId(0), CardDefId(0));
@@ -6553,6 +6566,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let untapped_cre_filter = Box::new(magic_ir::ObjectFilter {
@@ -6652,6 +6666,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Case A & B: [TapSelf, TapOthers] alone vs with Synth Vanilla Bear
@@ -6941,6 +6956,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             }
         };
 
@@ -7029,6 +7045,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let or_chosen = make_mana_land(
             "Synth OrChosen Land",
@@ -7345,6 +7362,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let battery = CardDef {
@@ -7430,6 +7448,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let make_cre = |name: &str, cost: &str, color: ColorMask| {
@@ -7516,6 +7535,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let bundle = IrV2Bundle {
@@ -7851,6 +7871,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let eternal_shrine = make_mana_land(
@@ -7909,6 +7930,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let cards = vec![eternal_shrine, scaled_shrine, ggg_perm, uu_perm, doubler];
 
@@ -8161,6 +8183,7 @@ mod tests {
                         counts_which_mana: false,
                     }],
                     fully_supported: true,
+                    not_planned: None,
                 }
             };
 
@@ -8237,6 +8260,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let commander_bonus_spec = ManaSpendingRestriction {

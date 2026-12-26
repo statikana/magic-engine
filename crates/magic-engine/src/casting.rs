@@ -2299,19 +2299,13 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             .as_ref()
             .map_or(0, |p| p.mana_commander_bonus_counters),
     );
-    let cost_lki = cs
-        .payment_plan
-        .as_ref()
-        .map(|p| {
-            // What was sacrificed or tapped for it, then what was discarded.
-            let discarded = p.discarded_cards.iter();
-            let discarded =
-                discarded.filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id));
-            let mut all = p.sacrificed_lki.clone();
-            all.extend(discarded);
-            all
-        })
-        .unwrap_or_default();
+    let plan = cs.payment_plan.as_ref();
+    let cost_lki = plan.map(|p| p.sacrificed_lki.clone()).unwrap_or_default();
+    let discarded_lki: Vec<_> = plan
+        .iter()
+        .flat_map(|p| &p.discarded_cards)
+        .filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id))
+        .collect();
     let kicked_count = if cs.is_kicked {
         cs.kicked_indices.len().max(1) as u16
     } else {
@@ -2361,6 +2355,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.paid_mana_colors = cs.paid_mana_colors;
                 se.choices.modes = cs.chosen_modes.clone();
                 se.choices.cost_lki = cost_lki;
+                se.choices.discarded_lki = discarded_lki;
                 se.choices.optional_costs = cs.optional_costs.clone();
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
@@ -2495,6 +2490,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     targets_chosen: true,
                     given_ability: cs.given_ability.clone(),
                     cost_lki,
+                    discarded_lki,
                     ..Default::default()
                 },
                 targets: cs.targets.clone(),
@@ -4931,6 +4927,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let modal_x = CardDef {
             oracle_id: "c_mx".into(),
@@ -5015,6 +5012,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -5163,6 +5161,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let room = CardDef {
             oracle_id: "c_room".into(),
@@ -5213,6 +5212,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
         let bolt = CardDef {
             oracle_id: "c_bolt".into(),
@@ -5273,6 +5273,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -5537,6 +5538,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Spell with ChooseNumberBetween(1, 5) additional cost
@@ -5564,6 +5566,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Spell with Sacrifice { count: 2, filter: Creature } additional cost
@@ -5605,6 +5608,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3 & 4: Two competing Battlefield -> Graveyard replacement enchantments -> triggers ChooseReplacement
@@ -5650,6 +5654,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let repl_hand = CardDef {
             oracle_id: "c_repl_hand".into(),
@@ -5693,6 +5698,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let _unused_ar = ActivationRestriction::OnceEachTurn;
 
@@ -5975,6 +5981,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Plain sorcery {2}{U} (no innate foretell)
@@ -6002,6 +6009,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: GrantHandForetell { reduce_generic: 2 } permanent
@@ -6028,6 +6036,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Plot card with mana cost {U} + non-mana PayLife(5) cost
@@ -6056,6 +6065,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 4: Room card
@@ -6108,6 +6118,7 @@ mod tests {
                 },
             ],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -6418,6 +6429,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 1: Flagbearer
         let flag = CardDef {
@@ -6445,6 +6457,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 2: Sorcery targeting 1..=2 creatures
         let spell_1_2 = CardDef {
@@ -6494,6 +6507,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 3: Divided damage spell (divide 3 across 2 creatures)
         let div3 = CardDef {
@@ -6543,6 +6557,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 4: Divided spell with total == 0 across 2 targets
         let div0 = CardDef {
@@ -6592,6 +6607,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 5: Optional divided spell with total == 0 (min: 0, max: 2)
@@ -6642,6 +6658,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -6944,6 +6961,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Bestow creature {2}{W} with bestow {3}{W}
@@ -6965,6 +6983,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Creature with [0] normal activated ability (no OnceEachTurn) and [1] OnceEachTurn + Waterbend {2}
@@ -7041,6 +7060,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let island = CardDef {
@@ -7070,6 +7090,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -7299,6 +7320,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Triggered permanent ("Whenever you cast a spell, return up to one target artifact...")
@@ -7366,6 +7388,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Artifact (optional legal target)
@@ -7383,6 +7406,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Modal up_to=true trigger (min: 0, max: 1)
@@ -7450,6 +7474,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 4: Modal dynamic_max == 0 trigger
@@ -7517,6 +7542,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -7751,6 +7777,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 1: Innate Foretell Instant ({1}{U}, Foretell {U})
@@ -7772,6 +7799,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Creature with GrantHandForetell (reduce_generic: 2)
@@ -7798,6 +7826,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8100,6 +8129,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8270,6 +8300,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8397,6 +8428,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8457,6 +8489,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let unsac_creature = CardDef {
             oracle_id: "t_emerge_unsac".into(),
@@ -8481,6 +8514,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let emerge_hulk = CardDef {
             oracle_id: "t_emerge_hulk".into(),
@@ -8500,6 +8534,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8624,6 +8659,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let base_spec = TargetSpec {
             kind: TargetKind::Object,
@@ -8695,6 +8731,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -8843,6 +8880,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let base_spec = TargetSpec {
             kind: TargetKind::Object,
@@ -8912,6 +8950,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Subcase B: spec0 (min=0, max=1 BF creature) + spec1 (min=1, max=1, other_target=true BF creature)
         let other_spell = CardDef {
@@ -8962,6 +9001,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -9171,6 +9211,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -9347,6 +9388,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_swamp = CardDef {
             oracle_id: "c_synth_swamp".into(),
@@ -9379,6 +9421,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -9548,6 +9591,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let filler_land = CardDef {
             oracle_id: "c_filler".into(),
@@ -9563,6 +9607,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -9678,6 +9723,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_swamp = CardDef {
             oracle_id: "c_synth_swamp_ds".into(),
@@ -9710,6 +9756,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -9833,6 +9880,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_citadel = CardDef {
             oracle_id: "c_synth_citadel".into(),
@@ -9872,6 +9920,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_up_to_5 = CardDef {
             oracle_id: "c_synth_upto5".into(),
@@ -9907,6 +9956,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_bear = CardDef {
             oracle_id: "c_synth_bear".into(),
@@ -9922,6 +9972,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_relic = CardDef {
             oracle_id: "c_synth_relic".into(),
@@ -9937,6 +9988,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -10210,6 +10262,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let swamp_mana_step = make_synth_step(
             magic_ir::Selector::SelfObj,
@@ -10243,6 +10296,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_bear = CardDef {
             oracle_id: "c_synth_bear_plumb".into(),
@@ -10258,6 +10312,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -10575,6 +10630,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let conflict_spell = CardDef {
             oracle_id: "c_synth_conflict_opt".into(),
@@ -10617,6 +10673,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let treasure_mana = make_synth_step(
             magic_ir::Selector::SelfObj,
@@ -10662,6 +10719,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_swamp = CardDef {
             oracle_id: "c_synth_swamp_opt".into(),
@@ -10683,6 +10741,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -10953,6 +11012,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let island_mana_step = make_synth_step(
             magic_ir::Selector::SelfObj,
@@ -10986,6 +11046,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let synth_spell = CardDef {
             oracle_id: "c_synth_wu_spell".into(),
@@ -11011,6 +11072,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let creature_only_mana_step = make_synth_step(
             magic_ir::Selector::SelfObj,
@@ -11053,6 +11115,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -11266,6 +11329,7 @@ mod tests {
                 ]))],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let titan_2 = CardDef {
             oracle_id: "c_synth_titan_2".into(),
@@ -11284,6 +11348,7 @@ mod tests {
                 ]))],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -11513,6 +11578,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let mode_cr0 = ModalMode {
             targets: vec![cr_spec(false)],
@@ -11610,6 +11676,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let card6 = CardDef {
             oracle_id: "c_synth_modal_ab".into(),
@@ -11668,6 +11735,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -11990,6 +12058,7 @@ mod tests {
                 ))],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let modal_src = CardDef {
             oracle_id: "c_synth_disappear_m".into(),
@@ -12039,6 +12108,7 @@ mod tests {
                 ))],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let bear_card = CardDef {
             oracle_id: "c_synth_bear_dis".into(),
@@ -12054,6 +12124,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let art_card = CardDef {
             oracle_id: "c_synth_art_dis".into(),
@@ -12069,6 +12140,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let opt_spell = CardDef {
             oracle_id: "c_synth_bolt_dis".into(),
@@ -12094,6 +12166,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let db = Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {
@@ -12253,6 +12326,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let mountain = CardDef {
             oracle_id: "k_mtn".into(),
@@ -12281,6 +12355,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Synth Graveyard X Fiend ({X}, {T}, Exile X cards from your graveyard: Draw)
@@ -12344,6 +12419,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Synth DoubleX Discard ({X}, Discard 2*X cards)
@@ -12381,6 +12457,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 4: Synth X Targets ({X}{R}, dynamic_count: X, !dynamic_up_to)
@@ -12431,6 +12508,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 5: Synth Counter Remover (Remove 3 +1/+1 counters from a creature you control, !among)
@@ -12471,6 +12549,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 6: Synth Bear
@@ -12488,6 +12567,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -12762,6 +12842,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let green_cr = CardDef {
             oracle_id: "n_green".into(),
@@ -12777,6 +12858,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let white_cr = CardDef {
             oracle_id: "n_white".into(),
@@ -12792,6 +12874,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let convoke_colossus = CardDef {
             oracle_id: "n_colossus".into(),
@@ -12824,6 +12907,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         let delve_exile_spell = CardDef {
             oracle_id: "n_delve_ex".into(),
@@ -12870,6 +12954,7 @@ mod tests {
                 ],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -13111,6 +13196,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let bear = CardDef {
             oracle_id: "o_bear".into(),
@@ -13126,6 +13212,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 2: Synth Choice Aspirant ({W}, Choice([[Behold(Creature)], [Mana({2})]]))
         let choice_aspirant = CardDef {
@@ -13170,6 +13257,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 3: Synth Eaten Choice ({W}, Choice([[Sacrifice(creature)], [Mana({2})]]))
         let eaten_choice = CardDef {
@@ -13221,6 +13309,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
         // Card 4: Synth Optional Choice ({W}, Optional([Choice([[Sacrifice(creature)], [Mana({2})]])]))
         let optional_choice = CardDef {
@@ -13274,6 +13363,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -13508,6 +13598,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let div_dmg_step = make_synth_step(
@@ -13597,6 +13688,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 2: Activated ability (min: 0, max: 99, divide_total: Const(3))
@@ -13660,6 +13752,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         // Card 3: Triggered ability (min: 1, max: 3, divide_total: CountersOn(SelfObj))
@@ -13724,6 +13817,7 @@ mod tests {
                 })],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -14120,6 +14214,7 @@ mod tests {
                 )],
             )],
             fully_supported: true,
+            not_planned: None,
         }
     }
 
@@ -14273,6 +14368,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let other_elem = CardDef {
             oracle_id: "o_bt_elem".into(),
@@ -14304,6 +14400,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -14497,6 +14594,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let x_discard_spell = CardDef {
             oracle_id: "o_bt_discx".into(),
@@ -14542,6 +14640,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let spare = CardDef {
             oracle_id: "o_bt_spare".into(),
@@ -14557,6 +14656,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -14754,6 +14854,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let top_spell = CardDef {
             oracle_id: "o_bt_top".into(),
@@ -14795,6 +14896,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let blue_filler = CardDef {
             oracle_id: "o_bt_bfill".into(),
@@ -14810,6 +14912,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -14928,6 +15031,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let forage_sorc = CardDef {
             oracle_id: "o_bt_for".into(),
@@ -14969,6 +15073,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let delve_sorc = CardDef {
             oracle_id: "o_bt_dlv".into(),
@@ -15001,6 +15106,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let gy_perm = CardDef {
             oracle_id: "o_bt_gyp".into(),
@@ -15056,6 +15162,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let filler = CardDef {
             oracle_id: "o_bt_gyfill".into(),
@@ -15071,6 +15178,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(
@@ -15221,6 +15329,7 @@ mod tests {
                     })],
                 )],
                 fully_supported: true,
+                not_planned: None,
             }
         };
 
@@ -15329,6 +15438,7 @@ mod tests {
                 vec![],
             )],
             fully_supported: true,
+            not_planned: None,
         };
 
         let db = Arc::new(

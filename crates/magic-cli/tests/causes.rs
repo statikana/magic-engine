@@ -861,3 +861,65 @@ fn evidence_for_mana_is_picked_card_by_card() {
     assert_eq!((asked, me.graveyard.len(), me.exile.len()), (2, 1, 2));
     assert_eq!(me.mana_pool[4], 1);
 }
+
+/// CR 119.4: being dealt damage isn't paying life.
+#[test]
+fn a_painland_works_when_life_cant_be_paid() {
+    let pain = "{T}: Add {B}. This artifact deals 1 damage to you.";
+    let lock = "Until your next turn, your life total can't change and you gain protection from everything.";
+    let cards = [
+        card("t_pain", "Test Pain", "{0}", "Artifact", pain),
+        card("t_lock", "Test Lock", "{0}", "Instant", lock),
+        card("t_spell", "Test Spell", "{B}", "Sorcery", "Draw a card."),
+    ];
+    let hand = ["t_pain", "t_lock", "t_spell"];
+    let mut t = Table::new(&cards, &[&hand, &["t_pain"]]);
+    t.main(1);
+    t.play(ME, "t_pain", vec![]);
+    t.play(ME, "t_lock", vec![]);
+    begin(&mut t);
+    t.drv.step(ME, Action::AutoPayMana).unwrap();
+    assert_eq!(life(&t, 0), 20);
+}
+
+/// The card that was discarded for it isn't the creature that was sacrificed for it.
+#[test]
+fn the_sacrificed_creature_is_only_that() {
+    let text = "As an additional cost to cast this spell, sacrifice a creature and discard a card.\nYou gain life equal to the sacrificed creature's power.";
+    let big = creature("t_big", "Test Big", "9", "");
+    let cards = [bear(), big, spell(text)];
+    let hand = ["t_bear", "t_big", "t_spell"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let big = t.in_hand(ME, "t_big");
+    cast(&mut t, |all| {
+        let wanted = |a: &&Action| matches!(a, Action::Answer { answer: ChoiceAnswer::PickObject { id }, .. } if *id == big);
+        all.iter().find(wanted).cloned()
+    });
+    assert_eq!(life(&t, 0), 22);
+}
+
+/// Its own target is its first one, whatever the modes before it had.
+#[test]
+fn an_ability_inside_a_mode_keeps_its_own_numbers() {
+    let text = "Choose two —\n• Target creature you control gets +1/+1 until end of turn.\n• Sacrifice a creature. When you do, destroy target creature an opponent controls.";
+    let mut t = with_bears(text, &[], &[]);
+    cast(&mut t, |_| None);
+    assert!(t.on_table(ME, "t_bear").is_none());
+    assert!(t.on_table(THEM, "t_bear").is_none());
+}
+
+/// What the engine doesn't read counts in quotes too.
+#[test]
+fn a_token_with_something_unread_isnt_automatic() {
+    let says = |quoted: &str| {
+        let text = format!("Create a 1/1 colorless Pilot creature token with \"{quoted}\"");
+        let bundle = magic_compiler::compile_bundle(&[spell(&text)], vec![]).unwrap();
+        bundle.cards[0].fully_supported
+    };
+    assert!(says("When this creature dies, draw a card."));
+    assert!(!says(
+        "This creature crews Vehicles as though its power were 2 greater."
+    ));
+}

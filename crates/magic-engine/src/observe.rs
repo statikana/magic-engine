@@ -892,6 +892,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let telepathy_aura = CardDef {
             oracle_id: "synth_telepathy".into(),
@@ -928,6 +929,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let oracle_lens = CardDef {
             oracle_id: "synth_lens".into(),
@@ -965,6 +967,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let public_lantern = CardDef {
             oracle_id: "synth_lantern".into(),
@@ -1002,6 +1005,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         let vault_glass = CardDef {
             oracle_id: "synth_vault_glass".into(),
@@ -1036,6 +1040,7 @@ mod tests {
                 counts_which_mana: false,
             }],
             fully_supported: true,
+            not_planned: None,
         };
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

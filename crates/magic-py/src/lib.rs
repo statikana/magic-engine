@@ -172,6 +172,7 @@ mod tests {
                     counts_which_mana: false,
                 }],
                 fully_supported: true,
+                not_planned: None,
             };
         Arc::new(
             CardDatabase::from_bundle(IrV2Bundle {

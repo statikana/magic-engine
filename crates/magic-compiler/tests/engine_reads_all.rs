@@ -615,3 +615,117 @@ fn the_list_of_what_the_engine_never_reads_is_true() {
          Handle the first in the engine, or write the list again with UNREAD=write."
     );
 }
+
+/// Fields that count targets or steps, as `renumbered` in the engine's stack.rs finds them: by name.
+/// The second of two chosen modes gets its numbers moved, so every one of them has to be known here.
+const NUMBERED: &[&str] = &[
+    "Amount::TotalManaValueOfTargetSpec.index",
+    "Condition::ControlledTargetAtResolution.target_index",
+    "ObjectPredicate::ControllerOfTarget.index",
+    "ObjectPredicate::SameNameAsTarget.index",
+    "PlayerRef::ControllerOrControllerOfPlaneswalker.target_index",
+    "PlayerRef::Target.index",
+    "Ref::Target.index",
+    "Selector::Target.index",
+    "StepGate::Combined.if_preceding_accepted",
+    "StepGate::Combined.if_preceding_declined",
+    "StepGate::IfPrecedingAccepted.step_index",
+    "StepGate::IfPrecedingDeclined.step_index",
+];
+
+/// Numbers of something else, which stay.
+const OTHER_NUMBERS: &[&str] = &[
+    "DelayedInlineTriggerSpec.sub_trigger_index",
+    "EventDetail::Misc.this_door_face_index",
+    "KeywordDef.backup_ability_start_index",
+    "VoteSpec.tie_winner_index",
+];
+
+#[test]
+fn every_numbered_field_is_known() {
+    let mut there = BTreeSet::new();
+    let names = [
+        "index",
+        "target_index",
+        "step_index",
+        "if_preceding_accepted",
+        "if_preceding_declined",
+    ];
+    for file in parsed("magic-ir") {
+        struct Find<'a>(&'a [&'a str], &'a mut BTreeSet<String>, String);
+        impl<'ast> Visit<'ast> for Find<'_> {
+            fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+                self.2 = s.ident.to_string();
+                visit::visit_item_struct(self, s);
+            }
+            fn visit_item_enum(&mut self, e: &'ast syn::ItemEnum) {
+                for v in &e.variants {
+                    self.2 = format!("{}::{}", e.ident, v.ident);
+                    visit::visit_variant(self, v);
+                }
+            }
+            fn visit_field(&mut self, f: &'ast syn::Field) {
+                let Some(name) = f.ident.as_ref().map(ToString::to_string) else {
+                    return;
+                };
+                let numbered = name.ends_with("_index") || name.contains("preceding");
+                if self.0.contains(&name.as_str()) || numbered {
+                    self.1.insert(format!("{}.{name}", self.2));
+                }
+            }
+        }
+        Find(&names, &mut there, String::new()).visit_file(&file);
+    }
+    let known = NUMBERED.iter().chain(OTHER_NUMBERS);
+    let known: BTreeSet<String> = known.map(ToString::to_string).collect();
+    assert_eq!(
+        there, known,
+        "does `renumbered` (magic-engine/src/stack.rs) move these as it should?"
+    );
+}
+
+/// `cards.bin` holds the card language field after field, without names. A file from before a change
+/// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
+const LANGUAGE: (u32, u64) = (3, 3_666_235_637_430_699_821);
+
+#[test]
+fn a_changed_card_language_has_a_new_version() {
+    use quote::ToTokens;
+    let mut all = Vec::new();
+    for file in parsed("magic-ir") {
+        for item in file.items {
+            // Only what is written down, and not the words about it.
+            let (attrs, name) = match &item {
+                syn::Item::Struct(s) => (&s.attrs, s.ident.to_string()),
+                syn::Item::Enum(e) => (&e.attrs, e.ident.to_string()),
+                _ => continue,
+            };
+            if is_test(attrs) || !attrs.iter().any(|a| a.path().is_ident("derive")) {
+                continue;
+            }
+            let words = item.to_token_stream().to_string();
+            let parts = words.split("# [doc =").enumerate();
+            let bare: String = parts
+                .map(|(i, p)| match i {
+                    0 => p,
+                    _ => p.split_once("\" ]").map_or(p, |(_, rest)| rest),
+                })
+                .collect();
+            if bare.contains("Serialize") {
+                all.push(format!("{name} {bare}"));
+            }
+        }
+    }
+    all.sort();
+    let hash = all
+        .join("\n")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(
+        (magic_ir::IR_V2_VERSION, hash),
+        LANGUAGE,
+        "the card language changed: raise IR_V2_VERSION (magic-ir/src/types.rs), then put both here"
+    );
+}

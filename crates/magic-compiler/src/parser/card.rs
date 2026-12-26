@@ -1117,6 +1117,7 @@ pub fn compile_faces(
         layout,
         faces,
         fully_supported,
+        not_planned: None,
     })
 }
 

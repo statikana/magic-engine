@@ -769,6 +769,7 @@ impl<'a> SynthCardBuilder<'a> {
             layout: self.layout,
             faces,
             fully_supported: self.fully_supported,
+            not_planned: None,
         }
     }
 }

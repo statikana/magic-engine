@@ -2889,6 +2889,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 1: Colorless Artifact Equipment
             CardDef {
@@ -2908,6 +2909,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 2: Multicolored Legendary Pirate Saga Enchantment Creature with Changeling & X
             CardDef {
@@ -2945,6 +2947,7 @@ mod tests {
                     f
                 }],
                 fully_supported: true,
+                not_planned: None,
             },
             // 3: Adventure card
             CardDef {
@@ -2958,6 +2961,7 @@ mod tests {
                     mk_face("Pair", "{W}", CardTypeMask::INSTANT, ColorMask::W),
                 ],
                 fully_supported: true,
+                not_planned: None,
             },
         ];
 
