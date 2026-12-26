@@ -305,7 +305,13 @@ pub fn copy_stack_item(
                 .ok_or_else(|| EngineError::IllegalAction("stack spell object missing".into()))?;
             let card_def = orig_obj.card_def;
             let active_face = orig_obj.active_face_index();
-            let orig_rare = state.rare(*object).cloned();
+            let mut orig_rare = state.rare(*object).cloned();
+            // It wasn't cast, so no mana was spent on it: converge finds none.
+            if let Some(r) = &mut orig_rare {
+                r.paid_mana_colors = mtg_ir::ColorMask::empty();
+                r.mana_spent_count = 0;
+                r.mana_spent_counts = [0; 6];
+            }
             let ts = state.allocate_timestamp();
             let mut copy_obj = GameObject::new(
                 card_def,
@@ -325,7 +331,7 @@ pub fn copy_stack_item(
                 choices,
                 targets,
                 x_value: orig.x_value,
-                paid_mana_colors: orig.paid_mana_colors,
+                paid_mana_colors: mtg_ir::ColorMask::empty(),
             });
             state.mark_dirty(DirtyMask::TOPOLOGY);
             emit_event(

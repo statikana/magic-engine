@@ -25,8 +25,8 @@ use crate::keywords::synthesize_keyword_activated_ability;
 use crate::layers::predicates::GrantedAbilityEntry;
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, LkiSnapshot, ManaAbilityPromptState,
-    ObjectFlags, PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner,
-    RestrictedManaBucket,
+    ManaChoices, ManaCostPick, ObjectFlags, PendingManaDelayedRider, PendingPromptContext,
+    PlayerState, PromptOwner, RestrictedManaBucket,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions};
@@ -2011,6 +2011,7 @@ pub(crate) fn activate_mana_ability_with_bundle(
                     controller: player,
                     single_colors,
                     bundle_options,
+                    cost: None,
                     resume_decision,
                     resume_priority_player,
                 }),
@@ -2028,16 +2029,12 @@ pub(crate) fn activate_mana_ability_with_bundle(
             mana_as_any,
         } => {
             let _ = mana_as_any; // preserved on ManaSpendContext during casting/activation
-            execute_mana_ability_body_with_bundle_idx(
-                state,
-                player,
-                object,
-                ability_index,
-                &act,
-                is_land,
-                chosen_color,
-                bundle_index,
-            )
+            let said = ManaChoices {
+                color: chosen_color,
+                bundle: bundle_index,
+                costs: Vec::new(),
+            };
+            pay_and_make_mana(state, player, object, ability_index, &act, is_land, said)
         }
     }
 }
@@ -2131,6 +2128,10 @@ pub fn resume_mana_color_choice(
             "pending prompt is not a mana ability color choice".into(),
         ));
     };
+    if let Some(pick) = mp.cost.clone() {
+        let mp = mp.clone();
+        return resume_mana_cost_pick(state, mp, pick, answer);
+    }
     let ChoiceAnswer::PickMode { index } = answer else {
         return Err(EngineError::IllegalAction(
             "expected PickMode answer for mana color choice".into(),
@@ -2163,27 +2164,7 @@ pub fn resume_mana_color_choice(
     state.set_decision(resume_decision);
     state.set_priority_player(resume_priority);
 
-    let (act_clone, is_land) = {
-        let cache = state.evaluate_board();
-        let is_land = cache
-            .get(source)
-            .is_some_and(|e| e.types.contains(CardTypeMask::LAND));
-        let ctrl = cache.get(source).map_or(controller, |e| e.controller);
-        let ctx = EvalContext::for_source(ctrl, source).with_board(BoardView::Cached(cache));
-        let abilities = resolve_object_activated_abilities_cached(state, source, &ctx, cache);
-        let Some(res_ab) = abilities
-            .into_iter()
-            .find(|a| a.ability_index == ability_index)
-        else {
-            return Err(EngineError::IllegalAction("mana ability vanished".into()));
-        };
-        let Some(act) = res_ab.activated else {
-            return Err(EngineError::IllegalAction(
-                "missing activated ability".into(),
-            ));
-        };
-        (act.into_owned(), is_land)
-    };
+    let (act_clone, is_land) = mana_ability_now(state, controller, source, ability_index)?;
 
     // Which of the ability's own bundles it is: not all of them may have been offered.
     let own = act_clone.effect.iter().find_map(|s| match &s.op {
@@ -2197,29 +2178,211 @@ pub fn resume_mana_color_choice(
         .zip(chosen_bundle)
         .and_then(|(all, b)| all.iter().position(|o| *o == b))
         .unwrap_or(idx);
-    execute_mana_ability_body_with_bundle_idx(
+    let said = ManaChoices {
+        color: chosen_color,
+        bundle: Some(idx),
+        costs: Vec::new(),
+    };
+    pay_and_make_mana(
         state,
         controller,
         source,
         ability_index,
         &act_clone,
         is_land,
-        chosen_color,
-        Some(idx),
+        said,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_mana_ability_body_with_bundle_idx(
+/// Asks what to sacrifice, tap or discard for it, where there's a choice. Then it's done.
+fn pay_and_make_mana(
     state: &mut GameState,
     player: PlayerId,
     object: ObjectId,
     ability_index: u16,
     act: &mtg_ir::ActivatedAbility,
     is_land: bool,
-    chosen_color: Option<ManaColor>,
-    bundle_idx: Option<usize>,
+    mut said: ManaChoices,
 ) -> Result<ManaActivationOutcome, EngineError> {
+    for (cost_index, cost) in act.cost.iter().enumerate() {
+        if said.costs.iter().any(|(i, _)| *i == cost_index) {
+            continue;
+        }
+        let asked = costs::non_mana_cost_candidates_in_list_with_ctx_cached(
+            state,
+            player,
+            object,
+            cost,
+            &act.cost,
+            None,
+            costs::CostListSelfContext::default(),
+            state.evaluate_board(),
+        );
+        let Some((kind, mut candidates, min, max)) = asked else {
+            continue;
+        };
+        candidates.retain(|id| !said.costs.iter().any(|(_, ids)| ids.contains(id)));
+        if candidates.len() <= usize::from(min) || max == 0 {
+            // All of them, or none.
+            said.costs.push((cost_index, candidates));
+            continue;
+        }
+        let pick = ManaCostPick {
+            cost_index,
+            kind,
+            candidates,
+            min,
+            max,
+            picked: Vec::new(),
+            so_far: said,
+        };
+        let back = (state.decision().clone(), state.priority_player());
+        return Ok(ask_for_mana_cost(
+            state,
+            player,
+            object,
+            ability_index,
+            pick,
+            back,
+        ));
+    }
+    execute_mana_ability_body(state, player, object, ability_index, act, is_land, &said)
+}
+
+fn ask_for_mana_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    source: ObjectId,
+    ability_index: u16,
+    pick: ManaCostPick,
+    (resume_decision, resume_priority_player): (DecisionState, PlayerId),
+) -> ManaActivationOutcome {
+    let prompt_id = state.allocate_prompt_id();
+    let left = pick
+        .candidates
+        .iter()
+        .filter(|id| !pick.picked.contains(id));
+    let request = ChoiceRequest::ChooseObjects {
+        prompt_id,
+        candidates: left.copied().collect(),
+        min: pick.min,
+        max: pick.max,
+    };
+    state.set_pending_prompt(Some(PendingPromptContext {
+        prompt_id,
+        chooser: player,
+        request: request.clone(),
+        owner: PromptOwner::ManaAbility(ManaAbilityPromptState {
+            source,
+            ability_index,
+            controller: player,
+            single_colors: SmallVec::new(),
+            bundle_options: Vec::new(),
+            cost: Some(pick),
+            resume_decision,
+            resume_priority_player,
+        }),
+    }));
+    state.set_decision(DecisionState::Prompt { request });
+    state.set_priority_player(player);
+    ManaActivationOutcome::Paused {
+        prompt_id,
+        chooser: player,
+    }
+}
+
+fn resume_mana_cost_pick(
+    state: &mut GameState,
+    mp: ManaAbilityPromptState,
+    mut pick: ManaCostPick,
+    answer: ChoiceAnswer,
+) -> Result<ManaActivationOutcome, EngineError> {
+    let done = match answer {
+        ChoiceAnswer::PickObject { id }
+            if pick.candidates.contains(&id) && !pick.picked.contains(&id) =>
+        {
+            pick.picked.push(id);
+            pick.picked.len() >= usize::from(pick.max).min(pick.candidates.len())
+        }
+        ChoiceAnswer::DonePicking if pick.picked.len() >= usize::from(pick.min) => true,
+        _ => {
+            return Err(EngineError::IllegalAction(
+                "that can't pay for the mana ability".into(),
+            ));
+        }
+    };
+    let back = (mp.resume_decision, mp.resume_priority_player);
+    if !done {
+        return Ok(ask_for_mana_cost(
+            state,
+            mp.controller,
+            mp.source,
+            mp.ability_index,
+            pick,
+            back,
+        ));
+    }
+    state.take_pending_prompt();
+    state.set_decision(back.0);
+    state.set_priority_player(back.1);
+    let mut said = pick.so_far;
+    said.costs.push((pick.cost_index, pick.picked));
+    let (act, is_land) = mana_ability_now(state, mp.controller, mp.source, mp.ability_index)?;
+    pay_and_make_mana(
+        state,
+        mp.controller,
+        mp.source,
+        mp.ability_index,
+        &act,
+        is_land,
+        said,
+    )
+}
+
+fn mana_ability_now(
+    state: &GameState,
+    controller: PlayerId,
+    source: ObjectId,
+    ability_index: u16,
+) -> Result<(mtg_ir::ActivatedAbility, bool), EngineError> {
+    let cache = state.evaluate_board();
+    let is_land = cache
+        .get(source)
+        .is_some_and(|e| e.types.contains(CardTypeMask::LAND));
+    let ctrl = cache.get(source).map_or(controller, |e| e.controller);
+    let ctx = EvalContext::for_source(ctrl, source).with_board(BoardView::Cached(cache));
+    let abilities = resolve_object_activated_abilities_cached(state, source, &ctx, cache);
+    let Some(res_ab) = abilities
+        .into_iter()
+        .find(|a| a.ability_index == ability_index)
+    else {
+        return Err(EngineError::IllegalAction("mana ability vanished".into()));
+    };
+    let Some(act) = res_ab.activated else {
+        return Err(EngineError::IllegalAction(
+            "missing activated ability".into(),
+        ));
+    };
+    Ok((act.into_owned(), is_land))
+}
+
+fn execute_mana_ability_body(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    ability_index: u16,
+    act: &mtg_ir::ActivatedAbility,
+    is_land: bool,
+    said: &ManaChoices,
+) -> Result<ManaActivationOutcome, EngineError> {
+    let (chosen_color, bundle_idx) = (said.color, said.bundle);
+    // "Mana equal to the sacrificed creature's mana value" still knows what it was.
+    let paid_with: Vec<Arc<LkiSnapshot>> = said
+        .costs
+        .iter()
+        .flat_map(|(_, ids)| ids)
+        .filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id))
+        .collect();
     let mut requires_tap = false;
     let mut life_paid: u32 = 0;
     // Before the costs: it may be sacrificed for them.
@@ -2295,7 +2458,7 @@ fn execute_mana_ability_body_with_bundle_idx(
         }
     }
 
-    for cost in &act.cost {
+    for (cost_index, cost) in act.cost.iter().enumerate() {
         match cost {
             CostDef::TapSelf | CostDef::UntapSelf { .. } | CostDef::Mana { .. } => {}
             CostDef::PayLife {
@@ -2327,12 +2490,13 @@ fn execute_mana_ability_body_with_bundle_idx(
                 }
             }
             other => {
+                let with = said.costs.iter().find(|(i, _)| *i == cost_index);
                 match costs::execute_non_mana_cost_step(
                     state,
                     player,
                     object,
                     other,
-                    &[],
+                    with.map_or(&[], |(_, ids)| ids),
                     None,
                     None,
                 )? {
@@ -2391,8 +2555,9 @@ fn execute_mana_ability_body_with_bundle_idx(
     for step in &act.effect {
         let pre_step = {
             let cache = state.evaluate_board();
-            let eff_ctx =
+            let mut eff_ctx =
                 EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
+            eff_ctx.sacrificed_cost_lki = &paid_with;
             if let Some(mtg_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {

@@ -1440,8 +1440,32 @@ pub struct ManaAbilityPromptState {
     pub controller: PlayerId,
     pub single_colors: SmallVec<[ManaColor; 6]>,
     pub bundle_options: Vec<SmallVec<[ManaColor; 3]>>,
+    /// Set when it asks what to pay with, and not for a color.
+    #[serde(default)]
+    pub cost: Option<ManaCostPick>,
     pub resume_decision: DecisionState,
     pub resume_priority_player: PlayerId,
+}
+
+/// "Sacrifice a creature: Add {C}{C}": which one?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManaCostPick {
+    pub cost_index: usize,
+    pub kind: CostSelectionKind,
+    pub candidates: Vec<ObjectId>,
+    pub min: u16,
+    pub max: u16,
+    pub picked: Vec<ObjectId>,
+    pub so_far: ManaChoices,
+}
+
+/// What its player has said about a mana ability that is being activated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManaChoices {
+    pub color: Option<ManaColor>,
+    pub bundle: Option<usize>,
+    /// By the place of the cost in the ability.
+    pub costs: Vec<(usize, Vec<ObjectId>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4148,6 +4172,12 @@ impl GameState {
                 },
                 PromptOwner::ManaAbility(ma) => {
                     push_oid(&mut keep, ma.source);
+                    if let Some(c) = &ma.cost {
+                        let said = c.so_far.costs.iter().flat_map(|(_, ids)| ids);
+                        for &id in c.candidates.iter().chain(&c.picked).chain(said) {
+                            push_oid(&mut keep, id);
+                        }
+                    }
                 }
                 PromptOwner::CostPayment(cp) => {
                     push_oid(&mut keep, cp.source);

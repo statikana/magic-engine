@@ -794,6 +794,10 @@ fn candidate_satisfies_base_spec_with_ctx(
             {
                 return false;
             }
+            // CR 115.5: a spell can't target itself.
+            if obj.zone == Zone::Stack && info.is_spell && info.source_object == Some(id) {
+                return false;
+            }
             if obj.zone == Zone::Stack {
                 if let Some(se) = state
                     .stack()

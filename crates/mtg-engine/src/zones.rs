@@ -1140,7 +1140,11 @@ pub fn cleanup_tokens_outside_battlefield(state: &mut GameState) -> Vec<ObjectId
         let is_spell_slot = state
             .stack_entries()
             .get(idx)
-            .is_none_or(|e| matches!(e.kind, StackEntryKind::Spell { object } if object == id));
+            // A copy of a spell belongs there until it resolves (CR 704.5e).
+            .is_none_or(|e| {
+                !e.choices.is_copy
+                    && matches!(e.kind, StackEntryKind::Spell { object } if object == id)
+            });
         if is_spell_slot
             && state
                 .object(id)

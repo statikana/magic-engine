@@ -1361,7 +1361,13 @@ impl MatchSession {
                 (PromptPurposeView::GuidedResolution, false)
             }
             PromptOwner::Casting(_) => (PromptPurposeView::CastingChoice, false),
-            PromptOwner::ManaAbility(_) => (PromptPurposeView::ManaChoice, false),
+            PromptOwner::ManaAbility(ma) => match &ma.cost {
+                Some(c) => (
+                    PromptPurposeView::CostPayment,
+                    is_public_cost_selection(c.kind),
+                ),
+                None => (PromptPurposeView::ManaChoice, false),
+            },
             PromptOwner::CostPayment(cp) => match &cp.kind {
                 CostPromptKind::ObjectSelection { kind, .. } => (
                     PromptPurposeView::CostPayment,

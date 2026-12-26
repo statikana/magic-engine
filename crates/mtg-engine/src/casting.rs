@@ -3282,8 +3282,11 @@ pub(crate) fn can_pay_after(
         color,
         bundle,
     );
-    if !matches!(made, Ok(ManaActivationOutcome::Produced)) || !paying(&then) {
-        return false;
+    match made {
+        // It asks what to sacrifice for it, say. That it can be used at all has been checked.
+        Ok(ManaActivationOutcome::Paused { .. }) => return true,
+        Ok(ManaActivationOutcome::Produced) if paying(&then) => {}
+        _ => return false,
     }
     let legal = legal_casting_actions(&then, player);
     legal.contains(&Action::PayFromPool) || legal.contains(&Action::AutoPayMana)

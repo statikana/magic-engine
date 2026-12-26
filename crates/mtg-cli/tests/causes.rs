@@ -625,3 +625,125 @@ fn only_what_still_pays_is_offered() {
     assert_eq!(offers(&t), Vec::<String>::new(), "only red is left to pay");
     assert!(!t.drv.session.asks_which_mana());
 }
+
+/// Passes until the stack is empty, taking the first choice whenever something is asked.
+fn finish(t: &mut Table) {
+    for _ in 0..40 {
+        let quiet = matches!(t.drv.decision(), DecisionState::Priority);
+        if quiet && t.drv.session.state().stack().is_empty() {
+            return;
+        }
+        let who = t.drv.session.current_actor().unwrap();
+        let first = t.drv.session.legal_actions(who)[0].clone();
+        let a = if quiet { Action::PassPriority } else { first };
+        t.drv.step(who, a).unwrap();
+    }
+    panic!("it never ends");
+}
+
+fn respond(t: &mut Table, id: &str) {
+    let begin = Action::BeginCast {
+        object: t.in_hand(ME, id),
+        option_id: 0,
+        from_zone: mtg_ir::Zone::Hand,
+    };
+    t.drv.step(ME, begin).unwrap();
+}
+
+/// Which creature is the player's to say.
+#[test]
+fn an_altar_asks_what_to_sacrifice() {
+    let altar = card(
+        "t_altar",
+        "Test Altar",
+        "{0}",
+        "Artifact",
+        "Sacrifice a creature: Add an amount of {B} equal to the sacrificed creature's power.",
+    );
+    let big = creature("t_big", "Test Big", "9", "");
+    let hand = ["t_big", "t_bear", "t_altar"];
+    for (id, left, mana) in [("t_bear", "t_big", 2), ("t_big", "t_bear", 9)] {
+        let cards = [bear(), big.clone(), altar.clone()];
+        let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        for id in hand {
+            t.play(ME, id, vec![]);
+        }
+        let tap = Action::TapMana {
+            object: t.on_table(ME, "t_altar").unwrap(),
+            ability_index: 0,
+            preferred_color: None,
+        };
+        t.drv.step(ME, tap).unwrap();
+        let DecisionState::Prompt { request } = t.drv.decision() else {
+            panic!("it asks");
+        };
+        let ChoiceRequest::ChooseObjects { prompt_id, .. } = request else {
+            panic!("it asks for a creature");
+        };
+        let pick = Action::Answer {
+            prompt_id,
+            answer: ChoiceAnswer::PickObject {
+                id: t.on_table(ME, id).unwrap(),
+            },
+        };
+        t.drv.step(ME, pick).unwrap();
+        assert!(t.on_table(ME, id).is_none() && t.on_table(ME, left).is_some());
+        assert_eq!(t.drv.session.state().players()[0].mana_pool[2], mana);
+    }
+}
+
+/// CR 115.5.
+#[test]
+fn a_spell_cant_target_itself() {
+    let no = card("t_no", "Test No", "{0}", "Instant", "Counter target spell.");
+    let cards = [spell("You gain 3 life."), no];
+    let mut t = Table::new(&cards, &[&["t_spell", "t_no"], &["t_spell"]]);
+    t.main(1);
+    begin(&mut t);
+    respond(&mut t, "t_no");
+    let all = t.drv.session.legal_actions(ME);
+    let aims = all
+        .iter()
+        .filter(|a| matches!(a, Action::SelectTarget { .. }));
+    assert_eq!(aims.count(), 1);
+}
+
+/// CR 707.10: it's on the stack until it resolves. Nothing was paid for it, so converge is zero.
+#[test]
+fn a_copy_of_a_spell_resolves() {
+    let fork = card(
+        "t_fork",
+        "Test Fork",
+        "{0}",
+        "Instant",
+        "Copy target instant or sorcery spell you control.",
+    );
+    for (cost, text, gained) in [("{0}", "You gain 3 life.", 6), ("{2}", CONVERGE, 2)] {
+        let sorcery = card("t_spell", "Test Spell", cost, "Sorcery", text);
+        let cards = [rock('W'), rock('U'), sorcery, fork.clone()];
+        let hand = ["t_W", "t_U", "t_spell", "t_fork"];
+        let mut t = Table::new(&cards, &[&hand, &["t_W"]]);
+        t.main(1);
+        t.play(ME, "t_W", vec![]);
+        t.play(ME, "t_U", vec![]);
+        begin(&mut t);
+        if cost != "{0}" {
+            t.drv.step(ME, Action::AutoPayMana).unwrap();
+        }
+        respond(&mut t, "t_fork");
+        finish(&mut t);
+        assert_eq!(life(&t, 0), 20 + gained, "{text}");
+    }
+}
+
+/// A mana ability happens at once, but "you may" has to be asked: then it waits on the stack.
+#[test]
+fn a_choice_after_making_mana_is_still_asked() {
+    let mut t = paid_with("{T}: Add {G}. You may draw a card.", "{G}");
+    let hand = t.drv.session.state().players()[0].hand.len();
+    assert!(matches!(t.drv.decision(), DecisionState::Prompt { .. }));
+    finish(&mut t);
+    let me = &t.drv.session.state().players()[0];
+    assert_eq!((me.life, me.hand.len()), (30, hand + 1));
+}
