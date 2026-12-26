@@ -1139,3 +1139,296 @@ fn whose_end_step_it_is_picks_what_they_keep() {
     assert_eq!(t.count(THEM, "t_bear"), 2);
     assert_eq!((t.count(ME, "t_fiend"), t.count(ME, "t_bear")), (1, 1));
 }
+
+fn aura(id: &str, enchant: &str, text: &str) -> RawCardInput {
+    let text = format!("Enchant {enchant}\n{text}");
+    card(
+        id,
+        &format!("Test {id}"),
+        "{0}",
+        "Enchantment — Aura",
+        &text,
+    )
+}
+
+const RAISE: &str = "Return target enchantment card from your graveyard to the battlefield.";
+
+/// Both have a bear, and what `id` names went from hand to my graveyard.
+fn with_an_aura_gone(text: &str, id: &str, more: &[RawCardInput], hand: &[&str]) -> Table {
+    let toss = card("t_toss", "Test Toss", "{0}", "Sorcery", "Discard a card.");
+    let mut cards = vec![toss];
+    cards.extend(more.iter().cloned());
+    let mut mine = vec!["t_toss", id];
+    mine.extend(hand);
+    let mut t = with_bears(text, &cards, &mine);
+    respond(&mut t, "t_toss");
+    answer_all(&mut t, &[id], 0);
+    assert!(t.in_graveyard(ME, id).is_some());
+    t
+}
+
+fn big_aura() -> RawCardInput {
+    aura("t_aura", "creature", "Enchanted creature gets +2/+2.")
+}
+
+/// CR 303.4f: an Aura that enters without being cast enchants what its controller chooses, as it
+/// enters, and it isn't aimed at anything.
+#[test]
+fn an_aura_that_comes_back_asks_what_it_enchants() {
+    for whose in [ME, THEM] {
+        let mut t = with_an_aura_gone(RAISE, "t_aura", &[big_aura()], &[]);
+        let host = t.on_table(whose, "t_bear").unwrap();
+        let gone = t.in_graveyard(ME, "t_aura").unwrap();
+        t.play(ME, "t_spell", vec![object(gone)]);
+        // It isn't on the battlefield before it's on something.
+        assert!(t.on_table(ME, "t_aura").is_none());
+        choose(&mut t, host);
+        let it = t.on_table(ME, "t_aura").unwrap();
+        assert_eq!((t.attached_to(it), t.size(host)), (Some(host), (4, 4)));
+    }
+}
+
+fn choose(t: &mut Table, id: ObjectId) {
+    let who = t.drv.session.current_actor().unwrap();
+    let legal = t.drv.session.legal_actions(who);
+    let pick = legal.into_iter().find(
+        |a| matches!(a, Action::Answer { answer: ChoiceAnswer::PickObject { id: i }, .. } if *i == id),
+    );
+    t.drv.step(who, pick.expect("it's offered")).unwrap();
+    t.settle();
+}
+
+/// CR 303.4g: with nothing to enchant it stays where it is, and never entered.
+#[test]
+fn an_aura_with_nothing_to_enchant_stays_where_it_is() {
+    let seer = creature(
+        "t_seer",
+        "Test Seer",
+        "9",
+        "Whenever an enchantment you control enters, you gain 3 life.",
+    );
+    let lone = aura(
+        "t_aura",
+        "planeswalker",
+        "Enchanted planeswalker has flying.",
+    );
+    let mut t = with_an_aura_gone(RAISE, "t_aura", &[lone, seer], &["t_seer"]);
+    t.play(ME, "t_seer", vec![]);
+    let gone = t.in_graveyard(ME, "t_aura").unwrap();
+    t.play(ME, "t_spell", vec![object(gone)]);
+    finish(&mut t);
+    // The same card, not one that left and came back.
+    assert_eq!(t.in_graveyard(ME, "t_aura"), Some(gone));
+    assert_eq!(life(&t, 0), 20);
+}
+
+/// Exiled and returned with nothing to enchant, it stays in exile.
+#[test]
+fn a_flickered_aura_can_go_on_something_else() {
+    let text =
+        "Exile target enchantment, then return it to the battlefield under its owner's control.";
+    let mut t = with_bears(text, &[big_aura()], &["t_aura"]);
+    let (mine, theirs) = (
+        t.on_table(ME, "t_bear").unwrap(),
+        t.on_table(THEM, "t_bear").unwrap(),
+    );
+    t.play(ME, "t_aura", vec![object(mine)]);
+    let it = t.on_table(ME, "t_aura").unwrap();
+    t.play(ME, "t_spell", vec![object(it)]);
+    choose(&mut t, theirs);
+    assert_eq!((t.size(mine), t.size(theirs)), ((2, 2), (4, 4)));
+}
+
+/// "Enchant player" asks for a player.
+#[test]
+fn a_curse_that_comes_back_asks_whom_it_enchants() {
+    let curse = aura(
+        "t_curse",
+        "player",
+        "At the beginning of enchanted player's upkeep, that player loses 1 life.",
+    );
+    let mut t = with_an_aura_gone(RAISE, "t_curse", &[curse], &[]);
+    respond(&mut t, "t_spell");
+    let asked = answer_all(&mut t, &[], 0);
+    assert_eq!(asked.last().map(String::as_str), Some("ChooseMode"));
+    assert!(t.on_table(ME, "t_curse").is_some());
+    t.main(4);
+    assert_eq!((life(&t, 0), life(&t, 1)), (20, 19));
+}
+
+/// All at once: they can't go on what enters with them.
+#[test]
+fn an_aura_cant_go_on_what_enters_with_it() {
+    let text = "Return all artifact and enchantment cards from your graveyard to the battlefield.";
+    let plate = aura("t_plate", "artifact", "Enchanted artifact has flying.");
+    let mut t = with_an_aura_gone(text, "t_plate", &[plate, mana()], &["t_mana", "t_toss"]);
+    respond(&mut t, "t_toss");
+    answer_all(&mut t, &["t_mana"], 0);
+    respond(&mut t, "t_spell");
+    answer_all(&mut t, &[], 0);
+    assert!(t.on_table(ME, "t_mana").is_some());
+    assert!(t.in_graveyard(ME, "t_plate").is_some());
+}
+
+/// "Attached to a creature you control": which one is yours to say, also for Equipment.
+#[test]
+fn what_it_returns_attached_to_is_yours_to_pick() {
+    let text = "Return target Aura or Equipment card from your graveyard to the battlefield attached to a creature you control.";
+    let sword = card(
+        "t_sword",
+        "Test Sword",
+        "{0}",
+        "Artifact — Equipment",
+        "Equipped creature gets +2/+2.\nEquip {1}",
+    );
+    let big = creature("t_big", "Test Big", "9", "");
+    for what in ["t_aura", "t_sword"] {
+        let cards = [big_aura(), sword.clone(), big.clone()];
+        let mut t = with_an_aura_gone(text, what, &cards, &["t_big"]);
+        t.play(ME, "t_big", vec![]);
+        for (host, size) in [("t_big", 11), ("t_bear", 2)] {
+            let host = t.on_table(ME, host).unwrap();
+            if size == 11 {
+                let gone = t.in_graveyard(ME, what).unwrap();
+                t.play(ME, "t_spell", vec![object(gone)]);
+                choose(&mut t, host);
+            }
+            assert_eq!(t.size(host), (size, size), "{what}");
+        }
+    }
+}
+
+/// CR 303.4i: told to go on what it can't enchant, it stays where it is.
+#[test]
+fn an_aura_put_on_what_it_cant_enchant_stays_where_it_is() {
+    let text = "Return target Aura card from your graveyard to the battlefield attached to target creature.";
+    let plate = aura("t_plate", "artifact", "Enchanted artifact has flying.");
+    let mut t = with_an_aura_gone(text, "t_plate", &[plate, mana()], &["t_mana"]);
+    t.play(ME, "t_mana", vec![]);
+    let gone = t.in_graveyard(ME, "t_plate").unwrap();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_spell", vec![object(gone), object(bear)]);
+    finish(&mut t);
+    assert_eq!(t.in_graveyard(ME, "t_plate"), Some(gone));
+}
+
+/// What a search says it's attached to isn't left out.
+#[test]
+fn a_search_puts_it_where_it_says() {
+    let giant = creature(
+        "t_giant",
+        "Test Giant",
+        "4",
+        "When this creature enters, you may search your graveyard, hand, and/or library for an Aura card and put it onto the battlefield attached to this creature. If you search your library this way, shuffle.",
+    );
+    let mut t = with_an_aura_gone(
+        "You gain 1 life.",
+        "t_aura",
+        &[big_aura(), giant],
+        &["t_giant"],
+    );
+    respond(&mut t, "t_giant");
+    let asked = answer_all(&mut t, &["t_aura"], 0);
+    let it = t.on_table(ME, "t_giant").unwrap();
+    assert_eq!(t.size(it), (6, 6), "{asked:?}");
+}
+
+/// CR 707.2, 303.4f: a copy that enters as an Aura is asked about too, as a token or not.
+#[test]
+fn a_copy_of_an_aura_asks_what_it_enchants() {
+    let twin = "Create a token that's a copy of target enchantment.";
+    let mirror = card(
+        "t_mirror",
+        "Test Mirror",
+        "{0}",
+        "Enchantment",
+        "You may have this enchantment enter as a copy of an enchantment on the battlefield.",
+    );
+    for token in [true, false] {
+        let mut t = with_bears(twin, &[big_aura(), mirror.clone()], &["t_aura", "t_mirror"]);
+        let (mine, theirs) = (
+            t.on_table(ME, "t_bear").unwrap(),
+            t.on_table(THEM, "t_bear").unwrap(),
+        );
+        t.play(ME, "t_aura", vec![object(mine)]);
+        let it = t.on_table(ME, "t_aura").unwrap();
+        if token {
+            t.play(ME, "t_spell", vec![object(it)]);
+        } else {
+            t.play(ME, "t_mirror", vec![]);
+            choose(&mut t, it);
+        }
+        choose(&mut t, theirs);
+        assert_eq!(
+            (t.size(mine), t.size(theirs)),
+            ((4, 4), (4, 4)),
+            "token: {token}"
+        );
+    }
+}
+
+/// CR 303.4g: a token Aura with nothing to enchant isn't created.
+#[test]
+fn a_copy_of_an_aura_with_nothing_to_enchant_isnt_made() {
+    let text = "Destroy all creatures. Create a token that's a copy of target enchantment.";
+    let mut t = with_bears(text, &[big_aura()], &["t_aura"]);
+    let mine = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_aura", vec![object(mine)]);
+    let it = t.on_table(ME, "t_aura").unwrap();
+    t.play(ME, "t_spell", vec![object(it)]);
+    finish(&mut t);
+    assert_eq!(t.tokens(ME), 0);
+    assert!(t.in_graveyard(ME, "t_aura").is_some());
+}
+
+/// "{3}, {T} or {B}, {T}: ..." is one ability at two prices.
+#[test]
+fn one_ability_at_two_prices() {
+    let text = "{3}, {T} or {B}, {T}: You gain 1 life.";
+    let shard = card("t_shard", "Test Shard", "{0}", "Artifact", text);
+    for (way, left) in [(0, 2), (1, 4)] {
+        let mut t = with_bears(
+            "You gain 1 life.",
+            &[mana(), shard.clone()],
+            &["t_shard", "t_mana"],
+        );
+        t.play(ME, "t_shard", vec![]);
+        t.mana(ME);
+        let it = t.on_table(ME, "t_shard").unwrap();
+        let mut ways = t.drv.session.legal_actions(ME);
+        ways.retain(|a| matches!(a, Action::BeginActivate { object, .. } if *object == it));
+        assert_eq!(ways.len(), 2);
+        t.drv.step(ME, ways[way].clone()).unwrap();
+        while !matches!(t.drv.decision(), DecisionState::Priority) {
+            t.drv.step(ME, Action::PayFromPool).unwrap();
+        }
+        let pool = &t.drv.session.state().players()[0].mana_pool;
+        assert_eq!(pool.iter().sum::<u32>(), left);
+        assert!(t.tapped(it));
+        t.settle();
+        assert_eq!(life(&t, 0), 21);
+    }
+}
+
+/// "It" after "enchanted creature" is that creature.
+#[test]
+fn it_is_the_enchanted_creature() {
+    let turtle = aura(
+        "t_turtle",
+        "creature",
+        "Enchanted creature is a Turtle with base power and toughness 0/1. It can't attack and loses all abilities.",
+    );
+    let flyer = creature("t_flyer", "Test Flyer", "2", "Flying");
+    let mut t = with_bears(
+        "You gain 1 life.",
+        &[turtle, flyer],
+        &["t_flyer", "t_turtle"],
+    );
+    t.play(ME, "t_flyer", vec![]);
+    let flyer = t.on_table(ME, "t_flyer").unwrap();
+    t.play(ME, "t_turtle", vec![object(flyer)]);
+    assert!(t.on_table(ME, "t_turtle").is_some());
+    assert_eq!(t.size(flyer), (0, 1));
+    let board = t.drv.session.state().evaluate_board();
+    assert!(board.get(flyer).unwrap().keywords.is_empty());
+}
