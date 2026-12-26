@@ -538,11 +538,14 @@ fn main() {
     let db = Arc::new(table(&real));
     // EVERY=50 plays one card in fifty.
     let every: usize = std::env::var("EVERY").map_or(1, |n| n.parse().unwrap());
+    // With PART=7 the seventh of each, so fifty runs make a whole.
+    let part: usize = std::env::var("PART").map_or(0, |n| n.parse().unwrap());
     let cards: Vec<(CardDefId, String, String)> = real
         .to_bundle()
         .cards
         .iter()
         .filter(|c| (c.fully_supported || partly) && only.is_none_or(|n| *n == c.name))
+        .skip(part)
         .step_by(every)
         .map(|c| {
             let text = texts.get(&c.oracle_id).cloned().unwrap_or_default();

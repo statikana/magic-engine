@@ -9,7 +9,7 @@
 #   layout: planar      its Scryfall layout
 #   type: Plane         a word in its type line
 #   set: funny          the kind of set it's from, as Scryfall has it
-#   text: {TK}          something its text says
+#   text: {TK}          something its text says, reminders in brackets aside
 #   legal: never        it isn't allowed in Commander, and isn't banned either
 # The first group that fits is the reason.
 
@@ -42,6 +42,9 @@ Timmerian Fiends
 == It has to be thrown onto a real table
 Chaos Orb
 Falling Star
+
+== It fetches a card from outside the game, and Commander has none there
+text: outside the game
 
 == It needs stickers
 text: sticker

@@ -42,7 +42,14 @@ static GROUPS: LazyLock<Vec<(&'static str, Vec<Rule>)>> = LazyLock::new(|| {
 
 /// Why we don't mean to support it. `None` if we do.
 pub fn reason(card: &RawCardInput) -> Option<&'static str> {
-    let text = card.oracle_text.to_lowercase();
+    let mut inside = 0;
+    let said = card.oracle_text.chars().filter(|c| {
+        inside += i32::from(*c == '(');
+        let keep = inside == 0;
+        inside -= i32::from(*c == ')');
+        keep
+    });
+    let text = said.collect::<String>().to_lowercase();
     let fits = |r: &Rule| match r {
         Rule::Name(n) => card.name == *n,
         Rule::Layout(l) => card.scryfall_layout == *l,

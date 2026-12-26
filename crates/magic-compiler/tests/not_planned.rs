@@ -32,6 +32,14 @@ fn a_card_is_one_of_three() {
     assert_eq!(why.unwrap(), "It isn't allowed in Commander");
     let (_, why) = support(card("Test E", "Put a name sticker on it.", "not_legal"));
     assert_eq!(why.unwrap(), "It needs stickers", "the first that fits");
+    let (_, why) = support(card(
+        "Test F",
+        "Reveal a card you own from outside the game.",
+        "legal",
+    ));
+    assert!(why.unwrap().contains("outside the game"));
+    let learn = "Frobnicate. (You may reveal a Lesson card from outside the game.)";
+    assert_eq!(support(card("Test G", learn, "legal")), (false, None));
     // What works, works, whatever the list says.
     assert_eq!(
         support(card("Shahrazad", "{T}: Draw a card.", "banned")),
