@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mtg_engine::DeckSpec;
-use mtg_ir::{
+use magic_engine::DeckSpec;
+use magic_ir::{
     AbilityDef, ActivatedAbility, Amount, CardDatabase, CardDef, CardDefId, CardLayout,
     CardTypeMask, Characteristics, ColorMask, Condition, CostDef, CounterId, DeckDef, DeckEntry,
     EffectOp, EffectStep, EventFilter, EventKind, FaceDef, IR_V2_VERSION, InternTables, IrV2Bundle,
@@ -230,14 +230,14 @@ impl SynthBundleBuilder {
                 .types(CardTypeMask::INSTANT)
                 .spell_effect(
                     vec![TargetSpec {
-                        kind: mtg_ir::TargetKind::ObjectOrPlayer,
-                        filter: mtg_ir::ObjectFilter {
+                        kind: magic_ir::TargetKind::ObjectOrPlayer,
+                        filter: magic_ir::ObjectFilter {
                             zones: ZoneMask::BATTLEFIELD,
                             types_any: CardTypeMask::CREATURE | CardTypeMask::PLANESWALKER,
                             ..Default::default()
                         },
-                        player: Some(mtg_ir::PlayerFilter {
-                            relation: mtg_ir::PlayerRelation::Any,
+                        player: Some(magic_ir::PlayerFilter {
+                            relation: magic_ir::PlayerRelation::Any,
                         }),
                         min: 1,
                         max: 1,
@@ -293,7 +293,7 @@ impl SynthBundleBuilder {
                             reveal_drawn: false,
                         },
                         Selector::PlayerRef {
-                            player: mtg_ir::PlayerRef::You,
+                            player: magic_ir::PlayerRef::You,
                         },
                         Some(Amount::Const { n: count }),
                     )],
@@ -313,17 +313,17 @@ impl SynthBundleBuilder {
             c.mana_cost(mana_cost)
                 .types(CardTypeMask::ENCHANTMENT)
                 .static_ability(StaticDef {
-                    body: mtg_ir::StaticBody::Continuous {
-                        layer: mtg_ir::Layer::Layer7c,
-                        affected: mtg_ir::Affected::Filter {
-                            filter: Box::new(mtg_ir::ObjectFilter {
+                    body: magic_ir::StaticBody::Continuous {
+                        layer: magic_ir::Layer::Layer7c,
+                        affected: magic_ir::Affected::Filter {
+                            filter: Box::new(magic_ir::ObjectFilter {
                                 zones: ZoneMask::BATTLEFIELD,
                                 types_any: CardTypeMask::CREATURE,
-                                controller: Some(mtg_ir::RelativeControl::You),
+                                controller: Some(magic_ir::RelativeControl::You),
                                 ..Default::default()
                             }),
                         },
-                        modifier: mtg_ir::LayerMod::Pt {
+                        modifier: magic_ir::LayerMod::Pt {
                             power: Box::new(Amount::Const { n: p }),
                             toughness: Box::new(Amount::Const { n: t }),
                         },
@@ -955,8 +955,8 @@ pub fn simple_trigger(event: EventKind, filter: EventFilter) -> TriggerDef {
 
 pub fn target_creature() -> TargetSpec {
     TargetSpec {
-        kind: mtg_ir::TargetKind::Object,
-        filter: mtg_ir::ObjectFilter {
+        kind: magic_ir::TargetKind::Object,
+        filter: magic_ir::ObjectFilter {
             zones: ZoneMask::BATTLEFIELD,
             types_any: CardTypeMask::CREATURE,
             ..Default::default()
@@ -983,10 +983,10 @@ pub fn target_creature() -> TargetSpec {
 
 pub fn target_player() -> TargetSpec {
     TargetSpec {
-        kind: mtg_ir::TargetKind::Player,
-        filter: mtg_ir::ObjectFilter::default(),
-        player: Some(mtg_ir::PlayerFilter {
-            relation: mtg_ir::PlayerRelation::Any,
+        kind: magic_ir::TargetKind::Player,
+        filter: magic_ir::ObjectFilter::default(),
+        player: Some(magic_ir::PlayerFilter {
+            relation: magic_ir::PlayerRelation::Any,
         }),
         min: 1,
         max: 1,

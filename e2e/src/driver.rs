@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use mtg_engine::{
+use magic_engine::{
     Action, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec, EngineError, GameConfig,
     MacroAction, MatchSession, ObjectId, ObjectView, PlayerId, RngState, StepOutcome,
 };
-use mtg_ir::{CardDatabase, CardDefId, GamePhase};
+use magic_ir::{CardDatabase, CardDefId, GamePhase};
 
 use crate::assertions::{
     assert_active_has_legal_actions, assert_observation_consistency, assert_view_model_redaction,

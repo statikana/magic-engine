@@ -5,19 +5,19 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use mtg_engine::{
+use magic_e2e::assertions::{
+    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
+};
+use magic_e2e::cli::{TempDir, run_build_db, run_inspect_db_release};
+use magic_e2e::driver::{SessionDriver, play_deterministic_random_game};
+use magic_e2e::synth::{
+    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
+};
+use magic_engine::{
     Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec, EngineError,
     GameConfig, MacroAction, MatchSession, PlayerId, PowerToughness, RngMode, RngState, TargetRef,
 };
-use mtg_engine_e2e::assertions::{
-    assert_observation_consistency, assert_rename_invariance_with, assert_view_model_redaction,
-};
-use mtg_engine_e2e::cli::{TempDir, run_build_db, run_inspect_db_release};
-use mtg_engine_e2e::driver::{SessionDriver, play_deterministic_random_game};
-use mtg_engine_e2e::synth::{
-    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
-};
-use mtg_ir::{
+use magic_ir::{
     Affected, Amount, CardDatabase, CardDefId, CardLayout, CardTypeMask, DamageModMode,
     DamageModTarget, DamageScaleSpec, Duration, EffectOp, EffectStep, EtbChoiceSpec, EventFilter,
     EventKind, EventPattern, GamePhase, Layer, LayerMod, ManaColor, ModalDef, ModalMode,
@@ -25,7 +25,7 @@ use mtg_ir::{
     SearchDestination, SearchSpec, Selector, SupertypeMask, Zone, ZoneChangeMod, ZoneMask,
 };
 
-fn find_land(drv: &SessionDriver, p: PlayerId) -> Option<mtg_engine::ObjectId> {
+fn find_land(drv: &SessionDriver, p: PlayerId) -> Option<magic_engine::ObjectId> {
     drv.session.view_model(Some(p)).players[usize::from(p.0)]
         .hand
         .iter()
@@ -787,7 +787,7 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
     let modal = b.add_card("synth_modal_t4_07", "Synth Charm", |c| {
         c.mana_cost("{0}")
             .types(CardTypeMask::INSTANT)
-            .spell_ability(mtg_ir::SpellAbility {
+            .spell_ability(magic_ir::SpellAbility {
                 id: None,
                 additional_costs: vec![],
                 targets: vec![],
@@ -850,8 +850,8 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                 replaces: EventPattern {
                     event: EventKind::ZoneChange,
                     filter: EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
-                        detail: Some(mtg_ir::EventDetail::ZoneChange {
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
+                        detail: Some(magic_ir::EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
                             from_anywhere: false,

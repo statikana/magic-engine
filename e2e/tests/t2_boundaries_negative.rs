@@ -5,16 +5,16 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use mtg_engine::{
+use magic_e2e::assertions::{assert_observation_consistency, assert_view_model_redaction};
+use magic_e2e::cli::{TempDir, repo_root, run_build_db, run_inspect_db};
+use magic_e2e::driver::{SessionDriver, play_deterministic_random_game_driver};
+use magic_e2e::synth::{SynthBundleBuilder, effect_step, target_creature, target_player};
+use magic_engine::{
     Action, AttackTarget, CastRequest, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec,
     EngineError, GameConfig, MacroAction, MatchSession, ObjectId, PlayerId, PowerToughness,
     RngState, TargetRef,
 };
-use mtg_engine_e2e::assertions::{assert_observation_consistency, assert_view_model_redaction};
-use mtg_engine_e2e::cli::{TempDir, repo_root, run_build_db, run_inspect_db};
-use mtg_engine_e2e::driver::{SessionDriver, play_deterministic_random_game_driver};
-use mtg_engine_e2e::synth::{SynthBundleBuilder, effect_step, target_creature, target_player};
-use mtg_ir::{
+use magic_ir::{
     Amount, CardDatabase, CardDefId, CardLayout, CardTypeMask, ColorMask, Compare, CompareOp,
     CostDef, CostDelta, CostDeltaMode, EffectOp, EffectStep, FilterFlags, GamePhase, IR_V2_VERSION,
     InternTables, IrCodecError, IrV2Bundle, ManaColor, ManaCost, ObjectFilter, PlayerCounterKind,
@@ -327,7 +327,7 @@ fn t2_f05_02_token_leaves_battlefield_ceases_to_exist_at_sba() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
-                        token: Some(Box::new(mtg_ir::TokenSpec {
+                        token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Pawn".into(),
                             power: 1,
                             toughness: 1,
@@ -1088,7 +1088,7 @@ fn t2_f06_04_face_down_permanent_characteristics_and_turn_face_up() {
         drv.step_unchecked(
             PlayerId(0),
             Action::SpecialAction {
-                kind: mtg_engine::SpecialActionKind::TurnFaceUp { object: m_bf },
+                kind: magic_engine::SpecialActionKind::TurnFaceUp { object: m_bf },
             },
         )
         .is_err(),
@@ -1106,7 +1106,7 @@ fn t2_f06_04_face_down_permanent_characteristics_and_turn_face_up() {
     drv.step(
         PlayerId(0),
         Action::SpecialAction {
-            kind: mtg_engine::SpecialActionKind::TurnFaceUp { object: m_bf },
+            kind: magic_engine::SpecialActionKind::TurnFaceUp { object: m_bf },
         },
     )
     .unwrap();
@@ -1469,8 +1469,8 @@ fn t2_f07_03_negative_amount_clamps_to_zero_at_life_gain() {
                         player: PlayerRef::You,
                     },
                     Some(Amount::Stat {
-                        of: mtg_ir::Ref::Target { index: 0 },
-                        stat: mtg_ir::StatKind::Power,
+                        of: magic_ir::Ref::Target { index: 0 },
+                        stat: magic_ir::StatKind::Power,
                         lki: false,
                     }),
                 )],
@@ -2299,7 +2299,7 @@ fn t2_f13_01_choose_objects_min_zero_on_empty_candidates_no_deadlock() {
                 vec![],
                 vec![effect_step(
                     EffectOp::Search {
-                        spec: Box::new(mtg_ir::SearchSpec {
+                        spec: Box::new(magic_ir::SearchSpec {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::PLANESWALKER,
                                 ..Default::default()
@@ -2307,7 +2307,7 @@ fn t2_f13_01_choose_objects_min_zero_on_empty_candidates_no_deadlock() {
                             count: 2,
                             up_to: true,
                             stated_quality: true,
-                            destinations: vec![mtg_ir::SearchDestination {
+                            destinations: vec![magic_ir::SearchDestination {
                                 zone: Zone::Hand,
                                 tapped: false,
                                 on_top: false,
@@ -2426,7 +2426,7 @@ fn t2_f13_04_x_equals_zero_tokens_or_damage_does_nothing() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
-                        token: Some(Box::new(mtg_ir::TokenSpec {
+                        token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Wisp".into(),
                             power: 1,
                             toughness: 1,
@@ -3168,7 +3168,7 @@ fn t2_f17_03_verify_layer_cache_feature_enabled_build_check() {
             "--manifest-path",
             root.join("Cargo.toml").to_str().unwrap(),
             "-p",
-            "mtg-engine",
+            "magic-engine",
             "--features",
             "verify-layer-cache",
             "--target-dir",
@@ -3178,7 +3178,7 @@ fn t2_f17_03_verify_layer_cache_feature_enabled_build_check() {
         .unwrap();
     assert!(
         out.status.success(),
-        "cargo check -p mtg-engine --features verify-layer-cache failed:\n{}",
+        "cargo check -p magic-engine --features verify-layer-cache failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

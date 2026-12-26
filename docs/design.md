@@ -5,10 +5,10 @@ How the engine is put together and the rules it keeps. What the crates are and h
 ## From card text to a game
 
 ```
-Scryfall oracle-cards.jsonl  --mtg-compiler-->  card IR  --mtg-ir-->  cards.bin  -->  MatchSession (mtg-engine)
+Scryfall oracle-cards.jsonl  --magic-compiler-->  card IR  --magic-ir-->  cards.bin  -->  MatchSession (magic-engine)
 ```
 
-**Only the compiler reads English.** The engine, the bindings and the AI work from the IR (`mtg-ir`).
+**Only the compiler reads English.** The engine, the bindings and the AI work from the IR (`magic-ir`).
 
 - The engine never looks at a card's text or decides anything by its name. Names count only where the rules compare names (the legend rule, "a card named ..."). Renaming a card changes nothing, which is why tests can use made-up cards.
 - A card's IR depends on the card alone. What depends on the game stays symbolic (`Amount`, `PlayerRef`).
@@ -84,7 +84,7 @@ What's there:
 
 - `observe(player)`: the game as numbers from that player's side, next to their legal moves.
 - `determinize(player, rng)`: a copy of the game where everything that player can't know is dealt again at random. Nothing hidden may leak into it.
-- In `mtg-ai`: the `Agent` and `StateEvaluator` traits, a simple evaluator (life, cards and permanents) and a random player.
-- In `mtg-py`: `VecEnvCore`, many games stepped together. Python itself can only load a card database so far.
+- In `magic-ai`: the `Agent` and `StateEvaluator` traits, a simple evaluator (life, cards and permanents) and a random player.
+- In `magic-py`: `VecEnvCore`, many games stepped together. Python itself can only load a card database so far.
 
 Not built yet, in the order planned: tree search over determinized games (ISMCTS) with one win chance per player, so it also works at a table of four; Python bindings for `VecEnvCore`; then a network trained on kept games and self-play, plugged in as a `StateEvaluator`.

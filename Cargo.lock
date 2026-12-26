@@ -272,49 +272,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "memchr"
-version = "2.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memoffset"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
-dependencies = [
- "autocfg",
-]
-
-[[package]]
-name = "mtg-ai"
+name = "magic-ai"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "serde",
  "smallvec",
 ]
 
 [[package]]
-name = "mtg-cli"
+name = "magic-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "mtg-compiler",
- "mtg-engine",
- "mtg-ir",
+ "magic-compiler",
+ "magic-engine",
+ "magic-ir",
  "serde",
  "serde_json",
  "smallvec",
 ]
 
 [[package]]
-name = "mtg-compiler"
+name = "magic-compiler"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "mtg-ir",
+ "magic-ir",
  "serde",
  "serde_json",
  "smallvec",
@@ -323,11 +308,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-engine"
+name = "magic-e2e"
+version = "0.1.0"
+dependencies = [
+ "magic-engine",
+ "magic-ir",
+ "postcard",
+ "serde",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
+name = "magic-engine"
 version = "0.1.0"
 dependencies = [
  "bitflags",
- "mtg-ir",
+ "magic-ir",
  "postcard",
  "serde",
  "serde_json",
@@ -336,19 +333,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-engine-e2e"
-version = "0.1.0"
-dependencies = [
- "mtg-engine",
- "mtg-ir",
- "postcard",
- "serde",
- "serde_json",
- "smallvec",
-]
-
-[[package]]
-name = "mtg-ir"
+name = "magic-ir"
 version = "0.1.0"
 dependencies = [
  "bitflags",
@@ -361,22 +346,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtg-py"
+name = "magic-py"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "pyo3",
 ]
 
 [[package]]
-name = "mtg-wasm"
+name = "magic-wasm"
 version = "0.1.0"
 dependencies = [
- "mtg-engine",
- "mtg-ir",
+ "magic-engine",
+ "magic-ir",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "memchr"
+version = "2.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
 ]
 
 [[package]]

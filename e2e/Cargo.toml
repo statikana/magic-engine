@@ -1,17 +1,17 @@
 [package]
-name = "mtg-engine-e2e"
+name = "magic-e2e"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Standalone opaque-box E2E test suite for mtg-engine, mtg-ir, and mtg-cli"
+description = "Standalone opaque-box E2E test suite for magic-engine, magic-ir, and magic-cli"
 
 [features]
 default = []
-verify-layer-cache = ["mtg-engine/verify-layer-cache"]
+verify-layer-cache = ["magic-engine/verify-layer-cache"]
 
 [dependencies]
-mtg-ir = { path = "../crates/mtg-ir" }
-mtg-engine = { path = "../crates/mtg-engine" }
+magic-ir = { path = "../crates/magic-ir" }
+magic-engine = { path = "../crates/magic-engine" }
 postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 smallvec = { version = "1", features = ["serde"] }

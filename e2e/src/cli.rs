@@ -1,4 +1,4 @@
-//! CLI subprocess wrappers (`mtg-cli` & Node TS bridge scripts) and RAII `/tmp/e2e_*` scratch dir.
+//! CLI subprocess wrappers (`magic-cli` & Node TS bridge scripts) and RAII `/tmp/e2e_*` scratch dir.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
-static MTG_CLI_DEBUG_BIN: OnceLock<PathBuf> = OnceLock::new();
-static MTG_CLI_RELEASE_BIN: OnceLock<PathBuf> = OnceLock::new();
+static MAGIC_CLI_DEBUG_BIN: OnceLock<PathBuf> = OnceLock::new();
+static MAGIC_CLI_RELEASE_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct CliOutput {
@@ -76,9 +76,9 @@ fn target_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| repo_root().join("target"), PathBuf::from)
 }
 
-pub fn mtg_cli_binary() -> &'static PathBuf {
-    MTG_CLI_DEBUG_BIN.get_or_init(|| {
-        if let Ok(explicit) = std::env::var("MTG_CLI_BIN") {
+pub fn magic_cli_binary() -> &'static PathBuf {
+    MAGIC_CLI_DEBUG_BIN.get_or_init(|| {
+        if let Ok(explicit) = std::env::var("MAGIC_CLI_BIN") {
             return PathBuf::from(explicit);
         }
         let root = repo_root();
@@ -88,21 +88,21 @@ pub fn mtg_cli_binary() -> &'static PathBuf {
             .arg("--manifest-path")
             .arg(&manifest)
             .arg("--bin")
-            .arg("mtg-cli")
+            .arg("magic-cli")
             .output()
-            .expect("failed to invoke cargo build for mtg-cli");
+            .expect("failed to invoke cargo build for magic-cli");
         assert!(
             output.status.success(),
-            "cargo build --bin mtg-cli failed:\nstdout: {}\nstderr: {}",
+            "cargo build --bin magic-cli failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        target_dir().join("debug").join("mtg-cli")
+        target_dir().join("debug").join("magic-cli")
     })
 }
 
-pub fn mtg_cli_release_binary() -> &'static PathBuf {
-    MTG_CLI_RELEASE_BIN.get_or_init(|| {
+pub fn magic_cli_release_binary() -> &'static PathBuf {
+    MAGIC_CLI_RELEASE_BIN.get_or_init(|| {
         let root = repo_root();
         let manifest = root.join("Cargo.toml");
         let output = Command::new("cargo")
@@ -111,16 +111,16 @@ pub fn mtg_cli_release_binary() -> &'static PathBuf {
             .arg("--manifest-path")
             .arg(&manifest)
             .arg("--bin")
-            .arg("mtg-cli")
+            .arg("magic-cli")
             .output()
-            .expect("failed to invoke cargo build --release for mtg-cli");
+            .expect("failed to invoke cargo build --release for magic-cli");
         assert!(
             output.status.success(),
-            "cargo build --release --bin mtg-cli failed:\nstdout: {}\nstderr: {}",
+            "cargo build --release --bin magic-cli failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        target_dir().join("release").join("mtg-cli")
+        target_dir().join("release").join("magic-cli")
     })
 }
 
@@ -138,7 +138,7 @@ fn run_bin(bin: &Path, args: &[&str]) -> CliOutput {
 }
 
 pub fn run_build_db(input_json: &Path, out_bin: &Path, raw: bool, level: Option<i32>) -> CliOutput {
-    let bin = mtg_cli_binary();
+    let bin = magic_cli_binary();
     let in_s = input_json.to_string_lossy().into_owned();
     let out_s = out_bin.to_string_lossy().into_owned();
     let mut args: Vec<String> = vec!["build-db".into(), in_s, "--out".into(), out_s];
@@ -154,11 +154,11 @@ pub fn run_build_db(input_json: &Path, out_bin: &Path, raw: bool, level: Option<
 }
 
 pub fn run_inspect_db(db_bin: &Path, verify_precons: bool) -> CliOutput {
-    run_inspect_db_with_bin(mtg_cli_binary(), db_bin, verify_precons)
+    run_inspect_db_with_bin(magic_cli_binary(), db_bin, verify_precons)
 }
 
 pub fn run_inspect_db_release(db_bin: &Path, verify_precons: bool) -> CliOutput {
-    run_inspect_db_with_bin(mtg_cli_release_binary(), db_bin, verify_precons)
+    run_inspect_db_with_bin(magic_cli_release_binary(), db_bin, verify_precons)
 }
 
 fn run_inspect_db_with_bin(bin: &Path, db_bin: &Path, verify_precons: bool) -> CliOutput {

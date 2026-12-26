@@ -2,15 +2,15 @@
 //!
 //! Covers 15 tests: `T2-F08-01..05`, `T2-F09-01..05`, `T2-F10-01..05`.
 
-use mtg_engine::{
+use magic_e2e::driver::SessionDriver;
+use magic_e2e::synth::{
+    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
+};
+use magic_engine::{
     Action, ChoiceAnswer, ChoiceRequest, DecisionState, DeckSpec, EngineError, GameConfig,
     MacroAction, PlayerId, PowerToughness, TargetRef,
 };
-use mtg_engine_e2e::driver::SessionDriver;
-use mtg_engine_e2e::synth::{
-    SynthBundleBuilder, effect_step, simple_trigger, target_creature, target_player,
-};
-use mtg_ir::{
+use magic_ir::{
     Affected, Amount, CardDefId, CardTypeMask, ColorMask, CompareOp, Condition, DamageModMode,
     DamageModTarget, DamagePreventionSpec, DamageScaleSpec, Duration, EffectOp, EventDetail,
     EventFilter, EventKind, EventPattern, GamePhase, Layer, LayerMod, ManaColor, ObjectFilter,
@@ -38,7 +38,7 @@ fn build_60_pair(land: CardDefId, filler: CardDefId, specials: &[CardDefId]) -> 
     vec![d.clone(), d]
 }
 
-fn find_land_in_hand(drv: &SessionDriver, p: PlayerId) -> Option<mtg_engine::ObjectId> {
+fn find_land_in_hand(drv: &SessionDriver, p: PlayerId) -> Option<magic_engine::ObjectId> {
     drv.session.view_model(Some(p)).players[usize::from(p.0)]
         .hand
         .iter()
@@ -78,7 +78,7 @@ fn t2_f08_01_negative_toughness_evaluates_unclamped_before_sba() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -894,7 +894,7 @@ fn t2_f09_04_unpreventable_damage_does_not_deplete_finite_shield_cr615_12() {
             .types(CardTypeMask::ENCHANTMENT)
             .static_ability(StaticDef {
                 body: StaticBody::RuleModifier {
-                    rule: mtg_ir::RuleMod::DamageCantBePrevented,
+                    rule: magic_ir::RuleMod::DamageCantBePrevented,
                     who: PlayerFilter {
                         relation: PlayerRelation::Any,
                     },
@@ -1203,7 +1203,7 @@ fn t2_f10_01_trigger_with_zero_legal_targets_removed_from_stack_cr603_3d() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::SelfObj),
+                        object: Some(magic_ir::TriggerSubject::SelfObj),
                         detail: Some(EventDetail::ZoneChange {
                             from: ZoneMask::ALL,
                             to: Some(Zone::Battlefield),
@@ -1356,7 +1356,7 @@ fn t2_f10_03_simultaneous_multi_object_trigger_queue_ordering() {
                 simple_trigger(
                     EventKind::ZoneChange,
                     EventFilter {
-                        object: Some(mtg_ir::TriggerSubject::Filter {
+                        object: Some(magic_ir::TriggerSubject::Filter {
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::CREATURE,
                                 ..Default::default()
@@ -1393,7 +1393,7 @@ fn t2_f10_03_simultaneous_multi_object_trigger_queue_ordering() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
-                        token: Some(Box::new(mtg_ir::TokenSpec {
+                        token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Bug".into(),
                             power: 1,
                             toughness: 1,
@@ -1479,7 +1479,7 @@ fn t2_f10_04_once_each_turn_trigger_suppression() {
         c.mana_cost("{0}")
             .types(CardTypeMask::ENCHANTMENT)
             .triggered_ability(
-                mtg_ir::TriggerDef {
+                magic_ir::TriggerDef {
                     only_once_per_turn: true,
                     ..simple_trigger(EventKind::DrawCard, EventFilter::default())
                 },
@@ -1574,7 +1574,7 @@ fn t2_f10_05_delayed_trigger_expires_after_one_firing_cr603_7() {
                 vec![],
                 vec![effect_step(
                     EffectOp::DelayedTrigger {
-                        delayed: Some(mtg_ir::DelayedTriggerPayload {
+                        delayed: Some(magic_ir::DelayedTriggerPayload {
                             trigger: Box::new(simple_trigger(
                                 EventKind::PhaseBegin,
                                 EventFilter {

@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use mtg_engine::{
+use magic_engine::{
     Action, DecisionState, DeckSpec, GameConfig, MatchSession, PlayerId, StepOutcome,
 };
-use mtg_ir::{CardDatabase, IrV2Bundle, Zone};
+use magic_ir::{CardDatabase, IrV2Bundle, Zone};
 
 /// Verifies `view_model(Some(seat))` redacts opponent hands and `view_model(None)` redacts all
 /// players' hands while preserving accurate `hand_count`s.
@@ -193,8 +193,8 @@ fn run_script(
     script: &[(PlayerId, Action)],
 ) -> (
     Vec<StepOutcome>,
-    mtg_engine::ClientViewModel,
-    mtg_engine::ReplayLog,
+    magic_engine::ClientViewModel,
+    magic_engine::ReplayLog,
 ) {
     let mut session = MatchSession::new(Arc::clone(db), config.clone(), decks.to_vec(), seed)
         .expect("session init");

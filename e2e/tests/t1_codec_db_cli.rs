@@ -1,12 +1,12 @@
-//! Tier 1 Opaque-Box E2E Tests: Features F1–F4 (IR v2 Schema, Codec, TS Bridge, `mtg-cli`, ``).
+//! Tier 1 Opaque-Box E2E Tests: Features F1–F4 (IR v2 Schema, Codec, TS Bridge, `magic-cli`, ``).
 //!
 //! Covers 20 tests: `T1-F01-01..05`, `T1-F02-01..05`, `T1-F03-01..05`, `T1-F04-01..05`.
 
 use std::process::Command;
 
-use mtg_engine_e2e::cli::{TempDir, repo_root, run_build_db, run_inspect_db};
-use mtg_engine_e2e::synth::SynthBundleBuilder;
-use mtg_ir::{
+use magic_e2e::cli::{TempDir, repo_root, run_build_db, run_inspect_db};
+use magic_e2e::synth::SynthBundleBuilder;
+use magic_ir::{
     Amount, CardDatabase, CardTypeMask, ColorMask, CounterId, FilterFlags, IR_V2_VERSION,
     ManaColor, ManaCost, ManaPip, ReplacementWith, SupertypeMask, Zone, ZoneChangeMod, ZoneMask,
 };
@@ -22,7 +22,7 @@ fn parse_decode_ms(stdout: &str) -> Option<f64> {
 }
 
 // ============================================================================
-// F1: `mtg-ir` Schema & Codec Fixes (5 cases)
+// F1: `magic-ir` Schema & Codec Fixes (5 cases)
 // ============================================================================
 
 #[test]
@@ -194,7 +194,7 @@ fn t1_f01_04_card_database_raw_and_zstd_round_trip() {
 }
 
 #[test]
-fn t1_f01_05_mtg_ir_no_default_features_wasm_safe_check() {
+fn t1_f01_05_magic_ir_no_default_features_wasm_safe_check() {
     let tmp = TempDir::new("f01_05");
     let root = repo_root();
     let out = Command::new("cargo")
@@ -203,16 +203,16 @@ fn t1_f01_05_mtg_ir_no_default_features_wasm_safe_check() {
             "--manifest-path",
             root.join("Cargo.toml").to_str().unwrap(),
             "-p",
-            "mtg-ir",
+            "magic-ir",
             "--no-default-features",
             "--target-dir",
             tmp.path().to_str().unwrap(),
         ])
         .output()
-        .expect("failed to run cargo check -p mtg-ir --no-default-features");
+        .expect("failed to run cargo check -p magic-ir --no-default-features");
     assert!(
         out.status.success(),
-        "cargo check -p mtg-ir --no-default-features failed:\n{}",
+        "cargo check -p magic-ir --no-default-features failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -230,7 +230,7 @@ fn t1_f01_05_mtg_ir_no_default_features_wasm_safe_check() {
 // ============================================================================
 
 // ============================================================================
-// F3: Binary Card DB Build & Verification (`mtg-cli`) (5 cases)
+// F3: Binary Card DB Build & Verification (`magic-cli`) (5 cases)
 // ============================================================================
 
 #[test]
