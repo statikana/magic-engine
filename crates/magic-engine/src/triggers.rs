@@ -27,7 +27,7 @@ use crate::layers::predicates::{GrantedAbilityEntry, StaticGrantOrigin};
 use crate::state::{
     DirtyMask, EngineError, GameState, LkiSnapshot, NONE_OBJECT_ID, ObjectFlags,
     ReplacementGrantOrigin, ResolutionBinding, StackChoices, StackEntry, StackEntryKind, arc_serde,
-    opt_arc_serde,
+    opt_arc_serde, vec_arc_serde,
 };
 
 /// Maximum recursion depth for inline triggered mana abilities (`CR 605.1b / 605.4a`).
@@ -302,6 +302,9 @@ pub struct PendingReflexiveTrigger {
     pub event_amount: Option<i32>,
     pub bindings: Vec<ResolutionBinding>,
     pub x_value: u32,
+    /// "When you do, it deals damage equal to the sacrificed creature's power."
+    #[serde(with = "vec_arc_serde")]
+    pub paid_with: Vec<Arc<LkiSnapshot>>,
 }
 
 /// Trigger metadata stored on [`GameState`] keyed by [`StackItemId`] (keeps [`StackEntry`] untouched).
@@ -5191,7 +5194,10 @@ fn push_reflexive_trigger_to_stack(
             lki: Arc::clone(&rt.source_lki),
         },
         controller: rt.controller,
-        choices: StackChoices::default(),
+        choices: StackChoices {
+            cost_lki: rt.paid_with.clone(),
+            ..StackChoices::default()
+        },
         targets: Vec::new(),
         x_value: rt.x_value,
         paid_mana_colors: ColorMask::empty(),
@@ -6306,6 +6312,7 @@ mod tests {
         queue_reflexive_trigger(
             &mut state,
             PendingReflexiveTrigger {
+                paid_with: Vec::new(),
                 id: 0,
                 controller: PlayerId(0),
                 source: mult_bf,
@@ -9464,6 +9471,7 @@ mod tests {
             state
                 .pending_reflexive_triggers_mut()
                 .push(PendingReflexiveTrigger {
+                    paid_with: Vec::new(),
                     id: 1,
                     controller: PlayerId(0),
                     source: bear,

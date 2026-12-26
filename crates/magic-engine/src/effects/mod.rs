@@ -150,6 +150,7 @@ pub(crate) fn do_at_once(
     crate::triggers::queue_reflexive_trigger(
         state,
         crate::triggers::PendingReflexiveTrigger {
+            paid_with: Vec::new(),
             id: 0,
             controller,
             source,

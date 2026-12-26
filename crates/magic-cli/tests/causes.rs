@@ -986,6 +986,10 @@ fn what_you_may_pay_with_is_yours_to_pick() {
         assert_eq!(life(&t, 0), 20 + gained);
         assert!(t.on_table(ME, what).is_none());
     }
+    // The same after "when you do", which is an ability of its own.
+    let text = "You may sacrifice a creature. When you do, you gain life equal to the sacrificed creature's power.";
+    let (t, _) = answering(text, &["t_big"], 0);
+    assert_eq!(life(&t, 0), 29);
     let text = "You may discard a card. If you do, you gain 4 life.";
     let (t, asked) = answering(text, &["t_big"], 0);
     assert_eq!((life(&t, 0), asked.len()), (24, 2));

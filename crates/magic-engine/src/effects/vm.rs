@@ -945,6 +945,7 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
         .clone()
         .or_else(|| snapshot_for_binding(state, source))
         .unwrap_or_else(|| Arc::new(empty_lki(source, vm.controller)));
+    let paid_with = with_vm_eval(state, |ctx, _| ctx.cost_lki().to_vec());
     let ev_obj = vm.step_acted_ids.first().copied().or(vm.event_object);
     let ev_lki = ev_obj.and_then(|id| snapshot_for_binding(state, id));
     triggers::queue_reflexive_trigger(
@@ -961,6 +962,7 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
             event_amount: vm.event_amount.or(Some(vm.last_effect_amount)),
             bindings: frame.bindings.clone(),
             x_value: vm.x_value,
+            paid_with,
         },
     );
 }

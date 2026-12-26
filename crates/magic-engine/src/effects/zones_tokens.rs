@@ -155,10 +155,11 @@ pub(crate) fn apply_post_zone_move_effects(
                 AtomicEventKind::Sacrificed {
                     player: obj_ctrl,
                     object: raw.old_id,
-                    lki,
+                    lki: Arc::clone(&lki),
                 },
             );
             if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                vm.paid_with.push(lki);
                 if !pre_types.contains(CardTypeMask::LAND) {
                     vm.step_way_stats.sacrificed_nonland_this_way = true;
                 }

@@ -57,7 +57,7 @@ pub(crate) mod opt_arc_serde {
     }
 }
 
-mod vec_arc_serde {
+pub(crate) mod vec_arc_serde {
     use super::*;
 
     pub fn serialize<S: Serializer, T: Serialize>(
@@ -1949,7 +1949,7 @@ pub struct ResolutionVmState {
     pub coin_heads_count: i32,
     pub counters_removed_this_way: i32,
     pub step_way_stats: StepWayStats,
-    /// What was sacrificed, discarded or tapped to pay in the middle of it.
+    /// What was sacrificed in the middle of it, or went to pay for something.
     #[serde(with = "vec_arc_serde")]
     pub paid_with: Vec<Arc<LkiSnapshot>>,
 }
@@ -4114,6 +4114,9 @@ impl GameState {
                 push_oid(&mut keep, eo);
             }
             if let Some(ref lki) = rtrig.event_lki {
+                push_lki(&mut keep, lki);
+            }
+            for lki in &rtrig.paid_with {
                 push_lki(&mut keep, lki);
             }
             push_bindings(&mut keep, &rtrig.bindings);
