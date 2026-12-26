@@ -542,6 +542,9 @@ pub fn apply_choice_answer(
                 let made = crate::mana::make_mana_after_all(state, &prompt.after, payment)?;
                 return after_mana(state, made);
             }
+            if !prompt.after.is_resolving() {
+                return crate::casting::finish_special_action(state, &prompt.after, payment);
+            }
             let outcome =
                 crate::effects::resume_after_payment(state, &prompt.after, Some(payment))?;
             after_resolution(state, outcome)

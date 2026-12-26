@@ -23,7 +23,6 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{has_keyword, has_phasing};
 use crate::layers::predicates::GrantedAbilityEntry;
 use crate::mana::{clear_mana_pools_at_cleanup, empty_mana_pools_for_step};
-use crate::payment::After;
 use crate::replace::{
     ReplacementOutcome, ReplacementResult, clear_eot_prevention_shields,
     prune_stale_prevention_shields, resolve_draw, resolve_put_counters, resolve_untap,
@@ -529,7 +528,7 @@ pub fn apply_concede(
                         }
                     }
                 }
-                PromptOwner::Payment(p) if !matches!(p.after, After::ManaAbility { .. }) => {
+                PromptOwner::Payment(p) if p.after.is_resolving() => {
                     let outcome = crate::effects::resume_after_payment(state, &p.after, None)?;
                     if matches!(outcome, crate::effects::FrameOutcome::Completed) {
                         crate::stack::finish_or_resume_stack_resolution(state)?;

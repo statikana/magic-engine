@@ -43,6 +43,7 @@ use crate::mana::{
     can_pay_mana_from_pool_with_life_reserve_cached, colors_from_mask, deduct_mana_for_context,
     enumerate_mana_abilities_cached,
 };
+use crate::payment::{After, Outcome, Payment};
 use crate::replace::ReplacementOutcome;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
@@ -4557,7 +4558,6 @@ pub fn apply_special_action(
                     "permanent cannot be turned face up".into(),
                 ));
             }
-            let active_fi = obj.active_face_index();
             let fd = state
                 .rare(object)
                 .and_then(|r| r.face_down.as_deref())
@@ -4575,62 +4575,14 @@ pub fn apply_special_action(
                     "cannot pay turn-up non-mana costs".into(),
                 ));
             }
-            if let Some(cost) = &fd.turn_up_mana_cost {
-                pay_special_action_mana(
-                    state,
-                    player,
-                    object,
-                    active_fi,
-                    Zone::Battlefield,
-                    ManaSpendContextKind::SpecialAction,
-                    cost,
-                )?;
-            }
-            for c in &fd.turn_up_cost_defs {
-                if fd.turn_up_mana_cost.is_some() && matches!(c, CostDef::Mana { .. }) {
-                    continue;
-                }
-                let _ = execute_non_mana_cost_step(state, player, object, c, &[], None, None)?;
-            }
-            turn_face_up(state, object)?;
-            if fd.kind == FaceDownKind::Megamorph
-                && let Some(plus_cid) = state.db().counter_id("+1/+1")
-            {
-                match crate::replace::resolve_put_counters(
-                    state,
-                    object,
-                    plus_cid,
-                    1,
-                    Some(player),
-                    Some(object),
-                )? {
-                    crate::replace::ReplacementResult::Resolved(outcome) => {
-                        crate::effects::counters_mods::apply_resolved_put_counters(
-                            state, &outcome, player,
-                        );
-                    }
-                    crate::replace::ReplacementResult::Paused { .. } => {
-                        state.set_pending_replacement_resume(Some(
-                            crate::state::ReplacementResumeHook::MegamorphTurnFaceUp {
-                                object,
-                                player,
-                            },
-                        ));
-                        return Ok(());
-                    }
-                }
-            }
-            emit_event(
+            pay_for_special_action(
                 state,
-                AtomicEventKind::TurnedFaceUp {
-                    object,
-                    player,
-                    x_value: None,
-                },
-            );
-            flush_triggers(state);
-            let _ = prepare_next_untargeted_stack_trigger(state)?;
-            Ok(())
+                player,
+                object,
+                fd.turn_up_mana_cost.as_ref(),
+                &fd.turn_up_cost_defs,
+                After::TurnFaceUp,
+            )
         }
         SpecialActionKind::Foretell { object } => {
             if state.active_player() != player {
@@ -4769,46 +4721,14 @@ pub fn apply_special_action(
                     "cannot pay Plot non-mana costs".into(),
                 ));
             }
-            if let Some(cost) = &pk.cost {
-                pay_special_action_mana(
-                    state,
-                    player,
-                    object,
-                    0,
-                    Zone::Hand,
-                    ManaSpendContextKind::SpecialAction,
-                    cost,
-                )?;
-            }
-            for c in &pk.cost_defs {
-                if pk.cost.is_some() && matches!(c, CostDef::Mana { .. }) {
-                    continue;
-                }
-                let _ = execute_non_mana_cost_step(state, player, object, c, &[], None, None)?;
-            }
-            let mv = move_object(state, object, Zone::Exile, MoveRawOptions::default(), None)?;
-            if let MoveObjectOutcome::Moved(raw) = mv {
-                let new_id = raw.new_id.unwrap_or(raw.old_id);
-                let cur_turn = state.turn_number();
-                if let Some(o) = state.object_mut(new_id) {
-                    o.flags.insert(ObjectFlags::ENTERED_THIS_TURN);
-                }
-                if let Some(rare) = state.rare_or_default(new_id) {
-                    rare.plotted_by = Some(player);
-                    rare.plotted_turn = Some(cur_turn);
-                }
-                state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::EXILE);
-                emit_event(
-                    state,
-                    AtomicEventKind::Plot {
-                        player,
-                        object: new_id,
-                    },
-                );
-                flush_triggers(state);
-                let _ = prepare_next_untargeted_stack_trigger(state)?;
-            }
-            Ok(())
+            pay_for_special_action(
+                state,
+                player,
+                object,
+                pk.cost.as_ref(),
+                &pk.cost_defs,
+                After::Plot,
+            )
         }
         SpecialActionKind::Suspend { .. }
         | SpecialActionKind::CompanionToHand
@@ -4816,6 +4736,127 @@ pub fn apply_special_action(
             "this special action is deferred to Phase 2",
         )),
     }
+}
+
+/// Asks what there is to choose about the cost, pays it and does it.
+fn pay_for_special_action(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    mana: Option<&ManaCost>,
+    others: &[CostDef],
+    after: After,
+) -> Result<(), EngineError> {
+    let mut costs = Vec::new();
+    if let Some(cost) = mana {
+        costs.push(CostDef::Mana {
+            cost: cost.clone(),
+            x_spend_colors: ColorMask::empty(),
+            x_colored_only: false,
+            x_max_one_per_color: false,
+        });
+    }
+    let more = others
+        .iter()
+        .filter(|c| mana.is_none() || !matches!(c, CostDef::Mana { .. }));
+    costs.extend(more.cloned());
+    let mut payment = Payment::new(player, object, costs, None);
+    payment.special_action = true;
+    match payment.go_on(state, after.clone())? {
+        Outcome::Asks { .. } => Ok(()),
+        Outcome::Ready(payment) => finish_special_action(state, &after, payment),
+    }
+}
+
+/// When everything it costs is chosen.
+pub(crate) fn finish_special_action(
+    state: &mut GameState,
+    after: &After,
+    payment: Payment,
+) -> Result<(), EngineError> {
+    let (player, object) = (payment.payer, payment.source);
+    let x = payment.pay(state)?.x;
+    match after {
+        After::TurnFaceUp => finish_turning_face_up(state, player, object, x),
+        After::Plot => finish_plotting(state, player, object),
+        _ => Err(EngineError::IllegalAction(
+            "that wasn't for a special action".into(),
+        )),
+    }
+}
+
+fn finish_turning_face_up(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    x: u32,
+) -> Result<(), EngineError> {
+    let megamorph = state
+        .rare(object)
+        .and_then(|r| r.face_down.as_deref())
+        .is_some_and(|f| f.kind == FaceDownKind::Megamorph);
+    turn_face_up(state, object)?;
+    if megamorph && let Some(plus_cid) = state.db().counter_id("+1/+1") {
+        match crate::replace::resolve_put_counters(
+            state,
+            object,
+            plus_cid,
+            1,
+            Some(player),
+            Some(object),
+        )? {
+            crate::replace::ReplacementResult::Resolved(outcome) => {
+                crate::effects::counters_mods::apply_resolved_put_counters(state, &outcome, player);
+            }
+            crate::replace::ReplacementResult::Paused { .. } => {
+                state.set_pending_replacement_resume(Some(
+                    crate::state::ReplacementResumeHook::MegamorphTurnFaceUp { object, player },
+                ));
+                return Ok(());
+            }
+        }
+    }
+    emit_event(
+        state,
+        AtomicEventKind::TurnedFaceUp {
+            object,
+            player,
+            x_value: Some(x),
+        },
+    );
+    flush_triggers(state);
+    let _ = prepare_next_untargeted_stack_trigger(state)?;
+    Ok(())
+}
+
+fn finish_plotting(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+) -> Result<(), EngineError> {
+    let mv = move_object(state, object, Zone::Exile, MoveRawOptions::default(), None)?;
+    if let MoveObjectOutcome::Moved(raw) = mv {
+        let new_id = raw.new_id.unwrap_or(raw.old_id);
+        let cur_turn = state.turn_number();
+        if let Some(o) = state.object_mut(new_id) {
+            o.flags.insert(ObjectFlags::ENTERED_THIS_TURN);
+        }
+        if let Some(rare) = state.rare_or_default(new_id) {
+            rare.plotted_by = Some(player);
+            rare.plotted_turn = Some(cur_turn);
+        }
+        state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::EXILE);
+        emit_event(
+            state,
+            AtomicEventKind::Plot {
+                player,
+                object: new_id,
+            },
+        );
+        flush_triggers(state);
+        let _ = prepare_next_untargeted_stack_trigger(state)?;
+    }
+    Ok(())
 }
 
 fn pay_special_action_mana(

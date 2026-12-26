@@ -5,7 +5,9 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
+use magic_engine::{
+    Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, SpecialActionKind, TargetRef,
+};
 use table::*;
 
 fn spell(text: &str) -> RawCardInput {
@@ -940,13 +942,19 @@ fn answering(text: &str, want: &[&str], number: i32) -> (Table, Vec<String>) {
     let mut t = with_bears(text, &[big, mana()], &["t_big", "t_big", "t_mana"]);
     t.play(ME, "t_big", vec![]);
     t.play(ME, "t_mana", vec![]);
+    respond(&mut t, "t_spell");
+    let asked = answer_all(&mut t, want, number);
+    (t, asked)
+}
+
+/// Answers everything until nothing is left to resolve. "2 ChooseObjects": what player 2 was asked.
+fn answer_all(t: &mut Table, want: &[&str], number: i32) -> Vec<String> {
     let wanted: Vec<_> = want.iter().map(|w| t.def(w)).collect();
     let mut asked = Vec::new();
-    respond(&mut t, "t_spell");
-    for _ in 0..40 {
+    for _ in 0..60 {
         let quiet = matches!(t.drv.decision(), DecisionState::Priority);
         if quiet && t.drv.session.state().stack().is_empty() {
-            return (t, asked);
+            return asked;
         }
         let who = t.drv.session.current_actor().unwrap();
         let all = t.drv.session.legal_actions(who);
@@ -1012,4 +1020,69 @@ fn you_may_pay_x_asks_for_x() {
     let (t, asked) = answering(text, &[], 3);
     assert_eq!(asked, ["YesNo", "ChooseNumber"]);
     assert_eq!(life(&t, 0), 23);
+}
+
+/// A creature that's too expensive to cast any other way, face down on the table in turn 3.
+fn face_down(text: &str) -> (Table, ObjectId) {
+    let mut hidden = creature("t_hidden", "Test Hidden", "4", text);
+    hidden.mana_cost = "{20}".into();
+    let cards = [hidden, creature("t_big", "Test Big", "9", ""), mana()];
+    let hand = ["t_hidden", "t_big", "t_mana", "t_mana"];
+    let mut t = with_bears("You gain 1 life.", &cards, &hand);
+    for _ in 0..2 {
+        t.play(ME, "t_mana", vec![]);
+    }
+    t.play(ME, "t_big", vec![]);
+    let object = t.in_hand(ME, "t_hidden");
+    let legal = t.drv.session.legal_actions(ME);
+    let begin = legal
+        .into_iter()
+        .find(|a| matches!(a, Action::BeginCast { object: o, .. } if *o == object));
+    t.drv.step(ME, begin.unwrap()).unwrap();
+    answer_all(&mut t, &[], 0);
+    let id = t.on_table(ME, "t_hidden").unwrap();
+    assert_eq!(t.size(id), (2, 2));
+    (t, id)
+}
+
+fn turn_up(t: &mut Table, object: ObjectId, want: &[&str], number: i32) -> Vec<String> {
+    let kind = SpecialActionKind::TurnFaceUp { object };
+    t.drv.step(ME, Action::SpecialAction { kind }).unwrap();
+    answer_all(t, want, number)
+}
+
+/// CR 702.37e: turning it face up costs what the card says, and what it costs is asked first.
+#[test]
+fn what_turning_it_face_up_costs_is_yours_to_pick() {
+    for what in ["t_bear", "t_big"] {
+        let (mut t, it) = face_down("Morph—Sacrifice another creature.");
+        assert_eq!(turn_up(&mut t, it, &[what], 0), ["ChooseObjects"]);
+        assert!(t.in_graveyard(ME, what).is_some());
+        assert_eq!(t.size(it), (4, 4));
+    }
+    let (mut t, it) =
+        face_down("Morph {X}{B}\nWhen this creature is turned face up, you gain X life.");
+    assert_eq!(turn_up(&mut t, it, &[], 3), ["ChooseNumber"]);
+    assert_eq!((t.size(it), life(&t, 0)), ((4, 4), 23));
+}
+
+/// "Each player": all of them, each for their own things, and it goes at once.
+#[test]
+fn everyone_picks_what_they_keep() {
+    let text = "Each player chooses a creature they control, then sacrifices the rest.";
+    let up_to = "Each player chooses up to two creatures they control, then sacrifices the rest.";
+    for (text, left) in [
+        (text.replace("a creature", "one creature"), [1, 1]),
+        (up_to.to_string(), [2, 1]),
+    ] {
+        let big = creature("t_big", "Test Big", "9", "");
+        let mut t = with_bears(&text, &[big], &["t_big", "t_big"]);
+        t.play(ME, "t_big", vec![]);
+        t.play(ME, "t_big", vec![]);
+        respond(&mut t, "t_spell");
+        let asked = answer_all(&mut t, &["t_big"], 0);
+        let mine = t.count(ME, "t_bear") + t.count(ME, "t_big");
+        assert_eq!([mine, t.count(THEM, "t_bear")], left, "{text}: {asked:?}");
+        assert_eq!(t.count(ME, "t_bear"), 0, "{text}");
+    }
 }

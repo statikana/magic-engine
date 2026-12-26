@@ -111,6 +111,7 @@ pub fn begin_resolution_frame(
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
         paid_with: Vec::new(),
+        keeping: Default::default(),
         pending_continuation: None,
     };
     state.resolution_frames_mut().push(frame);
@@ -220,6 +221,7 @@ pub fn begin_guided_resolution_frame(
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
         paid_with: Vec::new(),
+        keeping: Default::default(),
         pending_continuation: None,
     };
     state.resolution_frames_mut().push(frame);
@@ -283,8 +285,8 @@ pub(crate) fn resume_after_payment(
                 other => Some(other),
             }
         }
-        After::ManaAbility { .. } => {
-            return Err(EngineError::IllegalAction("that was for mana".into()));
+        After::ManaAbility { .. } | After::TurnFaceUp | After::Plot => {
+            return Err(EngineError::IllegalAction("nothing was resolving".into()));
         }
     };
     match outcome {
@@ -1195,6 +1197,7 @@ pub(crate) fn dispatch_effect_op(
         EffectOp::PartitionKeepByTypes {
             types,
             keep_count_per_player,
+            up_to,
             chooser_you: _,
             all_types: _,
             nonland_only: _,
@@ -1204,6 +1207,8 @@ pub(crate) fn dispatch_effect_op(
             step,
             *types,
             keep_count_per_player.as_deref(),
+            *up_to,
+            None,
         ),
         EffectOp::DelayedTrigger {
             delayed,
@@ -1357,6 +1362,19 @@ pub(crate) fn resume_selection_op(
             zones_tokens::resume_zone_move_batch(state, step, &selected, 0, OP_TAG_SACRIFICE)
         }
         EffectOp::Discard { .. } => zones_tokens::finish_discard_picked(state, step, selected),
+        EffectOp::PartitionKeepByTypes {
+            types,
+            keep_count_per_player,
+            up_to,
+            ..
+        } => stack_control::exec_partition_keep_by_types(
+            state,
+            step,
+            *types,
+            keep_count_per_player.as_deref(),
+            *up_to,
+            Some(selected),
+        ),
         EffectOp::RevealAndDiscard { spec, .. } => {
             zones_tokens::run_reveal_and_discard_picked(state, step, spec.as_ref(), &selected)
         }
@@ -4643,6 +4661,7 @@ mod tests {
         };
         let vm_state = crate::state::ResolutionVmState {
             paid_with: Vec::new(),
+            keeping: Default::default(),
             stack_item: StackItemId(501),
             controller: PlayerId(0),
             source: None,

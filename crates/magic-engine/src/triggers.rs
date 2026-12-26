@@ -4250,7 +4250,11 @@ fn record_pending_trigger(
             defending_player: sub.defending_player,
             last_tapped_mana_colors: sub.last_tapped_mana_colors.clone(),
             is_look_back: cand.is_look_back,
-            x_value: cand.x_value,
+            // "When it's turned face up, all creatures get -X/-X": what was paid for that.
+            x_value: match (alt.event, sub.event_amount) {
+                (EventKind::TurnFaceUp, Some(x)) => x.max(0) as u32,
+                _ => cand.x_value,
+            },
             bindings: cand.bindings.clone(),
         });
     }

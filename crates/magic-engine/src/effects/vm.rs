@@ -1006,6 +1006,18 @@ pub(crate) fn can_pay_cost_list(
     cost_defs: &[CostDef],
     x_value: u32,
 ) -> bool {
+    let ctx = mana::ManaSpendContext::for_generic_cost(payer);
+    can_pay_cost_list_with(state, source, cost_defs, x_value, &ctx)
+}
+
+pub(crate) fn can_pay_cost_list_with(
+    state: &GameState,
+    source: ObjectId,
+    cost_defs: &[CostDef],
+    x_value: u32,
+    spend_ctx: &mana::ManaSpendContext,
+) -> bool {
+    let payer = spend_ctx.player;
     let mut total_mana = magic_ir::ManaCost::default();
     let mut non_mana = Vec::new();
     for c in cost_defs {
@@ -1022,7 +1034,7 @@ pub(crate) fn can_pay_cost_list(
                     non_mana.push(c.clone());
                 } else if !options
                     .iter()
-                    .any(|branch| can_pay_cost_list(state, payer, source, branch, x_value))
+                    .any(|branch| can_pay_cost_list_with(state, source, branch, x_value, spend_ctx))
                 {
                     return false;
                 }
@@ -1032,8 +1044,7 @@ pub(crate) fn can_pay_cost_list(
         }
     }
     if !total_mana.is_empty() {
-        let spend_ctx = mana::ManaSpendContext::for_generic_cost(payer);
-        if !crate::auto_tap::could_pay(state, payer, &total_mana, &spend_ctx) {
+        if !crate::auto_tap::could_pay(state, payer, &total_mana, spend_ctx) {
             return false;
         }
     }

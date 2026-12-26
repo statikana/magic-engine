@@ -1721,6 +1721,9 @@ pub enum EffectOp {
         types: CardTypeMask,
         #[serde(default)]
         keep_count_per_player: Option<Box<Amount>>,
+        /// "Up to two": they may keep fewer.
+        #[serde(default)]
+        up_to: bool,
         #[serde(default)]
         chooser_you: bool,
         #[serde(default)]

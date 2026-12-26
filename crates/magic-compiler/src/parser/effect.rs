@@ -733,6 +733,14 @@ fn make_step(op: EffectOp, subject: Selector, span: Span) -> EffectStep {
     }
 }
 
+fn each_player() -> Selector {
+    Selector::Player {
+        filter: PlayerFilter {
+            relation: PlayerRelation::EachPlayer,
+        },
+    }
+}
+
 fn you_sel() -> Selector {
     Selector::Player {
         filter: PlayerFilter {
@@ -2493,11 +2501,7 @@ fn parse_player_selector(
         return Some(you_sel());
     }
     if eq_ci(t, "each player") || eq_ci(t, "all players") {
-        return Some(Selector::Player {
-            filter: PlayerFilter {
-                relation: PlayerRelation::EachPlayer,
-            },
-        });
+        return Some(each_player());
     }
     if eq_ci(t, "each opponent") || eq_ci(t, "each of your opponents") {
         return Some(Selector::Player {
@@ -21375,12 +21379,13 @@ fn parse_wave10_11_sentence(
                 EffectOp::PartitionKeepByTypes {
                     types: CardTypeMask::CREATURE,
                     keep_count_per_player: Some(Box::new(Amount::Const { n: 1 })),
+                    up_to: false,
                     chooser_you: false,
                     all_types: false,
                     nonland_only: false,
                     put_vow_counter: false,
                 },
-                Selector::None,
+                each_player(),
                 span,
             ),
             false,
@@ -21401,12 +21406,13 @@ fn parse_wave10_11_sentence(
                             | CardTypeMask::PLANESWALKER.bits(),
                     ),
                     keep_count_per_player: None,
+                    up_to: false,
                     chooser_you: false,
                     all_types: false,
                     nonland_only: true,
                     put_vow_counter: false,
                 },
-                Selector::None,
+                each_player(),
                 span,
             ),
             false,
@@ -21421,6 +21427,7 @@ fn parse_wave10_11_sentence(
             EffectOp::PartitionKeepByTypes {
                 types: CardTypeMask::empty(),
                 keep_count_per_player: None,
+                up_to: false,
                 chooser_you: false,
                 all_types: true,
                 nonland_only: false,
@@ -21439,7 +21446,8 @@ fn parse_wave10_11_sentence(
         && let Some(keep_raw) =
             strip_suffix_word_ci(after_ch, "they control, then sacrifices the rest")
     {
-        let keep_body = strip_prefix_word_ci(keep_raw, "up to").unwrap_or(keep_raw);
+        let fewer = strip_prefix_word_ci(keep_raw, "up to");
+        let keep_body = fewer.unwrap_or(keep_raw);
         let mut parts = keep_body.split_whitespace();
         if let (Some(num_w), Some(type_w), None) = (parts.next(), parts.next(), parts.next())
             && let Some(n) = parse_small_number(num_w)
@@ -21464,12 +21472,13 @@ fn parse_wave10_11_sentence(
                     EffectOp::PartitionKeepByTypes {
                         types,
                         keep_count_per_player: Some(Box::new(Amount::Const { n })),
+                        up_to: fewer.is_some(),
                         chooser_you: false,
                         all_types: false,
                         nonland_only: false,
                         put_vow_counter: false,
                     },
-                    Selector::None,
+                    each_player(),
                     span,
                 );
                 if is_event_player {
@@ -25561,6 +25570,7 @@ fn parse_sentences_into(
                                     | CardTypeMask::PLANESWALKER.bits(),
                             ),
                             keep_count_per_player: None,
+                            up_to: false,
                             chooser_you: true,
                             all_types: false,
                             nonland_only: true,
@@ -25589,6 +25599,7 @@ fn parse_sentences_into(
                         EffectOp::PartitionKeepByTypes {
                             types: CardTypeMask::CREATURE,
                             keep_count_per_player: Some(Box::new(Amount::Const { n: 1 })),
+                            up_to: false,
                             chooser_you: false,
                             all_types: false,
                             nonland_only: false,

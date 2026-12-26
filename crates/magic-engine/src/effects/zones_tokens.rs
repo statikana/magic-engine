@@ -696,6 +696,23 @@ pub(crate) fn exec_move(
     run_move_targets(state, step, targets)
 }
 
+/// They're sacrificed at once, except what an effect protects from it.
+pub(crate) fn sacrifice_these(
+    state: &mut GameState,
+    step: &EffectStep,
+    mut ids: Vec<ObjectId>,
+) -> Result<StepExecOutcome, EngineError> {
+    let ctrl = vm_controller(state);
+    ids.retain(|&id| {
+        let by_opponent = state.object(id).is_some_and(|o| o.controller != ctrl);
+        can_be_sacrificed(state, id, by_opponent)
+    });
+    if ids.is_empty() {
+        return Ok(StepExecOutcome::Done);
+    }
+    resume_zone_move_batch(state, step, &ids, 0, OP_TAG_SACRIFICE)
+}
+
 pub(crate) fn exec_sacrifice(
     state: &mut GameState,
     step: &EffectStep,

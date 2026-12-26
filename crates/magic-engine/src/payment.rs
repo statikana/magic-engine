@@ -12,7 +12,7 @@ use crate::costs::{self, CostListSelfContext};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, object_mana_value};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::id::{ObjectId, PlayerId};
-use crate::mana::{self, ManaSpendContext};
+use crate::mana::{self, ManaSpendContext, ManaSpendContextKind};
 use crate::state::{
     CostSelectionKind, DirtyMask, EngineError, GameState, LkiSnapshot, ObjectFlags,
     PendingPromptContext, PromptOwner,
@@ -30,6 +30,8 @@ pub struct Payment {
     pub chosen: Vec<(usize, Vec<ObjectId>)>,
     /// Lands may be tapped for the mana in it. Not for a mana ability: that would go in circles.
     pub taps_for_mana: bool,
+    /// For turning something face up or plotting it: some mana may only be spent on such things.
+    pub special_action: bool,
 }
 
 /// What the player is being asked.
@@ -68,6 +70,15 @@ pub enum After {
         is_unless: bool,
     },
     Unless,
+    TurnFaceUp,
+    Plot,
+}
+
+impl After {
+    /// Whether something on the stack is waiting for it.
+    pub(crate) fn is_resolving(&self) -> bool {
+        matches!(self, After::Optional { .. } | After::Unless)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,7 +125,30 @@ impl Payment {
             x,
             chosen: Vec::new(),
             taps_for_mana: true,
+            special_action: false,
         }
+    }
+
+    /// What the mana is spent on, for mana that isn't for everything.
+    fn spending(&self, state: &GameState) -> ManaSpendContext {
+        let mut ctx = ManaSpendContext::for_generic_cost(self.payer);
+        if self.special_action
+            && let Some(o) = state.object(self.source)
+        {
+            ctx.kind = ManaSpendContextKind::SpecialAction;
+            ctx.source_object = Some(self.source);
+            ctx.face_idx = o.active_face_index();
+            ctx.from_zone = o.zone;
+            ctx.is_commander = crate::commander::is_commander_object(state, self.source);
+            ctx.is_face_down = o.is_face_down();
+            ctx.has_x_in_cost = self.costs.iter().any(has_x_mana);
+        }
+        ctx
+    }
+
+    fn can_pay(&self, state: &GameState, costs: &[CostDef], x: u32) -> bool {
+        let ctx = self.spending(state);
+        crate::effects::vm::can_pay_cost_list_with(state, self.source, costs, x, &ctx)
     }
 
     /// Asks what's still open.
@@ -143,9 +177,7 @@ impl Payment {
                 _ => continue,
             };
             let x = self.x.unwrap_or(0);
-            let can = |b: &&[CostDef]| {
-                crate::effects::vm::can_pay_cost_list(state, self.payer, self.source, b, x)
-            };
+            let can = |b: &&[CostDef]| self.can_pay(state, b, x);
             let all = branches.iter().enumerate();
             let options: Vec<u16> = all.filter(|(_, b)| can(b)).map(|(i, _)| i as u16).collect();
             return match options.as_slice() {
@@ -224,22 +256,10 @@ impl Payment {
         let cache = state.evaluate_board();
         let things =
             costs::max_x_for_cost_list_cached(state, self.payer, self.source, &self.costs, cache);
-        let mana = self.costs.iter().any(|c| match c {
-            CostDef::Mana { cost, .. } => cost.x_count > 0,
-            _ => false,
-        });
-        if !mana {
+        if !self.costs.iter().any(has_x_mana) {
             return if things == i32::MAX { 0 } else { things };
         }
-        let can = |x: i32| {
-            crate::effects::vm::can_pay_cost_list(
-                state,
-                self.payer,
-                self.source,
-                &self.costs,
-                x as u32,
-            )
-        };
+        let can = |x: i32| self.can_pay(state, &self.costs, x as u32);
         (1..=things.min(500))
             .take_while(|&x| can(x))
             .last()
@@ -264,7 +284,7 @@ impl Payment {
                 CostDef::UntapSelf { .. } => untap_for_it(state, source, payer)?,
                 CostDef::Mana { cost, .. } => {
                     let cost = with_x(cost, paid.x);
-                    let ctx = ManaSpendContext::for_generic_cost(payer);
+                    let ctx = self.spending(state);
                     if self.taps_for_mana {
                         crate::auto_tap::pay_or_tap(state, payer, &cost, &ctx)?;
                     } else {
@@ -312,6 +332,10 @@ impl Payment {
         }
         Ok(paid)
     }
+}
+
+fn has_x_mana(cost: &CostDef) -> bool {
+    matches!(cost, CostDef::Mana { cost, .. } if cost.x_count > 0)
 }
 
 fn with_x(cost: &ManaCost, x: u32) -> ManaCost {

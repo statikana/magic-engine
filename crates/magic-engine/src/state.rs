@@ -1952,6 +1952,15 @@ pub struct ResolutionVmState {
     /// What was sacrificed in the middle of it, or went to pay for something.
     #[serde(with = "vec_arc_serde")]
     pub paid_with: Vec<Arc<LkiSnapshot>>,
+    pub keeping: Keeping,
+}
+
+/// "Each player chooses three permanents they control, then sacrifices the rest": halfway through.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Keeping {
+    /// The last one is next.
+    pub to_ask: Vec<PlayerId>,
+    pub kept: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5539,6 +5548,7 @@ mod tests {
         let sid = state.allocate_stack_id();
         state.resolution_vms.push(ResolutionVmState {
             paid_with: Vec::new(),
+            keeping: Default::default(),
             stack_item: sid,
             controller: PlayerId(0),
             source: Some(obj_id),

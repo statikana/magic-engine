@@ -15,12 +15,11 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::{self, After, Payment};
 use crate::state::{
-    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, EngineError, GameState, ModePausePurpose,
-    PendingPromptContext, PlayableFromExileState, PromptOwner, StackEntryKind, StepPauseState,
-    TOKEN_CARD_DEF_ID, YesNoPausePurpose,
+    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, EngineError, GameState, Keeping,
+    ModePausePurpose, PendingPromptContext, PlayableFromExileState, PromptOwner, StackEntryKind,
+    StepPauseState, TOKEN_CARD_DEF_ID, YesNoPausePurpose,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
-use crate::zones;
 
 use super::vm::{
     SelectionResult, StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, note_paid,
@@ -583,44 +582,67 @@ pub(crate) fn after_unless(
     StepExecOutcome::EnterSubframe
 }
 
+/// "Each player chooses three permanents they control, then sacrifices the rest." They're asked one
+/// after another (CR 101.4), and when everyone has chosen it all goes at once. `picked` is what the
+/// one who was just asked keeps.
 pub(crate) fn exec_partition_keep_by_types(
     state: &mut GameState,
     step: &EffectStep,
     types: CardTypeMask,
     keep_count_per_player: Option<&magic_ir::Amount>,
+    up_to: bool,
+    picked: Option<Vec<ObjectId>>,
 ) -> Result<StepExecOutcome, EngineError> {
-    let keep_n = keep_count_per_player
-        .map(|a| {
-            with_vm_eval(state, |ctx, _| {
-                evaluate_amount(state, a, ctx).max(0) as usize
-            })
-        })
-        .unwrap_or(1);
-    let players = resolve_target_players(state, step);
-    let mut to_sac = Vec::new();
-    {
+    let who = resolve_target_players(state, step);
+    let theirs = |state: &GameState, player: PlayerId| -> Vec<ObjectId> {
         let cache = state.evaluate_board();
-        for pid in players {
-            let Some(p) = state.player(pid) else { continue };
-            let matching: Vec<ObjectId> = p
-                .battlefield
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    cache.get(id).is_some_and(|e| {
-                        types.is_empty() || !e.types.intersection(types).is_empty()
-                    })
-                })
-                .collect();
-            if matching.len() > keep_n {
-                to_sac.extend(matching.into_iter().skip(keep_n));
+        let fits = |&id: &ObjectId| {
+            let types_now = cache.get(id).map(|e| e.types);
+            types_now.is_some_and(|t| types.is_empty() || t.intersects(types))
+        };
+        let all = state.player(player).map(|p| p.battlefield.iter());
+        all.into_iter().flatten().copied().filter(fits).collect()
+    };
+    let vm = |state: &mut GameState| {
+        let vms = state.resolution_vms_mut();
+        vms.last_mut().map(|vm| std::mem::take(&mut vm.keeping))
+    };
+    let mut keeping = match picked {
+        Some(picked) => {
+            let mut k = vm(state).unwrap_or_default();
+            k.kept.extend(picked);
+            k
+        }
+        None => Keeping {
+            to_ask: triggers::apnap_player_order(state)
+                .into_iter()
+                .filter(|p| who.contains(p))
+                .rev()
+                .collect(),
+            kept: Vec::new(),
+        },
+    };
+    let keep = keep_count_per_player.map(|a| Box::new(a.clone()));
+    let select = SelectionMod {
+        choice_count: Some(keep.unwrap_or(Box::new(magic_ir::Amount::Const { n: 1 }))),
+        up_to,
+        ..SelectionMod::default()
+    };
+    while let Some(player) = keeping.to_ask.pop() {
+        let all = theirs(state, player);
+        match resolve_selection_mod(state, all, &select, player, ZoneMask::BATTLEFIELD)? {
+            SelectionResult::Paused { prompt_id, chooser } => {
+                if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                    vm.keeping = keeping;
+                }
+                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
             }
+            SelectionResult::Ready(ids) => keeping.kept.extend(ids),
         }
     }
-    for id in to_sac {
-        let _ = zones::move_object(state, id, Zone::Graveyard, Default::default(), None)?;
-    }
-    Ok(StepExecOutcome::Done)
+    let mut rest: Vec<ObjectId> = who.iter().flat_map(|&p| theirs(state, p)).collect();
+    rest.retain(|id| !keeping.kept.contains(id));
+    super::zones_tokens::sacrifice_these(state, step, rest)
 }
 
 pub(crate) fn exec_delayed_trigger(

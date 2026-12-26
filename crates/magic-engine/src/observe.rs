@@ -1574,6 +1574,7 @@ mod tests {
             .resolution_vms_mut()
             .push(crate::state::ResolutionVmState {
                 paid_with: Vec::new(),
+                keeping: Default::default(),
                 stack_item: crate::id::StackItemId(801),
                 controller: PlayerId(0),
                 source: None,
