@@ -1185,7 +1185,49 @@ fn aims_at_nothing(ab: &AbilityDef) -> bool {
         AbilityDef::Triggered(t) => serde_json::to_value(t),
         _ => return false,
     };
-    body.is_ok_and(|v| walk(&v, 0))
+    let has_event = matches!(ab, AbilityDef::Triggered(_));
+    body.is_ok_and(|v| walk(&v, 0) || means_nobody(&v, has_event))
+}
+
+/// Whether it says "that player" or "those cards" and nothing before it says who or which: an
+/// event's player in a spell, which has no event, or a binding no step makes.
+fn means_nobody(ability: &serde_json::Value, has_event: bool) -> bool {
+    use serde_json::Value;
+    fn made(v: &Value, names: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::String(name)) = m.get("bind_as") {
+                    names.push(name.clone());
+                }
+                m.values().for_each(|x| made(x, names));
+            }
+            Value::Array(a) => a.iter().for_each(|x| made(x, names)),
+            _ => {}
+        }
+    }
+    fn walk(v: &Value, has_event: bool, names: &[String]) -> bool {
+        const OF_AN_EVENT: [&str; 3] = ["eventPlayer", "eventObject", "eventAmount"];
+        match v {
+            // A trigger in it has an event of its own.
+            Value::Object(m) if m.contains_key("trigger") => false,
+            Value::Object(m) => {
+                let name = m.get("binding").and_then(|b| b["name"].as_str());
+                name.is_some_and(|n| !names.iter().any(|k| k == n))
+                    || (!has_event && m.keys().any(|k| OF_AN_EVENT.contains(&k.as_str())))
+                    || m.iter().any(|(k, x)| {
+                        // "When you do": what was done is its event.
+                        walk(x, has_event || k == "reflexive_trigger", names)
+                    })
+            }
+            Value::Array(a) => a.iter().any(|x| walk(x, has_event, names)),
+            Value::String(s) => !has_event && OF_AN_EVENT.contains(&s.as_str()),
+            _ => false,
+        }
+    }
+    let mut names = Vec::new();
+    made(ability, &mut names);
+    let parts = ["effect", "targets", "modal", "cost", "additional_costs"];
+    parts.iter().any(|p| walk(&ability[p], has_event, &names))
 }
 
 fn has_ci_word_pair(s: &str, w1: &str, w2: &str) -> bool {

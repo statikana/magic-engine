@@ -923,3 +923,12 @@ fn a_token_with_something_unread_isnt_automatic() {
         "This creature crews Vehicles as though its power were 2 greater."
     ));
 }
+
+/// "That player" in a spell was once "the player of the event", and a spell has no event.
+#[test]
+fn whoever_a_card_means_is_there() {
+    let text = "Destroy target creature an opponent controls. Each other creature that player controls gets -2/-0 until end of turn.";
+    let bundle = magic_compiler::compile_bundle(&[spell(text)], vec![]).unwrap();
+    let json = serde_json::to_string(&bundle.cards[0]).unwrap();
+    assert!(!bundle.cards[0].fully_supported || !json.contains("eventPlayer"));
+}

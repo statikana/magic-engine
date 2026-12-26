@@ -1122,8 +1122,9 @@ fn test_wave12c_zack_dragonstorm_firebender_espers_gogo() {
         "Enchantment",
         "When Breaching Dragonstorm enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.",
     );
-    let (ddef, _) = compile_supported(&dragonstorm);
-    assert!(ddef.fully_supported);
+    // "You may cast it": nothing says yet what it is.
+    let ddef = compile_card(&dragonstorm, &mut Interner::new()).unwrap();
+    assert!(!ddef.fully_supported);
 
     let espers = synth_card(
         "w12c-espers",

@@ -417,7 +417,7 @@ impl CardDatabase {
 
     pub fn to_bundle(&self) -> IrV2Bundle {
         IrV2Bundle {
-            quoted: Default::default(),
+            quoted: self.quoted.clone(),
             ir_version: self.ir_version,
             source_compiler_version: self.source_compiler_version,
             tables: self.tables.clone(),

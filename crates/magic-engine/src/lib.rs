@@ -35,6 +35,7 @@ pub mod targets;
 pub mod triggers;
 pub mod turn;
 pub mod view;
+pub mod world;
 pub mod zones;
 
 pub use action::*;

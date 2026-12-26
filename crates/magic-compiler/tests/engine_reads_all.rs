@@ -577,6 +577,28 @@ fn the_list_of_what_the_engine_never_reads_is_true() {
             }
         }
     }
+    // The engine knows these, and asks the player to do them by hand.
+    let by_hand = engine.iter().flat_map(|f| &f.items).find_map(|i| match i {
+        syn::Item::Const(c) if c.ident == "PHASE2_EFFECT_OP_NAMES" => Some(&*c.expr),
+        _ => None,
+    });
+    let Some(syn::Expr::Reference(names)) = by_hand else {
+        panic!("the list of effects that aren't written yet moved");
+    };
+    let syn::Expr::Array(names) = &*names.expr else {
+        panic!("the list of effects that aren't written yet changed");
+    };
+    for name in &names.elems {
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(name),
+            ..
+        }) = name
+        else {
+            panic!("a name");
+        };
+        let variant = format!("EffectOp::{}", name.value());
+        unread.insert(language.variants[&variant].clone());
+    }
     let mut events = Events::default();
     for f in &engine {
         events.aliases.clear();

@@ -3,6 +3,10 @@
 //! text and nothing to choose. The card costs nothing and there's something of every kind to use it on.
 //!
 //!   cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl [name] [--partly]
+//!
+//! With `--nothing` it plays each card many times, and lists what resolves without ever changing
+//! anything: an ability that does nothing, a cost that buys nothing. Some only had no chance to, so
+//! look for the kinds of effect where most of them are on the list.
 
 #[path = "../../magic-engine/tests/common/mod.rs"]
 mod common;
@@ -15,9 +19,15 @@ use std::sync::{Arc, Mutex};
 
 use common::{SessionDriver, guaranteed_decks};
 use magic_compiler::{RawCardInput, compile_bundle};
-use magic_engine::{Action, DecisionState, GameConfig, PlayerId, TargetRef};
-use magic_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, ManaCost, Zone};
+use magic_engine::world::world;
+use magic_engine::{
+    Action, DecisionState, GameConfig, GameState, ObjectId, PlayerId, StackEntryKind, StackItemId,
+    TargetRef,
+};
+use magic_ir::{AbilityDef, CardDatabase, CardDefId, CardTypeMask, GamePhase, ManaCost, Zone};
 
+/// How often `--nothing` plays each card.
+const GAMES: u64 = 8;
 const ME: PlayerId = PlayerId(0);
 const THEM: PlayerId = PlayerId(1);
 /// Something of every kind. The last one is used up on turn one and two, for the graveyards.
@@ -135,8 +145,146 @@ fn next(seed: &mut u64, n: usize) -> usize {
     ((*seed >> 33) as usize) % n
 }
 
+/// What resolved of a card: how often, and how often anything was different after.
+type Did = BTreeMap<String, (u32, u32)>;
+
+/// Follows what one card puts on the stack until it's done.
+struct Watch<'a> {
+    card: CardDefId,
+    db: &'a CardDatabase,
+    /// On top of the stack now: which it is, what it's called, how the world was.
+    on_top: Option<(StackItemId, String, String)>,
+    /// Mana being made: what it's called, and what was there.
+    mana: Option<(String, u32)>,
+    did: &'a mut Did,
+}
+
+impl Watch<'_> {
+    fn is_mine(&self, state: &GameState, id: ObjectId) -> bool {
+        state.object(id).is_some_and(|o| o.card_def == self.card)
+    }
+
+    fn note(&mut self, what: String, changed: bool) {
+        let n = self.did.entry(what).or_default();
+        n.0 += 1;
+        n.1 += u32::from(changed);
+    }
+
+    /// The kinds of effect in it, to sort by.
+    fn effects(&self, face: u8, index: usize) -> String {
+        let face = self.db.get(self.card).unwrap().faces.get(usize::from(face));
+        let ability = face.and_then(|f| f.abilities.get(index));
+        let v = serde_json::to_value(ability).unwrap();
+        let mut ops: Vec<String> = Vec::new();
+        let effect = v.as_object().and_then(|m| m.values().next());
+        for step in effect
+            .and_then(|b| b["effect"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            ops.push(match &step["op"] {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Object(m) => m.keys().next().unwrap().clone(),
+                _ => "?".into(),
+            });
+        }
+        ops.dedup();
+        ops.join("+")
+    }
+
+    fn before(&mut self, state: &GameState, action: &Action) {
+        if let Action::TapMana {
+            object,
+            ability_index,
+            ..
+        } = action
+            && self.is_mine(state, *object)
+        {
+            let pool = pool(state);
+            self.mana = Some((format!("mana {ability_index}"), pool));
+        }
+        if !matches!(state.decision(), DecisionState::Priority) {
+            return;
+        }
+        self.on_top = state.stack_entries().last().and_then(|e| {
+            let face = e.choices.face_index;
+            let (what, spell) = match &e.kind {
+                StackEntryKind::Spell { object } => {
+                    let types = self.db.get(self.card)?.faces[0].characteristics.types;
+                    let once = CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+                    if !self.is_mine(state, *object) || !types.intersects(once) {
+                        return None;
+                    }
+                    let index = self.db.get(self.card)?.faces.get(usize::from(face))?;
+                    let is_spell = |a: &AbilityDef| matches!(a, AbilityDef::Spell(_));
+                    let index = index.abilities.iter().position(is_spell)?;
+                    (format!("spell: {}", self.effects(face, index)), true)
+                }
+                StackEntryKind::Activated {
+                    source,
+                    ability_idx,
+                    lki,
+                } if self.is_mine(state, *source) || lki.card_def == self.card => {
+                    let ops = self.effects(face, *ability_idx);
+                    (format!("activated {ability_idx}: {ops}"), false)
+                }
+                StackEntryKind::Triggered {
+                    source,
+                    ability_idx,
+                    lki,
+                } if self.is_mine(state, *source) || lki.card_def == self.card => {
+                    let ops = self.effects(face, *ability_idx);
+                    (format!("triggered {ability_idx}: {ops}"), false)
+                }
+                _ => return None,
+            };
+            Some((e.id, what, world(state, spell.then_some(self.card))))
+        });
+    }
+
+    fn after(&mut self, state: &GameState) {
+        if matches!(state.decision(), DecisionState::Prompt { .. }) {
+            return;
+        }
+        if let Some((what, had)) = self.mana.take() {
+            self.note(what, pool(state) > had);
+        }
+        let Some((id, what, was)) = self.on_top.take() else {
+            return;
+        };
+        if state.stack_entries().iter().any(|e| e.id == id) {
+            self.on_top = Some((id, what, was));
+            return;
+        }
+        let spell = what.starts_with("spell").then_some(self.card);
+        self.note(what, world(state, spell) != was);
+    }
+}
+
+fn pool(state: &GameState) -> u32 {
+    let p = &state.players()[0];
+    let kept = p
+        .restricted_mana()
+        .iter()
+        .map(|b| b.colors.iter().sum::<u32>());
+    p.mana_pool.iter().sum::<u32>() + kept.sum::<u32>()
+}
+
 /// `None` when nothing looks wrong.
-fn play(db: &Arc<CardDatabase>, card: CardDefId, text: &str, seed: u64) -> Option<String> {
+fn play(
+    db: &Arc<CardDatabase>,
+    card: CardDefId,
+    text: &str,
+    seed: u64,
+    did: Option<&mut Did>,
+) -> Option<String> {
+    let mut watch = did.map(|did| Watch {
+        card,
+        db,
+        on_top: None,
+        mana: None,
+        did,
+    });
     let mut seed = seed;
     let def = db.get(card).unwrap();
     let types = def.faces[0].characteristics.types;
@@ -214,9 +362,10 @@ fn play(db: &Arc<CardDatabase>, card: CardDefId, text: &str, seed: u64) -> Optio
         return (!picky).then(|| "can't be cast, for no reason in its text".into());
     }
     d.step(ME, first).ok()?;
+    let most = if watch.is_some() { 260 } else { 120 };
     let mut targeted = false;
     let mut resolved = false;
-    for step in 0..120 {
+    for step in 0..most {
         if !resolved
             && matches!(
                 d.session.state().decision().clone(),
@@ -277,15 +426,35 @@ fn play(db: &Arc<CardDatabase>, card: CardDefId, text: &str, seed: u64) -> Optio
                 Action::PassPriority | Action::ConfirmAttackers | Action::ConfirmBlockers
             )
         };
-        let choice = if !resolved && !casting && moves.iter().any(|a| quiet(&a)) {
+        // The card's own abilities are what this is about.
+        let own = |a: &&&Action| {
+            let (Action::BeginActivate { object, .. } | Action::TapMana { object, .. }) = a else {
+                return false;
+            };
+            let there = d.session.state().object(*object);
+            there.is_some_and(|o| o.card_def == card)
+        };
+        // One thing after another: with ten on the stack, the targets are dead before it's their turn.
+        let waits = watch.is_some() && !d.session.state().stack().is_empty();
+        let choice = if (!resolved || waits) && !casting && moves.iter().any(|a| quiet(&a)) {
             moves.iter().find(quiet).unwrap()
+        } else if watch.is_some() && moves.iter().any(|a| own(&a)) && next(&mut seed, 3) > 0 {
+            let own: Vec<_> = moves.iter().filter(own).collect();
+            own[next(&mut seed, own.len())]
         } else {
             &moves[next(&mut seed, moves.len())]
         };
         let a = (*choice).clone();
         targeted |= matches!(a, Action::SelectTarget { .. });
         let was = kind(&d.session.state().decision().clone());
-        if let Err(e) = d.step(who, a.clone()) {
+        if let Some(w) = &mut watch {
+            w.before(d.session.state(), &a);
+        }
+        let done = d.step(who, a.clone());
+        if let Some(w) = &mut watch {
+            w.after(d.session.state());
+        }
+        if let Err(e) = done {
             let name = format!("{a:?}");
             let name = name.split([' ', '{', '(']).next().unwrap();
             let e = format!("{e:?}")
@@ -317,9 +486,39 @@ fn kind(d: &DecisionState) -> String {
         }
 }
 
+/// By kind of effect, with the share that never did anything. Then each of them.
+fn list_the_lazy(all: Vec<(String, Did)>) {
+    let mut kinds: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
+    let mut seen = 0;
+    for (name, did) in &all {
+        for (what, &(times, changed)) in did {
+            seen += 1;
+            let kind = what.split_once(": ").map_or("mana", |(_, ops)| ops);
+            for op in kind.split('+') {
+                let k = kinds.entry(op.to_string()).or_default();
+                k.0 += 1;
+                if changed == 0 && times >= 2 {
+                    k.1.push(format!("{name} ({what}, {times} times)"));
+                }
+            }
+        }
+    }
+    println!("{} cards, {seen} things of theirs resolved", all.len());
+    let mut kinds: Vec<_> = kinds.into_iter().filter(|k| !k.1.1.is_empty()).collect();
+    kinds.sort_by_key(|(_, (n, bad))| std::cmp::Reverse(bad.len() * 1000 / *n as usize));
+    for (op, (n, mut bad)) in kinds {
+        bad.sort();
+        println!("\n{op}: {} of {n} never did anything", bad.len());
+        for b in bad.iter().take(40) {
+            println!("  {b}");
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let partly = args.iter().any(|a| a == "--partly");
+    let nothing = args.iter().any(|a| a == "--nothing");
     let only = args.get(2).filter(|a| !a.starts_with("--"));
     let real = CardDatabase::decode_bytes(&std::fs::read(&args[0]).unwrap()).unwrap();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
@@ -352,13 +551,25 @@ fn main() {
         .collect();
     std::panic::set_hook(Box::new(|_| {}));
     let found: Mutex<BTreeMap<String, Vec<String>>> = Mutex::default();
+    let lazy: Mutex<Vec<(String, Did)>> = Mutex::default();
     let at = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
             s.spawn(|| {
                 while let Some((id, name, text)) = cards.get(at.fetch_add(1, Ordering::Relaxed)) {
+                    if nothing {
+                        let mut did = Did::new();
+                        for n in 0..GAMES {
+                            let seed = u64::from(id.0) * GAMES + n;
+                            let _ = catch_unwind(AssertUnwindSafe(|| {
+                                play(&db, *id, text, seed, Some(&mut did))
+                            }));
+                        }
+                        lazy.lock().unwrap().push((name.clone(), did));
+                        continue;
+                    }
                     let r = catch_unwind(AssertUnwindSafe(|| {
-                        play(&db, *id, text, u64::from(id.0) + 1)
+                        play(&db, *id, text, u64::from(id.0) + 1, None)
                     }));
                     let wrong = r.unwrap_or_else(|e| {
                         let m = e.downcast_ref::<String>().cloned();
@@ -380,6 +591,9 @@ fn main() {
             });
         }
     });
+    if nothing {
+        return list_the_lazy(lazy.into_inner().unwrap());
+    }
     let mut found: Vec<_> = found.into_inner().unwrap().into_iter().collect();
     found.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
     let bad: usize = found.iter().map(|f| f.1.len()).sum();
