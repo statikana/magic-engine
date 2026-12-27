@@ -2632,6 +2632,7 @@ fn remap_effect_op_ids(
         | EffectOp::Assimilate
         | EffectOp::Recruit
         | EffectOp::Heal
+        | EffectOp::SetClassLevel { .. }
         | EffectOp::SolveCase => Ok(()),
     }
 }

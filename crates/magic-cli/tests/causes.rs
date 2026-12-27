@@ -1540,3 +1540,48 @@ fn what_it_exiled_comes_back() {
     t.play(ME, "t_spell", vec![object(it)]);
     assert!(t.on_table(ME, "t_bear").is_some());
 }
+
+/// "Each creature you control deals damage equal to its power": every one of them, and its own.
+#[test]
+fn each_creature_deals_its_own_damage() {
+    let big = creature("t_big", "Test Giant", "9", "");
+    let volley = card(
+        "t_volley",
+        "Test Volley",
+        "{0}",
+        "Sorcery",
+        "Choose target creature you don't control. Each creature you control deals damage equal to its power to that creature. You gain 1 life.",
+    );
+    let small = creature("t_small", "Test Cub", "1", "");
+    let mut t = Table::new(
+        &[bear(), small, big, volley],
+        &[&["t_bear", "t_small", "t_volley"], &["t_big"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_small", vec![]);
+    t.main(2);
+    t.play(THEM, "t_big", vec![]);
+    t.main(3);
+    let big = t.on_table(THEM, "t_big").unwrap();
+    t.play(ME, "t_volley", vec![object(big)]);
+    let state = t.drv.session.state();
+    assert_eq!(state.object(big).unwrap().damage_marked, 3);
+}
+
+/// Looking at a card doesn't show it to anybody.
+#[test]
+fn looking_is_not_revealing() {
+    let peek = card(
+        "t_peek",
+        "Test Peek",
+        "{0}",
+        "Sorcery",
+        "Look at the top card of your library. You may reveal it if it's an artifact card. Create a 1/1 blue Fish creature token if you revealed it this way.",
+    );
+    let mut t = Table::new(&[bear(), peek], &[&["t_peek", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_peek", vec![]);
+    t.finish();
+    assert_eq!(t.tokens(ME), 0);
+}

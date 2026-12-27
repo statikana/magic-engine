@@ -455,7 +455,7 @@ impl<'a> ParserState<'a> {
 
     /// "Enchanted creature deals 1 damage to its owner".
     fn now_does(&mut self, who: &Selector) {
-        self.mentions.doer = selector_ref(who);
+        self.mentions.doer = doer_ref(who);
         if let Some(of) = self.mentions.doer.clone().filter(|of| *of != Ref::SelfObj) {
             let is = self.what_is(&of);
             self.mentions.note(of, is, self.steps.len());
@@ -489,7 +489,7 @@ impl<'a> ParserState<'a> {
             if step.subject != ref_to_selector(&of) {
                 continue;
             }
-            let doer = doer.as_ref().and_then(selector_ref);
+            let doer = doer.as_ref().and_then(doer_ref);
             // A name nobody gives: `points_at_nothing.rs` finds it.
             let nothing = || Selector::Binding {
                 name: "nothing".to_string(),
@@ -505,6 +505,7 @@ impl<'a> ParserState<'a> {
             step.amount = Some(Box::new(rep));
         }
         self.look_again(&mut step);
+        self.mentions.forget(&Ref::Affected);
         // "Draw a card and reveal it. If it's a land card, ...".
         let shown = matches!(
             step.op,
@@ -851,6 +852,14 @@ fn selector_ref(sel: &Selector) -> Option<Ref> {
         Selector::AttachedTo => Ref::AttachedTo,
         _ => return None,
     })
+}
+
+/// "Each creature you control deals damage equal to its power": each its own.
+fn doer_ref(who: &Selector) -> Option<Ref> {
+    match who {
+        Selector::All { .. } => Some(Ref::Affected),
+        _ => selector_ref(who),
+    }
 }
 
 fn ref_to_selector(r: &Ref) -> Selector {

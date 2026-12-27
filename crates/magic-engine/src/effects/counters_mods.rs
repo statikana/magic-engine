@@ -2027,6 +2027,57 @@ pub(crate) fn exec_suspect(
     Ok(StepExecOutcome::Done)
 }
 
+/// CR 717.2a, 717.2b: a level is a designation, and whoever has one may no longer be a Class.
+pub(crate) fn exec_set_class_level(
+    state: &mut GameState,
+    step: &EffectStep,
+    level: u8,
+) -> Result<StepExecOutcome, Stop> {
+    let level = u16::from(level);
+    for object in resolve_selector_objects(state, &step.subject) {
+        let there = state.object(object).filter(|o| o.zone == Zone::Battlefield);
+        let Some(controller) = there.map(|o| o.controller) else {
+            continue;
+        };
+        let Some(rare) = state.rare_or_default(object) else {
+            continue;
+        };
+        if rare.class_level.replace(level) == Some(level) {
+            continue;
+        }
+        state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::DESIGNATIONS);
+        emit_event(
+            state,
+            AtomicEventKind::ClassLevelGained {
+                object,
+                controller,
+                level,
+            },
+        );
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 719.3b: a solved Case stays that way.
+pub(crate) fn exec_solve_case(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    for object in resolve_selector_objects(state, &step.subject) {
+        let there = state.object_mut(object);
+        let Some(o) = there.filter(|o| o.zone == Zone::Battlefield) else {
+            continue;
+        };
+        if o.flags.contains(ObjectFlags::SOLVED) {
+            continue;
+        }
+        o.flags.insert(ObjectFlags::SOLVED);
+        let controller = o.controller;
+        state.mark_dirty(DirtyMask::DESIGNATIONS);
+        emit_event(state, AtomicEventKind::CaseSolved { object, controller });
+    }
+    Ok(StepExecOutcome::Done)
+}
 /// CR 701.37a
 pub(crate) fn exec_monstrosity(
     state: &mut GameState,

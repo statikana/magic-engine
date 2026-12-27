@@ -19,9 +19,9 @@ use crate::state::{
 
 use super::library_hand::draw;
 use super::vm::{
-    StepExecOutcome, done, rare_turn_state_mut, resolve_selector_objects, resolve_selector_targets,
-    resolve_step_amount, resolve_target_players, vm_controller, vm_source, vm_stack_item,
-    with_vm_eval,
+    StepExecOutcome, amount_for_each, done, rare_turn_state_mut, resolve_selector_objects,
+    resolve_selector_targets, resolve_step_amount, resolve_target_players, vm_controller,
+    vm_source, vm_stack_item, with_vm_eval,
 };
 
 fn apply_resolved_life_gain(state: &mut GameState, player: PlayerId, outcome: &ReplacementOutcome) {
@@ -368,10 +368,18 @@ pub(crate) fn exec_damage(
     each_creature_deals: Option<&EachCreatureDealsDamage>,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
-    let dmg_source = match source_sel {
-        Some(sel) => resolve_selector_objects(state, sel).into_iter().next(),
-        None => vm_source(state),
+    // "Each creature you control deals 1 damage": every one of them.
+    let sources: Vec<Option<ObjectId>> = match source_sel {
+        Some(sel) => {
+            let all = resolve_selector_objects(state, sel).into_iter();
+            let one = !matches!(sel, Selector::All { .. });
+            all.map(Some)
+                .take(if one { 1 } else { usize::MAX })
+                .collect()
+        }
+        None => vec![vm_source(state)],
     };
+    let dmg_source = sources.first().copied().flatten();
 
     if let Some(ecd) = each_creature_deals {
         let creatures: Vec<(ObjectId, PlayerId, i32)> = with_vm_eval(state, |ctx, cache| {
@@ -406,7 +414,6 @@ pub(crate) fn exec_damage(
         return deal(state, packets, false);
     }
 
-    let base_amt = resolve_step_amount(state, step, 0).max(0) as u32;
     let mut packets: Vec<Hit> = Vec::new();
 
     if divided {
@@ -449,9 +456,10 @@ pub(crate) fn exec_damage(
             }
         }
         let _ = or_planeswalker_controlled_by;
-        for t in targets {
-            if base_amt > 0 {
-                packets.push((dmg_source, t, base_amt));
+        for source in sources {
+            let n = amount_for_each(state, step, source, 0).max(0) as u32;
+            if n > 0 {
+                packets.extend(targets.iter().map(|&t| (source, t, n)));
             }
         }
     }

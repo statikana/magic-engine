@@ -11785,8 +11785,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
     if matches!(
         ev,
         EventKind::BecomesBlockedBy
-            | EventKind::ClassLevelGained
-            | EventKind::CaseSolved
             | EventKind::BecameRenowned
             | EventKind::DrawReplacement
             | EventKind::DamageReplacement
@@ -12314,7 +12312,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 if expend_threshold.is_some() && ev != EventKind::Expended {
                     return Some("unsupported expendThreshold");
                 }
-                if class_level.is_some() {
+                if class_level.is_some() && ev != EventKind::ClassLevelGained {
                     return Some("unsupported classLevel");
                 }
                 if this_door_face_index.is_some() && ev != EventKind::DoorUnlocked {

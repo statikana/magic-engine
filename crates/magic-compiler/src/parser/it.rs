@@ -323,6 +323,11 @@ impl Mentions {
         self.all.push(Mention { of, is, step });
     }
 
+    /// Nobody can speak of that any more.
+    pub(super) fn forget(&mut self, of: &Ref) {
+        self.all.retain(|m| m.of != *of);
+    }
+
     /// What the effect spoke of last, and in which step.
     pub(super) fn last(&self) -> Option<(Ref, usize)> {
         self.all.last().map(|m| (m.of.clone(), m.step))
@@ -381,7 +386,8 @@ impl Mentions {
         let spoken_of_host = self.all.iter().any(|m| m.of == Ref::AttachedTo);
         let other = |m: &&Mention| match m.of {
             _ if !named => true,
-            Ref::SelfObj => false,
+            // "Each creature you control deals damage equal to its power to that creature".
+            Ref::SelfObj | Ref::Affected => false,
             Ref::AttachedTo => spoken_of_host || !host_of_event,
             _ => true,
         };

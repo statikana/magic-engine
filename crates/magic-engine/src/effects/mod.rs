@@ -2,7 +2,6 @@ pub mod counters_mods;
 pub mod damage_life;
 pub mod guided;
 pub mod library_hand;
-pub mod phase2;
 pub mod stack_control;
 pub mod vm;
 pub mod zones_tokens;
@@ -27,7 +26,6 @@ use self::vm::{
 };
 
 pub(crate) use counters_mods::{give_token_abilities, token_abilities};
-pub use phase2::{PHASE1_EFFECT_OP_NAMES, PHASE2_EFFECT_OP_NAMES, phase2_deferred_message};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameOutcome {
@@ -954,7 +952,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Win { condition } => stack_control::exec_win(state, step, condition.as_deref()),
         EffectOp::Lose { condition } => stack_control::exec_lose(state, step, condition.as_deref()),
 
-        // ---- Phase 2 Explicit Boundary (33) ----
+        // Nobody wrote these yet.
         EffectOp::SuspendTick
         | EffectOp::SuspendCast
         | EffectOp::CumulativeUpkeep { .. }
@@ -986,9 +984,22 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::EmpowerJace
         | EffectOp::Assimilate
         | EffectOp::Recruit
-        | EffectOp::Heal
-        | EffectOp::SolveCase => phase2::not_written_yet(state, &step.op),
+        | EffectOp::Heal => not_written_yet(state, &step.op),
+        EffectOp::SetClassLevel { level } => {
+            counters_mods::exec_set_class_level(state, step, *level)
+        }
+        EffectOp::SolveCase => counters_mods::exec_solve_case(state, step),
     }
+}
+
+/// An effect nobody wrote yet: the players do it by hand, where that's allowed.
+fn not_written_yet(state: &mut GameState, op: &EffectOp) -> Result<StepExecOutcome, Stop> {
+    if !state.config().allow_guided_fallback {
+        return Err(EngineError::NotImplemented("an effect nobody wrote yet").into());
+    }
+    let op = format!("{op:?}");
+    let name = op.split([' ', '(']).next().unwrap_or_default();
+    guided::do_by_hand(state, format!("{name}: do this by hand"))
 }
 
 #[cfg(test)]
@@ -1078,108 +1089,22 @@ mod tests {
     }
 
     #[test]
-    fn phase1_and_phase2_audit_covers_all_134_variants() {
-        assert_eq!(PHASE1_EFFECT_OP_NAMES.len(), 101);
-        assert_eq!(PHASE2_EFFECT_OP_NAMES.len(), 33);
-        assert_eq!(
-            PHASE1_EFFECT_OP_NAMES.len() + PHASE2_EFFECT_OP_NAMES.len(),
-            134
+    fn an_effect_nobody_wrote_is_done_by_hand() {
+        let discover = || vec![make_step(EffectOp::Discover)];
+        let err = begin_resolution_frame(
+            &mut synth_db_and_state(false),
+            StackItemId(1),
+            PlayerId(0),
+            None,
+            None,
+            0,
+            vec![],
+            vec![],
+            SmallVec::new(),
+            discover(),
+            vec![],
         );
-
-        let mut state_strict = synth_db_and_state(false);
-        let phase2_ops = [
-            EffectOp::SuspendTick,
-            EffectOp::SuspendCast,
-            EffectOp::CumulativeUpkeep {
-                cost: vec![],
-                text: None,
-            },
-            EffectOp::Discover,
-            EffectOp::Clash,
-            EffectOp::Detain,
-            EffectOp::Endure,
-            EffectOp::TimeTravel,
-            EffectOp::Blight,
-            EffectOp::Fateseal,
-            EffectOp::FlipCoin {
-                until_lose: false,
-                win_effect: vec![],
-                lose_effect: vec![],
-            },
-            EffectOp::RollDie {
-                sides: 6,
-                bonus: None,
-                table: vec![],
-            },
-            EffectOp::CreateRoleToken {
-                role: magic_ir::RoleTokenKind::Royal,
-            },
-            EffectOp::Exchange {
-                spec: magic_ir::ExchangeSpec {
-                    kind: magic_ir::ExchangeKind::LifeTotals,
-                    second: None,
-                    duration: None,
-                },
-            },
-            EffectOp::VentureIntoDungeon { undercity: false },
-            EffectOp::TakeInitiative,
-            EffectOp::TemptWithRing,
-            EffectOp::Earthbend,
-            EffectOp::Airbend,
-            EffectOp::Learn,
-            EffectOp::VillainousChoice {
-                options: [vec![], vec![]],
-                labels: ["A".into(), "B".into()],
-            },
-            EffectOp::Vote {
-                spec: magic_ir::VoteSpec {
-                    options: vec!["A".into()],
-                    extra_votes_for_actor: 0,
-                    per_option_effect: vec![],
-                    per_winning_effect: vec![],
-                    tie_winner_index: None,
-                },
-            },
-            EffectOp::Prepare,
-            EffectOp::Unprepare,
-            EffectOp::IncreaseSpeed,
-            EffectOp::Meld {
-                partner_name: "Synth Partner".into(),
-                result_name: "Synth Melded".into(),
-                tapped_and_attacking: false,
-                partner_must_attack: false,
-            },
-            EffectOp::Harness,
-            EffectOp::ReselectAttackTarget,
-            EffectOp::EmpowerJace,
-            EffectOp::Assimilate,
-            EffectOp::Recruit,
-            EffectOp::Heal,
-            EffectOp::SolveCase,
-        ];
-        assert_eq!(phase2_ops.len(), 33);
-
-        for op in &phase2_ops {
-            assert!(phase2_deferred_message(op).is_some());
-            let mut st = state_strict.clone();
-            let err = begin_resolution_frame(
-                &mut st,
-                StackItemId(1),
-                PlayerId(0),
-                None,
-                None,
-                0,
-                vec![],
-                vec![],
-                SmallVec::new(),
-                vec![make_step(op.clone())],
-                vec![],
-            );
-            assert!(
-                matches!(err, Err(EngineError::NotImplemented(_))),
-                "expected NotImplemented for {op:?}, got {err:?}"
-            );
-        }
+        assert!(matches!(err, Err(EngineError::NotImplemented(_))));
 
         // Guided fallback mode pauses cleanly with ChoiceRequest::GuidedResolution.
         let mut state_guided = synth_db_and_state(true);
@@ -1193,7 +1118,7 @@ mod tests {
             vec![],
             vec![],
             SmallVec::new(),
-            vec![make_step(EffectOp::Discover)],
+            discover(),
             vec![],
         )
         .unwrap();
@@ -1213,7 +1138,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resumed, FrameOutcome::Completed);
-        let _ = &mut state_strict;
     }
 
     #[test]

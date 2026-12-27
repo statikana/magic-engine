@@ -180,7 +180,9 @@ fn word(op: &EffectOp) -> Option<What> {
         EffectOp::Mill => Some(What::Milled),
         EffectOp::Bounce { .. } | EffectOp::Move { .. } => Some(What::Moved),
         EffectOp::Tap { .. } => Some(What::Tapped),
-        EffectOp::Reveal { .. } => Some(What::Revealed),
+        EffectOp::Reveal {
+            look_only: false, ..
+        } => Some(What::Revealed),
         EffectOp::Draw { .. } => Some(What::Drew),
         EffectOp::Damage { .. } => Some(What::Damage),
         EffectOp::GainLife { .. } => Some(What::GainedLife),
@@ -215,8 +217,9 @@ impl<'a> Done<'a> {
         self.all.iter().filter(move |d| d.what == what)
     }
 
+    /// At least one. "None" is written down too.
     pub(crate) fn any(self, what: What) -> bool {
-        self.of(what).next().is_some()
+        self.of(what).any(|d| d.amount != 0 || !d.counts())
     }
 
     pub(crate) fn sum(self, what: What) -> i32 {

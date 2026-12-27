@@ -22,7 +22,7 @@ use magic_compiler::{
 };
 use magic_ir::{
     AbilityDef, ActivationRestriction, Amount, CardLayout, ColorMask, CompareOp, Condition,
-    CostDef, CostDeltaMode, CostObjectTarget, CostPaidCountKind, FilterFlags,
+    CostDef, CostDeltaMode, CostObjectTarget, CostPaidCountKind, EffectOp, FilterFlags,
     FirstActivationZeroKind, LoyaltySign, ManaColor, ObjectPredicate, PlayerRef, PlayerRelation,
     Ref, RelativeControl, RoundMode, Span, SpellCastRestrictionKind, StaticBody, TargetKind,
     Timing, UnsupportedReason, Zone, ZoneMask,
@@ -278,11 +278,14 @@ fn test_class_leveler_case_and_backup_striations() {
         vec![],
     );
     let ir_class = compile_card(&c_class, &mut interner).unwrap();
-    // Its levels do nothing yet, and it says so.
-    assert!(!ir_class.fully_supported);
+    assert!(ir_class.fully_supported);
     let levels = ir_class.faces[0].abilities.iter();
-    let levels = levels.filter(|ab| matches!(ab, AbilityDef::Unsupported(_)));
-    assert_eq!(levels.count(), 2);
+    let levels = levels.filter_map(|ab| match ab {
+        AbilityDef::Activated(a) => Some(&a.effect[0].op),
+        _ => None,
+    });
+    let to = |op: &EffectOp| matches!(op, EffectOp::SetClassLevel { level: 2 | 3 });
+    assert_eq!(levels.filter(|op| to(op)).count(), 2);
 
     // Leveler creature with Level up + level 2-4 + level 5+ striations
     let c_lvl = make_card(

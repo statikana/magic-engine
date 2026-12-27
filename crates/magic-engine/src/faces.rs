@@ -1573,51 +1573,6 @@ pub fn unlock_room_door(
     Ok(all_unlocked)
 }
 
-/// CR 717.2: Advances a Class enchantment's level on the battlefield (must be `current + 1`).
-pub fn advance_class_level(
-    state: &mut GameState,
-    id: ObjectId,
-    target_level: u16,
-) -> Result<u16, EngineError> {
-    let (card_def, active_fi, is_bf, is_fd, cur_level) = {
-        let obj = state
-            .object(id)
-            .ok_or_else(|| EngineError::IllegalAction(format!("object {id:?} does not exist")))?;
-        let rare = state.rare(id);
-        let cur = rare.and_then(|r| r.class_level).unwrap_or(1);
-        let eff_def = rare
-            .and_then(|r| r.copiable.as_deref())
-            .map_or(obj.card_def, |c| c.card_def);
-        let eff_fi = rare
-            .and_then(|r| r.copiable.as_deref())
-            .and_then(|c| c.face_index)
-            .unwrap_or_else(|| obj.active_face_index());
-        (
-            eff_def,
-            eff_fi,
-            obj.zone == Zone::Battlefield,
-            obj.is_face_down(),
-            cur,
-        )
-    };
-    if !is_bf || is_fd || !is_class_card(state.db(), card_def, active_fi) {
-        return Err(EngineError::IllegalAction(format!(
-            "object {id:?} is not a face-up Class on the battlefield"
-        )));
-    }
-    if target_level != cur_level.saturating_add(1) {
-        return Err(EngineError::IllegalAction(format!(
-            "Class can only advance from level {cur_level} to {}, got {target_level}",
-            cur_level + 1
-        )));
-    }
-    if let Some(rare) = state.rare_or_default(id) {
-        rare.class_level = Some(target_level);
-    }
-    state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::DESIGNATIONS);
-    Ok(target_level)
-}
-
 // ---- Frame Metadata Helpers -------------------------------------------------------------------
 
 pub fn saga_final_chapter(db: &CardDatabase, card_def: CardDefId, face_index: u8) -> u8 {
@@ -2788,8 +2743,6 @@ mod tests {
         .new_id
         .unwrap();
         assert_eq!(state.rare(cls_bf).unwrap().class_level, Some(1));
-        assert!(advance_class_level(&mut state, cls_bf, 3).is_err());
-        assert_eq!(advance_class_level(&mut state, cls_bf, 2).unwrap(), 2);
 
         // CR 712.14a / 304.4: DFC with Instant back face cannot enter battlefield transformed.
         let instant_dfc_h = crate::zones::draw_one_raw(&mut state, crate::id::PlayerId(0))
@@ -3236,7 +3189,7 @@ mod tests {
         assert!(!bestow_so.subtypes.contains(&SubtypeId(5)));
 
         // 6. Runtime copiable checks: copiable.is_single_face_copy blocks transform,
-        //    copiable.card_def enables unlock_room_door and advance_class_level on Clones.
+        //    copiable.card_def enables unlock_room_door on Clones.
         let deck = DeckSpec {
             commanders: vec![],
             mainboard: vec![CardDefId(0); 20],
@@ -3319,7 +3272,6 @@ mod tests {
             except: None,
             modifications: None,
         }));
-        assert_eq!(advance_class_level(&mut state, clone_class, 2).unwrap(), 2);
     }
 
     #[test]
@@ -3438,7 +3390,8 @@ mod tests {
         let bf_ctx = crate::eval::EvalContext::for_source(PlayerId(0), bf_cls)
             .with_board(crate::eval::BoardView::BaseOnly);
         assert!(active_abilities_for_object(&state, bf_cls, &bf_ctx).is_empty());
-        advance_class_level(&mut state, bf_cls, 2).unwrap();
+        state.rare_or_default(bf_cls).unwrap().class_level = Some(2);
+        state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::DESIGNATIONS);
         assert_eq!(
             active_abilities_for_object(&state, bf_cls, &bf_ctx).len(),
             1
