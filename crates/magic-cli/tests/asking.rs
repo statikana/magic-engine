@@ -582,3 +582,41 @@ fn search_for_two_of_a_kind() {
     t.say(pick(second[0].0));
     assert_eq!(state(&t).player(ME).unwrap().battlefield.len(), 2);
 }
+
+/// "From among", "from a creature you control": one after the other, and of any kind.
+#[test]
+fn counters_from_among_several() {
+    let grow = card(
+        "t_grow",
+        "Test Grow",
+        "{0}",
+        "Sorcery",
+        "Put a +1/+1 counter on each creature you control.",
+    );
+    let text = "Remove two counters from among creatures you control. You gain 1 life for each counter removed this way.";
+    let mut t = Table::new(
+        &[bear(), grow, spell(text)],
+        &[&["t_ask", "t_grow", "t_bear", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_grow", vec![]);
+    let life = t.life(ME);
+    t.play(ME, "t_ask", vec![]);
+    let two = t.all(ME, "t_bear");
+    let (
+        _,
+        ChoiceRequest::ChooseObjects {
+            candidates, min, ..
+        },
+    ) = asked(&t)
+    else {
+        panic!("from which?")
+    };
+    assert_eq!((candidates.len(), min), (2, 1));
+    t.say(pick(two[0]));
+    // Only one is left with a counter, so nobody is asked.
+    assert_eq!((t.size(two[0]), t.size(two[1])), ((2, 2), (2, 2)));
+    assert_eq!(t.life(ME), life + 2);
+}

@@ -596,6 +596,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             up_to,
             if_unable_sacrifice_self,
             remove_all_from_target_or_player,
+            among,
         } => counters_mods::exec_remove_counters(
             state,
             step,
@@ -603,6 +604,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             *up_to,
             *if_unable_sacrifice_self,
             *remove_all_from_target_or_player,
+            *among,
         ),
         EffectOp::MoveCounters {
             counter,
@@ -1559,6 +1561,7 @@ mod tests {
             up_to: false,
             if_unable_sacrifice_self: false,
             remove_all_from_target_or_player: false,
+            among: false,
         });
         remove_c.subject = Selector::Target { index: 0 };
         remove_c.amount = Some(Box::new(Amount::Const { n: 1 }));

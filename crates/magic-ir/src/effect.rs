@@ -1225,6 +1225,9 @@ pub enum EffectOp {
         if_unable_sacrifice_self: bool,
         #[serde(default)]
         remove_all_from_target_or_player: bool,
+        /// That many of all of them together: "from among creatures you control", "from a creature".
+        #[serde(default)]
+        among: bool,
     },
     MoveCounters {
         #[serde(default)]

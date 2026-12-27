@@ -63,6 +63,8 @@ pub enum About {
     CountersOn,
     /// What gets some of the counters of this permanent, and then how many.
     CountersFrom(ObjectId),
+    /// What loses a counter.
+    RemoveCounter,
     /// How many counters of this kind to take from it.
     Counters(ObjectId, String),
     Proliferate,
@@ -213,6 +215,7 @@ impl About {
             Self::OnTop => "Put them on top, the first one on top.",
             Self::Shuffle => "Shuffle your library?",
             Self::Explored(_) => "Put it into your graveyard?",
+            Self::RemoveCounter => "Remove a counter from what?",
             Self::CountersFrom(_) => "Move counters onto what, and how many?",
             Self::Enchant(_) => "Choose what it goes on.",
             Self::Piles(..) => "Choose a pile.",

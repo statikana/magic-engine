@@ -10859,83 +10859,66 @@ fn parse_remove_clause(
             } else {
                 (false, false, left)
             };
-        if is_any_number
-            && let Some(mut obj) =
-                parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            let ctr_s = if left_clean.is_empty() {
-                "any"
-            } else {
-                left_clean
-            };
-            let cid = if eq_ci(ctr_s, "any") {
-                Some(ctx.interner.intern_counter("any"))
-            } else {
-                normalize_counter_name(ctr_s).map(|n| ctx.interner.intern_counter(&n))
-            };
-            if is_among && let ParsedObj::All(ref mut f) = obj {
-                f.flags |= FilterFlags::HAS_ANY_COUNTER;
-            }
+        // "All counters", "a counter": of any kind, and whoever removes them says which.
+        let (amt_s, kind) = if is_any_number {
+            ("", left_clean)
+        } else {
+            left_clean.split_once(' ').unwrap_or((left_clean, ""))
+        };
+        let counter = match kind.trim() {
+            "" | "any" => None,
+            kind => match normalize_counter_name(kind) {
+                Some(name) => Some(ctx.interner.intern_counter(&name)),
+                None => return false,
+            },
+        };
+        let all = eq_ci(amt_s, "all");
+        let amt = match amt_s.to_ascii_lowercase().as_str() {
+            "" if is_any_number => Some(Amount::Const { n: 99 }),
+            "a" | "an" => Some(Amount::Const { n: 1 }),
+            "all" => Some(Amount::Const { n: 999 }),
+            _ => parse_amount_str(amt_s, ctx, state),
+        };
+        let mark = state.mark(ctx);
+        let Some(mut obj) = parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
+        else {
+            return false;
+        };
+        if is_among && let ParsedObj::All(ref mut f) = obj {
+            f.flags |= FilterFlags::HAS_ANY_COUNTER;
+        }
+        let one = ["a", "an", "another"];
+        let one = one.iter().any(|w| starts_with_word_ci(subj_clean, w));
+        let among = matches!(obj, ParsedObj::All(_)) && (one || (is_among && !all));
+        let from = obj.into_selector();
+        // From a player: not yet.
+        let player = match &from {
+            Selector::Target { index } => state.targets.get(usize::from(*index)),
+            _ => None,
+        };
+        if player.is_some_and(|t| t.player.is_some()) {
+            state.rollback(mark, ctx);
+            return false;
+        }
+        if let Some(amt) = amt {
             let mut st = make_step(
                 EffectOp::RemoveCounters {
-                    counter: cid,
-                    up_to: true,
+                    counter,
+                    up_to: up_to || is_any_number,
                     if_unable_sacrifice_self: false,
-                    remove_all_from_target_or_player: false,
+                    remove_all_from_target_or_player: all && counter.is_none(),
+                    among,
                 },
-                obj.into_selector(),
+                from,
                 span,
             );
-            st.amount = Some(Box::new(Amount::Const { n: 99 }));
+            st.amount = Some(Box::new(amt));
             state.push_step(st, true);
             return true;
-        }
-        let parts: Vec<&str> = left_clean.split_whitespace().collect();
-        if !parts.is_empty() {
-            let (amt_s, ctr_s) = if parts.len() == 1 {
-                (parts[0], "any".to_string())
-            } else {
-                (parts[0], parts[1..].join(" "))
-            };
-            let amt = if eq_ci(amt_s, "a") || eq_ci(amt_s, "an") {
-                Some(Amount::Const { n: 1 })
-            } else if eq_ci(amt_s, "all") {
-                Some(Amount::Const { n: 999 })
-            } else {
-                parse_amount_str(amt_s, ctx, state)
-            };
-            if let Some(amt) = amt
-                && let Some(mut obj) =
-                    parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
-            {
-                if is_among && let ParsedObj::All(ref mut f) = obj {
-                    f.flags |= FilterFlags::HAS_ANY_COUNTER;
-                }
-                let cid = if eq_ci(&ctr_s, "any") {
-                    Some(ctx.interner.intern_counter("any"))
-                } else {
-                    normalize_counter_name(&ctr_s).map(|n| ctx.interner.intern_counter(&n))
-                };
-                let mut st = make_step(
-                    EffectOp::RemoveCounters {
-                        counter: cid,
-                        up_to,
-                        if_unable_sacrifice_self: false,
-                        remove_all_from_target_or_player: eq_ci(amt_s, "all")
-                            && eq_ci(&ctr_s, "any"),
-                    },
-                    obj.into_selector(),
-                    span,
-                );
-                st.amount = Some(Box::new(amt));
-                state.push_step(st, true);
-                return true;
-            }
         }
     }
     false
 }
-
 fn parse_move_counters_clause(
     t: &str,
     span: Span,
@@ -20311,6 +20294,7 @@ fn parse_wave10_11_sentence(
                 up_to: false,
                 if_unable_sacrifice_self: false,
                 remove_all_from_target_or_player: false,
+                among: false,
             },
             Selector::SelfObj,
             span,

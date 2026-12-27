@@ -338,6 +338,38 @@ fn which_counters(
     Ok(taken)
 }
 
+/// "Remove three counters from among creatures you control": one after the other.
+fn take_from_among(
+    state: &mut GameState,
+    player: PlayerId,
+    all: Vec<ObjectId>,
+    counter: Option<CounterId>,
+    n: u32,
+    up_to: bool,
+) -> Result<u32, Stop> {
+    let mut total = 0;
+    while total < n {
+        let has = |id: &ObjectId| match counter {
+            Some(counter) => state.counter_count(*id, counter) > 0,
+            None => state.counters(*id).iter().any(|&(_, there)| there > 0),
+        };
+        let left: Vec<ObjectId> = all.iter().copied().filter(has).collect();
+        let least = usize::from(!up_to);
+        let one = ask::which(state, player, About::RemoveCounter, left, least..=1)?;
+        let Some(&id) = one.first() else {
+            break;
+        };
+        let kinds = match counter {
+            Some(counter) => vec![(counter, 1)],
+            None => which_counters(state, player, id, 1, false)?,
+        };
+        for (counter, n) in kinds {
+            total += take_counters(state, id, counter, n, player);
+        }
+    }
+    Ok(total)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_put_counters(
     state: &mut GameState,
@@ -418,11 +450,16 @@ pub(crate) fn exec_remove_counters(
     up_to: bool,
     if_unable_sacrifice_self: bool,
     remove_all_from_target_or_player: bool,
+    among: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as u32;
     let mut total = 0;
-    for id in resolve_selector_objects(state, &step.subject) {
+    let mut all = resolve_selector_objects(state, &step.subject);
+    if among {
+        total = take_from_among(state, ctrl, std::mem::take(&mut all), counter, n, up_to)?;
+    }
+    for id in all {
         let kinds = if remove_all_from_target_or_player {
             state.counters(id).to_vec()
         } else if let Some(counter) = counter {
