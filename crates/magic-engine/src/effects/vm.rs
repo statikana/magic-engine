@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    CardTypeMask, CostDef, EffectStep, OptionalMode, ReflexiveEventFilter, SelectionMod, Selector,
-    StepGate, Zone, ZoneMask,
+    CostDef, EffectStep, OptionalMode, ReflexiveEventFilter, SelectionMod, Selector, StepGate,
+    Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -284,7 +284,10 @@ pub(crate) fn resolve_step_amount(state: &GameState, step: &EffectStep, default:
 }
 
 pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
-    let found = objects_named(state, subject);
+    let mut found = objects_named(state, subject);
+    for id in &mut found {
+        *id = crate::became::now(state, *id);
+    }
     let what = match subject {
         Selector::SelfObj => "this card",
         Selector::EventObject => "it",
@@ -305,17 +308,7 @@ fn objects_named(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
         return Vec::new();
     };
     match subject {
-        // "When this creature dies, return it": the card it became (CR 400.7).
-        Selector::SelfObj => vm
-            .source
-            .map(|s| match &vm.event_lki {
-                Some(l) if l.object_id == s && state.object(s).is_none() => {
-                    vm.event_object.unwrap_or(s)
-                }
-                _ => s,
-            })
-            .into_iter()
-            .collect(),
+        Selector::SelfObj => vm.source.into_iter().collect(),
         Selector::Binding { name } => frame
             .bindings
             .iter()
@@ -623,106 +616,6 @@ pub(crate) fn resolve_selection_mod_ex(
     Ok(SelectionResult::Paused { prompt_id, chooser })
 }
 
-/// Captures an `LkiSnapshot` for `id` (from `state.lki(id)`, or synthesized from current state).
-pub(crate) fn snapshot_for_binding(state: &GameState, id: ObjectId) -> Option<Arc<LkiSnapshot>> {
-    if let Some(snap) = state.lki(id) {
-        return Some(Arc::new(snap.clone()));
-    }
-    let obj = state.object(id)?;
-    let cache = state.evaluate_board();
-    let eval = cache.get(id).cloned();
-    let rare = state.rare(id);
-    let mut name = eval
-        .as_ref()
-        .and_then(|e| e.name_override.clone())
-        .unwrap_or_default();
-    if name.is_empty() {
-        if let Some(ts) = rare.and_then(|r| r.token_spec.as_deref()) {
-            name = ts.name.clone();
-        } else if let Some(card) = state.db().get(obj.card_def) {
-            name = card
-                .faces
-                .get(usize::from(obj.active_face_index()))
-                .map_or_else(|| card.name.clone(), |f| f.name.clone());
-        }
-    }
-    let (pt, types, subtypes, supertypes, colors, mana_value, keywords, lost_all, all_ct) =
-        if let Some(e) = eval {
-            (
-                e.pt,
-                e.types,
-                e.subtypes,
-                e.supertypes,
-                e.colors,
-                e.mana_value,
-                e.keywords,
-                e.lost_all_abilities,
-                e.has_all_creature_types,
-            )
-        } else {
-            let ctx = crate::eval::EvalContext::new(obj.controller)
-                .with_board(crate::eval::BoardView::Cached(cache));
-            let off = crate::eval::off_battlefield_characteristics(state, id, obj, obj.zone, &ctx);
-            if name.is_empty() {
-                name = off.name;
-            }
-            (
-                off.pt,
-                off.types,
-                off.subtypes,
-                off.supertypes,
-                off.colors,
-                off.mana_value,
-                off.keywords,
-                false,
-                off.has_all_creature_types,
-            )
-        };
-    let mut attached_ids = SmallVec::new();
-    if obj.zone == Zone::Battlefield {
-        for p in state.players() {
-            for &cand in &p.battlefield {
-                if state
-                    .object(cand)
-                    .is_some_and(|o| o.attached_to == Some(id))
-                {
-                    attached_ids.push(cand);
-                }
-            }
-        }
-    }
-    Some(Arc::new(LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name,
-        owner: obj.owner,
-        controller: obj.controller,
-        last_zone: obj.zone,
-        pt,
-        types,
-        subtypes,
-        supertypes,
-        colors,
-        mana_value,
-        keywords,
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(crate::state::ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: lost_all,
-        has_all_creature_types: all_ct,
-        attached_ids,
-        attached_to: obj.attached_to,
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.active_face_index(),
-    }))
-}
-
 pub(crate) fn record_step_bindings(
     state: &mut GameState,
     bind_name: Option<&str>,
@@ -743,7 +636,7 @@ pub(crate) fn record_step_bindings(
         objects.push(*id);
         if let Some(s) = maybe_snap {
             lki.push(Arc::clone(s));
-        } else if let Some(s) = snapshot_for_binding(state, *id) {
+        } else if let Some(s) = crate::picture::remembered(state, *id) {
             lki.push(s);
         }
     }
@@ -800,7 +693,7 @@ fn expect_binding(state: &mut GameState, step: &EffectStep) {
     let objects = resolve_selector_objects(state, &step.subject);
     let lki = objects
         .iter()
-        .filter_map(|&id| snapshot_for_binding(state, id))
+        .filter_map(|&id| crate::picture::remembered(state, id))
         .collect();
     if let Some(fr) = state.resolution_frames_mut().last_mut()
         && !objects.is_empty()
@@ -828,7 +721,7 @@ pub(crate) fn append_step_binding(
     let Some(name) = bind_name else {
         return;
     };
-    let snap = maybe_snap.or_else(|| snapshot_for_binding(state, id));
+    let snap = maybe_snap.or_else(|| crate::picture::remembered(state, id));
     if let Some(fr) = state.resolution_frames_mut().last_mut() {
         if let Some(existing) = fr.bindings.iter_mut().find(|b| b.name == name) {
             if std::mem::take(&mut existing.expected) {
@@ -978,14 +871,15 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
     let source_lki = vm
         .source_lki
         .clone()
-        .or_else(|| snapshot_for_binding(state, source))
-        .unwrap_or_else(|| Arc::new(empty_lki(source, vm.controller)));
+        .or_else(|| crate::picture::remembered(state, source))
+        .unwrap_or_else(|| Arc::new(crate::picture::nothing(source, vm.controller)));
     let paid_with = with_vm_eval(state, |ctx, _| ctx.cost_lki().to_vec());
     let ev_obj = vm.step_acted_ids.first().copied().or(vm.event_object);
-    let ev_lki = ev_obj.and_then(|id| snapshot_for_binding(state, id));
+    let ev_lki = ev_obj.and_then(|id| crate::picture::remembered(state, id));
     triggers::queue_reflexive_trigger(
         state,
         PendingReflexiveTrigger {
+            became: vm.became.clone(),
             id: 0,
             controller: vm.controller,
             source,
@@ -1000,39 +894,6 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
             paid_with,
         },
     );
-}
-
-pub(crate) fn empty_lki(object_id: ObjectId, controller: PlayerId) -> LkiSnapshot {
-    LkiSnapshot {
-        object_id,
-        card_def: crate::state::TOKEN_CARD_DEF_ID,
-        name: String::new(),
-        owner: controller,
-        controller,
-        last_zone: Zone::Stack,
-        pt: None,
-        types: CardTypeMask::empty(),
-        subtypes: SmallVec::new(),
-        supertypes: magic_ir::SupertypeMask::empty(),
-        colors: magic_ir::ColorMask::empty(),
-        mana_value: 0,
-        keywords: SmallVec::new(),
-        counters: SmallVec::new(),
-        damage_marked: 0,
-        is_token: false,
-        is_commander: false,
-        tapped: false,
-        phased_out: false,
-        face_down: false,
-        lost_all_abilities: false,
-        has_all_creature_types: false,
-        attached_ids: SmallVec::new(),
-        attached_to: None,
-        chosen_color: None,
-        chosen_subtype: None,
-        chosen_card_name: None,
-        active_face_index: 0,
-    }
 }
 
 pub(crate) fn can_pay_cost_list(

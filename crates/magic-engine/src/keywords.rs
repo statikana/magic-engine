@@ -3765,9 +3765,7 @@ mod tests {
                 .get(vamp)
                 .cloned()
                 .expect("vamp evaluated on battlefield");
-            Arc::new(crate::events::build_batch_lki_snapshot(
-                &state, vamp, &ev_vamp,
-            ))
+            Arc::new(crate::picture::on_the_battlefield(&state, vamp, &ev_vamp).unwrap())
         };
         state
             .player_mut(PlayerId(1))

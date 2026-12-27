@@ -4,54 +4,9 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId};
+use magic_engine::Action;
 use magic_ir::{AbilityDef, Zone, ZoneMask};
 use table::*;
-
-fn life(t: &Table, seat: usize) -> i32 {
-    t.drv.session.state().players()[seat].life
-}
-
-/// Goes on until nothing is left to do: yes, and otherwise what's offered first.
-fn finish(t: &mut Table) {
-    for _ in 0..80 {
-        let quiet = matches!(t.drv.decision(), DecisionState::Priority);
-        if quiet && t.drv.session.state().stack().is_empty() {
-            return;
-        }
-        let who = t.drv.session.current_actor().unwrap();
-        let mut legal = t.drv.session.legal_actions(who);
-        legal.retain(|a| !matches!(a, Action::CancelCast | Action::Concede));
-        let yes = |a: &&Action| {
-            matches!(
-                a,
-                Action::Answer {
-                    answer: ChoiceAnswer::YesNo { value: true },
-                    ..
-                }
-            )
-        };
-        let a = if quiet {
-            Action::PassPriority
-        } else {
-            legal.iter().find(yes).unwrap_or(&legal[0]).clone()
-        };
-        t.drv.step(who, a).unwrap();
-    }
-    panic!("it never ends: {:?}", t.drv.decision());
-}
-
-/// What this player can do with it now.
-fn offered(t: &Table, of: ObjectId) -> Vec<Action> {
-    let mut all = t.drv.session.legal_actions(ME);
-    all.retain(|a| match a {
-        Action::BeginCast { object, .. }
-        | Action::BeginActivate { object, .. }
-        | Action::TapMana { object, .. } => *object == of,
-        _ => false,
-    });
-    all
-}
 
 /// It's cast in turn 1 and dies there.
 fn in_the_graveyard(it: RawCardInput) -> Table {
@@ -79,7 +34,7 @@ fn it_comes_back_from_where_it_says() {
     let it = creature("t_it", "Test It", "2", text);
     let mut t = in_the_graveyard(it.clone());
     t.play(ME, "t_cleric", vec![]);
-    finish(&mut t);
+    t.finish();
     assert!(t.in_graveyard(ME, "t_it").is_none());
     t.in_hand(ME, "t_it");
 
@@ -105,9 +60,9 @@ fn what_put_it_there_comes_first() {
     t.play(ME, "t_it", vec![]);
     let it = t.on_table(ME, "t_it").unwrap();
     t.play(ME, "t_kill", vec![object(it)]);
-    finish(&mut t);
+    t.finish();
     t.in_hand(ME, "t_it");
-    assert_eq!(life(&t, 0), 21);
+    assert_eq!(t.life(ME), 21);
 }
 
 /// CR 113.6f.
@@ -117,7 +72,7 @@ fn a_card_can_let_itself_be_cast() {
     let it = creature("t_it", "Test It", "2", text);
     let mut t = in_the_graveyard(it);
     let there = t.in_graveyard(ME, "t_it").unwrap();
-    assert!(offered(&t, there).is_empty());
+    assert!(t.offered(ME, there).is_empty());
     let mut cleric = creature("t_cleric", "Test Cleric", "1", "");
     cleric.type_line = "Creature — Human Cleric".into();
     let it = creature("t_it", "Test It", "2", text);
@@ -129,7 +84,7 @@ fn a_card_can_let_itself_be_cast() {
     let it = t.on_table(ME, "t_it").unwrap();
     t.play(ME, "t_kill", vec![object(it)]);
     let there = t.in_graveyard(ME, "t_it").unwrap();
-    let cast = offered(&t, there);
+    let cast = t.offered(ME, there);
     assert!(
         matches!(
             cast[..],
@@ -141,7 +96,7 @@ fn a_card_can_let_itself_be_cast() {
         "{cast:?}"
     );
     t.drv.step(ME, cast[0].clone()).unwrap();
-    finish(&mut t);
+    t.finish();
     assert!(t.on_table(ME, "t_it").is_some());
 }
 
@@ -158,14 +113,14 @@ fn some_abilities_work_in_the_hand() {
     let mut t = Table::new(&[bear(), land], &[&["t_it"], &["t_bear"]]);
     t.main(1);
     let it = t.in_hand(ME, "t_it");
-    let use_it = offered(&t, it);
+    let use_it = t.offered(ME, it);
     let use_it = use_it
         .iter()
         .find(|a| matches!(a, Action::BeginActivate { .. }));
     t.drv.step(ME, use_it.unwrap().clone()).unwrap();
-    finish(&mut t);
+    t.finish();
     let it = t.on_table(ME, "t_it").unwrap();
-    assert!(offered(&t, it).is_empty());
+    assert!(t.offered(ME, it).is_empty());
 }
 
 /// CR 603.10a: it looks back to when both were on the table, and there it doesn't work.
@@ -187,7 +142,7 @@ fn dying_together_doesnt_count() {
     t.play(ME, "t_it", vec![]);
     t.play(ME, "t_bear", vec![]);
     t.play(ME, "t_wipe", vec![]);
-    finish(&mut t);
+    t.finish();
     assert!(t.in_graveyard(ME, "t_it").is_some());
 
     // One after the other does.
@@ -207,7 +162,7 @@ fn dying_together_doesnt_count() {
         assert!(t.on_table(ME, whom).is_some());
         let whom = t.on_table(ME, whom).unwrap();
         t.play(ME, with, vec![object(whom)]);
-        finish(&mut t);
+        t.finish();
     }
     assert!(t.in_graveyard(ME, "t_it").is_none());
     t.in_hand(ME, "t_it");
@@ -218,8 +173,8 @@ fn cycled_or_dead_is_once() {
     let text = "When you cycle Test It and when Test It dies, you gain 1 life.\nCycling {0}";
     let it = creature("t_it", "Test It", "2", text);
     let mut t = in_the_graveyard(it);
-    finish(&mut t);
-    assert_eq!(life(&t, 0), 21);
+    t.finish();
+    assert_eq!(t.life(ME), 21);
 }
 
 #[test]
@@ -232,13 +187,13 @@ fn each_half_has_its_own_place() {
     t.main(1);
     let cycle = |t: &mut Table, id: &str| {
         let it = t.in_hand(ME, id);
-        let all = offered(t, it);
+        let all = t.offered(ME, it);
         let a = all
             .iter()
             .find(|a| matches!(a, Action::BeginActivate { .. }));
         t.drv.step(ME, a.unwrap().clone()).unwrap();
-        finish(t);
-        life(t, 0)
+        t.finish();
+        t.life(ME)
     };
     assert_eq!(cycle(&mut t, "t_other"), 20);
     assert_eq!(cycle(&mut t, "t_it"), 21);
@@ -324,6 +279,6 @@ fn another_ones_death_takes_it_nowhere() {
     t.play(ME, "t_bear", vec![]);
     let other = t.on_table(ME, "t_bear").unwrap();
     t.play(ME, "t_kill", vec![object(other)]);
-    finish(&mut t);
+    t.finish();
     assert!(t.on_table(ME, "t_it").is_none() && t.in_graveyard(ME, "t_it").is_none());
 }

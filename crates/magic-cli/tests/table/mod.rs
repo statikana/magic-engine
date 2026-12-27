@@ -9,8 +9,8 @@ use std::sync::Arc;
 use common::{SessionDriver, guaranteed_decks};
 use magic_compiler::{RawCardInput, compile_bundle};
 use magic_engine::{
-    Action, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, ObjectFlags, ObjectId,
-    PlayerId, TargetRef,
+    Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, ObjectFlags,
+    ObjectId, PlayerId, TargetRef,
 };
 use magic_ir::{CardDatabase, CardDefId, GamePhase};
 
@@ -228,6 +228,93 @@ impl Table {
         let e = self.drv.session.state().evaluate_board();
         let pt = e.get(id).unwrap().pt.unwrap();
         (pt.power, pt.toughness)
+    }
+
+    /// These attack the other player.
+    pub fn attack(&mut self, with: &[ObjectId]) {
+        while !matches!(self.drv.decision(), DecisionState::DeclareAttackers) {
+            self.drv.pass_priority();
+        }
+        for &attacker in with {
+            let target = AttackTarget::Player { id: THEM };
+            self.drv
+                .step(ME, Action::AssignAttacker { attacker, target })
+                .unwrap();
+        }
+        self.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    }
+
+    /// Who blocks whom, for the other player.
+    pub fn block(&mut self, blocks: &[(ObjectId, ObjectId)]) {
+        while !matches!(self.drv.decision(), DecisionState::DeclareBlockers) {
+            self.drv.pass_priority();
+        }
+        for &(blocker, attacker) in blocks {
+            self.drv
+                .step(THEM, Action::AssignBlocker { blocker, attacker })
+                .unwrap();
+        }
+        self.drv.step(THEM, Action::ConfirmBlockers).unwrap();
+    }
+
+    pub fn hand(&self, who: PlayerId) -> usize {
+        self.drv.session.state().player(who).unwrap().hand.len()
+    }
+
+    pub fn life(&self, who: PlayerId) -> i32 {
+        self.drv.session.state().player(who).unwrap().life
+    }
+
+    /// What this player can do with it now.
+    pub fn offered(&self, who: PlayerId, of: ObjectId) -> Vec<Action> {
+        let mut all = self.drv.session.legal_actions(who);
+        all.retain(|a| match a {
+            Action::BeginCast { object, .. }
+            | Action::BeginActivate { object, .. }
+            | Action::TapMana { object, .. } => *object == of,
+            _ => false,
+        });
+        all
+    }
+
+    /// Uses its first ability, and answers with these targets.
+    pub fn activate(&mut self, who: PlayerId, of: ObjectId, targets: &[TargetRef]) {
+        let all = self.offered(who, of);
+        let ability = |a: &&Action| matches!(a, Action::BeginActivate { .. });
+        let a = all.iter().find(ability).expect("an ability").clone();
+        self.drv.step(who, a).unwrap();
+        for &target in targets {
+            self.drv.step(who, Action::SelectTarget { target }).unwrap();
+        }
+    }
+
+    /// Goes on until nothing is left to do: yes, and otherwise what's offered first.
+    pub fn finish(&mut self) {
+        for _ in 0..80 {
+            let quiet = matches!(self.drv.decision(), DecisionState::Priority);
+            if quiet && self.drv.session.state().stack().is_empty() {
+                return;
+            }
+            let who = self.drv.session.current_actor().unwrap();
+            let mut legal = self.drv.session.legal_actions(who);
+            legal.retain(|a| !matches!(a, Action::CancelCast | Action::Concede));
+            let yes = |a: &&Action| {
+                matches!(
+                    a,
+                    Action::Answer {
+                        answer: ChoiceAnswer::YesNo { value: true },
+                        ..
+                    }
+                )
+            };
+            let a = if quiet {
+                Action::PassPriority
+            } else {
+                legal.iter().find(yes).unwrap_or(&legal[0]).clone()
+            };
+            self.drv.step(who, a).unwrap();
+        }
+        panic!("it never ends: {:?}", self.drv.decision());
     }
 
     pub fn attached_to(&self, id: ObjectId) -> Option<ObjectId> {

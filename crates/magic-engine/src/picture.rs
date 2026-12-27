@@ -1,0 +1,146 @@
+//! How an object is at this moment, to know it by once it's gone (CR 603.10, 608.2h). Every
+//! [`LkiSnapshot`] is made here.
+
+use std::sync::Arc;
+
+use magic_ir::{CardTypeMask, ColorMask, SupertypeMask, Zone};
+use smallvec::SmallVec;
+
+use crate::eval::{BoardView, EvalContext, OffBattlefieldChars, off_battlefield_characteristics};
+use crate::id::{ObjectId, PlayerId};
+use crate::state::{EvaluatedObject, GameState, LkiSnapshot, ObjectFlags, TOKEN_CARD_DEF_ID};
+
+/// As it is now, wherever it is.
+pub(crate) fn of(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
+    let obj = state.object(id)?;
+    if obj.zone == Zone::Battlefield
+        && let Some(seen) = state.evaluate_board().get(id)
+    {
+        return on_the_battlefield(state, id, seen);
+    }
+    let ctx = EvalContext::new(obj.controller);
+    let chars = off_battlefield_characteristics(state, id, obj, obj.zone, &ctx);
+    elsewhere(state, id, chars)
+}
+
+/// As it last was, if it's gone already, and otherwise as it is now.
+pub(crate) fn remembered(state: &GameState, id: ObjectId) -> Option<Arc<LkiSnapshot>> {
+    match state.lki(id) {
+        Some(last) => Some(Arc::new(last.clone())),
+        None => of(state, id).map(Arc::new),
+    }
+}
+
+/// When nobody can say what it was.
+pub(crate) fn nothing(object_id: ObjectId, controller: PlayerId) -> LkiSnapshot {
+    LkiSnapshot {
+        object_id,
+        card_def: TOKEN_CARD_DEF_ID,
+        name: String::new(),
+        owner: controller,
+        controller,
+        last_zone: Zone::Stack,
+        pt: None,
+        types: CardTypeMask::empty(),
+        subtypes: SmallVec::new(),
+        supertypes: SupertypeMask::empty(),
+        colors: ColorMask::empty(),
+        mana_value: 0,
+        keywords: SmallVec::new(),
+        counters: SmallVec::new(),
+        damage_marked: 0,
+        is_token: false,
+        is_commander: false,
+        tapped: false,
+        phased_out: false,
+        face_down: false,
+        lost_all_abilities: false,
+        has_all_creature_types: false,
+        attached_ids: SmallVec::new(),
+        attached_to: None,
+        chosen_color: None,
+        chosen_subtype: None,
+        chosen_card_name: None,
+        active_face_index: 0,
+    }
+}
+
+/// A permanent, with everything that applies to it (CR 613).
+pub(crate) fn on_the_battlefield(
+    state: &GameState,
+    id: ObjectId,
+    seen: &EvaluatedObject,
+) -> Option<LkiSnapshot> {
+    let obj = state.object(id)?;
+    let name = match &seen.name_override {
+        Some(name) => name.clone(),
+        None => {
+            let ctx = EvalContext::new(obj.controller).with_board(BoardView::BaseOnly);
+            crate::eval::object_name_in_ctx(state, id, &ctx)
+        }
+    };
+    let mut out = itself(state, id)?;
+    if obj.zone == Zone::Battlefield {
+        let all = state.players().iter().flat_map(|p| &p.battlefield);
+        let on_it = |c: &&ObjectId| {
+            let on = state.object(**c);
+            on.is_some_and(|o| o.attached_to == Some(id))
+        };
+        out.attached_ids = all.filter(on_it).copied().collect();
+    }
+    out.name = name;
+    out.controller = seen.controller;
+    out.pt = seen.pt;
+    out.types = seen.types;
+    out.subtypes = seen.subtypes.clone();
+    out.supertypes = seen.supertypes;
+    out.colors = seen.colors;
+    out.mana_value = seen.mana_value;
+    out.keywords = seen.keywords.clone();
+    out.lost_all_abilities = seen.lost_all_abilities;
+    out.has_all_creature_types = seen.has_all_creature_types;
+    Some(out)
+}
+
+/// A card in a hand or a graveyard, a spell and so on.
+pub(crate) fn elsewhere(
+    state: &GameState,
+    id: ObjectId,
+    chars: OffBattlefieldChars,
+) -> Option<LkiSnapshot> {
+    let mut out = itself(state, id)?;
+    out.name = chars.name;
+    out.pt = chars.pt;
+    out.types = chars.types;
+    out.subtypes = chars.subtypes;
+    out.supertypes = chars.supertypes;
+    out.colors = chars.colors;
+    out.mana_value = chars.mana_value;
+    out.keywords = chars.keywords;
+    out.has_all_creature_types = chars.has_all_creature_types;
+    Some(out)
+}
+
+/// What doesn't depend on anything else: where it is, its counters, what was chosen for it.
+fn itself(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
+    let obj = state.object(id)?;
+    let rare = state.rare(id);
+    Some(LkiSnapshot {
+        card_def: obj.card_def,
+        owner: obj.owner,
+        last_zone: obj.zone,
+        counters: state.counters(id).iter().copied().collect(),
+        damage_marked: obj.damage_marked,
+        is_token: obj.is_token(),
+        is_commander: obj.is_commander(),
+        tapped: obj.flags.contains(ObjectFlags::TAPPED),
+        phased_out: obj.is_phased_out(),
+        face_down: obj.is_face_down(),
+        attached_to: obj.attached_to,
+        chosen_color: rare.and_then(|r| r.chosen_color),
+        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
+        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
+        active_face_index: obj.active_face_index(),
+        ..nothing(id, obj.controller)
+    })
+}

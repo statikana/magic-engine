@@ -25,9 +25,8 @@ use crate::keywords::synthesize_keyword_activated_ability;
 use crate::layers::predicates::GrantedAbilityEntry;
 use crate::payment::{self, After, Payment};
 use crate::state::{
-    DirtyMask, EngineError, GameState, LayerCache, LkiSnapshot, ManaAbilityPromptState,
-    ObjectFlags, PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner,
-    RestrictedManaBucket,
+    DirtyMask, EngineError, GameState, LayerCache, ManaAbilityPromptState, ObjectFlags,
+    PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner, RestrictedManaBucket,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions};
@@ -2299,7 +2298,7 @@ fn make_mana(
         .effect
         .iter()
         .any(|s| !matches!(s.op, EffectOp::AddMana { .. }))
-        .then(|| crate::effects::vm::snapshot_for_binding(state, object))
+        .then(|| crate::picture::remembered(state, object))
         .flatten();
     let requires_tap = act.cost.contains(&CostDef::TapSelf);
     let paid = payment.pay(state)?;
@@ -4432,6 +4431,7 @@ pub fn deduct_mana_for_context(
                 effect: payload.effect.clone(),
                 expiry,
                 watched_objects: ctx.source_object.into_iter().collect(),
+                first_event: triggers::FirstEvent::default(),
                 x_value: 0,
                 bindings: Vec::new(),
             },
@@ -4655,43 +4655,6 @@ pub fn clear_mana_pools_at_cleanup(state: &mut GameState) {
     if changed {
         state.mark_dirty(DirtyMask::PLAYER_STATE);
     }
-}
-
-#[allow(dead_code)]
-fn _build_lki_fallback(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
-    let obj = state.object(id)?;
-    let card = state.db().get(obj.card_def)?;
-    let face = card.faces.get(obj.active_face_index() as usize)?;
-    Some(LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name: face.name.clone(),
-        owner: obj.owner,
-        controller: obj.controller,
-        last_zone: obj.zone,
-        pt: None,
-        types: face.characteristics.types,
-        subtypes: face.characteristics.subtypes.iter().copied().collect(),
-        supertypes: face.characteristics.supertypes,
-        colors: face.characteristics.colors,
-        mana_value: face.characteristics.mana_cost.mana_value(),
-        keywords: SmallVec::new(),
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: false,
-        has_all_creature_types: false,
-        attached_ids: SmallVec::new(),
-        attached_to: None,
-        chosen_color: state.rare(id).and_then(|r| r.chosen_color),
-        chosen_subtype: state.rare(id).and_then(|r| r.chosen_subtype),
-        chosen_card_name: state.rare(id).and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.active_face_index(),
-    })
 }
 
 #[allow(dead_code)]

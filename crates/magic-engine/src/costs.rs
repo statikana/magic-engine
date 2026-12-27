@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Amount, CardDefId, CardTypeMask, ColorMask, CostDef, CostDelta, CostDeltaMode,
+    AbilityDef, Amount, CardTypeMask, ColorMask, CostDef, CostDelta, CostDeltaMode,
     CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId,
     KickerCostOption, LoyaltySign, ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind,
     ManaSpendScope, PlayerFilter, RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter,
-    StaticBody, SupertypeMask, Zone, ZoneMask,
+    StaticBody, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -4968,9 +4968,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                 None,
             )?;
             if let MoveObjectOutcome::Moved(raw) = res {
-                let lki = raw
-                    .lki
-                    .unwrap_or_else(|| Arc::new(fallback_lki(state, target_object)));
+                let lki = raw.lki.unwrap_or_else(|| last_known(state, target_object));
                 plan.sacrificed_lki.push(Arc::clone(&lki));
                 plan.emerge_sacrificed = Some(target_object);
                 plan.remaining_mana.generic = plan.remaining_mana.generic.saturating_sub(mv);
@@ -5058,54 +5056,6 @@ pub(crate) fn picked_enough(state: &GameState, cost_index: usize, picked: &[Obje
     };
     let power = |&id: &ObjectId| crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0));
     picked.iter().filter_map(power).sum::<i32>() >= evaluate_amount(state, min_total, &ctx)
-}
-
-fn fallback_lki(state: &GameState, id: ObjectId) -> LkiSnapshot {
-    if let Some(existing) = state.lki(id) {
-        return existing.clone();
-    }
-    let obj = state.object(id);
-    let card_def = obj.map_or(CardDefId(0), |o| o.card_def);
-    let owner = obj.map_or(PlayerId(0), |o| o.owner);
-    let controller = obj.map_or(PlayerId(0), |o| o.controller);
-    let zone = obj.map_or(Zone::Battlefield, |o| o.zone);
-    let face_idx = obj.map_or(0, |o| o.active_face_index());
-    let face = state
-        .db()
-        .get(card_def)
-        .and_then(|c| c.faces.get(face_idx as usize));
-    LkiSnapshot {
-        object_id: id,
-        card_def,
-        name: face.map_or_else(String::new, |f| f.name.clone()),
-        owner,
-        controller,
-        last_zone: zone,
-        pt: None,
-        types: face.map_or(CardTypeMask::empty(), |f| f.characteristics.types),
-        subtypes: face
-            .map(|f| f.characteristics.subtypes.iter().copied().collect())
-            .unwrap_or_default(),
-        supertypes: face.map_or(SupertypeMask::empty(), |f| f.characteristics.supertypes),
-        colors: face.map_or(ColorMask::empty(), |f| f.characteristics.colors),
-        mana_value: face.map_or(0, |f| f.characteristics.mana_cost.mana_value()),
-        keywords: SmallVec::new(),
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.map_or(0, |o| o.damage_marked),
-        is_token: obj.is_some_and(crate::state::GameObject::is_token),
-        is_commander: obj.is_some_and(crate::state::GameObject::is_commander),
-        tapped: obj.is_some_and(|o| o.flags.contains(ObjectFlags::TAPPED)),
-        phased_out: obj.is_some_and(crate::state::GameObject::is_phased_out),
-        face_down: obj.is_some_and(crate::state::GameObject::is_face_down),
-        lost_all_abilities: false,
-        has_all_creature_types: false,
-        attached_ids: SmallVec::new(),
-        attached_to: None,
-        chosen_color: state.rare(id).and_then(|r| r.chosen_color),
-        chosen_subtype: state.rare(id).and_then(|r| r.chosen_subtype),
-        chosen_card_name: state.rare(id).and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: face_idx,
-    }
 }
 
 /// What a cost takes when nobody was asked: only right if there was nothing to choose. The engine
@@ -5266,8 +5216,7 @@ pub fn execute_non_mana_cost_step(
             }
             for id in targets {
                 if let Some(p) = plan.as_deref_mut() {
-                    p.sacrificed_lki
-                        .push(crate::casting::build_source_lki_snapshot(state, id));
+                    p.sacrificed_lki.push(last_known(state, id));
                 }
                 if let Some(o) = state.object_mut(id) {
                     o.flags.insert(ObjectFlags::TAPPED);
@@ -5501,7 +5450,7 @@ pub fn execute_non_mana_cost_step(
                         return Ok(CostStepOutcome::Paused { prompt_id, chooser });
                     }
                     MoveObjectOutcome::Moved(raw) => {
-                        let lki = raw.lki.unwrap_or_else(|| Arc::new(fallback_lki(state, id)));
+                        let lki = raw.lki.unwrap_or_else(|| last_known(state, id));
                         if let Some(p) = plan.as_deref_mut() {
                             p.sacrificed_lki.push(Arc::clone(&lki));
                         }
@@ -6326,9 +6275,7 @@ pub fn execute_non_mana_cost_step(
                                 return Ok(CostStepOutcome::Paused { prompt_id, chooser });
                             }
                             MoveObjectOutcome::Moved(raw) => {
-                                let lki = raw
-                                    .lki
-                                    .unwrap_or_else(|| Arc::new(fallback_lki(state, fid)));
+                                let lki = raw.lki.unwrap_or_else(|| last_known(state, fid));
                                 emit_event(
                                     state,
                                     AtomicEventKind::Sacrificed {
@@ -6891,9 +6838,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
     match kind {
         PendingZoneCostKind::Sacrifice => {
             if let MoveObjectOutcome::Moved(raw) = mv {
-                let lki = raw
-                    .lki
-                    .unwrap_or_else(|| Arc::new(fallback_lki(state, current_object)));
+                let lki = raw.lki.unwrap_or_else(|| last_known(state, current_object));
                 plan.sacrificed_lki.push(Arc::clone(&lki));
                 emit_event(
                     state,
@@ -6929,7 +6874,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                         return Ok(CostStepOutcome::Paused { prompt_id, chooser });
                     }
                     MoveObjectOutcome::Moved(raw) => {
-                        let lki = raw.lki.unwrap_or_else(|| Arc::new(fallback_lki(state, id)));
+                        let lki = raw.lki.unwrap_or_else(|| last_known(state, id));
                         plan.sacrificed_lki.push(Arc::clone(&lki));
                         emit_event(
                             state,
@@ -7084,9 +7029,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
         }
         PendingZoneCostKind::ForageFood => {
             if let MoveObjectOutcome::Moved(raw) = mv {
-                let lki = raw
-                    .lki
-                    .unwrap_or_else(|| Arc::new(fallback_lki(state, current_object)));
+                let lki = raw.lki.unwrap_or_else(|| last_known(state, current_object));
                 emit_event(
                     state,
                     AtomicEventKind::Sacrificed {
@@ -7421,6 +7364,11 @@ pub fn resume_cost_prompt(
             "unsupported cost prompt kind".into(),
         )),
     }
+}
+
+fn last_known(state: &GameState, id: ObjectId) -> Arc<LkiSnapshot> {
+    crate::picture::remembered(state, id)
+        .unwrap_or_else(|| Arc::new(crate::picture::nothing(id, PlayerId(0))))
 }
 
 #[cfg(test)]

@@ -28,9 +28,7 @@ use crate::costs::{
 };
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
-use crate::faces::{
-    active_face_view, can_turn_face_up, is_room_card, turn_face_up, unlock_room_door,
-};
+use crate::faces::{can_turn_face_up, is_room_card, turn_face_up, unlock_room_door};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::{
     aura_target_spec, bestow_target_spec, build_mana_spend_context_cached, can_activate_ability,
@@ -48,8 +46,8 @@ use crate::replace::ReplacementOutcome;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
-    LayerCache, LkiSnapshot, ObjectFlags, PendingCostPaymentPlan, PendingNonManaCostStep,
-    PendingPromptContext, PreCastExileState, PromptOwner, StackChoices, StackEntry, StackEntryKind,
+    LayerCache, ObjectFlags, PendingCostPaymentPlan, PendingNonManaCostStep, PendingPromptContext,
+    PreCastExileState, PromptOwner, StackChoices, StackEntry, StackEntryKind,
 };
 use crate::targets::{
     EffectiveModalBounds, TargetSourceInfo, build_ability_target_source_info_cached,
@@ -2306,8 +2304,10 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     let discarded_lki: Vec<_> = plan
         .iter()
         .flat_map(|p| &p.discarded_cards)
-        .filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id))
+        .filter_map(|&id| crate::picture::remembered(state, id))
         .collect();
+    let paid = cost_lki.iter().chain(&discarded_lki).map(|l| l.object_id);
+    let became = crate::became::by_cost(state, paid.chain([cs.object]));
     let kicked_count = if cs.is_kicked {
         cs.kicked_indices.len().max(1) as u16
     } else {
@@ -2358,6 +2358,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.modes = cs.chosen_modes.clone();
                 se.choices.cost_lki = cost_lki;
                 se.choices.discarded_lki = discarded_lki;
+                se.choices.became = became;
                 se.choices.optional_costs = cs.optional_costs.clone();
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
@@ -2469,7 +2470,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                         .push((cs.object, ability_index));
                 }
             }
-            let lki = build_source_lki_snapshot(state, cs.object);
+            // Paying may have moved the source: "Exile this card from your graveyard: ..."
+            let lki = crate::picture::remembered(state, cs.object)
+                .unwrap_or_else(|| Arc::new(crate::picture::nothing(cs.object, cs.caster)));
             let sid = state.allocate_stack_id();
             state.stack_mut().push(cs.object);
             state.stack_entries_mut().push(StackEntry {
@@ -2493,6 +2496,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     given_ability: cs.given_ability.clone(),
                     cost_lki,
                     discarded_lki,
+                    became,
                     ..Default::default()
                 },
                 targets: cs.targets.clone(),
@@ -2539,74 +2543,6 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     flush_triggers(state);
     let _ = prepare_next_untargeted_stack_trigger(state)?;
     Ok(())
-}
-
-pub(crate) fn build_source_lki_snapshot(state: &GameState, id: ObjectId) -> Arc<LkiSnapshot> {
-    // Paying may have moved the source: "Exile this card from your graveyard: ..."
-    if state.object(id).is_none()
-        && let Some(lki) = state.lki(id)
-    {
-        return Arc::new(lki.clone());
-    }
-    let obj = state.object(id);
-    let cache = state.evaluate_board();
-    let ev = cache.get(id);
-    let view = active_face_view(state, id);
-    let rare = state.rare(id);
-    let name = ev
-        .and_then(|e| e.name_override.clone())
-        .or_else(|| view.as_ref().map(|v| v.name.clone()))
-        .unwrap_or_default();
-    Arc::new(LkiSnapshot {
-        object_id: id,
-        card_def: obj.map_or(crate::state::TOKEN_CARD_DEF_ID, |o| o.card_def),
-        name,
-        owner: obj.map_or(PlayerId(0), |o| o.owner),
-        controller: ev
-            .map(|e| e.controller)
-            .or_else(|| obj.map(|o| o.controller))
-            .unwrap_or(PlayerId(0)),
-        last_zone: obj.map_or(Zone::Battlefield, |o| o.zone),
-        pt: ev
-            .and_then(|e| e.pt)
-            .or_else(|| view.as_ref().and_then(|v| v.pt)),
-        types: ev
-            .map(|e| e.types)
-            .or_else(|| view.as_ref().map(|v| v.types))
-            .unwrap_or_default(),
-        subtypes: ev
-            .map(|e| e.subtypes.clone())
-            .or_else(|| view.as_ref().map(|v| v.subtypes.clone()))
-            .unwrap_or_default(),
-        supertypes: ev
-            .map(|e| e.supertypes)
-            .or_else(|| view.as_ref().map(|v| v.supertypes))
-            .unwrap_or_default(),
-        colors: ev
-            .map(|e| e.colors)
-            .or_else(|| view.as_ref().map(|v| v.colors))
-            .unwrap_or_default(),
-        mana_value: ev
-            .map(|e| e.mana_value)
-            .or_else(|| view.as_ref().map(|v| v.mana_value))
-            .unwrap_or(0),
-        keywords: ev.map(|e| e.keywords.clone()).unwrap_or_default(),
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.map_or(0, |o| o.damage_marked),
-        is_token: obj.is_some_and(|o| o.is_token()),
-        is_commander: obj.is_some_and(|o| o.is_commander()),
-        tapped: obj.is_some_and(|o| o.flags.contains(ObjectFlags::TAPPED)),
-        phased_out: obj.is_some_and(|o| o.is_phased_out()),
-        face_down: obj.is_some_and(|o| o.is_face_down()),
-        lost_all_abilities: ev.is_some_and(|e| e.lost_all_abilities),
-        has_all_creature_types: ev.is_some_and(|e| e.has_all_creature_types),
-        attached_ids: SmallVec::new(),
-        attached_to: obj.and_then(|o| o.attached_to),
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.map_or(0, |o| o.active_face_index()),
-    })
 }
 
 fn emit_target_and_crime_events(
@@ -13975,7 +13911,7 @@ mod tests {
                 shares_card_type_with_target: None,
                 zones: ZoneMask::BATTLEFIELD,
             }];
-            let lki = build_source_lki_snapshot(&state, fury_bf);
+            let lki = crate::picture::remembered(&state, fury_bf).unwrap();
             state.stack_mut().push(fury_bf);
             state.stack_entries_mut().push(StackEntry {
                 id: sid,

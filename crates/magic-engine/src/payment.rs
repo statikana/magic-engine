@@ -276,7 +276,7 @@ impl Payment {
         };
         let gone = self.chosen.iter().flat_map(|(_, ids)| ids);
         paid.gone = gone
-            .filter_map(|&id| crate::effects::vm::snapshot_for_binding(state, id))
+            .filter_map(|&id| crate::picture::remembered(state, id))
             .collect();
         for cost in &self.costs {
             match cost {

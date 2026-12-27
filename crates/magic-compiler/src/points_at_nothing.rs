@@ -6,7 +6,7 @@ use magic_ir::{AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags
 use serde_json::Value;
 
 use crate::intern::Interner;
-use crate::works_in::{self, Because};
+use crate::works_in;
 
 /// Only something on the battlefield can have this done to it.
 const TO_A_PERMANENT: [&str; 25] = [
@@ -151,15 +151,9 @@ impl Ability<'_> {
                 ZoneMask::EXILE => "exile",
                 _ => "library",
             };
-            match taken.already_there {
-                // "Put this creature on the bottom of its owner's library" says no such thing.
-                None if !self.text.is_some_and(|t| t.contains(named)) => {
-                    return Some("moves its own card from where it needn't be");
-                }
-                Some(Because::LostTrackOf) => {
-                    return Some("not yet: where its own card went");
-                }
-                _ => {}
+            // "Put this creature on the bottom of its owner's library" says no such thing.
+            if !taken.already_there && !self.text.is_some_and(|t| t.contains(named)) {
+                return Some("moves its own card from where it needn't be");
             }
         }
         let [effect, modal, _] = self.body;
@@ -262,9 +256,6 @@ impl Ability<'_> {
         let gone = self.moves().is_some_and(|(_, to)| to == Some("graveyard"));
         if is_it && gone && TO_A_PERMANENT.contains(&op) {
             return Some("does to a card in a graveyard what only a permanent can have");
-        }
-        if is_it && op == "move" && events == ["sacrificed"] {
-            return Some("not yet: where a sacrificed card went");
         }
         let stat = &step["amount"]["stat"];
         if stat["of"] == "eventObject" && (stat["stat"] == "power" || stat["stat"] == "toughness") {
