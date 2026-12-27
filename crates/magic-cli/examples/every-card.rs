@@ -32,29 +32,46 @@ use magic_ir::{AbilityDef, CardDatabase, CardDefId, CardTypeMask, GamePhase, Man
 const GAMES: u64 = 8;
 const ME: PlayerId = PlayerId(0);
 const THEM: PlayerId = PlayerId(1);
-/// Something of every kind. The last one is used up on turn one and two, for the graveyards.
-const THINGS: [(&str, &str, &str); 8] = [
-    ("zz_golem", "Artifact Creature — Golem", ""),
-    ("zz_elf", "Creature — Elf Warrior", ""),
-    ("zz_equipment", "Artifact — Equipment", ""),
-    ("zz_enchantment", "Enchantment", ""),
-    ("zz_vehicle", "Artifact — Vehicle", ""),
-    ("zz_bird", "Creature — Bird", "Flying"),
+/// Something of every kind, color and state. The first pays for the rest, and the last is used up on
+/// turn one and two, for the graveyards.
+const THINGS: [(&str, &str, &str, &str); 8] = [
     (
         "zz_mana",
         "Artifact",
         "{T}: Add {W}{W}{W}{W}{U}{U}{U}{U}{B}{B}{B}{B}{R}{R}{R}{R}{G}{G}{G}{G}{C}{C}.",
+        "{0}",
     ),
-    ("zz_kill", "Instant", "Destroy target creature."),
+    ("zz_elf", "Creature — Elf Warrior", "", "{1}{G}"),
+    (
+        "zz_golem",
+        "Legendary Artifact Creature — Golem",
+        "This creature enters tapped.",
+        "{3}{R}",
+    ),
+    ("zz_equipment", "Artifact — Equipment", "", "{1}"),
+    ("zz_enchantment", "Enchantment", "", "{B}"),
+    ("zz_vehicle", "Artifact — Vehicle", "", "{2}"),
+    (
+        "zz_bird",
+        "Creature — Bird",
+        "Flying\nThis creature enters with a +1/+1 counter on it.",
+        "{W}{U}",
+    ),
+    ("zz_kill", "Instant", "Destroy target creature.", "{0}"),
 ];
 const LANDS: [&str; 5] = ["Forest", "Island", "Swamp", "Mountain", "Plains"];
 
-fn thing((id, type_line, text): (&str, &str, &str)) -> RawCardInput {
+fn thing((id, type_line, text, cost): (&str, &str, &str, &str)) -> RawCardInput {
     let sized = type_line.contains("Creature") || type_line.contains("Vehicle");
     RawCardInput {
         oracle_id: id.into(),
         name: format!("Test {}", &id[3..]),
-        mana_cost: "{0}".into(),
+        mana_cost: cost.into(),
+        colors: ["W", "U", "B", "R", "G"]
+            .into_iter()
+            .filter(|c| cost.contains(c))
+            .map(Into::into)
+            .collect(),
         type_line: type_line.into(),
         oracle_text: text.into(),
         power: sized.then(|| "3".into()),
@@ -119,6 +136,20 @@ fn advance(d: &mut SessionDriver, turn: u32, phase: GamePhase) {
         };
         d.step(who, a).unwrap();
     }
+}
+
+/// With everything that can.
+fn attack(d: &mut SessionDriver) {
+    advance(d, 3, GamePhase::DeclareAttackers);
+    while let Some(a) = d
+        .session
+        .legal_actions(ME)
+        .into_iter()
+        .find(|a| matches!(a, Action::AssignAttacker { .. }))
+    {
+        d.step(ME, a).unwrap();
+    }
+    d.step(ME, Action::ConfirmAttackers).unwrap();
 }
 
 /// Whether the text asks for a target no matter what: not up to one, not in one of several modes,
@@ -347,6 +378,13 @@ fn play(
         d.resolve_all_stack(8);
     }
 
+    // Every other game there are attackers, and after that they're tapped.
+    if watch.is_some() && seed & 1 == 1 && !types.contains(CardTypeMask::LAND) {
+        attack(&mut d);
+        if !types.contains(CardTypeMask::INSTANT) {
+            advance(&mut d, 3, GamePhase::Main2);
+        }
+    }
     let object = d.find_hand_object(ME, card)?;
     let first = if types.contains(CardTypeMask::LAND) {
         // One land a turn: the next one.
