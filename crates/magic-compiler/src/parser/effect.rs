@@ -9398,7 +9398,18 @@ fn parse_counter_spell_clause(
     } else {
         (None, subj_raw)
     };
-    let Some(obj) = parse_object_selector(subj_raw2, ZoneMask::STACK, ctx, state) else {
+    // What aimed at something, which may be an ability: the engine knows which it was.
+    let aimed = eq_ci(subj_raw2, "that spell or ability") || eq_ci(subj_raw2, "that spell");
+    let aimed = aimed
+        && state
+            .trigger
+            .is_some_and(|t| t.event == EventKind::BecomesTarget && t.filter.object.is_some());
+    let obj = if aimed {
+        Some(ParsedObj::EventObject)
+    } else {
+        parse_object_selector(subj_raw2, ZoneMask::STACK, ctx, state)
+    };
+    let Some(obj) = obj else {
         return false;
     };
     let (unless_amt, opt_spec) = match unless_pay {
@@ -9416,8 +9427,12 @@ fn parse_counter_spell_clause(
             (
                 None,
                 Some(OptionalSpec {
-                    chooser: PlayerRef::ControllerOf {
-                        of: Box::new(of_ref),
+                    chooser: if aimed {
+                        PlayerRef::EventPlayer
+                    } else {
+                        PlayerRef::ControllerOf {
+                            of: Box::new(of_ref),
+                        }
                     },
                     cost,
                     mode: OptionalMode::DoUnlessPaid,

@@ -52,17 +52,18 @@ pub fn begin_resolution_frame(
         .iter()
         .find(|e| e.id == stack_item)
         .is_some_and(|e| !matches!(e.kind, crate::state::StackEntryKind::Triggered { .. }));
-    let (event_object, event_lki, event_player, event_amount, defending_player) =
+    let (event_object, event_lki, event_player, event_amount, event_item, defending_player) =
         if !is_non_trigger_entry && let Some(meta) = state.stack_trigger_meta(stack_item) {
             (
                 meta.event_object,
                 meta.event_lki.clone(),
                 meta.event_player,
                 meta.event_amount,
+                meta.event_item,
                 meta.defending_player,
             )
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None, None, None)
         };
     let frame = ResolutionFrame {
         stack_item,
@@ -87,6 +88,7 @@ pub fn begin_resolution_frame(
         event_lki,
         event_player,
         event_amount,
+        event_item,
         defending_player,
         did,
         step: at,
@@ -5807,6 +5809,7 @@ mod tests {
         state.push_stack_trigger_meta(
             sid,
             crate::triggers::StackTriggerMeta {
+                event_item: None,
                 source: copier_id,
                 face_index: 0,
                 ability_idx: 0,

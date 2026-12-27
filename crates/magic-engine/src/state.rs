@@ -1804,6 +1804,8 @@ pub struct ResolutionVmState {
     pub event_lki: Option<Arc<LkiSnapshot>>,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
+    #[serde(default)]
+    pub event_item: Option<StackItemId>,
     pub defending_player: Option<PlayerId>,
     /// What it has done so far (`did.rs`), and which step it's at.
     pub did: Vec<crate::did::Did>,
@@ -5600,6 +5602,7 @@ mod tests {
         state
             .pending_triggers
             .push(crate::triggers::PendingTrigger {
+                event_item: None,
                 became: Vec::new(),
                 did: Vec::new(),
                 order: 1,

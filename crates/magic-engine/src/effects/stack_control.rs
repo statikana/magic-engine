@@ -3,7 +3,8 @@ use magic_ir::{
     DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp,
     EffectStep, GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter,
     PlayFromExileDuration, PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind,
-    PunisherPlayersKind, PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Zone, ZoneMask,
+    PunisherPlayersKind, PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
+    ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -38,6 +39,20 @@ fn resolve_stack_item_for_target(state: &GameState, tref: TargetRef) -> Option<S
     }
 }
 
+/// The spells and abilities it's about. "That spell or ability" is what the event was about.
+fn stack_items(state: &GameState, step: &EffectStep) -> Vec<StackItemId> {
+    let vm = state.resolution_vms().last();
+    if let (Selector::EventObject, Some(item)) = (&step.subject, vm.and_then(|vm| vm.event_item)) {
+        let there = state.stack_entries().iter().any(|e| e.id == item);
+        return there.then_some(item).into_iter().collect();
+    }
+    let targets = resolve_selector_targets(state, &step.subject);
+    let items = targets.into_iter();
+    items
+        .filter_map(|t| resolve_stack_item_for_target(state, t))
+        .collect()
+}
+
 pub(crate) fn exec_copy_spell(
     state: &mut GameState,
     step: &EffectStep,
@@ -51,19 +66,16 @@ pub(crate) fn exec_copy_spell(
     if n == 0 {
         return Ok(StepExecOutcome::Done);
     }
-    let targets = resolve_selector_targets(state, &step.subject);
-    let stack_id = targets
-        .iter()
-        .find_map(|&t| resolve_stack_item_for_target(state, t))
-        .or_else(|| {
-            let self_id = state.resolution_vms().last().map(|v| v.stack_item);
-            state
-                .stack_entries()
-                .iter()
-                .rev()
-                .find(|se| Some(se.id) != self_id)
-                .map(|se| se.id)
-        });
+    let named = stack_items(state, step).first().copied();
+    let stack_id = named.or_else(|| {
+        let self_id = state.resolution_vms().last().map(|v| v.stack_item);
+        state
+            .stack_entries()
+            .iter()
+            .rev()
+            .find(|se| Some(se.id) != self_id)
+            .map(|se| se.id)
+    });
     let Some(sid) = stack_id else {
         return Ok(StepExecOutcome::Done);
     };
@@ -81,11 +93,7 @@ pub(crate) fn exec_counter_spell(
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
-    let targets = resolve_selector_targets(state, &step.subject);
-    let targets = targets.into_iter();
-    let items: Vec<StackItemId> = targets
-        .filter_map(|t| resolve_stack_item_for_target(state, t))
-        .collect();
+    let items = stack_items(state, step);
     let Some(&first) = items.first() else {
         return Ok(StepExecOutcome::Done);
     };

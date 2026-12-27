@@ -90,6 +90,8 @@ fn what_points_at_nothing_is_said() {
         creature("When Test It enters, create X 1/1 white Spirit creature tokens."),
         // Whoever that is then.
         artifact("{T}: Each player may sacrifice a creature. If they do, they gain 5 life."),
+        // When that is, nobody reads yet, and it isn't part of the price.
+        creature("Test It has haste and ward {1} as long as it was cast."),
         // Both, or only the second?
         artifact(
             "{T}: Tap Test It and up to one target creature. They don't untap during their controllers' next untap steps.",

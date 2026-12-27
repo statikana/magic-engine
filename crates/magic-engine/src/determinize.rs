@@ -1265,6 +1265,7 @@ mod tests {
         state.push_stack_trigger_meta(
             stack_id,
             crate::triggers::StackTriggerMeta {
+                event_item: None,
                 source: p0_lib_0,
                 face_index: 0,
                 ability_idx: 0,

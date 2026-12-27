@@ -1011,38 +1011,34 @@ fn try_consume_regeneration_shield(state: &mut GameState, id: ObjectId) -> bool 
     true
 }
 
+/// "If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura"
+/// (CR 702.89a). Gives the Aura.
+pub(crate) fn umbra_armor(state: &mut GameState, creature: ObjectId) -> Option<ObjectId> {
+    let mut all = state.players().iter().flat_map(|p| &p.battlefield);
+    let aura = *all.find(|&&id| {
+        let on =
+            |o: &crate::state::GameObject| !o.is_phased_out() && o.attached_to == Some(creature);
+        state.object(id).is_some_and(on) && has_umbra_armor(state, id)
+    })?;
+    if let Some(obj) = state.object_mut(creature) {
+        obj.damage_marked = 0;
+        obj.deathtouch_damage_marked = false;
+    }
+    state.mark_dirty(DirtyMask::COMBAT);
+    Some(aura)
+}
+
 fn try_umbra_armor(
     state: &mut GameState,
     creature_id: ObjectId,
     graveyard_batch: &mut Vec<ObjectId>,
 ) -> bool {
-    let mut umbra_aura: Option<ObjectId> = None;
-    for p in state.players() {
-        for &cand in &p.battlefield {
-            if state
-                .object(cand)
-                .is_some_and(|o| !o.is_phased_out() && o.attached_to == Some(creature_id))
-                && has_umbra_armor(state, cand)
-            {
-                umbra_aura = Some(cand);
-                break;
-            }
-        }
-        if umbra_aura.is_some() {
-            break;
-        }
-    }
-    let Some(aura) = umbra_aura else {
+    let Some(aura) = umbra_armor(state, creature_id) else {
         return false;
     };
     if !graveyard_batch.contains(&aura) {
         graveyard_batch.push(aura);
     }
-    if let Some(obj) = state.object_mut(creature_id) {
-        obj.damage_marked = 0;
-        obj.deathtouch_damage_marked = false;
-    }
-    state.mark_dirty(DirtyMask::COMBAT);
     true
 }
 

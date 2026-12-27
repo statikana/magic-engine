@@ -102,6 +102,19 @@ fn number(n: i32) -> String {
         .map_or_else(|| n.to_string(), |w| (*w).to_string())
 }
 
+/// CR 702.21a. The engine knows a ward ability by these words.
+const WARD: &str = "Whenever ~ becomes the target of a spell or ability an opponent controls, counter that spell or ability unless that player";
+
+/// "{2}", "Pay 3 life", "Discard a card": "pays {2}", "pays 3 life", "discards a card".
+fn as_somebody_does(price: &str) -> String {
+    let price = price.trim().trim_end_matches('.');
+    if price.starts_with('{') {
+        return format!("pays {price}");
+    }
+    let (verb, rest) = price.split_once(' ').unwrap_or((price, ""));
+    format!("{}s {rest}", verb.to_ascii_lowercase())
+}
+
 /// "a +1/+1 counter", "two +1/+1 counters"
 fn counters(n: i32, kind: &str) -> String {
     match n {
@@ -178,6 +191,10 @@ fn sentences(
         "recover" => needs_cost(format!(
             "When a creature is put into your graveyard from the battlefield, you may pay {cost}. If you do, return this card from your graveyard to your hand. Otherwise, exile this card."
         )),
+        "ward" => {
+            let price = if cost.is_empty() { k.param.as_deref()? } else { cost };
+            one(format!("{WARD} {}.", as_somebody_does(price)))
+        }
         "undaunted" => one("This spell costs {1} less to cast for each opponent you have.".into()),
         "extort" => one("Whenever you cast a spell, you may pay {W/B}. If you do, each opponent loses 1 life and you gain that much life.".into()),
 
@@ -343,6 +360,11 @@ pub(crate) fn handed(name: &str) -> Handed {
         Some((base, n)) if n.parse::<i32>().is_ok() => (base, n.parse().ok()),
         _ => (name, None),
     };
+    // "ward {2}"
+    let (name, cost) = match name.split_once(' ') {
+        Some(("ward", cost)) => ("ward", cost),
+        _ => (name, ""),
+    };
     if !is_played(name) {
         return Handed::NotPlayed;
     }
@@ -350,7 +372,7 @@ pub(crate) fn handed(name: &str) -> Handed {
         return Handed::NotPlayed;
     };
     keyword.n = n;
-    match sentences(name, &keyword, "", CardTypeMask::CREATURE, 0) {
+    match sentences(name, &keyword, cost, CardTypeMask::CREATURE, 0) {
         None => Handed::Known,
         // [`adjust`] says the rest of these.
         Some(_)

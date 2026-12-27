@@ -446,6 +446,10 @@ pub(crate) fn exec_destroy(
             && !has_indestructible(state, id)
     });
     ids.retain(|&id| !replace::shield_goes(state, id) && !try_regenerate_permanent(state, id));
+    for id in &mut ids {
+        *id = crate::sba::umbra_armor(state, *id).unwrap_or(*id);
+    }
+    ids.dedup();
     let opts = MoveRawOptions::default();
     move_all(state, step, &ids, What::Destroyed, Zone::Graveyard, &opts)
 }

@@ -3207,6 +3207,16 @@ pub fn parse_keyword_line(
             kd.cost_defs = cp.defs;
         }
 
+        // CR 702.166a: like a kicker that costs a permanent.
+        if kw_name == "bargain" {
+            let price = "Sacrifice an artifact, enchantment, or token";
+            let mut sub = ctx.with_normalized_text(price);
+            kd.kicker_costs = vec![magic_ir::KickerCostOption {
+                cost_defs: parse_cost_list(price, 0, &mut sub).defs,
+                tags: vec!["bargain".to_string()],
+            }];
+        }
+
         // Kicker / Multikicker
         if kw_name == "kicker" || kw_name == "multikicker" {
             let raw_k = kd

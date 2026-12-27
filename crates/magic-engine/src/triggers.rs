@@ -239,6 +239,9 @@ pub struct PendingTrigger {
     pub event_lki: Option<Arc<LkiSnapshot>>,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
+    /// The spell or ability the event was about: what aimed at something, what was cast.
+    #[serde(default)]
+    pub event_item: Option<StackItemId>,
     pub defending_player: Option<PlayerId>,
     pub last_tapped_mana_colors: SmallVec<[ManaColor; 6]>,
     pub is_look_back: bool,
@@ -362,6 +365,8 @@ pub struct StackTriggerMeta {
     pub event_lki: Option<Arc<LkiSnapshot>>,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
+    #[serde(default)]
+    pub event_item: Option<StackItemId>,
     pub defending_player: Option<PlayerId>,
     pub last_tapped_mana_colors: SmallVec<[ManaColor; 6]>,
     pub is_look_back: bool,
@@ -3995,7 +4000,7 @@ fn is_ward_suppressed(
         _ => {
             cand.text
                 .as_deref()
-                .is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("ward"))
+                .is_some_and(|t| t.contains("counter that spell or ability unless that player"))
                 || (cand.trigger.event == EventKind::BecomesTarget
                     && cand.effect.iter().any(|s| {
                         matches!(
@@ -4347,6 +4352,7 @@ fn record_pending_trigger(
             event_lki: sub.event_lki.clone().or_else(|| first.lki.clone()),
             event_player: first.player.or(sub.event_player),
             event_amount: sub.event_amount.or(first.amount),
+            event_item: sub.stack_item,
             defending_player: sub.defending_player,
             last_tapped_mana_colors: sub.last_tapped_mana_colors.clone(),
             is_look_back: cand.is_look_back,
@@ -4891,6 +4897,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
         }
         let order = state.allocate_trigger_order();
         state.pending_triggers_mut().push(PendingTrigger {
+            event_item: None,
             became: Vec::new(),
             did: Vec::new(),
             order,
@@ -5290,6 +5297,7 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
             event_lki: t.event_lki.clone(),
             event_player: t.event_player,
             event_amount: t.event_amount,
+            event_item: t.event_item,
             defending_player: t.defending_player,
             last_tapped_mana_colors: t.last_tapped_mana_colors.clone(),
             is_look_back: t.is_look_back,
@@ -5342,6 +5350,7 @@ fn push_reflexive_trigger_to_stack(
             event_lki: rt.event_lki.clone(),
             event_player: rt.event_player,
             event_amount: rt.event_amount,
+            event_item: None,
             defending_player: None,
             last_tapped_mana_colors: SmallVec::new(),
             is_look_back: false,
@@ -9706,6 +9715,7 @@ mod tests {
         let lki = Arc::new(crate::picture::of(&state, src).unwrap());
 
         let make_pt = |order: u64, step: EffectStep| PendingTrigger {
+            event_item: None,
             became: Vec::new(),
             did: Vec::new(),
             order,
@@ -9868,6 +9878,7 @@ mod tests {
 
         let make_pt = |order: u64, step: EffectStep, lki: Arc<LkiSnapshot>, is_look_back: bool| {
             PendingTrigger {
+                event_item: None,
                 became: Vec::new(),
                 did: Vec::new(),
                 order,

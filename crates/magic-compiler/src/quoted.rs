@@ -314,6 +314,13 @@ fn said_by_static(ab: &AbilityDef, interner: &mut Interner) -> Vec<AbilityDef> {
         .iter()
         .flat_map(|text| compile_quoted(text, interner))
         .collect();
+    // "Ward {10} as long as it was cast": that's no price.
+    let odd = given
+        .iter()
+        .find(|a| matches!(a, AbilityDef::Unsupported(_)));
+    if let Some(odd) = odd {
+        return vec![odd.clone()];
+    }
     given
         .into_iter()
         .map(|ability| {

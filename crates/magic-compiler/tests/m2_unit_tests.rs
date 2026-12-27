@@ -2162,8 +2162,8 @@ fn test_m2_r3_cost_card_and_interner_regressions() {
             "Creature — Wizard",
             "Ward—Pay 2 life.\nCreature spells named Alpha Beta cost {1} less to cast.",
         );
-        assert!(matches!(
-            &card_utf8.faces[0].abilities[1],
+        assert!(card_utf8.faces[0].abilities.iter().any(|ability| matches!(
+            ability,
             AbilityDef::Static(sa) if matches!(
                 &sa.static_def.body,
                 StaticBody::CostModifier {
@@ -2171,7 +2171,7 @@ fn test_m2_r3_cost_card_and_interner_regressions() {
                     ..
                 } if filter.extra.contains(&ObjectPredicate::Named { name: "Alpha Beta".into() })
             )
-        ));
+        )));
         assert_eq!(i_u.tables().subtypes, vec!["Wizard"]);
 
         let (kd, i_kd) = compile_single_for_test(
