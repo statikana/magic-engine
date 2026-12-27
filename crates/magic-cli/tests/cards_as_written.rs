@@ -620,3 +620,55 @@ fn a_case_is_solved() {
     t.main(7);
     assert_eq!(my_life(&t), life + 20, "it stays solved");
 }
+
+/// CR 725.2: the monarch draws a card at the end of their turn, and loses the crown to whoever deals
+/// them combat damage.
+#[test]
+fn being_the_monarch() {
+    let text = "You become the monarch.";
+    let crown = card("t_crown", "Test Crown", "{0}", "Sorcery", text);
+    let mut t = Table::new(
+        &[bear(), crown],
+        &[&["t_crown", "t_bear"], &["t_crown", "t_bear"]],
+    );
+    let monarch = |t: &Table| t.drv.session.state().monarch();
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_crown", vec![]);
+    let mine = t.hand(ME);
+    t.main(2);
+    assert_eq!(t.hand(ME), mine + 1, "at the end of my turn");
+
+    t.play(THEM, "t_crown", vec![]);
+    let theirs = t.hand(THEM);
+    t.main(3);
+    assert_eq!((monarch(&t), t.hand(THEM)), (Some(THEM), theirs + 1));
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.attack(&[bear]);
+    t.main(4);
+    assert_eq!(monarch(&t), Some(ME), "whoever hits them");
+}
+
+/// CR 729.1: at my first main phase I mill that many, and each nonland card costs a life and takes a
+/// counter away.
+#[test]
+fn rad_counters_wear_off() {
+    let glow = card(
+        "t_glow",
+        "Test Glow",
+        "{0}",
+        "Sorcery",
+        "Target player gets two rad counters.",
+    );
+    let land = card("t_land", "Forest", "", "Basic Land — Forest", "");
+    let mut t = Table::new(&[bear(), glow, land], &[&["t_glow", "t_land"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_glow", vec![TargetRef::Player { id: THEM }]);
+    let life = t.life(THEM);
+    let gone = |t: &Table| t.drv.session.state().player(THEM).unwrap().graveyard.len();
+    assert_eq!((t.life(THEM), gone(&t)), (life, 0));
+    t.main(2);
+    t.settle();
+    let rad = |t: &Table| t.drv.session.state().player(THEM).unwrap().rad;
+    assert_eq!((t.life(THEM), gone(&t), rad(&t)), (life - 2, 2, 0));
+}

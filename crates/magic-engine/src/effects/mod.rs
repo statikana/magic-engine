@@ -25,8 +25,6 @@ use self::vm::{
     record_step_acceptance, with_vm_eval,
 };
 
-pub(crate) use counters_mods::{give_token_abilities, token_abilities};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameOutcome {
     Completed,
@@ -617,8 +615,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             to_filter.as_deref(),
             spec.as_ref(),
         ),
-        EffectOp::PutPlayerCounters { counter } => {
-            counters_mods::exec_put_player_counters(state, step, *counter)
+        EffectOp::PutPlayerCounters { counter, lose } => {
+            counters_mods::exec_put_player_counters(state, step, *counter, *lose)
         }
         EffectOp::Proliferate => counters_mods::exec_proliferate(state, step),
         EffectOp::Pump {
@@ -5752,6 +5750,8 @@ mod tests {
             generation: 5,
         };
         let synth_elemental_lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: dead_id,
             card_def: CardDefId(1),
             name: "Synth LKI Elemental".into(),

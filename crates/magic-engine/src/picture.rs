@@ -62,6 +62,8 @@ pub(crate) fn nothing(object_id: ObjectId, controller: PlayerId) -> LkiSnapshot 
         chosen_subtype: None,
         chosen_card_name: None,
         active_face_index: 0,
+        copiable: None,
+        token_spec: None,
     }
 }
 
@@ -141,6 +143,8 @@ fn itself(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
         active_face_index: obj.active_face_index(),
+        copiable: rare.and_then(|r| r.copiable.clone()),
+        token_spec: rare.and_then(|r| r.token_spec.clone()),
         ..nothing(id, obj.controller)
     })
 }

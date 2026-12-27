@@ -141,7 +141,7 @@ pub struct EffectStep {
 
 // ---- Structured payload types for EffectOp --------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenSpec {
     pub name: String,
@@ -1239,6 +1239,9 @@ pub enum EffectOp {
     },
     PutPlayerCounters {
         counter: PlayerCounterKind,
+        /// "Loses" them instead.
+        #[serde(default)]
+        lose: bool,
     },
     Proliferate,
     Search {

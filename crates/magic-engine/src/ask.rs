@@ -66,7 +66,7 @@ pub enum About {
     /// What loses a counter.
     RemoveCounter,
     /// How many counters of this kind to take from it.
-    Counters(ObjectId, String),
+    Counters(Option<ObjectId>, String),
     Proliferate,
     Attach,
     TurnOver,
@@ -275,7 +275,7 @@ impl Question {
                 },
                 _,
             ) => candidates,
-            (_, About::Explored(id) | About::CountersFrom(id) | About::Counters(id, _)) => {
+            (_, About::Explored(id) | About::CountersFrom(id) | About::Counters(Some(id), _)) => {
                 std::slice::from_ref(id)
             }
             _ => &[],

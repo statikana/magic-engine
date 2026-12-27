@@ -415,7 +415,8 @@ fn test_tail_precon_effect_ops_coverage() {
     assert!(matches!(
         parse_ok("Target player gets a poison counter.").steps[0].op,
         EffectOp::PutPlayerCounters {
-            counter: PlayerCounterKind::Poison
+            counter: PlayerCounterKind::Poison,
+            lose: false
         }
     ));
 }
@@ -1084,7 +1085,8 @@ fn test_round2_batch5_to_6_effect_parity() {
     assert!(matches!(
         &rad.steps[0].op,
         EffectOp::PutPlayerCounters {
-            counter: PlayerCounterKind::Rad
+            counter: PlayerCounterKind::Rad,
+            lose: false
         }
     ));
     assert!(matches!(
@@ -1110,7 +1112,8 @@ fn test_round2_batch5_to_6_effect_parity() {
         } if matches!(
             &steps[0].op,
             EffectOp::PutPlayerCounters {
-                counter: PlayerCounterKind::Rad
+                counter: PlayerCounterKind::Rad,
+            lose: false
             }
         ) && matches!(
             steps[0].subject,

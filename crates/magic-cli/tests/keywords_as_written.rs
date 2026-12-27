@@ -556,3 +556,29 @@ fn boast_after_attacking() {
     }
     assert_eq!(t.life(ME), life + 5);
 }
+
+/// CR 701.47a: "If it isn't an Orc, it becomes an Orc in addition to its other types."
+#[test]
+fn an_army_becomes_what_is_amassed() {
+    let make = |id: &str, text: &str| card(id, &format!("Test {id}"), "{0}", "Sorcery", text);
+    let mut t = Table::new(
+        &[
+            bear(),
+            // So there are such things.
+            make("t_army", "Put a +1/+1 counter on each Army."),
+            make("t_dead", "Amass Zombies 1."),
+            make("t_orcs", "Amass Orcs 2."),
+            make(
+                "t_count",
+                "You gain 1 life for each Orc you control. You gain 10 life for each Zombie you control.",
+            ),
+        ],
+        &[&["t_dead", "t_orcs", "t_count"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_dead", vec![]);
+    t.play(ME, "t_orcs", vec![]);
+    let life = t.life(ME);
+    t.play(ME, "t_count", vec![]);
+    assert_eq!((t.tokens(ME), t.life(ME)), (1, life + 11));
+}

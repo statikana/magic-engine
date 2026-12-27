@@ -30,7 +30,7 @@ pub struct ContinuousBreakdown {
 pub struct ObjectView {
     pub id: ObjectId,
     pub card_def: CardDefId,
-    /// The name of a token no card stands behind.
+    /// The name of a token no card stands behind, or of a copy that's called something else.
     pub token_name: Option<String>,
     /// What it says, for a token or an emblem.
     pub token_text: Option<String>,

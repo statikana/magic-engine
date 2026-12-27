@@ -958,6 +958,8 @@ mod tests {
         .unwrap();
 
         let secret_lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: bf_morph,
             card_def: CardDefId(2),
             name: "Synth Morph Alpha".into(),
@@ -1118,6 +1120,8 @@ mod tests {
         face_down: bool,
     ) -> Arc<LkiSnapshot> {
         Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id,
             card_def,
             name: name.into(),

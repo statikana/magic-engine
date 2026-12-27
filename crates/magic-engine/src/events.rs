@@ -792,6 +792,7 @@ pub(crate) fn emit_event_with_granted(
 
     // Synchronously match triggers against the emitted event.
     crate::triggers::on_event_with_granted(state, &event, single_leave_granted);
+    crate::inherent::hear(state, &event.kind);
 
     // Post-trigger turn-history updates: `targeted_by_this_turn` and `first_upkeep_seen` must
     // be recorded AFTER `triggers::on_event` so `first_time_targeted_by_you_this_turn` (Valiant)

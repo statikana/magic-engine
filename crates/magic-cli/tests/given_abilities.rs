@@ -5,7 +5,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, AttackTarget, DecisionState, ObjectId, PlayerId};
+use magic_engine::{Action, AttackTarget, ChoiceAnswer, DecisionState, ObjectId, PlayerId};
 use table::*;
 
 fn spell(text: &str) -> RawCardInput {
@@ -358,4 +358,119 @@ fn a_keyword_given_to_something_does_what_it_does_on_a_card() {
     t.settle();
     let back = t.on_table(ME, "t_bear").expect("it came back");
     assert_eq!(t.size(back), (3, 3));
+}
+
+fn copies(what: &str) -> RawCardInput {
+    creature("t_copy", "Test Copy", "1", what)
+}
+
+/// A giant with an ability of its own, a bear, and these in my hand and on my side.
+fn among_giants(copy: RawCardInput, more: &[RawCardInput], times: usize) -> Table {
+    let giant = creature("t_giant", "Test Giant", "7", "{0}: You gain 1 life.");
+    let mut cards = vec![bear(), kill(), giant, copy];
+    cards.extend_from_slice(more);
+    let mut hand = vec!["t_giant", "t_bear", "t_kill"];
+    hand.extend(vec!["t_copy"; times]);
+    hand.extend(more.iter().map(|c| &*c.oracle_id));
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_giant", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t
+}
+
+/// The last thing it can do, aimed at this.
+fn use_last(t: &mut Table, id: ObjectId, at: ObjectId) {
+    let action = uses(t, id).pop().unwrap();
+    t.drv.step(ME, action).unwrap();
+    let target = object(at);
+    t.drv.step(ME, Action::SelectTarget { target }).unwrap();
+    t.settle();
+}
+
+/// CR 707.9a: "except it has this ability". What copies the copy has it too, and when it becomes
+/// something else, only what's said then counts.
+#[test]
+fn a_copy_keeps_this_ability() {
+    let text =
+        "{0}: This creature becomes a copy of another target creature, except it has this ability.";
+    let mut t = among_giants(copies(text), &[], 2);
+    t.play(ME, "t_copy", vec![]);
+    t.play(ME, "t_copy", vec![]);
+    let [one, two] = t.all(ME, "t_copy")[..] else {
+        panic!("two of them")
+    };
+    let giant = t.on_table(ME, "t_giant").unwrap();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+
+    use_last(&mut t, one, giant);
+    assert_eq!((t.size(one), uses(&t, one).len()), ((7, 7), 2));
+    // The giant's, the one the copy has, and its own.
+    use_last(&mut t, two, one);
+    assert_eq!((t.size(two), uses(&t, two).len()), ((7, 7), 3));
+    use_last(&mut t, one, bear);
+    assert_eq!((t.size(one), uses(&t, one).len()), ((2, 2), 1));
+    use_last(&mut t, one, giant);
+    assert_eq!((t.size(one), uses(&t, one).len()), ((7, 7), 2));
+}
+
+/// "Except it has "..."", as it enters.
+#[test]
+fn a_clone_has_what_was_quoted() {
+    let text = "You may have this creature enter as a copy of any creature on the battlefield, except it has \"When this creature becomes the target of a spell or ability, you gain 5 life.\"";
+    let mut t = among_giants(copies(text), &[], 1);
+    let giant = t.on_table(ME, "t_giant").unwrap();
+    t.play(ME, "t_copy", vec![]);
+    t.say(ChoiceAnswer::PickObject { id: giant });
+    t.finish();
+    let copy = t.on_table(ME, "t_copy").unwrap();
+    assert_eq!((t.size(copy), uses(&t, copy).len()), ((7, 7), 1));
+    let before = life(&t, ME);
+    t.play(ME, "t_kill", vec![object(copy)]);
+    assert_eq!(life(&t, ME), before + 5);
+}
+
+/// The same for a token, and what copies the token.
+#[test]
+fn a_token_copy_has_what_was_quoted() {
+    let make = |id: &str, text: &str| card(id, &format!("Test {id}"), "{0}", "Sorcery", text);
+    let more = [
+        make(
+            "t_make",
+            "Create a token that's a copy of target creature, except it has \"{0}: You gain 9 life.\"",
+        ),
+        make(
+            "t_again",
+            "Create a token that's a copy of target creature.",
+        ),
+    ];
+    let mut t = among_giants(copies(""), &more, 0);
+    let giant = t.on_table(ME, "t_giant").unwrap();
+    t.play(ME, "t_make", vec![object(giant)]);
+    let token = last(&t, ME);
+    assert_eq!((t.size(token), uses(&t, token).len()), ((7, 7), 2));
+    t.play(ME, "t_again", vec![object(token)]);
+    let again = last(&t, ME);
+    assert!(again != token);
+    assert_eq!((t.size(again), uses(&t, again).len()), ((7, 7), 2));
+}
+
+/// It's gone when it stops being a copy.
+#[test]
+fn what_a_copy_has_ends_with_it() {
+    let text = "{0}: This creature becomes a copy of another target creature until end of turn, except it has \"{0}: You gain 9 life.\"";
+    let mut t = among_giants(copies(text), &[], 1);
+    t.play(ME, "t_copy", vec![]);
+    let copy = t.on_table(ME, "t_copy").unwrap();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    use_last(&mut t, copy, bear);
+    assert_eq!((t.size(copy), uses(&t, copy).len()), ((2, 2), 1));
+    let before = life(&t, ME);
+    use_it(&mut t, copy);
+    assert_eq!(life(&t, ME), before + 9);
+    t.main(3);
+    assert_eq!((t.size(copy), uses(&t, copy).len()), ((1, 1), 1));
+    let life_now = life(&t, ME);
+    use_last(&mut t, copy, bear);
+    assert_eq!(life(&t, ME), life_now, "that's becoming a copy again");
 }

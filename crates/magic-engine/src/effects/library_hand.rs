@@ -1189,6 +1189,11 @@ pub(crate) fn exec_amass(
     let event_subtype = subtype
         .or_else(|| state.db().subtype_id("Zombie"))
         .unwrap_or(SubtypeId(0));
+    // CR 701.47a: an Army that isn't one becomes one.
+    let army = state.evaluate_board().get(target_army);
+    if army.is_some_and(|a| !a.subtypes.contains(&event_subtype)) {
+        super::counters_mods::also_becomes(state, ctrl, target_army, event_subtype);
+    }
     emit_event(
         state,
         AtomicEventKind::Amass {

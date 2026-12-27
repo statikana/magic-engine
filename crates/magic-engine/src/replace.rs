@@ -24,11 +24,11 @@ use crate::filter::{
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::{GrantedAbilityEntry, StaticGrantOrigin};
 use crate::state::{
-    CopiableState, DamagePreventionShield, DirtyMask, EngineError, EtbInteractiveStep, GameState,
-    LayerCache, NONE_OBJECT_ID, ObjectFlags, PendingReplacementPrompt, PendingReplacementState,
+    DamagePreventionShield, DirtyMask, EngineError, EtbInteractiveStep, GameState, LayerCache,
+    NONE_OBJECT_ID, ObjectFlags, PendingReplacementPrompt, PendingReplacementState,
     ReplaceableEventKind, ReplacementAccumulatedMods, ReplacementContinuation,
     ReplacementGrantOrigin, ReplacementSourceId, ReplacementSourceKind, ShieldRemaining,
-    ShieldTarget, TOKEN_CARD_DEF_ID, evaluate_token_spec_base,
+    ShieldTarget, evaluate_token_spec_base,
 };
 use crate::zones::{CreateTokenOptions, MoveObjectOutcome, finalize_zone_move};
 
@@ -1272,6 +1272,62 @@ fn is_damage_prevented_by_protection(
     }
 }
 
+/// CR 122.1c: a shield counter goes instead of the damage, one for all of it that's dealt together.
+fn shield_takes_damage(state: &mut GameState, target: TargetRef) -> bool {
+    let TargetRef::Object { id } = target else {
+        return false;
+    };
+    let now = state.rare_turn_state().map(|r| r.shielded_now.as_slice());
+    if now.is_some_and(|ids| ids.contains(&id)) {
+        return true;
+    }
+    let takes = shield_goes(state, id);
+    if takes {
+        let now = crate::effects::vm::rare_turn_state_mut(state);
+        now.shielded_now.push(id);
+    }
+    takes
+}
+
+/// Takes a shield counter, if it has one: "instead remove a shield counter from it" (CR 122.1c).
+pub(crate) fn shield_goes(state: &mut GameState, id: ObjectId) -> bool {
+    let Some(shield) = state.db().counter_id("shield") else {
+        return false;
+    };
+    let there = state
+        .object(id)
+        .is_some_and(|o| o.zone == Zone::Battlefield);
+    let had = state.counter_count(id, shield);
+    if !there || had == 0 {
+        return false;
+    }
+    state.set_counter(id, shield, had - 1);
+    crate::events::emit_event(
+        state,
+        crate::events::AtomicEventKind::CounterChanged {
+            object: id,
+            counter: shield,
+            previous_count: had,
+            new_count: had - 1,
+            actor: None,
+        },
+    );
+    true
+}
+
+/// Damage has been dealt. The next is another one, and takes another shield.
+pub(crate) fn no_shields_now(state: &mut GameState) {
+    if state
+        .rare_turn_state()
+        .is_some_and(|r| !r.shielded_now.is_empty())
+    {
+        crate::effects::vm::rare_turn_state_mut(state)
+            .shielded_now
+            .clear();
+        state.prune_rare_turn_state_if_empty();
+    }
+}
+
 fn run_replacement_loop(
     state: &mut GameState,
     mut event: ReplaceableEventKind,
@@ -1343,7 +1399,8 @@ fn run_replacement_loop(
                 *is_combat,
                 *unpreventable_by_effect,
             )
-            && is_damage_prevented_by_protection(state, *source, *target)
+            && (is_damage_prevented_by_protection(state, *source, *target)
+                || shield_takes_damage(state, *target))
         {
             mods.prevented_damage = mods.prevented_damage.saturating_add(*amount);
             *amount = 0;
@@ -5481,42 +5538,12 @@ fn apply_etb_copy_to_object(
     modifications: Option<&CopyModificationSpec>,
     mods: &mut ReplacementAccumulatedMods,
 ) {
-    let Some(target_obj) = state.object(copy_target).copied() else {
+    let Some(of) = crate::copying::of(state, copy_target, modifications) else {
         return;
     };
-    let target_rare = state.rare(copy_target).cloned();
-    let copiable =
-        if let Some(existing_arc) = target_rare.as_ref().and_then(|r| r.copiable.as_ref()) {
-            let mut cloned = (**existing_arc).clone();
-            if let Some(next_mods) = modifications {
-                cloned.modifications = Some(next_mods.clone());
-            }
-            cloned
-        } else {
-            CopiableState {
-                card_def: target_obj.card_def,
-                face_index: Some(target_obj.active_face_index()),
-                fused: target_rare.as_ref().is_some_and(|r| r.fused),
-                is_single_face_copy: target_obj.flags.contains(ObjectFlags::TRANSFORMED)
-                    || target_rare.as_ref().is_some_and(|r| r.is_single_face_copy),
-                prototyped: target_obj.flags.contains(ObjectFlags::PROTOTYPED),
-                merged_components: target_rare
-                    .as_ref()
-                    .map(|r| r.merged_components.iter().map(|m| m.card_def).collect())
-                    .unwrap_or_default(),
-                except: None,
-                modifications: modifications.cloned(),
-            }
-        };
-    let tok_spec = (copiable.card_def == TOKEN_CARD_DEF_ID)
-        .then(|| target_rare.and_then(|r| r.token_spec))
-        .flatten();
-
     if let Some(rare) = state.rare_or_default(entering_id) {
-        rare.copiable = Some(Arc::new(copiable));
-        if tok_spec.is_some() {
-            rare.token_spec = tok_spec;
-        }
+        rare.copiable = Some(of.copiable);
+        rare.token_spec = of.token;
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
     if tapped_if_copied {

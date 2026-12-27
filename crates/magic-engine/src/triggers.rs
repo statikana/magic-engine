@@ -1074,6 +1074,8 @@ fn collect_trigger_candidates(
         let src_lki = dt.source_lki.clone().unwrap_or_else(|| {
             let card = state.db().get(dt.source_card);
             Arc::new(LkiSnapshot {
+                copiable: None,
+                token_spec: None,
                 card_def: dt.source_card,
                 name: card.map_or_else(String::new, |c| c.name.clone()),
                 last_zone: Zone::Command,

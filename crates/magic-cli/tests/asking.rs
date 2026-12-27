@@ -620,3 +620,46 @@ fn counters_from_among_several() {
     assert_eq!((t.size(two[0]), t.size(two[1])), ((2, 2), (2, 2)));
     assert_eq!(t.life(ME), life + 2);
 }
+
+/// A player's counters go as well.
+#[test]
+fn counters_from_a_player() {
+    let sting = card(
+        "t_sting",
+        "Test Sting",
+        "{0}",
+        "Sorcery",
+        "Target opponent gets three poison counters.",
+    );
+    let text = "Remove up to two counters from target permanent or opponent.";
+    let mut t = Table::new(
+        &[bear(), sting, spell(text)],
+        &[&["t_ask", "t_sting"], &["t_bear"]],
+    );
+    t.main(1);
+    let them = TargetRef::Player { id: THEM };
+    t.play(ME, "t_sting", vec![them]);
+    t.play(ME, "t_ask", vec![them]);
+    t.say(ChoiceAnswer::PickNumber { value: 2 });
+    assert_eq!(state(&t).player(THEM).unwrap().poison, 1);
+}
+
+/// "Another creature" is one of them, and "another card" too.
+#[test]
+fn another_is_one() {
+    let text = "Destroy another creature. Exile another card from a graveyard. Put a +1/+1 counter on another creature you control.";
+    let mut t = Table::new(
+        &[bear(), spell(text)],
+        &[&["t_ask", "t_bear", "t_bear", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    for _ in 0..3 {
+        t.play(ME, "t_bear", vec![]);
+    }
+    let bears = t.all(ME, "t_bear");
+    t.play(ME, "t_ask", vec![]);
+    t.say(pick(bears[0]));
+    assert_eq!(state(&t).player(ME).unwrap().exile.len(), 1);
+    t.say(pick(bears[1]));
+    assert_eq!((t.size(bears[1]), t.size(bears[2])), ((3, 3), (2, 2)));
+}

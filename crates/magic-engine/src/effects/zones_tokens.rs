@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use magic_ir::{
     CardTypeMask, CoerciveDiscardSpec, CopyModificationSpec, CountedThisWayKind, Duration,
-    EffectOp, EffectStep, LibraryPosition, PartialRevealSpec, PerOpponentAttackMode, RoundMode,
-    SelectionMod, Selector, TokenSpec, Zone, ZoneMask,
+    EffectOp, EffectStep, LibraryPosition, PartialRevealSpec, PerOpponentAttackMode, SelectionMod,
+    Selector, TokenSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -18,8 +18,8 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
-    CopiableState, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
-    RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
+    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags, RareObjectState,
+    TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
 };
 use crate::triggers::apnap_player_order;
 use crate::zones::{
@@ -445,7 +445,7 @@ pub(crate) fn exec_destroy(
         there.is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
             && !has_indestructible(state, id)
     });
-    ids.retain(|&id| !try_regenerate_permanent(state, id));
+    ids.retain(|&id| !replace::shield_goes(state, id) && !try_regenerate_permanent(state, id));
     let opts = MoveRawOptions::default();
     move_all(state, step, &ids, What::Destroyed, Zone::Graveyard, &opts)
 }
@@ -1135,104 +1135,6 @@ fn resolve_copy_lki(state: &GameState, target: ObjectId) -> Option<Arc<LkiSnapsh
     state.lki(target).cloned().map(Arc::new)
 }
 
-fn halve_copy_pt(v: i32, round: RoundMode) -> i32 {
-    match round {
-        RoundMode::Up => (v + 1).div_euclid(2),
-        RoundMode::Down => v.div_euclid(2),
-    }
-}
-
-fn compose_copy_modifications(
-    mut base: CopyModificationSpec,
-    next: CopyModificationSpec,
-) -> CopyModificationSpec {
-    let (name, override_name) = if let Some(ov) = next.override_name {
-        (next.name.or(base.name), Some(ov))
-    } else if next.name.is_some() && !next.keep_self_name {
-        (next.name, None)
-    } else {
-        (base.name, base.override_name)
-    };
-
-    let (set_types, add_types) = if next.set_types.is_some() {
-        (next.set_types, next.add_types)
-    } else {
-        (base.set_types, base.add_types | next.add_types)
-    };
-
-    let add_supertypes = (base.add_supertypes & !next.remove_supertypes) | next.add_supertypes;
-    let remove_supertypes =
-        (base.remove_supertypes & !next.add_supertypes) | next.remove_supertypes;
-
-    let (set_subtypes, add_subtypes) = if next.set_subtypes.is_some() {
-        (next.set_subtypes, next.add_subtypes)
-    } else {
-        let mut merged = base.add_subtypes;
-        for st in next.add_subtypes {
-            if !merged.contains(&st) {
-                merged.push(st);
-            }
-        }
-        (base.set_subtypes, merged)
-    };
-
-    let (set_colors, add_colors) = if next.set_colors.is_some() {
-        (next.set_colors, next.add_colors)
-    } else {
-        (base.set_colors, base.add_colors | next.add_colors)
-    };
-
-    let mut add_keywords = base.add_keywords;
-    for kw in next.add_keywords {
-        if !add_keywords.contains(&kw) {
-            add_keywords.push(kw);
-        }
-    }
-
-    if let Some(base_round) = base.halve_pt
-        && (next.power.is_some() || next.toughness.is_some() || next.halve_pt.is_some())
-    {
-        base.power = base.power.map(|p| halve_copy_pt(p, base_round));
-        base.toughness = base.toughness.map(|t| halve_copy_pt(t, base_round));
-    }
-    let power = next.power.or(base.power);
-    let toughness = next.toughness.or(base.toughness);
-    let halve_pt = if next.halve_pt.is_some() {
-        next.halve_pt
-    } else if next.power.is_none() && next.toughness.is_none() {
-        base.halve_pt
-    } else {
-        None
-    };
-
-    let mut added_ability_texts = base.added_ability_texts;
-    added_ability_texts.extend(next.added_ability_texts);
-
-    CopyModificationSpec {
-        name,
-        keep_self_name: next.keep_self_name,
-        override_name,
-        power,
-        toughness,
-        set_colors,
-        add_colors,
-        add_types,
-        set_types,
-        add_subtypes,
-        set_subtypes,
-        add_supertypes,
-        remove_supertypes,
-        add_keywords,
-        no_mana_cost: base.no_mana_cost || next.no_mana_cost,
-        added_ability_texts,
-        halve_pt,
-        keep_this_ability: base.keep_this_ability || next.keep_this_ability,
-        additional_counters: next.additional_counters,
-        conditional_counters: next.conditional_counters,
-        conditional_type_counters: next.conditional_type_counters,
-    }
-}
-
 /// Creates copies of these. A copy of an Aura asks what it enchants (CR 303.4f).
 pub(crate) fn exec_copy_permanent(
     state: &mut GameState,
@@ -1314,50 +1216,6 @@ pub(crate) fn exec_copy_permanent(
     Ok(StepExecOutcome::Done)
 }
 
-fn copiable_from_live_object(
-    state: &GameState,
-    donor: ObjectId,
-    donor_obj: &GameObject,
-    copy_mod: Option<&CopyModificationSpec>,
-) -> (Arc<CopiableState>, Option<Arc<TokenSpec>>) {
-    let donor_rare = state.rare(donor).cloned();
-    let copiable = if let Some(existing) = donor_rare.as_ref().and_then(|r| r.copiable.as_deref()) {
-        let composed_mods = match (existing.modifications.clone(), copy_mod.cloned()) {
-            (Some(base), Some(next)) => Some(compose_copy_modifications(base, next)),
-            (Some(base), None) => Some(base),
-            (None, Some(next)) => Some(next),
-            (None, None) => None,
-        };
-        Arc::new(CopiableState {
-            modifications: composed_mods,
-            ..existing.clone()
-        })
-    } else {
-        Arc::new(CopiableState {
-            card_def: donor_obj.card_def,
-            face_index: Some(donor_obj.active_face_index()),
-            fused: donor_rare.as_ref().is_some_and(|r| r.fused),
-            is_single_face_copy: donor_obj.flags.contains(ObjectFlags::TRANSFORMED)
-                || donor_rare.as_ref().is_some_and(|r| r.is_single_face_copy),
-            prototyped: donor_obj.flags.contains(ObjectFlags::PROTOTYPED),
-            merged_components: donor_rare
-                .as_ref()
-                .map(|r| r.merged_components.iter().map(|m| m.card_def).collect())
-                .unwrap_or_default(),
-            except: None,
-            modifications: copy_mod.cloned(),
-        })
-    };
-    let ts = (copiable.card_def == TOKEN_CARD_DEF_ID)
-        .then(|| {
-            donor_rare
-                .as_ref()
-                .and_then(|r| r.token_spec.as_ref().map(Arc::clone))
-        })
-        .flatten();
-    (copiable, ts)
-}
-
 pub(crate) fn exec_become_copy(
     state: &mut GameState,
     step: &EffectStep,
@@ -1374,44 +1232,13 @@ pub(crate) fn exec_become_copy(
     else {
         return Ok(StepExecOutcome::Done);
     };
-    let (copiable, donor_token_spec) = if let Some(donor_obj) = state
-        .object(donor)
-        .filter(|o| o.zone == Zone::Battlefield)
-        .cloned()
-    {
-        copiable_from_live_object(state, donor, &donor_obj, copy_mod)
-    } else if let Some(lki) = resolve_copy_lki(state, donor) {
-        let copiable = Arc::new(CopiableState {
-            card_def: lki.card_def,
-            face_index: Some(lki.active_face_index),
-            fused: false,
-            is_single_face_copy: false,
-            prototyped: false,
-            merged_components: SmallVec::new(),
-            except: None,
-            modifications: copy_mod.cloned(),
-        });
-        let ts = (lki.card_def == TOKEN_CARD_DEF_ID).then(|| {
-            let (power, toughness) = lki.pt.map_or((0, 0), |p| (p.power, p.toughness));
-            Arc::new(TokenSpec {
-                name: lki.name.clone(),
-                power,
-                toughness,
-                colors: lki.colors,
-                types: lki.types,
-                supertypes: lki.supertypes,
-                subtypes: lki.subtypes.iter().copied().collect(),
-                type_line: String::new(),
-                keywords: lki.keywords.iter().copied().collect(),
-                tapped: false,
-                quoted_abilities: Vec::new(),
-                legendary: lki.supertypes.contains(magic_ir::SupertypeMask::LEGENDARY),
-            })
-        });
-        (copiable, ts)
-    } else if let Some(donor_obj) = state.object(donor).cloned() {
-        copiable_from_live_object(state, donor, &donor_obj, copy_mod)
-    } else {
+    let there = state.object(donor).map(|o| o.zone);
+    let was = resolve_copy_lki(state, donor).filter(|_| there != Some(Zone::Battlefield));
+    let of = match was {
+        Some(was) => Some(crate::copying::as_it_was(&was, copy_mod)),
+        None => crate::copying::of(state, donor, copy_mod),
+    };
+    let Some(of) = of else {
         return Ok(StepExecOutcome::Done);
     };
 
@@ -1438,15 +1265,7 @@ pub(crate) fn exec_become_copy(
                     expires_on_player,
                 });
         }
-        if let Some(rare) = state.rare_or_default(id) {
-            rare.copiable = Some(Arc::clone(&copiable));
-            if let Some(ts) = donor_token_spec.as_ref() {
-                rare.token_spec = Some(Arc::clone(ts));
-            } else if copiable.card_def != TOKEN_CARD_DEF_ID {
-                rare.token_spec = None;
-            }
-        }
-        state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::CONTINUOUS_EFFECTS);
+        crate::copying::become_copy(state, id, &of);
         acted.push((id, None));
     }
     record_step_bindings(state, step.bind_as.as_deref(), &acted);

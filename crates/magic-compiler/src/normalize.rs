@@ -1938,6 +1938,8 @@ pub fn normalize_face(name: &str, rules_text: &str, is_character_legend: bool) -
     for (raw_index, raw) in rules_text.split('\n').enumerate() {
         let stripped = strip_reminder_text_cow(raw);
         let text = replace_self_references_with_names(&stripped, name, &sorted_names);
+        // The comma belongs to the sentence around it: with "This token can't block," where X is ...
+        let text = text.replace(",\" ", "\", ");
         if text.is_empty() {
             continue;
         }

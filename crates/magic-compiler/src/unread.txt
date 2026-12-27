@@ -58,7 +58,6 @@ Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn
 Condition::yourNoncreatureDestroyedByOpponentThisTurn
 Condition::zoneChangeFromToThisTurn
-CopyModificationSpec.added_ability_texts
 CopyModificationSpec.keep_this_ability
 CostDef::behold
 CostDef::beholdOrChoose
@@ -300,7 +299,6 @@ PlayFromExileSpec.plotted
 PlayFromExileSpec.spells_only
 PlayFromExileSpec.spend_mana_as_any_color
 PlayFromExileSpec.total_max_mv
-PlayerCounterKind::rad
 PlayerCounterKind::ticket
 PlayerRuleKind::allPlayersCantCastSpellsThisTurn
 PlayerRuleKind::cantActivateNonManaAbilitiesThisTurn

@@ -1,0 +1,154 @@
+//! Abilities of the game itself. They have no source, and the rules say who controls them (CR 113.8):
+//! what being the monarch does, and what rad counters do.
+
+use std::sync::Arc;
+
+use magic_ir::{
+    Amount, CardTypeMask, CountedThisWayKind, EffectOp, EffectStep, GamePhase, ObjectFilter,
+    PlayerCounterKind, PlayerRef, ReflexiveTriggerSpec, Selector,
+};
+
+use crate::action::TargetRef;
+use crate::events::AtomicEventKind;
+use crate::id::{ObjectId, PlayerId};
+use crate::state::{GameState, NONE_OBJECT_ID};
+use crate::triggers::{PendingReflexiveTrigger, queue_reflexive_trigger};
+
+pub(crate) fn hear(state: &mut GameState, event: &AtomicEventKind) {
+    match *event {
+        AtomicEventKind::PhaseStepEntered {
+            phase: GamePhase::EndStep,
+            active_player,
+        } if state.monarch() == Some(active_player) => {
+            let draw = step(EffectOp::Draw {
+                up_to: false,
+                reveal_drawn: false,
+            });
+            put_up(
+                state,
+                active_player,
+                None,
+                "The monarch draws a card.",
+                vec![draw],
+            );
+        }
+        AtomicEventKind::DamageDealt {
+            source: Some(source),
+            source_controller,
+            target: TargetRef::Player { id },
+            is_combat: true,
+            ..
+        } if state.monarch() == Some(id) && is_creature(state, source) => {
+            let crown = EffectStep {
+                subject: Selector::PlayerRef {
+                    player: PlayerRef::EventPlayer,
+                },
+                ..step(EffectOp::BecomeMonarch)
+            };
+            let text = "A creature dealt combat damage to the monarch: its controller becomes the monarch.";
+            put_up(state, id, Some(source_controller), text, vec![crown]);
+        }
+        AtomicEventKind::PhaseStepEntered {
+            phase: GamePhase::Main1,
+            active_player,
+        } if state.player(active_player).is_some_and(|p| p.rad > 0) => {
+            let text = "Mill a card for each rad counter you have. For each nonland card milled this way, you lose 1 life and a rad counter.";
+            put_up(state, active_player, None, text, radiation());
+        }
+        _ => {}
+    }
+}
+
+fn is_creature(state: &GameState, id: ObjectId) -> bool {
+    let now = state.evaluate_board().get(id).map(|e| e.types);
+    let types = now.or_else(|| state.lki(id).map(|l| l.types));
+    types.is_some_and(|t| t.contains(CardTypeMask::CREATURE))
+}
+
+/// CR 729.1.
+fn radiation() -> Vec<EffectStep> {
+    let nonland = Amount::CountedThisWay {
+        kind: CountedThisWayKind::MilledThisWay,
+        whose: None,
+        of: Some(Box::new(ObjectFilter {
+            types_none: CardTypeMask::LAND,
+            ..Default::default()
+        })),
+    };
+    let of = |amount: Amount, op| EffectStep {
+        amount: Some(Box::new(amount)),
+        ..step(op)
+    };
+    vec![
+        of(
+            Amount::PlayerCounters {
+                counter: PlayerCounterKind::Rad,
+                player: PlayerRef::You,
+                players: None,
+            },
+            EffectOp::Mill,
+        ),
+        of(nonland.clone(), EffectOp::LoseLife),
+        of(
+            nonland,
+            EffectOp::PutPlayerCounters {
+                counter: PlayerCounterKind::Rad,
+                lose: true,
+            },
+        ),
+    ]
+}
+
+/// Done by whoever controls the ability.
+fn step(op: EffectOp) -> EffectStep {
+    EffectStep {
+        op,
+        subject: Selector::PlayerRef {
+            player: PlayerRef::You,
+        },
+        actor: None,
+        amount: None,
+        optional: None,
+        gate: None,
+        bind_as: None,
+        do_this_once_per_turn: false,
+        reflexive_trigger: None,
+        span: Default::default(),
+    }
+}
+
+fn put_up(
+    state: &mut GameState,
+    controller: PlayerId,
+    about: Option<PlayerId>,
+    text: &str,
+    effect: Vec<EffectStep>,
+) {
+    let nothing = crate::picture::nothing(NONE_OBJECT_ID, controller);
+    queue_reflexive_trigger(
+        state,
+        PendingReflexiveTrigger {
+            became: Vec::new(),
+            did: Vec::new(),
+            id: 0,
+            controller,
+            source: NONE_OBJECT_ID,
+            source_lki: Arc::new(nothing),
+            spec: ReflexiveTriggerSpec {
+                targets: Vec::new(),
+                effect,
+                modal: None,
+                text: Some(text.to_string()),
+                event_filter: None,
+                object_filter: None,
+            },
+            event_object: None,
+            event_lki: None,
+            event_player: about,
+            event_amount: None,
+            bindings: Vec::new(),
+            x_value: 0,
+            paid_with: Vec::new(),
+        },
+    );
+}

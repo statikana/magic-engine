@@ -1,0 +1,211 @@
+//! What cards only call by name, and the rules have to do: counters with a meaning, being suspected,
+//! goaded or exerted. Kicking was free and the monarch drew nothing, and no card said so.
+
+#[path = "table/mod.rs"]
+mod table;
+
+use magic_engine::{Action, DecisionState, ObjectId};
+use magic_ir::GamePhase;
+use table::*;
+
+fn spell(id: &str, text: &str) -> magic_compiler::RawCardInput {
+    card(id, &format!("Test {id}"), "{0}", "Sorcery", text)
+}
+
+/// My bear and theirs are on the table, it's my turn 3, and these are in my hand.
+fn with_bears(spells: &[(&str, &str)]) -> (Table, ObjectId, ObjectId) {
+    let mut cards = vec![bear(), kill()];
+    cards.extend(spells.iter().map(|(id, text)| spell(id, text)));
+    let mut mine = vec!["t_bear", "t_kill"];
+    mine.extend(spells.iter().map(|s| s.0));
+    let mut t = Table::new(&cards, &[&mine, &["t_bear", "t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let (me, them) = (t.on_table(ME, "t_bear"), t.on_table(THEM, "t_bear"));
+    let (mine, theirs) = (me.unwrap(), them.unwrap());
+    (t, mine, theirs)
+}
+
+fn there(t: &Table, id: ObjectId) -> bool {
+    let object = t.drv.session.state().object(id);
+    object.is_some_and(|o| o.zone == magic_ir::Zone::Battlefield)
+}
+
+/// CR 122.1d
+#[test]
+fn a_stun_counter_goes_instead_of_untapping() {
+    let text = "Tap target creature and put a stun counter on it.";
+    let (mut t, _, bear) = with_bears(&[("t_stun", text)]);
+    t.play(ME, "t_stun", vec![object(bear)]);
+    assert!(t.tapped(bear));
+    t.main(4);
+    assert!(t.tapped(bear), "the counter went");
+    t.main(6);
+    assert!(!t.tapped(bear));
+}
+
+/// CR 122.1c
+#[test]
+fn a_shield_counter_goes_instead_of_dying() {
+    let text = "Put a shield counter on target creature.";
+    let hit = "This spell deals 5 damage to target creature.";
+    let (mut t, bear, _) = with_bears(&[("t_shield", text), ("t_hit", hit)]);
+    t.play(ME, "t_shield", vec![object(bear)]);
+    t.play(ME, "t_kill", vec![object(bear)]);
+    assert!(there(&t, bear), "destroying it only takes the counter");
+    t.play(ME, "t_kill", vec![object(bear)]);
+    assert!(!there(&t, bear));
+
+    let (mut t, bear, _) = with_bears(&[("t_shield", text), ("t_hit", hit)]);
+    t.play(ME, "t_shield", vec![object(bear)]);
+    t.play(ME, "t_hit", vec![object(bear)]);
+    assert!(there(&t, bear), "damage too");
+}
+
+/// CR 122.1b
+#[test]
+fn a_keyword_counter_gives_the_keyword() {
+    let text = "Put an indestructible counter on target creature.";
+    // So there is such a keyword.
+    let word = "Target creature gains indestructible until end of turn.";
+    let (mut t, bear, _) = with_bears(&[("t_hard", text), ("t_word", word)]);
+    t.play(ME, "t_hard", vec![object(bear)]);
+    t.play(ME, "t_kill", vec![object(bear)]);
+    assert!(there(&t, bear));
+}
+
+/// CR 122.1h
+#[test]
+fn a_finality_counter_exiles() {
+    let text = "Put a finality counter on target creature.";
+    let (mut t, bear, _) = with_bears(&[("t_last", text)]);
+    t.play(ME, "t_last", vec![object(bear)]);
+    t.play(ME, "t_kill", vec![object(bear)]);
+    assert_eq!(t.drv.session.state().player(ME).unwrap().exile.len(), 1);
+}
+
+/// Whether `blocker` can block `attacker`, on my turn, and that's allowed by itself.
+fn can_block(t: &mut Table, attacker: ObjectId, blocker: ObjectId) -> bool {
+    t.attack(&[attacker]);
+    for _ in 0..10 {
+        if matches!(t.drv.decision(), DecisionState::DeclareBlockers) {
+            let block = Action::AssignBlocker { blocker, attacker };
+            return t.drv.step(THEM, block).is_ok()
+                && t.drv.step(THEM, Action::ConfirmBlockers).is_ok();
+        }
+        if t.drv.session.state().phase() == GamePhase::Main2 {
+            break;
+        }
+        t.drv.pass_priority();
+    }
+    false
+}
+
+/// CR 701.60c: it has menace and can't block.
+#[test]
+fn suspected() {
+    let sus = ("t_sus", "Suspect target creature.");
+    let word = ("t_word", "Target creature gains menace until end of turn.");
+    let (mut t, mine, theirs) = with_bears(&[sus, word]);
+    assert!(can_block(&mut t, mine, theirs), "as a rule it can");
+    let (mut t, mine, theirs) = with_bears(&[sus, word]);
+    t.play(ME, "t_sus", vec![object(theirs)]);
+    assert!(!can_block(&mut t, mine, theirs));
+    let (mut t, mine, theirs) = with_bears(&[sus, word]);
+    t.play(ME, "t_sus", vec![object(mine)]);
+    assert!(!can_block(&mut t, mine, theirs), "menace");
+}
+
+/// CR 701.15b: goaded creatures attack if able.
+#[test]
+fn goaded() {
+    let (mut t, _, theirs) = with_bears(&[("t_goad", "Goad target creature.")]);
+    t.play(ME, "t_goad", vec![object(theirs)]);
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers)
+        || t.drv.session.current_actor() != Some(THEM)
+    {
+        assert!(t.drv.session.state().turn_number() < 6, "nobody asks them");
+        match t.drv.decision() {
+            DecisionState::DeclareAttackers => t.attack(&[]),
+            _ => {
+                t.drv.pass_priority();
+            }
+        }
+    }
+    let stays = t.drv.step(THEM, Action::ConfirmAttackers);
+    assert!(stays.is_err(), "it has to attack");
+}
+
+/// CR 122.1j
+#[test]
+fn a_hone_counter_sharpens_what_it_is_on() {
+    let sword = card(
+        "t_sword",
+        "Test Sword",
+        "{0}",
+        "Artifact — Equipment",
+        "When this Equipment enters, put two hone counters on it.\nEquip {0}",
+    );
+    let mut t = Table::new(&[bear(), sword], &[&["t_bear", "t_sword"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_sword", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    let sword = t.on_table(ME, "t_sword").unwrap();
+    assert_eq!(t.size(bear), (2, 2));
+    t.activate(ME, sword, &[object(bear)]);
+    t.settle();
+    assert_eq!(t.size(bear), (4, 2));
+}
+
+/// CR 702.147a: it can't block, and is sacrificed at the end of a combat it attacked in.
+#[test]
+fn decayed() {
+    let text = "Create a 2/2 black Zombie creature token with decayed.";
+    let (mut t, _, _) = with_bears(&[("t_rot", text)]);
+    t.play(ME, "t_rot", vec![]);
+    t.main(5);
+    let state = t.drv.session.state();
+    let mine = state.player(ME).unwrap().battlefield.iter().copied();
+    let zombie = mine
+        .filter(|id| state.object(*id).unwrap().is_token())
+        .last()
+        .unwrap();
+    t.attack(&[zombie]);
+    assert_eq!(t.tokens(ME), 1);
+    t.main(6);
+    assert_eq!(t.tokens(ME), 0);
+}
+
+/// CR 111.10: cards only say the name. Walkers are creatures, and Incubators and Roles are made apart.
+#[test]
+fn tokens_known_by_name() {
+    for name in [
+        "Treasure",
+        "Food",
+        "Gold",
+        "Shard",
+        "Clue",
+        "Blood",
+        "Powerstone",
+        "Map",
+        "Junk",
+        "Lander",
+        "Mutagen",
+        "Vibranium",
+        "Heartwood",
+    ] {
+        let text = magic_ir::NAMED_TOKENS.iter().find(|(n, _)| *n == name);
+        assert!(text.is_some(), "what does a {name} token do?");
+        let make = spell("t_make", &format!("Create a {name} token."));
+        let mut t = Table::new(&[bear(), make], &[&["t_make"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_make", vec![]);
+        assert_eq!(t.tokens(ME), 1, "{name}");
+        let db = &t.db.quoted.abilities;
+        assert!(db.contains_key(text.unwrap().1), "{name} can't be read");
+    }
+}

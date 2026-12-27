@@ -1829,6 +1829,21 @@ pub(crate) fn compute_layer_cache_inner(
     }
 
     // 10. Layer 7c: Counters, temporary mods, and Layer 7c Pt statics/timed (CR 613.4c)
+    // CR 122.1j: a hone counter is +1/+0 for what the Equipment is on.
+    let honed: Vec<(ObjectId, i32)> = match state.db().counter_id("hone") {
+        Some(hone) => {
+            let equipment = state.db().subtype_id("Equipment");
+            let all = board.perms.iter();
+            let all = all.filter(|p| equipment.is_some_and(|e| p.eval.subtypes.contains(&e)));
+            let on = |p: &PermWorkState<'_>| {
+                let n = state.counter_count(p.id, hone) as i32;
+                let host = state.object(p.id)?.attached_to?;
+                (n > 0).then_some((host, n))
+            };
+            all.filter_map(on).collect()
+        }
+        None => Vec::new(),
+    };
     for perm in &mut board.perms {
         if !perm.eval.types.contains(CardTypeMask::CREATURE) {
             continue;
@@ -1836,6 +1851,8 @@ pub(crate) fn compute_layer_cache_inner(
         let Some(pt) = &mut perm.eval.pt else {
             continue;
         };
+        let hone = honed.iter().filter(|(host, _)| *host == perm.id);
+        pt.power += hone.map(|(_, n)| n).sum::<i32>();
         for &(cid, count) in state.counters(perm.id) {
             if count > 0
                 && let Some((dp, dt)) = parse_pt_counter(state.db(), cid, count)

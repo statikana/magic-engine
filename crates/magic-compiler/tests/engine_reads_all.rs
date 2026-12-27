@@ -451,13 +451,11 @@ impl<'a> Visit<'a> for Events {
 /// `.name` is read, but of something else with a field called that (from rust-analyzer's index,
 /// December 2026), or only to pass it on.
 const NAMESAKES: &[&str] = &[
-    "CopyModificationSpec.added_ability_texts",
+    // The compiler puts the ability itself there instead (`quoted.rs`).
     "CopyModificationSpec.keep_this_ability",
     "ExileUntilSpec.actor",
     "MoveCounterSpec.one_or_more",
     "MoveCounterSpec.up_to",
-    // Players can have them, and they never do anything (CR 728).
-    "PlayerCounterKind::rad",
     "PlayerCounterKind::ticket",
     "RedirectTargetsSpec.mode",
     "ZoneChangeMod.amount",
@@ -675,7 +673,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (9, 15915855348464750856);
+const LANGUAGE: (u32, u64) = (9, 6599978470281812370);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

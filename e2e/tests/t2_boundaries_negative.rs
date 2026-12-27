@@ -2740,6 +2740,7 @@ fn t2_f14_05_ten_poison_counters_sba_loss_cr704_5c() {
                 vec![effect_step(
                     EffectOp::PutPlayerCounters {
                         counter: PlayerCounterKind::Poison,
+                        lose: false,
                     },
                     Selector::Target { index: 0 },
                     Some(Amount::Const { n: 10 }),
