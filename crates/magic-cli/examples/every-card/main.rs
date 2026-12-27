@@ -2,15 +2,19 @@
 //! offered and then refused, nobody able to move, a permanent that's gone at once, "target" in the
 //! text and nothing to choose. The card costs nothing and there's something of every kind to use it on.
 //!
-//!   cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl [name] [--partly]
+//!   cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl [name or @file with names] [--partly]
 //!
 //! With `--nothing` it plays each card many times, and lists what resolves without ever changing
 //! anything: an ability that does nothing, a cost that buys nothing. Some only had no chance to, so
 //! look for the kinds of effect where most of them are on the list. It also lists the abilities where
 //! a word points at nothing each time ("it" is a spell that's gone, "that much" isn't known).
+//!
+//! `--record FILE` and `--against FILE` tell whether a change to the engine or the compiler changes
+//! what any card does (net.rs).
 
-#[path = "../../magic-engine/tests/common/mod.rs"]
+#[path = "../../../magic-engine/tests/common/mod.rs"]
 mod common;
+mod net;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
@@ -315,23 +319,15 @@ fn pool(state: &GameState) -> u32 {
     p.mana_pool.iter().sum::<u32>() + kept.sum::<u32>()
 }
 
-/// `None` when nothing looks wrong.
-fn play(
+/// The game in turn 3, with something of everything there, and the card cast. Or what's wrong when it
+/// can't be.
+fn begin(
     db: &Arc<CardDatabase>,
     card: CardDefId,
     text: &str,
-    seed: u64,
-    did: Option<&mut Did>,
-) -> Option<String> {
-    let mut watch = did.map(|did| Watch {
-        card,
-        db,
-        on_top: None,
-        mana: None,
-        nothing: BTreeSet::new(),
-        did,
-    });
-    let mut seed = seed;
+    seed: &mut u64,
+    busy: bool,
+) -> Result<SessionDriver, Option<String>> {
     let def = db.get(card).unwrap();
     let types = def.faces[0].characteristics.types;
     let things: Vec<_> = THINGS
@@ -347,12 +343,12 @@ fn play(
         ..GameConfig::standard_1v1()
     };
     let (cfg, decks) = guaranteed_decks(&[&mine, &things], &[vec![], vec![]], 12, base);
-    let mut d = SessionDriver::new(Arc::clone(db), cfg, decks, seed).unwrap();
+    let mut d = SessionDriver::new(Arc::clone(db), cfg, decks, *seed).unwrap();
     keep(&mut d);
     for (turn, who) in [(1, ME), (2, THEM), (3, ME)] {
         advance(&mut d, turn, GamePhase::Main1);
         if who == ME {
-            let land = db.id_by_name(LANDS[next(&mut seed, 5)]).unwrap();
+            let land = db.id_by_name(LANDS[next(seed, 5)]).unwrap();
             let object = d.find_hand_object(ME, land).unwrap();
             let _ = d.step(
                 ME,
@@ -379,17 +375,17 @@ fn play(
     }
 
     // Every other game there are attackers, and after that they're tapped.
-    if watch.is_some() && seed & 1 == 1 && !types.contains(CardTypeMask::LAND) {
+    if busy && *seed & 1 == 1 && !types.contains(CardTypeMask::LAND) {
         attack(&mut d);
         if !types.contains(CardTypeMask::INSTANT) {
             advance(&mut d, 3, GamePhase::Main2);
         }
     }
-    let object = d.find_hand_object(ME, card)?;
+    let object = d.find_hand_object(ME, card).ok_or(None)?;
     let first = if types.contains(CardTypeMask::LAND) {
         // One land a turn: the next one.
         advance(&mut d, 5, GamePhase::Main1);
-        let object = d.find_hand_object(ME, card)?;
+        let object = d.find_hand_object(ME, card).ok_or(None)?;
         Action::PlayLand {
             object,
             from_zone: Zone::Hand,
@@ -412,9 +408,34 @@ fn play(
             "Enchant ",
         ];
         let picky = picky.iter().any(|w| text.contains(w));
-        return (!picky).then(|| "can't be cast, for no reason in its text".into());
+        return Err((!picky).then(|| "can't be cast, for no reason in its text".into()));
     }
-    d.step(ME, first).ok()?;
+    d.step(ME, first).map_err(|_| None)?;
+    Ok(d)
+}
+
+/// `None` when nothing looks wrong.
+fn play(
+    db: &Arc<CardDatabase>,
+    card: CardDefId,
+    text: &str,
+    seed: u64,
+    did: Option<&mut Did>,
+) -> Option<String> {
+    let mut watch = did.map(|did| Watch {
+        card,
+        db,
+        on_top: None,
+        mana: None,
+        nothing: BTreeSet::new(),
+        did,
+    });
+    let types = db.get(card).unwrap().faces[0].characteristics.types;
+    let mut seed = seed;
+    let mut d = match begin(db, card, text, &mut seed, watch.is_some()) {
+        Ok(d) => d,
+        Err(wrong) => return wrong,
+    };
     let most = if watch.is_some() { 260 } else { 120 };
     let mut targeted = false;
     let mut resolved = false;
@@ -525,6 +546,119 @@ fn play(
     (!resolved).then(|| "never resolves".into())
 }
 
+/// Takes the card round, so that as much of it as can be comes into play: it's used in the turn it's
+/// cast, the other player attacks and it blocks, my upkeep comes, it attacks, and then it's killed. In
+/// every other game nobody attacks before that, and it's blocked. Writes all of it down.
+fn tour(
+    db: &Arc<CardDatabase>,
+    card: CardDefId,
+    text: &str,
+    seed: u64,
+    tape: &mut net::Game,
+) -> Option<String> {
+    let odd = seed & 1 == 1;
+    let mut seed = seed;
+    let mut d = match begin(db, card, text, &mut seed, false) {
+        Ok(d) => d,
+        Err(wrong) => return wrong,
+    };
+    *tape = net::Game::new(d.session.state());
+    let kill = db.id_by_oracle("zz_kill").unwrap();
+    let cast_in = d.session.state().turn_number();
+    let (mut killed, mut more) = (false, 0);
+    for step in 0..220 {
+        let state = d.session.state();
+        let (turn, phase) = (state.turn_number(), state.phase());
+        let who = d.session.current_actor()?;
+        if turn == cast_in + 4 && phase == GamePhase::Main1 {
+            break;
+        }
+        let is_it = |id: ObjectId| state.object(id).is_some_and(|o| o.card_def == card);
+        let priority = matches!(state.decision(), DecisionState::Priority);
+        // One thing after another.
+        let waits = priority && !state.stack().is_empty();
+        let early = step < 24 && turn == cast_in;
+        // Later again: once it can tap, and once it's in the graveyard.
+        let again = turn == cast_in + 2
+            && more < 24
+            && ((odd && more < 12 && phase == GamePhase::Main1)
+                || (killed && phase == GamePhase::Main2));
+        more += u32::from(again && who == ME && !waits);
+        let its_end = !killed && turn == cast_in + 2 && phase == GamePhase::Main2 && who == ME;
+        if waits || (priority && !early && !again && !its_end && next(&mut seed, 6) > 0) {
+            tape.passes();
+            d.step(who, Action::PassPriority).ok()?;
+            tape.moved(d.session.state());
+            continue;
+        }
+        let all = d.session.legal_actions(who);
+        let moves: Vec<&Action> = all
+            .iter()
+            .filter(|a| {
+                !matches!(
+                    a,
+                    Action::Concede | Action::CancelCast | Action::RemoveAttacker { .. }
+                )
+            })
+            .collect();
+        let first = |is: &dyn Fn(&Action) -> bool| moves.iter().find(|a| is(a)).copied();
+        let own: Vec<&Action> = moves
+            .iter()
+            .filter(|a| {
+                matches!(a, Action::BeginActivate { object, .. } | Action::TapMana { object, .. } if is_it(*object))
+            })
+            .copied()
+            .collect();
+        let choice = match state.decision() {
+            DecisionState::DeclareAttackers => {
+                // Who attacks can't block in the next turn.
+                let all_of_them = (who == THEM) != odd;
+                first(&|a| matches!(a, Action::AssignAttacker { attacker, .. } if all_of_them || is_it(*attacker)))
+                    .or_else(|| first(&|a| matches!(a, Action::ConfirmAttackers)))
+            }
+            DecisionState::DeclareBlockers => {
+                let block = if who == ME {
+                    first(
+                        &|a| matches!(a, Action::AssignBlocker { blocker, .. } if !odd && is_it(*blocker)),
+                    )
+                } else {
+                    first(
+                        &|a| matches!(a, Action::AssignBlocker { attacker, .. } if odd && is_it(*attacker)),
+                    )
+                };
+                block.or_else(|| first(&|a| matches!(a, Action::ConfirmBlockers)))
+            }
+            DecisionState::Priority if its_end => {
+                killed = true;
+                let is_kill = |id: ObjectId| state.object(id).is_some_and(|o| o.card_def == kill);
+                first(&|a| matches!(a, Action::BeginCast { object, .. } if is_kill(*object)))
+                    .or_else(|| first(&|a| matches!(a, Action::PassPriority)))
+            }
+            DecisionState::Priority if !own.is_empty() && next(&mut seed, 3) > 0 => {
+                Some(own[next(&mut seed, own.len())])
+            }
+            DecisionState::Priority if !early => first(&|a| matches!(a, Action::PassPriority)),
+            // The one that was cast to kill it.
+            DecisionState::CastingSequence if killed => first(
+                &|a| matches!(a, Action::SelectTarget { target: TargetRef::Object { id } } if is_it(*id)),
+            ),
+            _ => None,
+        };
+        let a = match choice {
+            Some(a) => a.clone(),
+            None if moves.is_empty() && all.contains(&Action::CancelCast) => Action::CancelCast,
+            None if moves.is_empty() => return Some("nobody can move".into()),
+            None => moves[next(&mut seed, moves.len())].clone(),
+        };
+        tape.moves(d.session.state(), &all, &a);
+        if let Err(e) = d.step(who, a) {
+            return Some(format!("refused: {e:?}"));
+        }
+        tape.moved(d.session.state());
+    }
+    None
+}
+
 fn kind(d: &DecisionState) -> String {
     format!("{d:?}")
         .chars()
@@ -580,11 +714,94 @@ fn list_the_lazy(all: Vec<(String, Did)>) {
     }
 }
 
+/// Does something for each of them, on every core.
+fn on_each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let at = AtomicUsize::new(0);
+    let out = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+            s.spawn(|| {
+                while let Some(one) = all.get(at.fetch_add(1, Ordering::Relaxed)) {
+                    let r = f(one);
+                    out.lock().unwrap().push(r);
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap()
+}
+
+fn record_all(db: &Arc<CardDatabase>, cards: &[(CardDefId, String, String)], to: &str) {
+    // GAMES=8 plays more of each, and catches more.
+    let many: u64 = std::env::var("GAMES").map_or(net::GAMES, |n| n.parse().unwrap());
+    let all = on_each(cards, |(id, name, text)| {
+        let games = (0..many).map(|n| {
+            let mut game = net::Game::default();
+            let seed = u64::from(id.0) * many + n;
+            let end = catch_unwind(AssertUnwindSafe(|| tour(db, *id, text, seed, &mut game)));
+            game.seed = seed;
+            game.end = end.unwrap_or_else(|_| Some("CRASH".into()));
+            game
+        });
+        net::Card {
+            id: db.get(*id).unwrap().oracle_id.clone(),
+            name: name.clone(),
+            games: games.collect(),
+        }
+    });
+    net::write(to, all);
+}
+
+fn compare_all(
+    db: &Arc<CardDatabase>,
+    texts: &BTreeMap<String, String>,
+    from: &str,
+    wanted: impl Fn(&str) -> bool,
+) {
+    let mut all = net::read(from);
+    all.retain(|c| wanted(&c.name));
+    let found = on_each(&all, |c| {
+        let Some(id) = db.id_by_oracle(&c.id) else {
+            return Some((c.name.clone(), "isn't there any more".into()));
+        };
+        let text = texts.get(&c.id).map_or("", String::as_str);
+        c.games.iter().find_map(|was| {
+            let other = catch_unwind(AssertUnwindSafe(|| {
+                let mut seed = was.seed;
+                match begin(db, id, text, &mut seed, false) {
+                    Ok(mut d) => net::again(was, &mut d),
+                    Err(_) if was.steps.is_empty() => None,
+                    Err(_) => Some("can't be cast any more".into()),
+                }
+            }));
+            let other = other
+                .unwrap_or_else(|_| (was.end.as_deref() != Some("CRASH")).then(|| "CRASH".into()));
+            other.map(|what| (c.name.clone(), what))
+        })
+    });
+    net::report(all.len(), found.into_iter().flatten().collect());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let partly = args.iter().any(|a| a == "--partly");
     let nothing = args.iter().any(|a| a == "--nothing");
-    let only = args.get(2).filter(|a| !a.starts_with("--"));
+    let only: Option<BTreeSet<String>> =
+        args.get(2)
+            .filter(|a| !a.starts_with("--"))
+            .map(|a| match a.strip_prefix('@') {
+                Some(file) => {
+                    let names = std::fs::read_to_string(file).unwrap();
+                    names.lines().map(Into::into).collect()
+                }
+                None => BTreeSet::from([a.clone()]),
+            });
+    let wanted = |name: &str| only.as_ref().is_none_or(|n| n.contains(name));
+    let file = |flag: &str| {
+        let at = args.iter().position(|a| a == flag)?;
+        Some(args.get(at + 1).expect("a file after it").as_str())
+    };
+    let (record, against) = (file("--record"), file("--against"));
     let real = CardDatabase::decode_bytes(&std::fs::read(&args[0]).unwrap()).unwrap();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for line in std::io::BufReader::new(std::fs::File::open(&args[1]).unwrap()).lines() {
@@ -609,7 +826,7 @@ fn main() {
         .to_bundle()
         .cards
         .iter()
-        .filter(|c| (c.fully_supported || partly) && only.is_none_or(|n| *n == c.name))
+        .filter(|c| (c.fully_supported || partly) && wanted(&c.name))
         .skip(part)
         .step_by(every)
         .map(|c| {
@@ -618,6 +835,12 @@ fn main() {
         })
         .collect();
     std::panic::set_hook(Box::new(|_| {}));
+    if let Some(to) = record {
+        return record_all(&db, &cards, to);
+    }
+    if let Some(from) = against {
+        return compare_all(&db, &texts, from, wanted);
+    }
     let found: Mutex<BTreeMap<String, Vec<String>>> = Mutex::default();
     let lazy: Mutex<Vec<(String, Did)>> = Mutex::default();
     let at = AtomicUsize::new(0);

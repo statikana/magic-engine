@@ -20,3 +20,4 @@ serde_json.workspace = true
 [dev-dependencies]
 magic-engine.workspace = true
 smallvec.workspace = true
+zstd.workspace = true

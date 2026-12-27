@@ -71,28 +71,7 @@ fn describe(s: &MatchSession) -> String {
     let st = s.state();
     let db = st.db();
     let board = st.evaluate_board();
-    let name = |id| {
-        let o = st.object(id).unwrap();
-        if o.is_face_down() {
-            return "face down".to_string();
-        }
-        match st.rare(id).and_then(|r| r.token_spec.as_ref()) {
-            Some(t) => t.name.trim_end_matches(" Token").to_string(),
-            None => {
-                let def = st
-                    .rare(id)
-                    .and_then(|r| r.copiable.as_ref())
-                    .map_or(o.card_def, |c| c.card_def);
-                db.get(def).map_or(String::new(), |c| {
-                    let f = c
-                        .faces
-                        .get(usize::from(o.active_face_index()))
-                        .or(c.faces.first());
-                    f.map_or(c.name.clone(), |f| f.name.clone())
-                })
-            }
-        }
-    };
+    let name = |id| magic_engine::world::name(st, id);
     let names = |ids: &[magic_engine::ObjectId]| {
         let mut l: Vec<String> = ids.iter().map(|&i| name(i)).collect();
         l.sort();
