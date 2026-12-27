@@ -1,7 +1,7 @@
 use magic_ir::{
     Amount, AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget,
     FilterFlags, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, ParityFilter,
-    PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl,
+    PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl, Shared,
     StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
@@ -10,7 +10,7 @@ use crate::intern::normalize_counter_name;
 use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokenize};
 use crate::parser::ParseCtx;
 use crate::parser::value::{
-    is_self_noun, parse_amount, parse_compare, parse_condition, parse_small_number,
+    parse_amount, parse_compare, parse_compared_with, parse_condition, parse_small_number,
 };
 
 // CR 700.12: Assassins, Mercenaries, Pirates, Rogues, and Warlocks are outlaws.
@@ -132,6 +132,9 @@ pub trait ParserScope {
     fn it_ref(&self) -> Option<magic_ir::Ref> {
         None
     }
+    fn has_a_spell_as_target(&self) -> bool {
+        false
+    }
     fn has_reveal_drawn(&self) -> bool {
         false
     }
@@ -210,6 +213,9 @@ impl ParserScope for ScopeRef<'_> {
     }
     fn it_ref(&self) -> Option<magic_ir::Ref> {
         self.0.it_ref()
+    }
+    fn has_a_spell_as_target(&self) -> bool {
+        self.0.has_a_spell_as_target()
     }
     fn has_reveal_drawn(&self) -> bool {
         self.0.has_reveal_drawn()
@@ -600,9 +606,10 @@ pub fn parse_object_filter_exact(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
     opts: FilterOpts,
+    scope: &dyn ParserScope,
 ) -> Option<ObjectFilter> {
     let cp = ctx.interner.checkpoint();
-    let Some((filter, used)) = parse_object_filter(tokens, ctx, opts, &NullScope) else {
+    let Some((filter, used)) = parse_object_filter(tokens, ctx, opts, scope) else {
         ctx.interner.rollback(cp);
         return None;
     };
@@ -620,13 +627,23 @@ pub fn parse_object_phrase(
     ctx: &mut ParseCtx<'_>,
     opts: FilterOpts,
 ) -> Option<ObjectFilter> {
+    parse_object_phrase_in(raw, ctx, opts, &NullScope)
+}
+
+/// The same where something was spoken of before it, so "with the same name as it" means that.
+pub fn parse_object_phrase_in(
+    raw: &str,
+    ctx: &mut ParseCtx<'_>,
+    opts: FilterOpts,
+    scope: &dyn ParserScope,
+) -> Option<ObjectFilter> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let tokens = tokenize(trimmed, 0);
     let mut sub_ctx = ctx.with_normalized_text(trimmed);
-    let res = parse_object_filter_exact(&tokens, &mut sub_ctx, opts);
+    let res = parse_object_filter_exact(&tokens, &mut sub_ctx, opts, scope);
     ctx.has_read_ahead = sub_ctx.has_read_ahead;
     res
 }
@@ -974,12 +991,7 @@ fn try_parse_top_level_disjunction(
                     | ObjectPredicate::OwnerRef { .. }
                     | ObjectPredicate::ControlledByEnchantedPlayer
                     | ObjectPredicate::ControlledByChosenPlayer
-                    | ObjectPredicate::ControllerOfTarget { .. }
-                    | ObjectPredicate::ControllerOfEventObject
-                    | ObjectPredicate::ManaValueLtRevealedCostCard
                     | ObjectPredicate::ManaValueLteEventAmount
-                    | ObjectPredicate::PowerLteRevealedCostCard
-                    | ObjectPredicate::ManaValueEqualsSourcePower
                     | ObjectPredicate::ManaValueEqualsChosenNumber
                     | ObjectPredicate::ManaValueLteTotalCounters
                     | ObjectPredicate::ManaValueParity { .. }
@@ -1010,8 +1022,6 @@ fn try_parse_top_level_disjunction(
                 | ObjectPredicate::OwnerRef { .. }
                 | ObjectPredicate::ControlledByEnchantedPlayer
                 | ObjectPredicate::ControlledByChosenPlayer
-                | ObjectPredicate::ControllerOfTarget { .. }
-                | ObjectPredicate::ControllerOfEventObject
         )
     });
     let can_hoist_ctrl_preds = !shared_ctrl_preds.is_empty()
@@ -2319,9 +2329,11 @@ fn parse_trailing_qualifiers(
             "controller",
             "controls",
         ]) {
-            filter
-                .extra
-                .push(ObjectPredicate::ControllerOfTarget { index: 0 });
+            filter.extra.push(ObjectPredicate::ControllerRef {
+                player: PlayerRef::ControllerOf {
+                    of: Box::new(Ref::Target { index: 0 }),
+                },
+            });
             continue;
         }
         if cur.eat_words(&["that", "one", "of", "your", "opponents", "controls"])
@@ -2407,13 +2419,19 @@ fn parse_trailing_qualifiers(
             })
             .is_some()
         {
-            filter.extra.push(ObjectPredicate::SameOwnerAsSource);
+            filter.extra.push(ObjectPredicate::OwnerRef {
+                player: PlayerRef::OwnerOf {
+                    of: Box::new(Ref::SelfObj),
+                },
+            });
             continue;
         }
         if cur.eat_words(&["controlled", "by", "that", "target's", "controller"]) {
-            filter
-                .extra
-                .push(ObjectPredicate::ControllerOfTarget { index: 0 });
+            filter.extra.push(ObjectPredicate::ControllerRef {
+                player: PlayerRef::ControllerOf {
+                    of: Box::new(Ref::Target { index: 0 }),
+                },
+            });
             continue;
         }
         if cur
@@ -2599,9 +2617,14 @@ fn parse_trailing_qualifiers(
                     c.bump();
                     c.bump();
                     c.bump();
-                    filter
-                        .extra
-                        .push(ObjectPredicate::ManaValueEqualsSourcePower);
+                    filter.mana_value = Some(Compare {
+                        op: CompareOp::Eq,
+                        value: Box::new(Amount::Stat {
+                            of: Ref::SelfObj,
+                            stat: StatKind::Power,
+                            lki: false,
+                        }),
+                    });
                     return Some(());
                 }
                 if c.eat_words(&["the", "chosen", "number"]) {
@@ -2675,12 +2698,6 @@ fn parse_trailing_qualifiers(
                             lki: false,
                         }),
                     });
-                    return Some(());
-                }
-                if c.eat_words(&["less", "than", "the", "revealed", "card's", "mana", "value"]) {
-                    filter
-                        .extra
-                        .push(ObjectPredicate::ManaValueLtRevealedCostCard);
                     return Some(());
                 }
                 if c.eat_words(&["less", "than", "or", "equal", "to", "that", "damage"]) {
@@ -2761,22 +2778,24 @@ fn parse_trailing_qualifiers(
 
         // 5. Names, Chosen Qualities & Sharing
         if let Some(pred) = cur.try_parse(|c| {
-            if !c.eat_words(&["named"]) && !c.eat_words(&["with", "the", "same", "name", "as"]) {
+            if c.eat_words(&["with", "the", "same", "name", "as"]) {
+                let of = parse_compared_with(c, scope)?;
+                return Some(ObjectPredicate::SameNameAs { of });
+            }
+            if c.eat_words(&["that", "don't", "have", "the", "same", "name", "as"])
+                || c.eat_words(&["that", "doesn't", "have", "the", "same", "name", "as"])
+            {
+                let of = parse_compared_with(c, scope)?;
+                return Some(ObjectPredicate::NotSameNameAs { of });
+            }
+            if !c.eat_ci("named") {
                 return None;
             }
             if c.peek()
                 .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
             {
                 c.bump();
-                return Some(ObjectPredicate::SameNameAsSource);
-            }
-            if c.eat_ci("that") && c.peek().is_some_and(|t| is_self_noun(t.raw)) {
-                c.bump();
-                let idx = match scope.it_ref() {
-                    Some(Ref::Target { index }) => index,
-                    _ => 0,
-                };
-                return Some(ObjectPredicate::SameNameAsTarget { index: idx });
+                return Some(ObjectPredicate::SameNameAs { of: Ref::SelfObj });
             }
             let name_tokens = collect_name_tokens(c);
             if !name_tokens.is_empty() {
@@ -2804,7 +2823,9 @@ fn parse_trailing_qualifiers(
             })
             .is_some()
         {
-            filter.extra.push(ObjectPredicate::NotSameNameAsSource);
+            filter
+                .extra
+                .push(ObjectPredicate::NotSameNameAs { of: Ref::SelfObj });
             continue;
         }
         if cur
@@ -2850,51 +2871,23 @@ fn parse_trailing_qualifiers(
             continue;
         }
         if let Some(pred) = cur.try_parse(|c| {
-            if !c.eat_words(&["that", "shares", "a", "color", "with"])
-                && !c.eat_words(&["that", "share", "a", "color", "with"])
-            {
+            c.eat_ci("that").then_some(())?;
+            (c.eat_ci("shares") || c.eat_ci("share")).then_some(())?;
+            c.eat_ci("a").then_some(())?;
+            let what = if c.eat_ci("color") {
+                Shared::Color
+            } else if c.eat_words(&["creature", "type"]) {
+                Shared::CreatureType
+            } else if c.eat_words(&["card", "type"]) {
+                Shared::CardType
+            } else {
                 return None;
-            }
-            if c.peek()
-                .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-            {
-                c.bump();
-                return Some(ObjectPredicate::SharesColorWithSelf);
-            }
-            if c.eat_words(&["that", "spell"]) {
-                return Some(ObjectPredicate::SharesColorWithSpell);
-            }
-            None
+            };
+            c.eat_ci("with").then_some(())?;
+            let of = parse_compared_with(c, scope)?;
+            Some(ObjectPredicate::SharesWith { what, of })
         }) {
             filter.extra.push(pred);
-            continue;
-        }
-        if cur
-            .try_parse(|c| {
-                if !c.eat_words(&["that", "shares", "a", "creature", "type", "with"])
-                    && !c.eat_words(&["that", "share", "a", "creature", "type", "with"])
-                {
-                    return None;
-                }
-                if c.eat_words(&["the", "sacrificed", "creature"])
-                    || c.eat_words(&["that", "creature"])
-                {
-                    return Some(());
-                }
-                if !c
-                    .peek()
-                    .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef) || t.eq_ci("it"))
-                {
-                    return None;
-                }
-                c.bump();
-                Some(())
-            })
-            .is_some()
-        {
-            filter
-                .extra
-                .push(ObjectPredicate::SharesCreatureTypeWithSelf);
             continue;
         }
         if cur.eat_words(&[
@@ -3004,23 +2997,11 @@ fn parse_trailing_qualifiers(
             filter.extra.push(ObjectPredicate::WithSingleTarget);
             continue;
         }
-        if cur
-            .try_parse(|c| {
-                if !c.eat_words(&["that", "targets"]) {
-                    return None;
-                }
-                if !c
-                    .peek()
-                    .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-                {
-                    return None;
-                }
-                c.bump();
-                Some(())
-            })
-            .is_some()
-        {
-            filter.extra.push(ObjectPredicate::TargetsSelf);
+        if let Some(of) = cur.try_parse(|c| {
+            c.eat_words(&["that", "targets"]).then_some(())?;
+            parse_compared_with(c, scope)
+        }) {
+            filter.extra.push(ObjectPredicate::Targets { of });
             continue;
         }
         if cur.eat_words(&["that's", "tapped"]) || cur.eat_words(&["that", "are", "tapped"]) {

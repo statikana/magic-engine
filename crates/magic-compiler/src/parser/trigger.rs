@@ -2,14 +2,13 @@
 //! (Milestone M3).
 
 use magic_ir::{
-    Amount, AttachmentOwnerTarget, AttackedTargetFilter, CardTypeMask, ColorMask, Compare,
-    CompareOp, Condition, CounterId, CounterTarget, DamageRecipient, DamageTargetKind,
-    DayNightDirection, DuringTurnKind, EventDetail, EventFilter, EventKind, FilterFlags, GamePhase,
-    KeywordId, ManaColor, NamedAltCostKind, ObjectFilter, ObjectPredicate,
-    OpponentComparisonMetric, OpponentMetricKind, PhaseTurnFilter, PlayerFilter, PlayerRef,
-    PlayerRelation, RelativeControl, Span, SpellDelayedDuration, SpellsLastTurnMode, StatKind,
-    SubtypeId, SupertypeMask, TargetedByKind, TriggerDef, TriggerScope, TriggerSubject, Zone,
-    ZoneMask, ZoneScopeWhose,
+    Amount, AttackedTargetFilter, CardTypeMask, ColorMask, Compare, CompareOp, Condition,
+    CounterId, CounterTarget, DamageRecipient, DamageTargetKind, DayNightDirection, DuringTurnKind,
+    EventDetail, EventFilter, EventKind, FilterFlags, GamePhase, KeywordId, ManaColor,
+    NamedAltCostKind, ObjectFilter, ObjectPredicate, OpponentComparisonMetric, OpponentMetricKind,
+    PhaseTurnFilter, PlayerFilter, PlayerRef, PlayerRelation, RelativeControl, Span,
+    SpellDelayedDuration, SpellsLastTurnMode, StatKind, SubtypeId, SupertypeMask, TargetedByKind,
+    TriggerDef, TriggerScope, TriggerSubject, Zone, ZoneMask, ZoneScopeWhose,
 };
 use smallvec::SmallVec;
 
@@ -1241,29 +1240,31 @@ pub fn parse_trigger_object_phrase(
                 continue;
             }
         }
-        if !has_extra(&outer, |p| matches!(p, ObjectPredicate::SameNameAsSource))
+        let named_like = |p: &ObjectPredicate| matches!(p, ObjectPredicate::SameNameAs { .. });
+        let like = |of| ObjectPredicate::SameNameAs { of };
+        if !has_extra(&outer, named_like)
             && let Some(left) = strip_suffix_ws_ci(&rest, "named ~")
                 .or_else(|| strip_suffix_ws_ci(&rest, "with the same name as ~"))
         {
-            outer.extra.push(ObjectPredicate::SameNameAsSource);
+            outer.extra.push(like(magic_ir::Ref::SelfObj));
             rest = left.to_string();
             continue;
         }
-        if !has_extra(&outer, |p| {
-            matches!(p, ObjectPredicate::SameNameAsLinkedExile)
-        }) && let Some(left) = strip_suffix_ws_ci(&rest, "with the same name as the exiled card")
-            .or_else(|| strip_suffix_ws_ci(&rest, "with the same name as the card exiled with ~"))
-            .or_else(|| strip_suffix_ws_ci(&rest, "with the same name as a card exiled with ~"))
-            .or_else(|| strip_suffix_ws_ci(&rest, "with the same name as an card exiled with ~"))
+        if !has_extra(&outer, named_like)
+            && let Some(left) = strip_suffix_ws_ci(&rest, "with the same name as the exiled card")
+                .or_else(|| {
+                    strip_suffix_ws_ci(&rest, "with the same name as the card exiled with ~")
+                })
+                .or_else(|| strip_suffix_ws_ci(&rest, "with the same name as a card exiled with ~"))
         {
-            outer.extra.push(ObjectPredicate::SameNameAsLinkedExile);
+            outer.extra.push(like(magic_ir::Ref::LinkedExile));
             rest = left.to_string();
             continue;
         }
         if !has_extra(&outer, |p| {
             matches!(
                 p,
-                ObjectPredicate::Named { .. } | ObjectPredicate::SameNameAsSource
+                ObjectPredicate::Named { .. } | ObjectPredicate::SameNameAs { .. }
             )
         }) && let Some((left, name_part)) = rsplit_once_ws_word_ci(&rest, "named")
             && !left.is_empty()
@@ -1341,13 +1342,17 @@ pub fn parse_trigger_object_phrase(
             rest = left.to_string();
             continue;
         }
-        if !has_extra(&outer, |p| {
-            matches!(p, ObjectPredicate::ManaValueEqualsSourcePower)
-        }) && let Some(left) = strip_suffix_ws_ci(&rest, "with mana value equal to ~'s power")
+        if outer.mana_value.is_none()
+            && let Some(left) = strip_suffix_ws_ci(&rest, "with mana value equal to ~'s power")
         {
-            outer
-                .extra
-                .push(ObjectPredicate::ManaValueEqualsSourcePower);
+            outer.mana_value = Some(magic_ir::Compare {
+                op: CompareOp::Eq,
+                value: Box::new(Amount::Stat {
+                    of: magic_ir::Ref::SelfObj,
+                    stat: magic_ir::StatKind::Power,
+                    lki: false,
+                }),
+            });
             rest = left.to_string();
             continue;
         }
@@ -1606,6 +1611,41 @@ pub fn parse_trigger_object_phrase(
     None
 }
 
+/// "If it had a counter on it", of what the event is about.
+fn it_had_counters(counter: CounterTarget) -> Condition {
+    Condition::Compare {
+        left: Box::new(Amount::CountersOn {
+            counter,
+            of: magic_ir::Ref::EventObject,
+        }),
+        op: CompareOp::Ge,
+        right: Box::new(Amount::Const { n: 1 }),
+    }
+}
+
+/// "If it was a Zombie", of what the event is about.
+fn it_matches(filter: ObjectFilter) -> Condition {
+    Condition::MatchesFilter {
+        target: Some(magic_ir::Ref::EventObject),
+        filter: Box::new(filter),
+        any: false,
+    }
+}
+
+/// While an event is watched for, only the ability's own source can say what it means.
+fn is_told_by_the_source(of: &magic_ir::Ref) -> bool {
+    use magic_ir::Ref;
+    matches!(of, Ref::SelfObj | Ref::AttachedTo | Ref::LinkedExile)
+}
+
+fn is_known_from_here(amount: &Amount) -> bool {
+    match amount {
+        Amount::Const { .. } => true,
+        Amount::Stat { of, .. } => is_told_by_the_source(of),
+        _ => false,
+    }
+}
+
 /// Checks whether an [`ObjectFilter`] inside a trigger or static/card filter uses unsupported
 /// runtime predicates.
 pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
@@ -1620,17 +1660,17 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
         return Some("unsupported filter flag");
     }
     if let Some(cmp) = &f.power
-        && !matches!(*cmp.value, Amount::Const { .. })
+        && !is_known_from_here(&cmp.value)
     {
         return Some("non-constant power filter");
     }
     if let Some(cmp) = &f.toughness
-        && !matches!(*cmp.value, Amount::Const { .. })
+        && !is_known_from_here(&cmp.value)
     {
         return Some("non-constant toughness filter");
     }
     if let Some(cmp) = &f.mana_value
-        && !matches!(*cmp.value, Amount::Const { .. })
+        && !is_known_from_here(&cmp.value)
     {
         return Some("non-constant manaValue filter");
     }
@@ -1638,7 +1678,6 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
         match pred {
             ObjectPredicate::Named { .. }
             | ObjectPredicate::ControllerAndNotOwner { .. }
-            | ObjectPredicate::SameOwnerAsSource
             | ObjectPredicate::ControlledByEnchantedPlayer
             | ObjectPredicate::ControlledByChosenPlayer
             | ObjectPredicate::HasKeywords { .. }
@@ -1651,24 +1690,25 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
             | ObjectPredicate::OfChosenType
             | ObjectPredicate::OfChosenColor
             | ObjectPredicate::OfChosenName
-            | ObjectPredicate::SameNameAsSource
-            | ObjectPredicate::SameNameAsLinkedExile
             | ObjectPredicate::SharesTypeWithCommander
-            | ObjectPredicate::SharesColorWithSelf
-            | ObjectPredicate::SharesCreatureTypeWithSelf
-            | ObjectPredicate::SharesCardTypeWithExiled
-            | ObjectPredicate::TargetsSelf
-            | ObjectPredicate::TargetsAttached
             | ObjectPredicate::CastFromZones { .. }
             | ObjectPredicate::ManaValueParity { .. }
-            | ObjectPredicate::ManaValueEqualsSourcePower
             | ObjectPredicate::PowerGreaterThanBase
             | ObjectPredicate::PowerEqualsToughness
             | ObjectPredicate::ToughnessGreaterThanPower
-            | ObjectPredicate::PowerLessThanSource
             | ObjectPredicate::PowerOrToughness { .. }
             | ObjectPredicate::UntappedNonattackingSummoningReady
             | ObjectPredicate::DealtDamageByAttachedThisTurn => {}
+
+            ObjectPredicate::SameNameAs { of }
+            | ObjectPredicate::NotSameNameAs { of }
+            | ObjectPredicate::SharesWith { of, .. }
+            | ObjectPredicate::Targets { of }
+                if is_told_by_the_source(of) => {}
+
+            ObjectPredicate::OwnerRef {
+                player: PlayerRef::OwnerOf { of },
+            } if is_told_by_the_source(of) => {}
 
             ObjectPredicate::ControllerRef { player } => {
                 let ok = matches!(player, PlayerRef::You | PlayerRef::ActivePlayer)
@@ -8189,7 +8229,26 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
             | "if that permanent's power or toughness is greater than ~'s"
             | "if that permanent's power or toughness is greater than ~'s power or toughness"
     ) {
-        return Some(Condition::EventObjectPowerOrToughnessGreaterThanSelf);
+        let greater = |stat| {
+            let of = |of| {
+                Box::new(Amount::Stat {
+                    of,
+                    stat,
+                    lki: false,
+                })
+            };
+            Condition::Compare {
+                left: of(magic_ir::Ref::EventObject),
+                op: CompareOp::Gt,
+                right: of(magic_ir::Ref::SelfObj),
+            }
+        };
+        return Some(Condition::Or {
+            of: vec![
+                greater(magic_ir::StatKind::Power),
+                greater(magic_ir::StatKind::Toughness),
+            ],
+        });
     }
 
     // "if (that|the) (creature|permanent|spell|card) (wasn't|was not|isn't|is not) (a|an) <Subtype>"
@@ -8214,7 +8273,13 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
         && let Some(sub) = singular_subtype(sub_raw)
     {
         let id = ctx.interner.intern_subtype(&sub);
-        return Some(Condition::EventObjectWasNotSubtype { subtype: id });
+        let of_that_type = it_matches(ObjectFilter {
+            subtypes_any: smallvec::smallvec![id],
+            ..Default::default()
+        });
+        return Some(Condition::Not {
+            of: Box::new(of_that_type),
+        });
     }
 
     if matches!(
@@ -8340,7 +8405,13 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
                     | "share a card type with the exiled card"
             )
         {
-            return Some(Condition::EventSharesCardTypeWithLinkedExile);
+            return Some(it_matches(ObjectFilter {
+                extra: vec![ObjectPredicate::SharesWith {
+                    what: magic_ir::Shared::CardType,
+                    of: magic_ir::Ref::LinkedExile,
+                }],
+                ..Default::default()
+            }));
         }
     }
 
@@ -9204,15 +9275,11 @@ fn parse_trigger_condition_core(
                     || after_qty.eq_ignore_ascii_case("an")
                     || after_qty.eq_ignore_ascii_case("one or more")
                 {
-                    return Some(Condition::HadCounterOnIt {
-                        counter: CounterTarget::Any,
-                    });
+                    return Some(it_had_counters(CounterTarget::Any));
                 }
                 let cp = ctx.interner.checkpoint();
                 if let Some(id) = parse_trigger_counter(after_qty, ctx.interner) {
-                    return Some(Condition::HadCounterOnIt {
-                        counter: CounterTarget::Specific(id),
-                    });
+                    return Some(it_had_counters(CounterTarget::Specific(id)));
                 }
                 ctx.interner.rollback(cp);
             }
@@ -9237,17 +9304,13 @@ fn parse_trigger_condition_core(
             {
                 if ctr_mid.is_empty() {
                     return Some(Condition::Not {
-                        of: Box::new(Condition::HadCounterOnIt {
-                            counter: CounterTarget::Any,
-                        }),
+                        of: Box::new(it_had_counters(CounterTarget::Any)),
                     });
                 }
                 let cp = ctx.interner.checkpoint();
                 if let Some(id) = parse_trigger_counter(ctr_mid, ctx.interner) {
                     return Some(Condition::Not {
-                        of: Box::new(Condition::HadCounterOnIt {
-                            counter: CounterTarget::Specific(id),
-                        }),
+                        of: Box::new(it_had_counters(CounterTarget::Specific(id))),
                     });
                 }
                 ctx.interner.rollback(cp);
@@ -9658,7 +9721,7 @@ fn parse_trigger_condition_core(
     if let Some((neg, st)) = self_state_parsed {
         let obj_state = |tapped, attacking, blocking, monstrous, saddled, equipped, enchanted| {
             Condition::ObjectState {
-                of: AttachmentOwnerTarget::SelfObj,
+                of: magic_ir::Ref::SelfObj,
                 tapped,
                 attacking,
                 blocking,
@@ -10217,9 +10280,7 @@ fn parse_trigger_condition_core(
             if let Some(f) = parse_trigger_object_phrase(f_raw, ctx, false)
                 && object_filter_problem(&f).is_none()
             {
-                let base = Condition::EventObjectMatchedLki {
-                    filter: Box::new(f),
-                };
+                let base = it_matches(f);
                 return Some(if neg {
                     Condition::Not { of: Box::new(base) }
                 } else {
@@ -11628,7 +11689,7 @@ pub fn parse_p12_trigger_header(
                             trigger: Some(trig),
                             condition: Some(Condition::Compare {
                                 left: Box::new(Amount::AttachmentsOn {
-                                    target: AttachmentOwnerTarget::SelfObj,
+                                    target: magic_ir::Ref::SelfObj,
                                     filter: Some(Box::new(aura_filter)),
                                 }),
                                 op: CompareOp::Ge,

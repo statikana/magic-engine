@@ -258,7 +258,9 @@ fn synth_cr603_10a_simultaneous_wrath_pre_batch_lki() {
                         ..Default::default()
                     },
                 ),
-                Condition::EventObjectMatchedLki {
+                Condition::MatchesFilter {
+                    target: Some(magic_ir::Ref::EventObject),
+                    any: false,
                     filter: Box::new(ObjectFilter {
                         power: Some(Compare {
                             op: CompareOp::Ge,

@@ -9,9 +9,9 @@ use smallvec::SmallVec;
 use crate::action::TargetRef;
 use crate::eval::{
     BoardView, EvalContext, OffBattlefieldChars, compare_i32, compare_u32,
-    effective_controller_for_object, evaluate_amount, object_base_pt, object_colors_in_ctx,
-    object_mana_value, object_name_in_ctx, object_pt, object_types_subtypes,
-    off_battlefield_characteristics, read_object_stat, resolve_player_ref, stack_entry_for_object,
+    effective_controller_for_object, evaluate_amount, object_base_pt, object_mana_value,
+    object_name_in_ctx, object_pt, object_types_subtypes, off_battlefield_characteristics,
+    read_object_stat, resolve_player_ref, stack_entry_for_object,
 };
 use crate::faces::{face_opts_for_game_object, is_non_creature_subtype, resolve_object_faces};
 use crate::id::{ObjectId, PlayerId};
@@ -19,6 +19,7 @@ use crate::state::{
     DirtyMask, EvaluatedObject, GameObject, GameState, LkiSnapshot, ObjectFlags, StackEntry,
     StackEntryKind, TOKEN_CARD_DEF_ID, evaluate_token_spec_base,
 };
+use crate::things::{self, Thing};
 use crate::view::PowerToughness;
 
 /// Alias for [`matches_object_filter`].
@@ -76,13 +77,7 @@ pub fn matches_object_filter(
     }
 
     let flags = filter.flags;
-    // "Each other creature with the same name as that creature": other than that one.
-    let than = if filter.extra.contains(&ObjectPredicate::SameNameAsAffected) {
-        child_ctx.affected
-    } else {
-        child_ctx.source
-    };
-    if flags.contains(FilterFlags::OTHER) && than == Some(id) {
+    if flags.contains(FilterFlags::OTHER) && things::is_the_same(state, filter, id, &child_ctx) {
         return false;
     }
     if !check_simple_object_flags(state, id, obj, eff_zone, stack_entry, flags, &child_ctx) {
@@ -345,43 +340,6 @@ pub fn matches_stack_entry(
                             return false;
                         }
                     }
-                    ObjectPredicate::SameOwnerAsSource => {
-                        let src_owner = child_ctx
-                            .source
-                            .and_then(|s| state.object(s).map(|o| o.owner))
-                            .or_else(|| child_ctx.source_lki().map(|sl| sl.owner))
-                            .unwrap_or(child_ctx.controller);
-                        if lki.owner != src_owner {
-                            return false;
-                        }
-                    }
-                    ObjectPredicate::ControllerOfTarget { index } => {
-                        let ok = match child_ctx.target_at(*index) {
-                            Some(TargetRef::Player { id: pid }) => pid == entry.controller,
-                            Some(TargetRef::Object { id: tid }) => {
-                                effective_controller_for_object(state, tid, &child_ctx)
-                                    == Some(entry.controller)
-                            }
-                            Some(TargetRef::Stack { id: sid }) => state
-                                .stack_entries()
-                                .iter()
-                                .find(|e| e.id == sid)
-                                .is_some_and(|e| e.controller == entry.controller),
-                            None => false,
-                        };
-                        if !ok {
-                            return false;
-                        }
-                    }
-                    ObjectPredicate::ControllerOfEventObject => {
-                        let ev_ctrl = child_ctx
-                            .event_object
-                            .and_then(|eid| effective_controller_for_object(state, eid, &child_ctx))
-                            .or_else(|| child_ctx.event_lki.map(|el| el.controller));
-                        if ev_ctrl != Some(entry.controller) {
-                            return false;
-                        }
-                    }
                     ObjectPredicate::AbilitySourceFilter { filter: sf } => {
                         let matched = if state.object(*source).is_some() {
                             matches_object_filter(state, *source, sf, &child_ctx)
@@ -392,8 +350,7 @@ pub fn matches_stack_entry(
                             return false;
                         }
                     }
-                    ObjectPredicate::TargetsSelf
-                    | ObjectPredicate::TargetsAttached
+                    ObjectPredicate::Targets { .. }
                     | ObjectPredicate::TargetsFilter { .. }
                     | ObjectPredicate::TargetsYouOrFilter { .. }
                     | ObjectPredicate::TargetsPlayer { .. }
@@ -750,6 +707,15 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            ObjectPredicate::SameNameAs { .. }
+            | ObjectPredicate::NotSameNameAs { .. }
+            | ObjectPredicate::SharesWith { .. } => {
+                let called = |name: &str| lki_matches_name(lki, name);
+                let was = Thing::Was(lki);
+                if things::compares(state, pred, was, called, &child_ctx) != Some(true) {
+                    return false;
+                }
+            }
             ObjectPredicate::Named { name } => {
                 if !lki_matches_name(lki, name) {
                     return false;
@@ -772,16 +738,6 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
-            ObjectPredicate::SameOwnerAsSource => {
-                let src_owner = child_ctx
-                    .source
-                    .and_then(|s| state.object(s).map(|o| o.owner))
-                    .or_else(|| child_ctx.source_lki().map(|sl| sl.owner))
-                    .unwrap_or(child_ctx.controller);
-                if lki.owner != src_owner {
-                    return false;
-                }
-            }
             ObjectPredicate::ControlledByEnchantedPlayer
             | ObjectPredicate::ControlledByChosenPlayer => {
                 child_ctx.board.record_read(DirtyMask::DESIGNATIONS);
@@ -790,33 +746,6 @@ pub fn matches_lki_filter(
                     .and_then(|s| state.rare(s)?.chosen_player)
                     .is_some_and(|pid| pid == lki.controller);
                 if !ok {
-                    return false;
-                }
-            }
-            ObjectPredicate::ControllerOfTarget { index } => {
-                let ok = match child_ctx.target_at(*index) {
-                    Some(TargetRef::Player { id: pid }) => pid == lki.controller,
-                    Some(TargetRef::Object { id: tid }) => {
-                        effective_controller_for_object(state, tid, &child_ctx)
-                            == Some(lki.controller)
-                    }
-                    Some(TargetRef::Stack { id: sid }) => state
-                        .stack_entries()
-                        .iter()
-                        .find(|e| e.id == sid)
-                        .is_some_and(|e| e.controller == lki.controller),
-                    None => false,
-                };
-                if !ok {
-                    return false;
-                }
-            }
-            ObjectPredicate::ControllerOfEventObject => {
-                let ev_ctrl = child_ctx
-                    .event_object
-                    .and_then(|eid| effective_controller_for_object(state, eid, &child_ctx))
-                    .or_else(|| child_ctx.event_lki.map(|el| el.controller));
-                if ev_ctrl != Some(lki.controller) {
                     return false;
                 }
             }
@@ -902,79 +831,6 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
-            ObjectPredicate::SameNameAsSource => {
-                let Some(src) = child_ctx.source else {
-                    return false;
-                };
-                let src_name = object_name_in_ctx(state, src, &child_ctx);
-                if src_name.is_empty() || !lki_matches_name(lki, &src_name) {
-                    return false;
-                }
-            }
-            ObjectPredicate::NotSameNameAsSource => {
-                if let Some(src) = child_ctx.source {
-                    let src_name = object_name_in_ctx(state, src, &child_ctx);
-                    if !src_name.is_empty() && lki_matches_name(lki, &src_name) {
-                        return false;
-                    }
-                }
-            }
-            ObjectPredicate::SameNameAsAffected => {
-                let Some(aff) = child_ctx.affected else {
-                    return false;
-                };
-                let aff_name = object_name_in_ctx(state, aff, &child_ctx);
-                if aff_name.is_empty() || !lki_matches_name(lki, &aff_name) {
-                    return false;
-                }
-            }
-            ObjectPredicate::SameNameAsTarget { index } => {
-                let Some(TargetRef::Object { id: tid }) = child_ctx.target_at(*index) else {
-                    return false;
-                };
-                let t_name = object_name_in_ctx(state, tid, &child_ctx);
-                if t_name.is_empty() || !lki_matches_name(lki, &t_name) {
-                    return false;
-                }
-            }
-            ObjectPredicate::SharesColorWithSelf | ObjectPredicate::SharesColorWithSpell => {
-                let Some(src) = child_ctx.source else {
-                    return false;
-                };
-                let src_colors =
-                    object_colors_in_ctx(state, src, &child_ctx) & ColorMask::ALL_COLORS;
-                if (lki.colors & src_colors & ColorMask::ALL_COLORS).is_empty() {
-                    return false;
-                }
-            }
-            ObjectPredicate::SharesCardTypeWithExiled => {
-                child_ctx.board.record_read(DirtyMask::EXILE);
-                let Some(src) = child_ctx.source else {
-                    return false;
-                };
-                let ok = state.players().iter().any(|p| {
-                    p.exile.iter().any(|&ex| {
-                        state.rare(ex).is_some_and(|r| r.exiled_by == Some(src))
-                            && !(object_types_subtypes(state, ex, &child_ctx).0 & lki.types)
-                                .is_empty()
-                    })
-                });
-                if !ok {
-                    return false;
-                }
-            }
-            ObjectPredicate::SharesCardTypeWithBinding { binding } => {
-                let Some(b) = child_ctx.bindings.iter().rev().find(|b| b.name == *binding) else {
-                    return false;
-                };
-                let live_match = b.objects.iter().any(|&bid| {
-                    state.object(bid).is_some()
-                        && !(object_types_subtypes(state, bid, &child_ctx).0 & lki.types).is_empty()
-                });
-                if !live_match && !b.lki.iter().any(|bl| !(bl.types & lki.types).is_empty()) {
-                    return false;
-                }
-            }
             ObjectPredicate::ManaValueParity { parity } => {
                 let mv = lki.mana_value;
                 let ok = match parity {
@@ -993,47 +849,12 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
-            ObjectPredicate::ManaValueEqualsSourcePower => {
-                let Some(src_pt) = child_ctx
-                    .source
-                    .and_then(|s| object_pt(state, s, &child_ctx))
-                else {
-                    return false;
-                };
-                if i64::from(lki.mana_value) != i64::from(src_pt.power) {
-                    return false;
-                }
-            }
             ObjectPredicate::ManaValueEqualsChosenNumber => {
                 let ok = child_ctx
                     .source
                     .and_then(|s| state.rare(s)?.chosen_number)
                     .is_some_and(|n| n >= 0 && lki.mana_value == n as u32);
                 if !ok {
-                    return false;
-                }
-            }
-            ObjectPredicate::ManaValueLteEventObject => {
-                let ev_mv = child_ctx
-                    .event_object
-                    .map(|eid| object_mana_value(state, eid, &child_ctx))
-                    .or_else(|| child_ctx.event_lki.map(|el| el.mana_value));
-                if !ev_mv.is_some_and(|m| lki.mana_value <= m) {
-                    return false;
-                }
-            }
-            ObjectPredicate::ManaValueLtRevealedCostCard => {
-                let Some(cid) = child_ctx.revealed_cost_card else {
-                    return false;
-                };
-                let Some(rev_mv) = db
-                    .get(cid)
-                    .and_then(|c| c.faces.first())
-                    .map(|f| f.characteristics.mana_cost.mana_value())
-                else {
-                    return false;
-                };
-                if lki.mana_value >= rev_mv {
                     return false;
                 }
             }
@@ -1061,39 +882,6 @@ pub fn matches_lki_filter(
             }
             ObjectPredicate::ToughnessGreaterThanPower => {
                 if !lki.pt.is_some_and(|p| p.toughness > p.power) {
-                    return false;
-                }
-            }
-            ObjectPredicate::PowerLessThanSource | ObjectPredicate::PowerLtSelf => {
-                let Some(pt) = lki.pt else {
-                    return false;
-                };
-                let Some(src_pt) = child_ctx
-                    .source
-                    .and_then(|s| object_pt(state, s, &child_ctx))
-                else {
-                    return false;
-                };
-                if pt.power >= src_pt.power {
-                    return false;
-                }
-            }
-            ObjectPredicate::PowerLteRevealedCostCard => {
-                let Some(pt) = lki.pt else {
-                    return false;
-                };
-                let Some(cid) = child_ctx.revealed_cost_card else {
-                    return false;
-                };
-                let rev_pow = db
-                    .get(cid)
-                    .and_then(|c| c.faces.first())
-                    .and_then(|f| f.characteristics.pt)
-                    .map(|p| match p {
-                        magic_ir::PrintedPt::Fixed { power, .. } => power,
-                        magic_ir::PrintedPt::Cda { power, .. } => power.unwrap_or(0),
-                    });
-                if !rev_pow.is_some_and(|rp| pt.power <= rp) {
                     return false;
                 }
             }
@@ -2069,6 +1857,12 @@ fn matches_object_predicate(
         ObjectPredicate::NotSelf => ctx.source != Some(id),
         ObjectPredicate::PlayerOnly => false,
         ObjectPredicate::Named { name } => chars.matches_name(state, id, obj, eff_zone, name, ctx),
+        ObjectPredicate::SameNameAs { .. }
+        | ObjectPredicate::NotSameNameAs { .. }
+        | ObjectPredicate::SharesWith { .. } => {
+            let called = |name: &str| chars.matches_name(state, id, obj, eff_zone, name, ctx);
+            things::compares(state, pred, Thing::Now(id), called, ctx) == Some(true)
+        }
         ObjectPredicate::ControllerRef { player } => {
             resolve_player_ref(state, player, ctx) == Some(eff_controller)
         }
@@ -2077,14 +1871,6 @@ fn matches_object_predicate(
         }
         ObjectPredicate::ControllerAndNotOwner { relation } => {
             eff_controller != obj.owner && matches_relative_control(eff_controller, *relation, ctx)
-        }
-        ObjectPredicate::SameOwnerAsSource => {
-            let src_owner = ctx
-                .source
-                .and_then(|s| state.object(s).map(|o| o.owner))
-                .or_else(|| ctx.source_lki().map(|l| l.owner))
-                .unwrap_or(ctx.controller);
-            obj.owner == src_owner
         }
         ObjectPredicate::ControlledByEnchantedPlayer => {
             ctx.board.record_read(DirtyMask::DESIGNATIONS);
@@ -2097,25 +1883,6 @@ fn matches_object_predicate(
             ctx.source
                 .and_then(|s| state.rare(s)?.chosen_player)
                 .is_some_and(|pid| pid == eff_controller)
-        }
-        ObjectPredicate::ControllerOfTarget { index } => match ctx.target_at(*index) {
-            Some(TargetRef::Player { id: pid }) => pid == eff_controller,
-            Some(TargetRef::Object { id: tid }) => {
-                effective_controller_for_object(state, tid, ctx) == Some(eff_controller)
-            }
-            Some(TargetRef::Stack { id: sid }) => state
-                .stack_entries()
-                .iter()
-                .find(|e| e.id == sid)
-                .is_some_and(|e| e.controller == eff_controller),
-            None => false,
-        },
-        ObjectPredicate::ControllerOfEventObject => {
-            let ev_ctrl = ctx
-                .event_object
-                .and_then(|eid| effective_controller_for_object(state, eid, ctx))
-                .or_else(|| ctx.event_lki.map(|l| l.controller));
-            ev_ctrl == Some(eff_controller)
         }
         ObjectPredicate::ControllerDealtCombatDamageBySelfThisTurn => {
             ctx.board
@@ -2249,47 +2016,6 @@ fn matches_object_predicate(
                 .and_then(|s| state.rare(s)?.chosen_card_name.as_deref())
                 .is_some_and(|n| chars.matches_name(state, id, obj, eff_zone, n, ctx))
         }
-        ObjectPredicate::SameNameAsSource => {
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            let src_name = object_name_in_ctx(state, src, ctx);
-            !src_name.is_empty() && chars.matches_name(state, id, obj, eff_zone, &src_name, ctx)
-        }
-        ObjectPredicate::NotSameNameAsSource => {
-            let Some(src) = ctx.source else {
-                return true;
-            };
-            let src_name = object_name_in_ctx(state, src, ctx);
-            src_name.is_empty() || !chars.matches_name(state, id, obj, eff_zone, &src_name, ctx)
-        }
-        ObjectPredicate::SameNameAsAffected => {
-            let Some(aff) = ctx.affected else {
-                return false;
-            };
-            let aff_name = object_name_in_ctx(state, aff, ctx);
-            !aff_name.is_empty() && chars.matches_name(state, id, obj, eff_zone, &aff_name, ctx)
-        }
-        ObjectPredicate::SameNameAsLinkedExile => {
-            ctx.board.record_read(DirtyMask::EXILE);
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            if obj.is_face_down() {
-                return false;
-            }
-            state.players().iter().any(|p| {
-                p.exile.iter().any(|&ex| {
-                    state.rare(ex).is_some_and(|r| r.exiled_by == Some(src))
-                        && !state.object(ex).is_some_and(GameObject::is_face_down)
-                        && {
-                            let ex_name = object_name_in_ctx(state, ex, ctx);
-                            !ex_name.is_empty()
-                                && chars.matches_name(state, id, obj, eff_zone, &ex_name, ctx)
-                        }
-                })
-            })
-        }
         ObjectPredicate::SameNameAsNontokenPermanent => {
             ctx.board.record_read(DirtyMask::TOPOLOGY);
             if obj.is_face_down() {
@@ -2306,78 +2032,11 @@ fn matches_object_predicate(
                 })
             })
         }
-        ObjectPredicate::SameNameAsTarget { index } => {
-            let Some(TargetRef::Object { id: tid }) = ctx.target_at(*index) else {
-                return false;
-            };
-            let mut t_name = object_name_in_ctx(state, tid, ctx);
-            // The first half of the spell may have destroyed it.
-            if t_name.is_empty()
-                && let Some(last) = state.lki(tid)
-            {
-                t_name.clone_from(&last.name);
-            }
-            !t_name.is_empty() && chars.matches_name(state, id, obj, eff_zone, &t_name, ctx)
-        }
         ObjectPredicate::SharesTypeWithCommander => {
-            shares_creature_type_with_commander(state, id, obj, chars, ctx)
+            shares_creature_type_with_commander(state, id, ctx)
         }
-        ObjectPredicate::SharesColorWithSelf => {
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            let src_colors = object_colors_in_ctx(state, src, ctx) & ColorMask::ALL_COLORS;
-            !(chars.colors() & src_colors).is_empty()
-        }
-        ObjectPredicate::SharesColorWithSpell => {
-            let spell_colors = ctx
-                .source
-                .map(|s| object_colors_in_ctx(state, s, ctx) & ColorMask::ALL_COLORS)
-                .unwrap_or(ColorMask::empty());
-            !(chars.colors() & spell_colors).is_empty()
-        }
-        ObjectPredicate::SharesCreatureTypeWithSelf => {
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            shares_creature_type_between(state, id, obj, chars, src, ctx)
-        }
-        ObjectPredicate::SharesCardTypeWithExiled => {
-            ctx.board.record_read(DirtyMask::EXILE);
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            state.players().iter().any(|p| {
-                p.exile.iter().any(|&ex| {
-                    state.rare(ex).is_some_and(|r| r.exiled_by == Some(src))
-                        && !(object_types_subtypes(state, ex, ctx).0 & chars.types()).is_empty()
-                })
-            })
-        }
-        ObjectPredicate::SharesCardTypeWithBinding { binding } => {
-            let Some(b) = ctx.bindings.iter().rev().find(|b| b.name == *binding) else {
-                return false;
-            };
-            let live_match = b.objects.iter().any(|&bid| {
-                state.object(bid).is_some()
-                    && !(object_types_subtypes(state, bid, ctx).0 & chars.types()).is_empty()
-            });
-            live_match || b.lki.iter().any(|l| !(l.types & chars.types()).is_empty())
-        }
-        ObjectPredicate::SharesSubtypeWithSacrificed => ctx.cost_lki().iter().any(|sac| {
-            sac.subtypes.iter().any(|&sid| chars.has_subtype(db, sid))
-                || (sac.has_all_creature_types
-                    && sac
-                        .types
-                        .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                    && chars
-                        .types()
-                        .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                    && (!chars.subtypes().is_empty() || chars.has_all_creature_types()))
-        }),
 
-        ObjectPredicate::TargetsSelf
-        | ObjectPredicate::TargetsAttached
+        ObjectPredicate::Targets { .. }
         | ObjectPredicate::TargetsFilter { .. }
         | ObjectPredicate::TargetsYouOrFilter { .. }
         | ObjectPredicate::TargetsPlayer { .. }
@@ -2413,42 +2072,11 @@ fn matches_object_predicate(
                     .is_some_and(|n| (mv % 2) != (n.rem_euclid(2) as u32)),
             }
         }
-        ObjectPredicate::ManaValueEqualsSourcePower => {
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            let Some(src_pt) = object_pt(state, src, ctx) else {
-                return false;
-            };
-            let mv = chars.mana_value(state, id, ctx);
-            i64::from(mv) == i64::from(src_pt.power)
-        }
         ObjectPredicate::ManaValueEqualsChosenNumber => {
             let mv = chars.mana_value(state, id, ctx);
             ctx.source
                 .and_then(|s| state.rare(s)?.chosen_number)
                 .is_some_and(|n| n >= 0 && mv == n as u32)
-        }
-        ObjectPredicate::ManaValueLteEventObject => {
-            let mv = chars.mana_value(state, id, ctx);
-            let ev_mv = ctx
-                .event_object
-                .map(|eid| object_mana_value(state, eid, ctx))
-                .or_else(|| ctx.event_lki.map(|l| l.mana_value));
-            ev_mv.is_some_and(|m| mv <= m)
-        }
-        ObjectPredicate::ManaValueLtRevealedCostCard => {
-            let Some(cid) = ctx.revealed_cost_card else {
-                return false;
-            };
-            let Some(rev_mv) = db
-                .get(cid)
-                .and_then(|c| c.faces.first())
-                .map(|f| f.characteristics.mana_cost.mana_value())
-            else {
-                return false;
-            };
-            chars.mana_value(state, id, ctx) < rev_mv
         }
         ObjectPredicate::ManaValueLteEventAmount => {
             let Some(amt) = ctx.event_amount else {
@@ -2482,32 +2110,6 @@ fn matches_object_predicate(
                 return false;
             };
             pt.toughness > pt.power
-        }
-        ObjectPredicate::PowerLessThanSource | ObjectPredicate::PowerLtSelf => {
-            let Some(pt) = chars.pt(state, id, ctx) else {
-                return false;
-            };
-            let Some(src_pt) = ctx.source.and_then(|s| object_pt(state, s, ctx)) else {
-                return false;
-            };
-            pt.power < src_pt.power
-        }
-        ObjectPredicate::PowerLteRevealedCostCard => {
-            let Some(pt) = chars.pt(state, id, ctx) else {
-                return false;
-            };
-            let Some(cid) = ctx.revealed_cost_card else {
-                return false;
-            };
-            let rev_pow = db
-                .get(cid)
-                .and_then(|c| c.faces.first())
-                .and_then(|f| f.characteristics.pt)
-                .map(|p| match p {
-                    magic_ir::PrintedPt::Fixed { power, .. } => power,
-                    magic_ir::PrintedPt::Cda { power, .. } => power.unwrap_or(0),
-                });
-            rev_pow.is_some_and(|rp| pt.power <= rp)
         }
         ObjectPredicate::PowerOrToughness { cmp } => {
             let Some(pt) = chars.pt(state, id, ctx) else {
@@ -2617,26 +2219,7 @@ fn matches_stack_target_predicate(
     ctx: &EvalContext<'_>,
 ) -> bool {
     match pred {
-        ObjectPredicate::TargetsSelf => {
-            let Some(src) = ctx.source else {
-                return false;
-            };
-            se.targets.iter().any(|t| match t {
-                TargetRef::Object { id } => *id == src,
-                TargetRef::Stack { id } => {
-                    stack_entry_for_object(state, src).is_some_and(|e| e.id == *id)
-                }
-                TargetRef::Player { .. } => false,
-            })
-        }
-        ObjectPredicate::TargetsAttached => {
-            let Some(host) = ctx.host(state) else {
-                return false;
-            };
-            se.targets
-                .iter()
-                .any(|t| matches!(t, TargetRef::Object { id } if *id == host))
-        }
+        ObjectPredicate::Targets { of } => things::is_a_target(state, &se.targets, of, ctx),
         ObjectPredicate::TargetsFilter { filter } => se
             .targets
             .iter()
@@ -2710,8 +2293,6 @@ fn lki_has_counter(lki: &LkiSnapshot, counter: CounterTarget) -> bool {
 fn shares_creature_type_with_commander(
     state: &GameState,
     id: ObjectId,
-    obj: &GameObject,
-    chars: &FilterChars<'_>,
     ctx: &EvalContext<'_>,
 ) -> bool {
     let Some(player) = state.players().get(usize::from(ctx.controller.0)) else {
@@ -2740,52 +2321,16 @@ fn shares_creature_type_with_commander(
     }
 
     for cmd_id in cmd_ids {
-        if shares_creature_type_between(state, id, obj, chars, cmd_id, ctx) {
+        if Thing::Now(id).shares(
+            magic_ir::Shared::CreatureType,
+            Thing::Now(cmd_id),
+            state,
+            ctx,
+        ) {
             return true;
         }
     }
     false
-}
-
-fn shares_creature_type_between(
-    state: &GameState,
-    _a_id: ObjectId,
-    a_obj: &GameObject,
-    a_chars: &FilterChars<'_>,
-    b_id: ObjectId,
-    ctx: &EvalContext<'_>,
-) -> bool {
-    let db = state.db();
-    let a_is_cre_kindred = a_chars
-        .types()
-        .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED);
-    let a_changeling =
-        a_is_cre_kindred && a_chars.has_all_creature_types() && !a_obj.is_face_down();
-    let a_cre_subs: SmallVec<[SubtypeId; 4]> = a_chars
-        .subtypes()
-        .iter()
-        .copied()
-        .filter(|&sid| !db.subtype_name(sid).is_some_and(is_non_creature_subtype))
-        .collect();
-
-    let Some(b_obj) = state.object(b_id) else {
-        return false;
-    };
-    let (b_types, b_subs, b_all_ct) = object_types_subtypes(state, b_id, ctx);
-    let b_is_cre_kindred = b_types.intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED);
-    let b_changeling = b_is_cre_kindred && b_all_ct && !b_obj.is_face_down();
-    let b_cre_subs: SmallVec<[SubtypeId; 4]> = b_subs
-        .into_iter()
-        .filter(|&sid| !db.subtype_name(sid).is_some_and(is_non_creature_subtype))
-        .collect();
-
-    if b_changeling && (!a_cre_subs.is_empty() || a_changeling) {
-        return true;
-    }
-    if a_changeling && (!b_cre_subs.is_empty() || b_changeling) {
-        return true;
-    }
-    b_cre_subs.iter().any(|&sid| a_chars.has_subtype(db, sid))
 }
 
 #[cfg(test)]
@@ -3706,7 +3251,9 @@ mod tests {
             &elf_lki,
             &ObjectFilter {
                 flags: FilterFlags::WITH_CYCLING_ABILITY,
-                extra: vec![ObjectPredicate::SameNameAsSource],
+                extra: vec![ObjectPredicate::SameNameAs {
+                    of: magic_ir::Ref::SelfObj
+                }],
                 ..Default::default()
             },
             &ctx
@@ -3727,7 +3274,9 @@ mod tests {
             &state,
             &hydra_lki,
             &ObjectFilter {
-                extra: vec![ObjectPredicate::TargetsSelf],
+                extra: vec![ObjectPredicate::Targets {
+                    of: magic_ir::Ref::SelfObj
+                }],
                 ..Default::default()
             },
             &ctx

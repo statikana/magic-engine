@@ -6557,7 +6557,7 @@ mod tests {
                     active_in_zone: None,
                 },
                 Some(Condition::ObjectState {
-                    of: magic_ir::AttachmentOwnerTarget::SelfObj,
+                    of: magic_ir::Ref::SelfObj,
                     tapped: None,
                     attacking: None,
                     blocking: None,

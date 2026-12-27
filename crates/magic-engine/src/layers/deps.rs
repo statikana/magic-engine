@@ -618,10 +618,9 @@ fn writes_for_effect(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
 
 fn reads_for_player_ref(pr: &PlayerRef) -> BoardFieldsMask {
     match pr {
-        PlayerRef::ControllerOf { .. }
-        | PlayerRef::Target { .. }
-        | PlayerRef::DefendingPlayer
-        | PlayerRef::ControllerOrControllerOfPlaneswalker { .. } => BoardFieldsMask::CONTROLLER,
+        PlayerRef::ControllerOf { .. } | PlayerRef::Target { .. } | PlayerRef::DefendingPlayer => {
+            BoardFieldsMask::CONTROLLER
+        }
         PlayerRef::You
         | PlayerRef::OwnerOf { .. }
         | PlayerRef::ActivePlayer
@@ -636,7 +635,6 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
     match pred {
         ObjectPredicate::NotSelf
         | ObjectPredicate::PlayerOnly
-        | ObjectPredicate::SameOwnerAsSource
         | ObjectPredicate::ControllerDealtCombatDamageBySelfThisTurn
         | ObjectPredicate::HasCounter { .. }
         | ObjectPredicate::LacksCounter { .. }
@@ -647,14 +645,11 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::PairedWithSource
         | ObjectPredicate::ChosenObject
         | ObjectPredicate::AttachedToRef { .. }
-        | ObjectPredicate::TargetsSelf
-        | ObjectPredicate::TargetsAttached
+        | ObjectPredicate::Targets { .. }
         | ObjectPredicate::WithSingleTarget
         | ObjectPredicate::CastFromZones { .. }
         | ObjectPredicate::ManaValueParity { .. }
         | ObjectPredicate::ManaValueEqualsChosenNumber
-        | ObjectPredicate::ManaValueLteEventObject
-        | ObjectPredicate::ManaValueLtRevealedCostCard
         | ObjectPredicate::ManaValueLteEventAmount
         | ObjectPredicate::ManaValueLteTotalCounters
         | ObjectPredicate::UntappedNonattackingSummoningReady
@@ -670,8 +665,6 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         ObjectPredicate::ControllerAndNotOwner { .. }
         | ObjectPredicate::ControlledByEnchantedPlayer
         | ObjectPredicate::ControlledByChosenPlayer
-        | ObjectPredicate::ControllerOfTarget { .. }
-        | ObjectPredicate::ControllerOfEventObject
         | ObjectPredicate::DifferentControllers => BoardFieldsMask::CONTROLLER,
 
         ObjectPredicate::TargetsPlayer { player }
@@ -688,12 +681,9 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
 
         ObjectPredicate::Named { .. }
         | ObjectPredicate::OfChosenName
-        | ObjectPredicate::SameNameAsSource
-        | ObjectPredicate::NotSameNameAsSource
-        | ObjectPredicate::SameNameAsAffected
-        | ObjectPredicate::SameNameAsLinkedExile
-        | ObjectPredicate::SameNameAsNontokenPermanent
-        | ObjectPredicate::SameNameAsTarget { .. } => BoardFieldsMask::NAME,
+        | ObjectPredicate::SameNameAs { .. }
+        | ObjectPredicate::NotSameNameAs { .. }
+        | ObjectPredicate::SameNameAsNontokenPermanent => BoardFieldsMask::NAME,
 
         ObjectPredicate::HasKeywords { .. } | ObjectPredicate::LacksKeywords { .. } => {
             BoardFieldsMask::ABILITIES_GRANT | BoardFieldsMask::ABILITIES_STATE
@@ -701,21 +691,25 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
 
         ObjectPredicate::HasAnotherAuraAttached
         | ObjectPredicate::OfChosenType
-        | ObjectPredicate::NotOfChosenType
-        | ObjectPredicate::SharesCreatureTypeWithSelf
-        | ObjectPredicate::SharesSubtypeWithSacrificed => BoardFieldsMask::TYPES_SUBTYPES,
+        | ObjectPredicate::NotOfChosenType => BoardFieldsMask::TYPES_SUBTYPES,
 
-        ObjectPredicate::SharesTypeWithCommander
-        | ObjectPredicate::SharesCardTypeWithExiled
-        | ObjectPredicate::SharesCardTypeWithBinding { .. } => {
+        ObjectPredicate::SharesWith { what, .. } => match what {
+            magic_ir::Shared::Color => BoardFieldsMask::COLORS,
+            magic_ir::Shared::CreatureType => BoardFieldsMask::TYPES_SUBTYPES,
+            magic_ir::Shared::CardType => {
+                BoardFieldsMask::TYPES_SUBTYPES
+                    | BoardFieldsMask::ABILITIES_STATE
+                    | BoardFieldsMask::CONTROLLER
+            }
+        },
+
+        ObjectPredicate::SharesTypeWithCommander => {
             BoardFieldsMask::TYPES_SUBTYPES
                 | BoardFieldsMask::ABILITIES_STATE
                 | BoardFieldsMask::CONTROLLER
         }
 
-        ObjectPredicate::OfChosenColor
-        | ObjectPredicate::SharesColorWithSelf
-        | ObjectPredicate::SharesColorWithSpell => BoardFieldsMask::COLORS,
+        ObjectPredicate::OfChosenColor => BoardFieldsMask::COLORS,
 
         ObjectPredicate::TargetsFilter { filter }
         | ObjectPredicate::SingleTargetFilter { filter }
@@ -725,13 +719,9 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             BoardFieldsMask::CONTROLLER | reads_for_off_bf_filter(filter)
         }
 
-        ObjectPredicate::ManaValueEqualsSourcePower
-        | ObjectPredicate::PowerGreaterThanBase
+        ObjectPredicate::PowerGreaterThanBase
         | ObjectPredicate::PowerEqualsToughness
-        | ObjectPredicate::ToughnessGreaterThanPower
-        | ObjectPredicate::PowerLessThanSource
-        | ObjectPredicate::PowerLtSelf
-        | ObjectPredicate::PowerLteRevealedCostCard => BoardFieldsMask::PT,
+        | ObjectPredicate::ToughnessGreaterThanPower => BoardFieldsMask::PT,
 
         ObjectPredicate::GreatestPowerAmongAll => {
             BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::PT
@@ -1026,8 +1016,6 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::KickedCount { .. }
         | Amount::StormCount
         | Amount::GravestormCount
-        | Amount::LkiCounterCount { .. }
-        | Amount::LkiTotalCounters { .. }
         | Amount::CountersRemovedThisWay
         | Amount::DistinctCounterKindsOn { .. }
         | Amount::CountersAmongPlayersAndPermanents { .. }
@@ -1053,8 +1041,6 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::TargetsTotalManaValue
         | Amount::TotalManaValueOfTargetSpec { .. }
         | Amount::CostPaidCount { .. }
-        | Amount::SacrificedCostStat { .. }
-        | Amount::RevealedCostStat { .. }
         | Amount::OpponentsWithLifeLessThanHalfStarting
         | Amount::CountedThisWay { .. }
         | Amount::CreaturesDiedThisTurn { .. }
@@ -1087,11 +1073,8 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::MatchesFilter { filter, .. }
         | Condition::ControlsFilter { filter } => reads_for_filter(filter),
 
-        Condition::EventObjectMatchedLki { filter }
-        | Condition::NoMatchingCardsInHand { filter }
+        Condition::NoMatchingCardsInHand { filter }
         | Condition::AbilityTargetsFilter { filter }
-        | Condition::EventSpellMatchesFilter { filter }
-        | Condition::EventObjectMatchesOrSubtype { filter }
         | Condition::ReturnedFilterToHandThisWay { filter } => reads_for_off_bf_filter(filter),
 
         Condition::OnlyNamedOrNoMatchingInHand { filter } => {
@@ -1114,13 +1097,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
                 m |= BoardFieldsMask::TYPES_SUBTYPES;
             }
             m
-        }
-        Condition::AttachedPermanentMatches { colors, .. } => {
-            if colors.is_empty() {
-                BoardFieldsMask::empty()
-            } else {
-                BoardFieldsMask::COLORS
-            }
         }
         Condition::GainedLifeThisTurn { min } => min
             .as_deref()
@@ -1146,7 +1122,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::AttackingTotalPowerAtLeast { .. }
         | Condition::EnchantedCreaturePowerAtLeast { .. }
         | Condition::EvolveCompare
-        | Condition::EventObjectPowerOrToughnessGreaterThanSelf
         | Condition::EventObjectGreatestPowerAmongAll => {
             BoardFieldsMask::PT | BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::CONTROLLER
         }
@@ -1189,12 +1164,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
 
         Condition::AllLandsAreSubtype { .. } | Condition::EventWasAttachedEnchantedOrEquipped => {
             BoardFieldsMask::TYPES_SUBTYPES
-        }
-        Condition::EventObjectWasNotSubtype { .. }
-        | Condition::EventSharesCardTypeWithLinkedExile => {
-            BoardFieldsMask::TYPES_SUBTYPES
-                | BoardFieldsMask::ABILITIES_STATE
-                | BoardFieldsMask::CONTROLLER
         }
 
         Condition::ControlledTargetAtResolution { .. }
@@ -1259,8 +1228,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::AnyPlayerLife { .. }
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
-        | Condition::LkiHasNoCounter { .. }
-        | Condition::HadCounterOnIt { .. }
         | Condition::LkiToughnessLessThan { .. }
         | Condition::OpponentLostLifeThisTurn
         | Condition::YouLostLifeThisTurn
@@ -1351,7 +1318,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::PlayerDiscardedHandThisWay
         | Condition::CreatedTokenThisTurn
         | Condition::PlayedLandThisTurn
-        | Condition::SourceHasCounter { .. }
         | Condition::DistinctCardTypesAmongSacrificedAtLeast { .. }
         | Condition::CreatureCardMilledThisWay
         | Condition::LandCardMilledThisWay
@@ -3248,12 +3214,12 @@ fn pick_next_source_scc_node(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use magic_ir::{AttachmentOwnerTarget, CompareOp, ManaColor};
+    use magic_ir::{CompareOp, ManaColor};
 
     #[test]
     fn reads_for_condition_covers_equipped_enchanted_color_and_off_bf_fields() {
         let eq_cond = Condition::ObjectState {
-            of: AttachmentOwnerTarget::SelfObj,
+            of: magic_ir::Ref::SelfObj,
             tapped: None,
             attacking: None,
             blocking: None,
@@ -3269,7 +3235,7 @@ mod tests {
         );
 
         let ench_cond = Condition::ObjectState {
-            of: AttachmentOwnerTarget::SelfObj,
+            of: magic_ir::Ref::SelfObj,
             tapped: None,
             attacking: None,
             blocking: None,
@@ -3289,19 +3255,6 @@ mod tests {
             allow_tie: false,
         };
         assert_eq!(reads_for_condition(&mcc_cond), BoardFieldsMask::COLORS);
-
-        let ev_or_sub = Condition::EventObjectMatchesOrSubtype {
-            filter: Box::new(ObjectFilter {
-                types_any: CardTypeMask::CREATURE,
-                ..Default::default()
-            }),
-        };
-        assert_eq!(
-            reads_for_condition(&ev_or_sub),
-            BoardFieldsMask::TYPES_SUBTYPES
-                | BoardFieldsMask::ABILITIES_STATE
-                | BoardFieldsMask::CONTROLLER
-        );
 
         let only_named = Condition::OnlyNamedOrNoMatchingInHand {
             filter: Box::new(ObjectFilter::default()),

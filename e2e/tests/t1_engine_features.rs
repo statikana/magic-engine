@@ -7017,8 +7017,13 @@ fn t1_f14_03_iterative_sba_fixpoint_cr704_3() {
                         ..Default::default()
                     },
                 ),
-                Condition::LkiHasNoCounter {
-                    counter: plus_counter,
+                Condition::Compare {
+                    left: Box::new(Amount::CountersOn {
+                        counter: magic_ir::CounterTarget::Specific(plus_counter),
+                        of: magic_ir::Ref::EventObject,
+                    }),
+                    op: magic_ir::CompareOp::Eq,
+                    right: Box::new(Amount::Const { n: 0 }),
                 },
                 vec![],
                 vec![effect_step(

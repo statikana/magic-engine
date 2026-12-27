@@ -1286,7 +1286,7 @@ fn test_iter2_s3_and_dynamic_keywords() {
                 ..
             } if matches!(
                 power.as_ref(),
-                Amount::Count { of } if of.extra.contains(&ObjectPredicate::SameNameAsAffected)
+                Amount::Count { of } if of.extra.contains(&ObjectPredicate::SameNameAs { of: magic_ir::Ref::Affected })
             )
         )
     ));
@@ -1453,7 +1453,7 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
                         ..
                     },
                     ..
-                } if filter.extra.contains(&ObjectPredicate::NotSameNameAsSource)
+                } if filter.extra.contains(&ObjectPredicate::NotSameNameAs { of: magic_ir::Ref::SelfObj })
             )
         ));
 

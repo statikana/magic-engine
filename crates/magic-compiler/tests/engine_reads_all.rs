@@ -623,9 +623,6 @@ fn the_list_of_what_the_engine_never_reads_is_true() {
 const NUMBERED: &[&str] = &[
     "Amount::TotalManaValueOfTargetSpec.index",
     "Condition::ControlledTargetAtResolution.target_index",
-    "ObjectPredicate::ControllerOfTarget.index",
-    "ObjectPredicate::SameNameAsTarget.index",
-    "PlayerRef::ControllerOrControllerOfPlaneswalker.target_index",
     "PlayerRef::Target.index",
     "Ref::Target.index",
     "Selector::Target.index",
@@ -688,7 +685,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (6, 2603188370960866102);
+const LANGUAGE: (u32, u64) = (7, 5195432523415187763);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

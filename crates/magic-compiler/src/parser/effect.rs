@@ -27,14 +27,15 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::intern::{InternCheckpoint, normalize_counter_name};
 use crate::lexer::tokenize;
+use crate::names;
 use crate::normalize::{
     NormalizedLine, NormalizedSentence, split_quoted_sentence_endings, split_sentences,
 };
 use crate::parser::cost::{is_supported_optional_cost, parse_mana_spending_restriction};
 use crate::parser::filter::{
     FilterOpts, ParserScope, PronounSubject, parse_color_word, parse_divided_targets,
-    parse_object_filter, parse_object_phrase, parse_player_filter, parse_target_spec,
-    singular_subtype,
+    parse_object_filter, parse_object_phrase, parse_object_phrase_in, parse_player_filter,
+    parse_target_spec, singular_subtype,
 };
 use crate::parser::keyword::{GRANTABLE_KEYWORDS, is_known_keyword};
 use crate::parser::trigger::parse_trigger_header;
@@ -645,6 +646,11 @@ impl ParserScope for ParserState<'_> {
         self.last_object.as_ref().map(|(r, _)| r.clone())
     }
 
+    fn has_a_spell_as_target(&self) -> bool {
+        let on_the_stack = |t: &TargetSpec| t.filter.zones.contains(ZoneMask::STACK);
+        self.targets.iter().any(on_the_stack)
+    }
+
     fn has_reveal_drawn(&self) -> bool {
         self.last_object.is_none()
             && self.steps.last().is_some_and(|s| {
@@ -781,6 +787,26 @@ fn default_target_spec() -> TargetSpec {
     }
 }
 
+/// Of what the event is about: also when it has none any more, because it left.
+fn counters_it_had(counter: CounterTarget) -> Amount {
+    Amount::CountersOn {
+        counter,
+        of: Ref::EventObject,
+    }
+}
+
+/// "If there are three or more ribbon counters on ~".
+fn at_least_on_it(counter: magic_ir::CounterId, n: i32) -> Condition {
+    Condition::Compare {
+        left: Box::new(Amount::CountersOn {
+            counter: CounterTarget::Specific(counter),
+            of: Ref::SelfObj,
+        }),
+        op: magic_ir::CompareOp::Ge,
+        right: Box::new(Amount::Const { n }),
+    }
+}
+
 fn ref_to_selector(r: &Ref) -> Selector {
     match r {
         Ref::SelfObj => Selector::SelfObj,
@@ -788,7 +814,8 @@ fn ref_to_selector(r: &Ref) -> Selector {
         Ref::Binding { name } => Selector::Binding { name: name.clone() },
         Ref::EventObject => Selector::EventObject,
         Ref::AttachedTo => Selector::AttachedTo,
-        Ref::Affected | Ref::LinkedExile => Selector::SelfObj,
+        // Those are never "it".
+        Ref::Affected | Ref::LinkedExile | Ref::Sacrificed | Ref::Revealed => Selector::SelfObj,
     }
 }
 
@@ -2605,7 +2632,9 @@ fn parse_player_selector(
             .rposition(|sp| sp.kind == TargetKind::ObjectOrPlayer)
             .unwrap_or(0) as u16;
         let sel = Selector::PlayerRef {
-            player: PlayerRef::ControllerOrControllerOfPlaneswalker { target_index: idx },
+            player: PlayerRef::ControllerOf {
+                of: Box::new(Ref::Target { index: idx }),
+            },
         };
         state.set_last_player_from_selector(&sel);
         return Some(sel);
@@ -2958,10 +2987,7 @@ fn parse_add_mana_sentence(
     {
         let ctr_id = ctx.interner.intern_counter("+1/+1");
         prev.amount = Some(Box::new(Amount::Conditional {
-            condition: Box::new(Condition::SourceHasCounter {
-                counter: ctr_id,
-                min: Some(1),
-            }),
+            condition: Box::new(at_least_on_it(ctr_id, 1)),
             then_amt: Box::new(Amount::Const { n: 3 }),
             else_amt: Box::new(Amount::Const { n: 1 }),
         }));
@@ -3050,7 +3076,7 @@ fn parse_add_mana_sentence(
             state.parse_sub_effects(eff_part, span.start, AbilityContext::Triggered, ctx);
         if sub_parse.unparsed.is_empty() && !sub_parse.steps.is_empty() {
             let spell_word = strip_suffix_word_ci(subj_part, "spell").unwrap_or(subj_part);
-            let obj_filter = parse_object_phrase(
+            let obj_filter = parse_object_phrase_in(
                 spell_word,
                 ctx,
                 FilterOpts {
@@ -3058,9 +3084,10 @@ fn parse_add_mana_sentence(
                     allow_spell_noun: true,
                     ..Default::default()
                 },
+                &*state,
             )
             .or_else(|| {
-                parse_object_phrase(
+                parse_object_phrase_in(
                     subj_part,
                     ctx,
                     FilterOpts {
@@ -3068,6 +3095,7 @@ fn parse_add_mana_sentence(
                         allow_spell_noun: true,
                         ..Default::default()
                     },
+                    &*state,
                 )
             });
             let mut tf = EventFilter::default();
@@ -4065,9 +4093,9 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             }
             EffectOp::Draw { .. } => {
                 if let Some(ct) = state.trigger_had_counter
-                    && matches!(step.amount.as_deref(), Some(Amount::LkiCounterCount { .. }))
+                    && matches!(step.amount.as_deref(), Some(Amount::CountersOn { .. }))
                 {
-                    return Amount::LkiCounterCount { counter: ct };
+                    return counters_it_had(ct);
                 }
                 if let Some(amt) = step.amount.as_deref()
                     && matches!(amt, Amount::CountedThisWay { .. })
@@ -4142,7 +4170,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             )
         })
     {
-        return Amount::LkiCounterCount { counter: ct };
+        return counters_it_had(ct);
     }
     if let Some(trig) = state.trigger {
         // "Whenever one or more ...": of those.
@@ -4472,8 +4500,10 @@ fn parse_wave_amount_str(
         return Some(Amount::RingBearerPower { player: None });
     }
     if low == "sacrificed creature's power" {
-        return Some(Amount::SacrificedCostStat {
-            stat: magic_ir::SacrificedStatKind::Power,
+        return Some(Amount::Stat {
+            of: Ref::Sacrificed,
+            lki: true,
+            stat: magic_ir::StatKind::Power,
         });
     }
     if let Some(stat) = match low.as_str() {
@@ -4518,8 +4548,10 @@ fn parse_wave_amount_str(
         }
     }
     if low == "mana value of the sacrificed permanent" {
-        return Some(Amount::SacrificedCostStat {
-            stat: magic_ir::SacrificedStatKind::ManaValue,
+        return Some(Amount::Stat {
+            of: Ref::Sacrificed,
+            lki: true,
+            stat: magic_ir::StatKind::ManaValue,
         });
     }
     for (pref, stat) in [
@@ -4678,12 +4710,12 @@ fn parse_wave_amount_str(
                 || eq_ci(right, "this enchantment")
                 || eq_ci(right, "this permanent")
             {
-                Some(magic_ir::AttachmentOwnerTarget::SelfObj)
+                Some(Ref::SelfObj)
             } else if eq_ci(right, "equipped creature")
                 || eq_ci(right, "enchanted creature")
                 || eq_ci(right, "enchanted permanent")
             {
-                Some(magic_ir::AttachmentOwnerTarget::AttachedTo)
+                Some(Ref::AttachedTo)
             } else if eq_ci(right, "it") {
                 Some(
                     if scope.it_ref() == Some(Ref::AttachedTo)
@@ -4693,9 +4725,9 @@ fn parse_wave_amount_str(
                                 PronounSubject::AttachedTo
                             ))
                     {
-                        magic_ir::AttachmentOwnerTarget::AttachedTo
+                        Ref::AttachedTo
                     } else {
-                        magic_ir::AttachmentOwnerTarget::SelfObj
+                        Ref::SelfObj
                     },
                 )
             } else {
@@ -6773,7 +6805,7 @@ fn parse_discard_clause(
         return true;
     }
     if let Some(after_oom) = strip_prefix_word_ci(rest_body, "one or more")
-        && let Some(f) = parse_object_phrase(
+        && let Some(f) = parse_object_phrase_in(
             after_oom,
             ctx,
             FilterOpts {
@@ -6782,6 +6814,7 @@ fn parse_discard_clause(
                 strip_trailing_card: true,
                 ..Default::default()
             },
+            &*state,
         )
     {
         let mut st = make_step(
@@ -7864,7 +7897,14 @@ fn parse_exile_clause(
                 at_random: at_random_exile,
                 filter: power_lte_revealed.then(|| {
                     Box::new(ObjectFilter {
-                        extra: vec![ObjectPredicate::PowerLteRevealedCostCard],
+                        power: Some(magic_ir::Compare {
+                            op: magic_ir::CompareOp::Le,
+                            value: Box::new(Amount::Stat {
+                                of: Ref::Revealed,
+                                stat: magic_ir::StatKind::Power,
+                                lki: true,
+                            }),
+                        }),
                         ..Default::default()
                     })
                 }),
@@ -8011,7 +8051,9 @@ fn parse_return_clause(
                         let same_filter = ObjectFilter {
                             zones: dz,
                             owner: from_owner,
-                            extra: vec![ObjectPredicate::SameNameAsTarget { index: idx }],
+                            extra: vec![ObjectPredicate::SameNameAs {
+                                of: Ref::Target { index: idx },
+                            }],
                             ..Default::default()
                         };
                         let mk_hand_move = |sel: Selector| {
@@ -8376,7 +8418,7 @@ fn parse_return_clause(
                 .or_else(|| strip_prefix_word_ci(lhs, "an"))
                 .or_else(|| strip_prefix_word_ci(lhs, "one"))
                 .unwrap_or(lhs);
-            let parsed_f = parse_object_phrase(
+            let parsed_f = parse_object_phrase_in(
                 f_str,
                 ctx,
                 FilterOpts {
@@ -8384,6 +8426,7 @@ fn parse_return_clause(
                     strip_trailing_card: true,
                     ..Default::default()
                 },
+                &*state,
             );
             let same_as_destr = match (&state.steps[destr_idx].subject, &parsed_f) {
                 (Selector::All { filter: df }, Some(pf)) => {
@@ -8925,8 +8968,10 @@ fn parse_sacrifice_clause(
                         f.extra.push(gp);
                     }
                     if let Some(b) = shares_type_binding {
-                        f.extra
-                            .push(ObjectPredicate::SharesCardTypeWithBinding { binding: b });
+                        f.extra.push(ObjectPredicate::SharesWith {
+                            what: magic_ir::Shared::CardType,
+                            of: Ref::Binding { name: b },
+                        });
                     }
                     let mut inner = make_step(
                         EffectOp::Sacrifice {
@@ -9185,7 +9230,7 @@ fn parse_tap_untap_clause(
         && !contains_word_ci(after_up_to, "target")
         && let Some((cnt_s, filt_s)) = after_up_to.split_once(char::is_whitespace)
         && let Some(amt) = parse_amount_str(cnt_s.trim(), ctx, state)
-        && let Some(f) = parse_object_phrase(
+        && let Some(f) = parse_object_phrase_in(
             filt_s.trim(),
             ctx,
             FilterOpts {
@@ -9195,6 +9240,7 @@ fn parse_tap_untap_clause(
                 strip_trailing_card: false,
                 expand_outlaw_subtypes: false,
             },
+            &*state,
         ) {
         (
             SelectionMod {
@@ -9844,9 +9890,7 @@ fn parse_put_clause(
             let ctr_s = ctr_s_owned;
             let base_amt = if had_that_num {
                 if state.trigger_had_counter == Some(CounterTarget::Any) {
-                    Some(Amount::LkiTotalCounters {
-                        of: Ref::EventObject,
-                    })
+                    Some(counters_it_had(CounterTarget::Any))
                 } else {
                     Some(resolve_that_many_amount(state))
                 }
@@ -9892,7 +9936,7 @@ fn parse_put_clause(
                     && !contains_word_ci(after_each_up, "target")
                     && let Some((cnt_w, filt_s)) = after_each_up.split_once(char::is_whitespace)
                     && let Some(cnt_amt) = parse_amount_str(cnt_w.trim(), ctx, state)
-                    && let Some(f) = parse_object_phrase(
+                    && let Some(f) = parse_object_phrase_in(
                         filt_s.trim(),
                         ctx,
                         FilterOpts {
@@ -9902,6 +9946,7 @@ fn parse_put_clause(
                             strip_trailing_card: false,
                             expand_outlaw_subtypes: false,
                         },
+                        &*state,
                     )
                 {
                     let mut st = make_step(
@@ -10112,7 +10157,7 @@ fn parse_put_clause(
             } else {
                 elem_raw
             };
-            if let Some(mut f) = parse_object_phrase(
+            if let Some(mut f) = parse_object_phrase_in(
                 filt_s,
                 ctx,
                 FilterOpts {
@@ -10121,6 +10166,7 @@ fn parse_put_clause(
                     strip_trailing_card: true,
                     ..Default::default()
                 },
+                &*state,
             ) {
                 f.zones = ZoneMask::empty();
                 let bname = if let Some(existing) = state.steps[mill_idx].bind_as.clone() {
@@ -12732,7 +12778,7 @@ fn parse_search_clause(
                 ..Default::default()
             }
         } else {
-            let Some(f) = parse_object_phrase(
+            let Some(f) = parse_object_phrase_in(
                 clean_filter_str,
                 ctx,
                 FilterOpts {
@@ -12741,6 +12787,7 @@ fn parse_search_clause(
                     strip_trailing_card: true,
                     ..Default::default()
                 },
+                &*state,
             ) else {
                 state.rollback(search_mark, ctx);
                 return false;
@@ -12753,10 +12800,6 @@ fn parse_search_clause(
             extra: vec![ObjectPredicate::OfChosenName],
             ..Default::default()
         }
-    } else if eq_ci(filter_str, "cards with the same name as that card")
-        || eq_ci(filter_str, "card with the same name as that card")
-    {
-        ObjectFilter::default()
     } else {
         let clean_filter_str = strip_suffix_word_ci(filter_str, "that have different names")
             .or_else(|| strip_suffix_word_ci(filter_str, "with different names"))
@@ -12768,10 +12811,11 @@ fn parse_search_clause(
             strip_trailing_card: true,
             ..Default::default()
         };
-        if let Some(f) = parse_object_phrase(clean_filter_str, ctx, opts) {
+        if let Some(f) = parse_object_phrase_in(clean_filter_str, ctx, opts, &*state) {
             f
         } else if let Some(mc_pos) = find_word_ci(clean_filter_str, " with mana cost ")
-            && let Some(f) = parse_object_phrase(clean_filter_str[..mc_pos].trim(), ctx, opts)
+            && let Some(f) =
+                parse_object_phrase_in(clean_filter_str[..mc_pos].trim(), ctx, opts, &*state)
             && filter_has_quality(&f)
             && is_numeric_mana_cost_disjunction(
                 clean_filter_str[mc_pos + " with mana cost ".len()..].trim(),
@@ -12782,15 +12826,17 @@ fn parse_search_clause(
             clean_filter_str,
             " with mana value equal to 1 plus the sacrificed creature's mana value",
         ) && let Some(mut f) =
-            parse_object_phrase(clean_filter_str[..mv_pos].trim(), ctx, opts)
+            parse_object_phrase_in(clean_filter_str[..mv_pos].trim(), ctx, opts, &*state)
         {
             f.mana_value = Some(magic_ir::Compare {
                 op: magic_ir::CompareOp::Eq,
                 value: Box::new(Amount::Sum {
                     args: vec![
                         Amount::Const { n: 1 },
-                        Amount::SacrificedCostStat {
-                            stat: magic_ir::SacrificedStatKind::ManaValue,
+                        Amount::Stat {
+                            of: Ref::Sacrificed,
+                            lki: true,
+                            stat: magic_ir::StatKind::ManaValue,
                         },
                     ],
                 }),
@@ -13387,7 +13433,7 @@ fn parse_damage_or_object_predicate(
                     })
             && !eq_ci(each_body, "player")
             && !eq_ci(each_body, "opponent")
-            && let Some(filter) = parse_object_phrase(
+            && let Some(filter) = parse_object_phrase_in(
                 each_body,
                 ctx,
                 FilterOpts {
@@ -13395,6 +13441,7 @@ fn parse_damage_or_object_predicate(
                     strip_trailing_card: false,
                     ..Default::default()
                 },
+                &*state,
             )
         {
             let amt_s = amt_opt_raw.unwrap_or("").trim();
@@ -16760,7 +16807,7 @@ fn parse_what_a_player_does(
             .or_else(|| strip_prefix_word_ci(until_raw.trim(), "an"))
             .unwrap_or(until_raw.trim());
         let cp = ctx.interner.checkpoint();
-        if let Some(f) = parse_object_phrase(
+        if let Some(f) = parse_object_phrase_in(
             filt_s,
             ctx,
             FilterOpts {
@@ -16769,6 +16816,7 @@ fn parse_what_a_player_does(
                 strip_trailing_card: true,
                 ..Default::default()
             },
+            &*state,
         ) {
             let mut st = make_step(
                 EffectOp::Dig {
@@ -19009,7 +19057,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
 // Section 7: Wave 5-11 Sentences & Main Effect Driver
 // ============================================================================
 
-fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>) -> DigSpec {
+fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_>) -> DigSpec {
     let rest_clean = trim_trailing_period(rest_dig);
     let rest_low = rest_clean.to_ascii_lowercase();
 
@@ -19230,7 +19278,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>) -> DigSpec {
             filt_str = filt_str[first_tok.len()..].trim();
         }
         if !filt_str.is_empty() && !eq_ci(filt_str, "card") && !eq_ci(filt_str, "cards") {
-            keep_filter = parse_object_phrase(
+            keep_filter = parse_object_phrase_in(
                 filt_str,
                 ctx,
                 FilterOpts {
@@ -19240,6 +19288,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>) -> DigSpec {
                     strip_trailing_card: true,
                     expand_outlaw_subtypes: false,
                 },
+                state,
             )
             .map(Box::new);
         }
@@ -19386,7 +19435,7 @@ fn try_complete_pending_dig(
         if !is_put_follow {
             return false;
         }
-        let spec = build_dig_spec(clean_dig, ctx);
+        let spec = build_dig_spec(clean_dig, ctx, state);
         let is_face_down_dig = contains_word_ci(clean_dig, "face down");
         let preserve_plural_keep = contains_word_ci(clean_dig, "those cards")
             || contains_word_ci(clean_dig, "those creature cards");
@@ -19544,15 +19593,27 @@ fn try_complete_pending_dig(
         return true;
     }
 
-    if (eq_ci(clean, "they can't be regenerated") || eq_ci(clean, "it can't be regenerated"))
-        && let Some(last_step) = state.steps.last_mut()
-        && let EffectOp::Destroy {
-            cant_be_regenerated,
-            ..
-        } = &mut last_step.op
-    {
-        *cant_be_regenerated = true;
-        return true;
+    // "Destroy target nonblack creature and target land. They can't be regenerated": both.
+    let both = eq_ci(clean, "they can't be regenerated");
+    if both || eq_ci(clean, "it can't be regenerated") {
+        let mut any = false;
+        for step in state.steps.iter_mut().rev() {
+            let EffectOp::Destroy {
+                cant_be_regenerated,
+                ..
+            } = &mut step.op
+            else {
+                break;
+            };
+            *cant_be_regenerated = true;
+            any = true;
+            if !both {
+                break;
+            }
+        }
+        if any {
+            return true;
+        }
     }
 
     if let Some(last_step) = state.steps.last_mut()
@@ -20242,10 +20303,7 @@ fn parse_wave10_11_sentence(
         "if there are three or more ribbon counters on ~, remove those counters and untap it",
     ) {
         let ribbon = ctx.interner.intern_counter("ribbon");
-        let cond = Condition::SourceHasCounter {
-            counter: ribbon,
-            min: Some(3),
-        };
+        let cond = at_least_on_it(ribbon, 3);
         let mut rem = make_step(
             EffectOp::RemoveCounters {
                 counter: Some(ribbon),
@@ -20522,18 +20580,19 @@ fn parse_wave10_11_sentence(
             strip_trailing_card: true,
             ..Default::default()
         };
-        let parsed_until = parse_object_phrase(filter_s, ctx, until_opts).or_else(|| {
-            if filter_s.contains(',') {
-                let norm = filter_s
-                    .replace(", or ", " or ")
-                    .replace(", ", " or ")
-                    .replace(" or a ", " or ")
-                    .replace(" or an ", " or ");
-                parse_object_phrase(&norm, ctx, until_opts)
-            } else {
-                None
-            }
-        });
+        let parsed_until =
+            parse_object_phrase_in(filter_s, ctx, until_opts, &*state).or_else(|| {
+                if filter_s.contains(',') {
+                    let norm = filter_s
+                        .replace(", or ", " or ")
+                        .replace(", ", " or ")
+                        .replace(" or a ", " or ")
+                        .replace(" or an ", " or ");
+                    parse_object_phrase_in(&norm, ctx, until_opts, &*state)
+                } else {
+                    None
+                }
+            });
         if owner_valid && let Some(mut f) = parsed_until {
             f.zones = ZoneMask::empty();
             let tail_low = rest_tail.unwrap_or("").to_ascii_lowercase();
@@ -21119,7 +21178,7 @@ fn parse_wave10_11_sentence(
             state.pending_dig = Some(idx);
             return true;
         }
-        let mut spec = build_dig_spec(rest_dig, ctx);
+        let mut spec = build_dig_spec(rest_dig, ctx, state);
         if is_reveal_top {
             spec.reveal_all = true;
         }
@@ -21179,7 +21238,7 @@ fn parse_wave10_11_sentence(
         };
         if !is_x_until || x_amt_opt.is_some() {
             let cp = ctx.interner.checkpoint();
-            if let Some(f) = parse_object_phrase(
+            if let Some(f) = parse_object_phrase_in(
                 filt_after_art,
                 ctx,
                 FilterOpts {
@@ -21188,6 +21247,7 @@ fn parse_wave10_11_sentence(
                     strip_trailing_card: true,
                     ..Default::default()
                 },
+                &*state,
             ) {
                 let amt = if has_wild_vote {
                     Amount::Const { n: 1 }
@@ -21235,7 +21295,7 @@ fn parse_wave10_11_sentence(
                     state.pending_dig = Some(idx);
                     return true;
                 }
-                let mut spec = build_dig_spec(rest_dig, ctx);
+                let mut spec = build_dig_spec(rest_dig, ctx, state);
                 if is_x_until {
                     spec.keep = keep_n;
                 }
@@ -25190,7 +25250,13 @@ fn parse_effects_inner_with_cond(
 ) -> EffectParse {
     let mut state = ParserState::new(context, trigger, quoted_compiler);
     state.trigger_had_counter = match trigger_cond {
-        Some(Condition::HadCounterOnIt { counter }) => Some(*counter),
+        Some(Condition::Compare { left, .. }) => match &**left {
+            Amount::CountersOn {
+                counter,
+                of: Ref::EventObject,
+            } => Some(*counter),
+            _ => None,
+        },
         _ => None,
     };
     state.trigger_has_exiled_with_self =
@@ -25205,7 +25271,7 @@ fn parse_effects_inner_with_cond(
     parse_sentences_into(&sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
-        prune_unused_bindings(&mut state.steps);
+        names::tidy(&mut state.steps);
     }
 
     EffectParse {
@@ -25216,16 +25282,42 @@ fn parse_effects_inner_with_cond(
     }
 }
 
+/// "Tap it and up to one target creature. *They* don't untap": both, and nothing names them together
+/// yet. Only the last would be meant.
+fn means_two_groups(sentence: &str, last: &[EffectStep]) -> bool {
+    let of_things = |s: &&EffectStep| {
+        let players = matches!(
+            s.subject,
+            Selector::Player { .. } | Selector::PlayerRef { .. }
+        );
+        !players && !matches!(s.subject, Selector::None | Selector::LibraryTop { .. })
+    };
+    let all = starts_with_word_ci(sentence, "they") || starts_with_word_ci(sentence, "those");
+    let all = all && !contains_word_ci(sentence, "can't be regenerated");
+    let mut steps = last.iter().filter(of_things);
+    all && steps.next().is_some_and(|first| {
+        let op = std::mem::discriminant(&first.op);
+        steps.any(|s| std::mem::discriminant(&s.op) == op && s.subject != first.subject)
+    })
+}
+
 fn parse_sentences_into(
     sentences: &[NormalizedSentence],
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) {
     let mut sent_idx = 0usize;
+    let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {
         let sent = &sentences[sent_idx];
         let s_text = sent.text.trim();
         if s_text.is_empty() {
+            sent_idx += 1;
+            continue;
+        }
+        let last_sentence = std::mem::replace(&mut steps_before, state.steps.len());
+        if means_two_groups(s_text, state.steps.get(last_sentence..).unwrap_or(&[])) {
+            state.unparsed.push(sent.span);
             sent_idx += 1;
             continue;
         }
@@ -27820,7 +27912,7 @@ fn parse_spell_face_inner(
     parse_sentences_into(&all_sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
-        prune_unused_bindings(&mut state.steps);
+        names::tidy(&mut state.steps);
     }
 
     EffectParse {
@@ -27828,764 +27920,6 @@ fn parse_spell_face_inner(
         targets: state.targets,
         modal: None,
         unparsed: state.unparsed,
-    }
-}
-
-fn collect_ref_bindings(r: &Ref, used: &mut std::collections::HashSet<String>) {
-    if let Ref::Binding { name } = r {
-        used.insert(name.clone());
-    }
-}
-
-fn collect_player_ref_bindings(p: &PlayerRef, used: &mut std::collections::HashSet<String>) {
-    match p {
-        PlayerRef::ControllerOf { of } | PlayerRef::OwnerOf { of } => {
-            collect_ref_bindings(of, used);
-        }
-        _ => {}
-    }
-}
-
-fn collect_filter_bindings(f: &ObjectFilter, used: &mut std::collections::HashSet<String>) {
-    if let Some(ref c) = f.mana_value {
-        collect_amount_bindings(&c.value, used);
-    }
-    if let Some(ref c) = f.power {
-        collect_amount_bindings(&c.value, used);
-    }
-    if let Some(ref c) = f.toughness {
-        collect_amount_bindings(&c.value, used);
-    }
-    for p in &f.extra {
-        match p {
-            ObjectPredicate::SharesCardTypeWithBinding { binding } => {
-                used.insert(binding.clone());
-            }
-            ObjectPredicate::PowerOrToughness { cmp }
-            | ObjectPredicate::BasePowerOrToughness { cmp } => {
-                collect_amount_bindings(&cmp.value, used);
-            }
-            ObjectPredicate::ControllerRef { player } | ObjectPredicate::OwnerRef { player } => {
-                collect_player_ref_bindings(player, used);
-            }
-            ObjectPredicate::AnyOf { filters } => {
-                for sub in filters {
-                    collect_filter_bindings(sub, used);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_selector_bindings(sel: &Selector, used: &mut std::collections::HashSet<String>) {
-    match sel {
-        Selector::Binding { name } => {
-            used.insert(name.clone());
-        }
-        Selector::All { filter } => collect_filter_bindings(filter, used),
-        Selector::PlayerRef { player } => collect_player_ref_bindings(player, used),
-        Selector::LibraryTop { player: Some(p) } => collect_player_ref_bindings(p, used),
-        _ => {}
-    }
-}
-
-fn collect_amount_bindings(amt: &Amount, used: &mut std::collections::HashSet<String>) {
-    match amt {
-        Amount::ResultCount { of: Some(name) } => {
-            used.insert(name.clone());
-        }
-        Amount::Stat { of, .. }
-        | Amount::CountersOn { of, .. }
-        | Amount::LkiTotalCounters { of }
-        | Amount::DistinctCounterKindsOn { of } => {
-            collect_ref_bindings(of, used);
-        }
-        Amount::Count { of }
-        | Amount::TotalCountersAmong { filter: of }
-        | Amount::CountersAmong { filter: of, .. }
-        | Amount::CountersAmongControlled { filter: of, .. } => collect_filter_bindings(of, used),
-        Amount::CardsIn { of, .. }
-        | Amount::Life { of }
-        | Amount::EnergyCount { player: of }
-        | Amount::PlayerCounters { player: of, .. }
-        | Amount::PlayerCounterDifference { player: of, .. }
-        | Amount::Devotion {
-            player: Some(of), ..
-        } => collect_player_ref_bindings(of, used),
-        Amount::Conditional {
-            condition,
-            then_amt,
-            else_amt,
-        } => {
-            collect_condition_bindings(condition, used);
-            collect_amount_bindings(then_amt, used);
-            collect_amount_bindings(else_amt, used);
-        }
-        Amount::Difference { left, right } => {
-            collect_amount_bindings(left, used);
-            collect_amount_bindings(right, used);
-        }
-        Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
-            for a in args {
-                collect_amount_bindings(a, used);
-            }
-        }
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
-            collect_amount_bindings(of, used);
-        }
-        _ => {}
-    }
-}
-
-fn collect_condition_bindings(cond: &Condition, used: &mut std::collections::HashSet<String>) {
-    match cond {
-        Condition::Compare { left, right, .. } => {
-            collect_amount_bindings(left, used);
-            collect_amount_bindings(right, used);
-        }
-        Condition::And { of } | Condition::Or { of } => {
-            for c in of {
-                collect_condition_bindings(c, used);
-            }
-        }
-        Condition::Not { of } => collect_condition_bindings(of, used),
-        Condition::MatchesFilter { target, filter, .. } => {
-            if let Some(r) = target {
-                collect_ref_bindings(r, used);
-            }
-            collect_filter_bindings(filter, used);
-        }
-        Condition::DiedThisWay { of: Some(r) } => collect_ref_bindings(r, used),
-        _ => {}
-    }
-}
-
-fn collect_steps_bindings(steps: &[EffectStep], used: &mut std::collections::HashSet<String>) {
-    for step in steps {
-        collect_selector_bindings(&step.subject, used);
-        if let Some(ref p) = step.actor {
-            collect_player_ref_bindings(p, used);
-        }
-        if let Some(ref amt) = step.amount {
-            collect_amount_bindings(amt, used);
-        }
-        if let Some(ref opt) = step.optional {
-            collect_player_ref_bindings(&opt.chooser, used);
-        }
-        if let Some(ref gate) = step.gate {
-            match gate {
-                StepGate::Condition { condition } => collect_condition_bindings(condition, used),
-                StepGate::Combined {
-                    condition: Some(c), ..
-                } => collect_condition_bindings(c, used),
-                _ => {}
-            }
-        }
-        if let Some(ref rt) = step.reflexive_trigger {
-            collect_steps_bindings(&rt.effect, used);
-            if let Some(ref m) = rt.modal {
-                collect_steps_bindings(&m.prefix_effect, used);
-                collect_steps_bindings(&m.suffix_effect, used);
-                for mode in &m.modes {
-                    collect_steps_bindings(&mode.effect, used);
-                }
-            }
-        }
-        match &step.op {
-            EffectOp::Damage {
-                source: Some(s), ..
-            } => collect_selector_bindings(s, used),
-            EffectOp::Move {
-                attached_to,
-                condition,
-                ..
-            } => {
-                if let Some(sel) = attached_to {
-                    collect_selector_bindings(sel, used);
-                }
-                if let Some(cond) = condition {
-                    collect_condition_bindings(cond, used);
-                }
-            }
-            EffectOp::MoveCounters { spec: Some(sp), .. } => {
-                collect_selector_bindings(&sp.from, used);
-            }
-            EffectOp::Exchange { spec } => {
-                if let Some(sel) = &spec.second {
-                    collect_selector_bindings(sel, used);
-                }
-            }
-            EffectOp::Fight { with, .. } => collect_selector_bindings(with, used),
-            EffectOp::Attach {
-                attach_object: Some(sel),
-                ..
-            } => collect_selector_bindings(sel, used),
-            EffectOp::BecomeCopy { copy_source, .. } => {
-                collect_selector_bindings(copy_source, used);
-            }
-            EffectOp::CastNameLock { name_ref, .. } => collect_ref_bindings(name_ref, used),
-            EffectOp::Connive {
-                for_each_convoking_creature_steps,
-            } => collect_steps_bindings(for_each_convoking_creature_steps, used),
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => {
-                collect_steps_bindings(win_effect, used);
-                collect_steps_bindings(lose_effect, used);
-            }
-            EffectOp::RollDie { table, .. } => {
-                for b in table {
-                    collect_steps_bindings(&b.effect, used);
-                }
-            }
-            EffectOp::VillainousChoice { options, .. } => {
-                for opt in options {
-                    collect_steps_bindings(opt, used);
-                }
-            }
-            EffectOp::Vote { spec } => {
-                for s in &spec.per_option_effect {
-                    collect_steps_bindings(s, used);
-                }
-                for s in &spec.per_winning_effect {
-                    collect_steps_bindings(s, used);
-                }
-            }
-            EffectOp::DelayedTrigger {
-                delayed: Some(d), ..
-            } => collect_steps_bindings(&d.effect, used),
-            EffectOp::ForEachPlayerLoop { steps, .. } | EffectOp::RepeatSequence { steps, .. } => {
-                collect_steps_bindings(steps, used);
-            }
-            EffectOp::PunisherChoice { spec } => {
-                collect_steps_bindings(&spec.default_steps, used);
-                collect_steps_bindings(&spec.unless_effect, used);
-                for c in &spec.unless_cost {
-                    if let magic_ir::CostDef::Sacrifice {
-                        target: magic_ir::CostObjectTarget::Filter { filter },
-                        ..
-                    } = c
-                    {
-                        collect_filter_bindings(filter, used);
-                    }
-                }
-            }
-            EffectOp::ConditionalSequence {
-                condition,
-                then_steps,
-                else_steps,
-            } => {
-                collect_condition_bindings(condition, used);
-                collect_steps_bindings(then_steps, used);
-                collect_steps_bindings(else_steps, used);
-            }
-            EffectOp::GrantPlayer {
-                next_main_phase_add_mana: Some((_, amt)),
-                ..
-            } => {
-                collect_amount_bindings(amt, used);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn clear_unused_bindings_in_steps(
-    steps: &mut [EffectStep],
-    used: &std::collections::HashSet<String>,
-) {
-    for step in steps.iter_mut() {
-        if let Some(ref b) = step.bind_as
-            && !used.contains(b)
-        {
-            step.bind_as = None;
-        }
-        if let Some(ref mut rt) = step.reflexive_trigger {
-            clear_unused_bindings_in_steps(&mut rt.effect, used);
-            if let Some(ref mut m) = rt.modal {
-                clear_unused_bindings_in_steps(&mut m.prefix_effect, used);
-                clear_unused_bindings_in_steps(&mut m.suffix_effect, used);
-                for mode in &mut m.modes {
-                    clear_unused_bindings_in_steps(&mut mode.effect, used);
-                }
-            }
-        }
-        match &mut step.op {
-            EffectOp::Connive {
-                for_each_convoking_creature_steps,
-            } => clear_unused_bindings_in_steps(for_each_convoking_creature_steps, used),
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => {
-                clear_unused_bindings_in_steps(win_effect, used);
-                clear_unused_bindings_in_steps(lose_effect, used);
-            }
-            EffectOp::RollDie { table, .. } => {
-                for b in table {
-                    clear_unused_bindings_in_steps(&mut b.effect, used);
-                }
-            }
-            EffectOp::VillainousChoice { options, .. } => {
-                for opt in options {
-                    clear_unused_bindings_in_steps(opt, used);
-                }
-            }
-            EffectOp::Vote { spec } => {
-                for s in &mut spec.per_option_effect {
-                    clear_unused_bindings_in_steps(s, used);
-                }
-                for s in &mut spec.per_winning_effect {
-                    clear_unused_bindings_in_steps(s, used);
-                }
-            }
-            EffectOp::DelayedTrigger {
-                delayed: Some(d), ..
-            } => clear_unused_bindings_in_steps(&mut d.effect, used),
-            EffectOp::ForEachPlayerLoop { steps, .. } | EffectOp::RepeatSequence { steps, .. } => {
-                clear_unused_bindings_in_steps(steps, used);
-            }
-            EffectOp::PunisherChoice { spec } => {
-                clear_unused_bindings_in_steps(&mut spec.default_steps, used);
-                clear_unused_bindings_in_steps(&mut spec.unless_effect, used);
-            }
-            EffectOp::ConditionalSequence {
-                then_steps,
-                else_steps,
-                ..
-            } => {
-                clear_unused_bindings_in_steps(then_steps, used);
-                clear_unused_bindings_in_steps(else_steps, used);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rename_ref_bindings(r: &mut Ref, map: &HashMap<String, String>) {
-    if let Ref::Binding { name } = r
-        && let Some(new_name) = map.get(name)
-    {
-        *name = new_name.clone();
-    }
-}
-
-fn rename_player_ref_bindings(p: &mut PlayerRef, map: &HashMap<String, String>) {
-    match p {
-        PlayerRef::ControllerOf { of } | PlayerRef::OwnerOf { of } => {
-            rename_ref_bindings(of, map);
-        }
-        _ => {}
-    }
-}
-
-fn rename_filter_bindings(f: &mut ObjectFilter, map: &HashMap<String, String>) {
-    if let Some(ref mut c) = f.mana_value {
-        rename_amount_bindings(&mut c.value, map);
-    }
-    if let Some(ref mut c) = f.power {
-        rename_amount_bindings(&mut c.value, map);
-    }
-    if let Some(ref mut c) = f.toughness {
-        rename_amount_bindings(&mut c.value, map);
-    }
-    for p in &mut f.extra {
-        match p {
-            ObjectPredicate::SharesCardTypeWithBinding { binding } => {
-                if let Some(new_name) = map.get(binding) {
-                    *binding = new_name.clone();
-                }
-            }
-            ObjectPredicate::PowerOrToughness { cmp }
-            | ObjectPredicate::BasePowerOrToughness { cmp } => {
-                rename_amount_bindings(&mut cmp.value, map);
-            }
-            ObjectPredicate::ControllerRef { player } | ObjectPredicate::OwnerRef { player } => {
-                rename_player_ref_bindings(player, map);
-            }
-            ObjectPredicate::AnyOf { filters } => {
-                for sub in filters {
-                    rename_filter_bindings(sub, map);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rename_selector_bindings(sel: &mut Selector, map: &HashMap<String, String>) {
-    match sel {
-        Selector::Binding { name } => {
-            if let Some(new_name) = map.get(name) {
-                *name = new_name.clone();
-            }
-        }
-        Selector::All { filter } => rename_filter_bindings(filter, map),
-        Selector::PlayerRef { player } => rename_player_ref_bindings(player, map),
-        Selector::LibraryTop { player: Some(p) } => rename_player_ref_bindings(p, map),
-        _ => {}
-    }
-}
-
-fn rename_amount_bindings(amt: &mut Amount, map: &HashMap<String, String>) {
-    match amt {
-        Amount::ResultCount { of: Some(name) } => {
-            if let Some(new_name) = map.get(name) {
-                *name = new_name.clone();
-            }
-        }
-        Amount::Stat { of, .. }
-        | Amount::CountersOn { of, .. }
-        | Amount::LkiTotalCounters { of }
-        | Amount::DistinctCounterKindsOn { of } => rename_ref_bindings(of, map),
-        Amount::Count { of }
-        | Amount::TotalCountersAmong { filter: of }
-        | Amount::CountersAmong { filter: of, .. }
-        | Amount::CountersAmongControlled { filter: of, .. } => rename_filter_bindings(of, map),
-        Amount::CardsIn { of, .. }
-        | Amount::Life { of }
-        | Amount::EnergyCount { player: of }
-        | Amount::PlayerCounters { player: of, .. }
-        | Amount::PlayerCounterDifference { player: of, .. }
-        | Amount::Devotion {
-            player: Some(of), ..
-        } => rename_player_ref_bindings(of, map),
-        Amount::Conditional {
-            condition,
-            then_amt,
-            else_amt,
-        } => {
-            rename_condition_bindings(condition, map);
-            rename_amount_bindings(then_amt, map);
-            rename_amount_bindings(else_amt, map);
-        }
-        Amount::Difference { left, right } => {
-            rename_amount_bindings(left, map);
-            rename_amount_bindings(right, map);
-        }
-        Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
-            for a in args {
-                rename_amount_bindings(a, map);
-            }
-        }
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
-            rename_amount_bindings(of, map);
-        }
-        _ => {}
-    }
-}
-
-fn rename_condition_bindings(cond: &mut Condition, map: &HashMap<String, String>) {
-    match cond {
-        Condition::Compare { left, right, .. } => {
-            rename_amount_bindings(left, map);
-            rename_amount_bindings(right, map);
-        }
-        Condition::And { of } | Condition::Or { of } => {
-            for c in of {
-                rename_condition_bindings(c, map);
-            }
-        }
-        Condition::Not { of } => rename_condition_bindings(of, map),
-        Condition::MatchesFilter { target, filter, .. } => {
-            if let Some(r) = target {
-                rename_ref_bindings(r, map);
-            }
-            rename_filter_bindings(filter, map);
-        }
-        Condition::DiedThisWay { of: Some(r) } => rename_ref_bindings(r, map),
-        _ => {}
-    }
-}
-
-fn collect_sequential_binding_renames(
-    steps: &mut [EffectStep],
-    next_id: &mut usize,
-    map: &mut HashMap<String, String>,
-) {
-    for step in steps.iter_mut() {
-        if let Some(ref mut b) = step.bind_as {
-            let new_name = if let Some(existing) = map.get(b.as_str()) {
-                existing.clone()
-            } else {
-                let n = format!("b{}", *next_id);
-                *next_id += 1;
-                map.insert(b.clone(), n.clone());
-                n
-            };
-            *b = new_name;
-        }
-        if let Some(ref mut rt) = step.reflexive_trigger {
-            collect_sequential_binding_renames(&mut rt.effect, next_id, map);
-            if let Some(ref mut m) = rt.modal {
-                collect_sequential_binding_renames(&mut m.prefix_effect, next_id, map);
-                collect_sequential_binding_renames(&mut m.suffix_effect, next_id, map);
-                for mode in &mut m.modes {
-                    collect_sequential_binding_renames(&mut mode.effect, next_id, map);
-                }
-            }
-        }
-        match &mut step.op {
-            EffectOp::Connive {
-                for_each_convoking_creature_steps,
-            } => {
-                collect_sequential_binding_renames(for_each_convoking_creature_steps, next_id, map)
-            }
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => {
-                collect_sequential_binding_renames(win_effect, next_id, map);
-                collect_sequential_binding_renames(lose_effect, next_id, map);
-            }
-            EffectOp::RollDie { table, .. } => {
-                for b in table {
-                    collect_sequential_binding_renames(&mut b.effect, next_id, map);
-                }
-            }
-            EffectOp::VillainousChoice { options, .. } => {
-                for opt in options {
-                    collect_sequential_binding_renames(opt, next_id, map);
-                }
-            }
-            EffectOp::Vote { spec } => {
-                for s in &mut spec.per_option_effect {
-                    collect_sequential_binding_renames(s, next_id, map);
-                }
-                for s in &mut spec.per_winning_effect {
-                    collect_sequential_binding_renames(s, next_id, map);
-                }
-            }
-            EffectOp::DelayedTrigger {
-                delayed: Some(d), ..
-            } => collect_sequential_binding_renames(&mut d.effect, next_id, map),
-            EffectOp::ForEachPlayerLoop { steps, .. } | EffectOp::RepeatSequence { steps, .. } => {
-                collect_sequential_binding_renames(steps, next_id, map);
-            }
-            EffectOp::PunisherChoice { spec } => {
-                collect_sequential_binding_renames(&mut spec.default_steps, next_id, map);
-                collect_sequential_binding_renames(&mut spec.unless_effect, next_id, map);
-            }
-            EffectOp::ConditionalSequence {
-                then_steps,
-                else_steps,
-                ..
-            } => {
-                collect_sequential_binding_renames(then_steps, next_id, map);
-                collect_sequential_binding_renames(else_steps, next_id, map);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rename_bindings_in_steps(steps: &mut [EffectStep], map: &HashMap<String, String>) {
-    for step in steps.iter_mut() {
-        rename_selector_bindings(&mut step.subject, map);
-        if let Some(ref mut p) = step.actor {
-            rename_player_ref_bindings(p, map);
-        }
-        if let Some(ref mut amt) = step.amount {
-            rename_amount_bindings(amt, map);
-        }
-        if let Some(ref mut opt) = step.optional {
-            rename_player_ref_bindings(&mut opt.chooser, map);
-        }
-        if let Some(ref mut gate) = step.gate {
-            match gate {
-                StepGate::Condition { condition } => rename_condition_bindings(condition, map),
-                StepGate::Combined {
-                    condition: Some(c), ..
-                } => rename_condition_bindings(c, map),
-                _ => {}
-            }
-        }
-        if let Some(ref mut rt) = step.reflexive_trigger {
-            rename_bindings_in_steps(&mut rt.effect, map);
-            if let Some(ref mut m) = rt.modal {
-                rename_bindings_in_steps(&mut m.prefix_effect, map);
-                rename_bindings_in_steps(&mut m.suffix_effect, map);
-                for mode in &mut m.modes {
-                    rename_bindings_in_steps(&mut mode.effect, map);
-                }
-            }
-        }
-        match &mut step.op {
-            EffectOp::Damage {
-                source: Some(s), ..
-            } => rename_selector_bindings(s, map),
-            EffectOp::Move {
-                attached_to,
-                condition,
-                ..
-            } => {
-                if let Some(sel) = attached_to {
-                    rename_selector_bindings(sel, map);
-                }
-                if let Some(cond) = condition {
-                    rename_condition_bindings(cond, map);
-                }
-            }
-            EffectOp::MoveCounters { spec: Some(sp), .. } => {
-                rename_selector_bindings(&mut sp.from, map);
-            }
-            EffectOp::Exchange { spec } => {
-                if let Some(sel) = &mut spec.second {
-                    rename_selector_bindings(sel, map);
-                }
-            }
-            EffectOp::Fight { with, .. } => rename_selector_bindings(with, map),
-            EffectOp::Attach {
-                attach_object: Some(sel),
-                ..
-            } => rename_selector_bindings(sel, map),
-            EffectOp::BecomeCopy { copy_source, .. } => {
-                rename_selector_bindings(copy_source, map);
-            }
-            EffectOp::CastNameLock { name_ref, .. } => rename_ref_bindings(name_ref, map),
-            EffectOp::Connive {
-                for_each_convoking_creature_steps,
-            } => rename_bindings_in_steps(for_each_convoking_creature_steps, map),
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => {
-                rename_bindings_in_steps(win_effect, map);
-                rename_bindings_in_steps(lose_effect, map);
-            }
-            EffectOp::RollDie { table, .. } => {
-                for b in table {
-                    rename_bindings_in_steps(&mut b.effect, map);
-                }
-            }
-            EffectOp::VillainousChoice { options, .. } => {
-                for opt in options {
-                    rename_bindings_in_steps(opt, map);
-                }
-            }
-            EffectOp::Vote { spec } => {
-                for s in &mut spec.per_option_effect {
-                    rename_bindings_in_steps(s, map);
-                }
-                for s in &mut spec.per_winning_effect {
-                    rename_bindings_in_steps(s, map);
-                }
-            }
-            EffectOp::DelayedTrigger {
-                delayed: Some(d), ..
-            } => rename_bindings_in_steps(&mut d.effect, map),
-            EffectOp::ForEachPlayerLoop { steps, .. } | EffectOp::RepeatSequence { steps, .. } => {
-                rename_bindings_in_steps(steps, map);
-            }
-            EffectOp::PunisherChoice { spec } => {
-                rename_bindings_in_steps(&mut spec.default_steps, map);
-                rename_bindings_in_steps(&mut spec.unless_effect, map);
-                for c in &mut spec.unless_cost {
-                    if let magic_ir::CostDef::Sacrifice {
-                        target: magic_ir::CostObjectTarget::Filter { filter },
-                        ..
-                    } = c
-                    {
-                        rename_filter_bindings(filter, map);
-                    }
-                }
-            }
-            EffectOp::ConditionalSequence {
-                condition,
-                then_steps,
-                else_steps,
-            } => {
-                rename_condition_bindings(condition, map);
-                rename_bindings_in_steps(then_steps, map);
-                rename_bindings_in_steps(else_steps, map);
-            }
-            EffectOp::GrantPlayer {
-                next_main_phase_add_mana: Some((_, amt)),
-                ..
-            } => {
-                rename_amount_bindings(amt, map);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn has_any_binding(steps: &[EffectStep]) -> bool {
-    for step in steps {
-        if step.bind_as.is_some() {
-            return true;
-        }
-        if let Some(ref rt) = step.reflexive_trigger {
-            if has_any_binding(&rt.effect) {
-                return true;
-            }
-            if let Some(ref m) = rt.modal
-                && (has_any_binding(&m.prefix_effect)
-                    || has_any_binding(&m.suffix_effect)
-                    || m.modes.iter().any(|md| has_any_binding(&md.effect)))
-            {
-                return true;
-            }
-        }
-        let nested = match &step.op {
-            EffectOp::Connive {
-                for_each_convoking_creature_steps,
-            } => has_any_binding(for_each_convoking_creature_steps),
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => has_any_binding(win_effect) || has_any_binding(lose_effect),
-            EffectOp::RollDie { table, .. } => table.iter().any(|b| has_any_binding(&b.effect)),
-            EffectOp::VillainousChoice { options, .. } => {
-                options.iter().any(|o| has_any_binding(o))
-            }
-            EffectOp::Vote { spec } => {
-                spec.per_option_effect.iter().any(|s| has_any_binding(s))
-                    || spec.per_winning_effect.iter().any(|s| has_any_binding(s))
-            }
-            EffectOp::DelayedTrigger {
-                delayed: Some(d), ..
-            } => has_any_binding(&d.effect),
-            EffectOp::ForEachPlayerLoop { steps, .. } | EffectOp::RepeatSequence { steps, .. } => {
-                has_any_binding(steps)
-            }
-            EffectOp::PunisherChoice { spec } => {
-                has_any_binding(&spec.default_steps) || has_any_binding(&spec.unless_effect)
-            }
-            EffectOp::ConditionalSequence {
-                then_steps,
-                else_steps,
-                ..
-            } => has_any_binding(then_steps) || has_any_binding(else_steps),
-            _ => false,
-        };
-        if nested {
-            return true;
-        }
-    }
-    false
-}
-
-fn prune_unused_bindings(steps: &mut [EffectStep]) {
-    if !has_any_binding(steps) {
-        return;
-    }
-    let mut used = std::collections::HashSet::new();
-    collect_steps_bindings(steps, &mut used);
-    clear_unused_bindings_in_steps(steps, &used);
-    let mut next_id = 0usize;
-    let mut map = HashMap::new();
-    collect_sequential_binding_renames(steps, &mut next_id, &mut map);
-    map.retain(|k, v| k != v);
-    if !map.is_empty() {
-        rename_bindings_in_steps(steps, &map);
     }
 }
 

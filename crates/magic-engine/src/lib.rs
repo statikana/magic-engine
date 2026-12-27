@@ -37,6 +37,7 @@ pub mod session;
 pub mod stack;
 pub mod state;
 pub mod targets;
+mod things;
 pub mod triggers;
 pub mod turn;
 pub mod view;

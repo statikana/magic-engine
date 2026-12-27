@@ -2,6 +2,7 @@ pub mod error;
 pub mod input;
 pub mod intern;
 pub mod lexer;
+mod names;
 pub mod normalize;
 pub mod not_planned;
 pub mod overrides;

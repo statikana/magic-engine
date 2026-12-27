@@ -6,7 +6,7 @@ use crate::types::{
     CardTypeMask, ColorMask, CompareOp, CounterTarget, KeywordId, StackTargetKind, StatKind,
     SubtypeId, SupertypeMask, Zone, ZoneMask,
 };
-use crate::value::{Amount, Condition, PlayerRef};
+use crate::value::{Amount, Condition, PlayerRef, Ref};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +140,15 @@ impl<'de> Deserialize<'de> for FilterFlags {
     }
 }
 
+/// What two things can have in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Shared {
+    Color,
+    CreatureType,
+    CardType,
+}
+
 /// Rarer relational/dynamic predicates on [`ObjectFilter`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -158,13 +167,8 @@ pub enum ObjectPredicate {
     ControllerAndNotOwner {
         relation: RelativeControl,
     },
-    SameOwnerAsSource,
     ControlledByEnchantedPlayer,
     ControlledByChosenPlayer,
-    ControllerOfTarget {
-        index: u16,
-    },
-    ControllerOfEventObject,
     ControllerDealtCombatDamageBySelfThisTurn,
     DifferentControllers,
 
@@ -196,26 +200,23 @@ pub enum ObjectPredicate {
     NotOfChosenType,
     OfChosenColor,
     OfChosenName,
-    SameNameAsSource,
-    NotSameNameAsSource,
-    SameNameAsAffected,
-    SameNameAsLinkedExile,
+    SameNameAs {
+        of: Ref,
+    },
+    NotSameNameAs {
+        of: Ref,
+    },
     SameNameAsNontokenPermanent,
-    SameNameAsTarget {
-        index: u16,
-    },
     SharesTypeWithCommander,
-    SharesColorWithSelf,
-    SharesColorWithSpell,
-    SharesCreatureTypeWithSelf,
-    SharesCardTypeWithExiled,
-    SharesCardTypeWithBinding {
-        binding: String,
+    /// "That shares a creature type with it".
+    SharesWith {
+        what: Shared,
+        of: Ref,
     },
-    SharesSubtypeWithSacrificed,
 
-    TargetsSelf,
-    TargetsAttached,
+    Targets {
+        of: Ref,
+    },
     TargetsFilter {
         filter: Box<ObjectFilter>,
     },
@@ -242,18 +243,12 @@ pub enum ObjectPredicate {
     ManaValueParity {
         parity: ParityFilter,
     },
-    ManaValueEqualsSourcePower,
     ManaValueEqualsChosenNumber,
-    ManaValueLteEventObject,
-    ManaValueLtRevealedCostCard,
     ManaValueLteEventAmount,
     ManaValueLteTotalCounters,
     PowerGreaterThanBase,
     PowerEqualsToughness,
     ToughnessGreaterThanPower,
-    PowerLessThanSource,
-    PowerLtSelf,
-    PowerLteRevealedCostCard,
     PowerOrToughness {
         cmp: Compare,
     },

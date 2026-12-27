@@ -8,8 +8,7 @@ use magic_compiler::{Interner, RawCardInput, compile_card};
 use magic_ir::{
     AbilityDef, Affected, Amount, CardDef, CombatRuleSpec, Condition, CounterReplacementZone,
     DealtDamageExileScope, Duration, EffectOp, EtbChoiceSpec, LayerMod, MultiplierTarget,
-    OpponentDiscardToBattlefield, ReplacementWith, RestrictionKind, RuleMod, SacrificedStatKind,
-    StaticBody, Zone,
+    OpponentDiscardToBattlefield, ReplacementWith, RestrictionKind, RuleMod, StaticBody, Zone,
 };
 
 fn synth_card(
@@ -450,7 +449,7 @@ fn m4_effects_counter_exile_damage_exile_combat_grants_animates_and_wheel() {
         &d_sl.faces[0].abilities[0],
         AbilityDef::Activated(a) if matches!(
             a.effect.first().and_then(|st| st.amount.as_deref()),
-            Some(Amount::SacrificedCostStat { stat: SacrificedStatKind::Toughness })
+            Some(Amount::Stat { of: magic_ir::Ref::Sacrificed, stat: magic_ir::StatKind::Toughness, lki: true })
         )
     ));
 
