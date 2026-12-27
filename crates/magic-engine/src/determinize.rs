@@ -1593,6 +1593,8 @@ mod tests {
         magic_ir::EffectStep {
             op: magic_ir::EffectOp::Search {
                 spec: Box::new(magic_ir::SearchSpec {
+                    and_one: vec![],
+                    share_land_type: false,
                     filter: Box::new(magic_ir::ObjectFilter {
                         types_any: CardTypeMask::LAND,
                         ..Default::default()

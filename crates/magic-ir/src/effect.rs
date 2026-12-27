@@ -581,6 +581,12 @@ pub struct SearchDestination {
 #[serde(deny_unknown_fields)]
 pub struct SearchSpec {
     pub filter: Box<ObjectFilter>,
+    /// "A Forest card and a Plains card": one of each of these as well.
+    #[serde(default)]
+    pub and_one: Vec<ObjectFilter>,
+    /// "That share a land type".
+    #[serde(default)]
+    pub share_land_type: bool,
     pub count: u16,
     #[serde(default)]
     pub up_to: bool,

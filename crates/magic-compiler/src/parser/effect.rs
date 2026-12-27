@@ -12693,6 +12693,23 @@ fn parse_search_clause(
             && contains_word_ci(s, "or")
             && parts.iter().all(|p| is_numeric_mana_pip(p))
     };
+    let kinds = FilterOpts {
+        default_zone: ZoneMask::empty(),
+        strip_trailing_card: true,
+        ..Default::default()
+    };
+    let mut and_one = Vec::new();
+    let another = [" and a ", " and an ", " and/or a ", " and/or an "];
+    let split = another.iter().find_map(|and| {
+        let (one, other) = filter_str.split_once(and)?;
+        (one.ends_with(" card") && other.ends_with(" card")).then_some((one, other))
+    });
+    if let Some((one, other)) = split
+        && let Some(other) = parse_object_phrase_in(other, ctx, kinds, &*state)
+    {
+        and_one.push(other);
+        filter_str = one;
+    }
     let filter = if let Some(after_basic) = strip_prefix_word_ci(filter_str, "basic")
         && let Some(mid) = strip_suffix_word_ci(after_basic, "card")
             .or_else(|| strip_suffix_word_ci(after_basic, "cards"))
@@ -12829,6 +12846,8 @@ fn parse_search_clause(
             tapped: if is_capenna_m { false } else { tapped_op },
             spec: Box::new(SearchSpec {
                 filter: Box::new(filter),
+                and_one,
+                share_land_type: contains_word_ci(filter_raw, "that share a land type"),
                 count,
                 up_to,
                 stated_quality: has_quality,

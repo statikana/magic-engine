@@ -975,7 +975,8 @@ pub struct DamagePreventionShield {
 pub enum ReplaceableEventKind {
     ZoneChange {
         object: ObjectId,
-        from: Zone,
+        /// `None` for a token that's being created.
+        from: Option<Zone>,
         to: Zone,
         controller: PlayerId,
     },

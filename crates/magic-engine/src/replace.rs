@@ -270,6 +270,39 @@ pub fn resolve_create_token(
     )
 }
 
+/// What a new token enters like: tapped, with counters, as a copy (CR 614.12). It's there already, and
+/// so is whatever was created along with it, which has no say in this.
+pub(crate) fn resolve_token_entering(
+    state: &mut GameState,
+    token: ObjectId,
+    controller: PlayerId,
+    made: &[ObjectId],
+) -> Result<ReplacementResult, EngineError> {
+    let tapped = |o: &crate::state::GameObject| o.flags.contains(ObjectFlags::TAPPED);
+    let event = ReplaceableEventKind::ZoneChange {
+        object: token,
+        from: None,
+        to: Zone::Battlefield,
+        controller,
+    };
+    let mods = ReplacementAccumulatedMods {
+        move_opts: Some(crate::zones::MoveRawOptions {
+            controller: Some(controller),
+            to_player: Some(controller),
+            enter_tapped: state.object(token).is_some_and(tapped),
+            together: made.to_vec(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    resolve_replacements(
+        state,
+        event,
+        mods,
+        ReplacementContinuation::CreateTokenEffect,
+    )
+}
+
 pub fn resolve_untap(
     state: &mut GameState,
     object: ObjectId,
@@ -1437,7 +1470,7 @@ fn what_it_enters_on(
     let maybe = said || opts.entered_transformed || crate::stack::is_aura_spell(state, object);
     // It becomes a creature when there's nothing left to be on (CR 702.103e).
     let bestowed = |o: &crate::state::GameObject| o.flags.contains(ObjectFlags::BESTOWED);
-    if from == Zone::Battlefield
+    if from.is_none_or(|from| from == Zone::Battlefield)
         || mods.skipped
         || mods.execute_instead.is_some()
         || opts.enter_face_down.is_some()
@@ -1633,7 +1666,7 @@ fn collect_applicable_candidates(
         to: Zone::Battlefield,
         controller,
     } = event
-        && *from != Zone::Battlefield
+        && from.is_some_and(|from| from != Zone::Battlefield)
     {
         return with_hypothetical_battlefield_presence(
             state,
@@ -1730,6 +1763,20 @@ fn collect_candidates_on_current_board(
 ) -> Vec<Candidate> {
     let cache = state.evaluate_board();
     let mut out: Vec<Candidate> = Vec::new();
+    let entering_with: Vec<ObjectId> = match (event, &mods.move_opts) {
+        (
+            ReplaceableEventKind::ZoneChange {
+                object,
+                to: Zone::Battlefield,
+                ..
+            },
+            Some(opts),
+        ) => {
+            let others = opts.together.iter().filter(|o| o.index != object.index);
+            others.copied().collect()
+        }
+        _ => Vec::new(),
+    };
 
     // 1. Scan active battlefield permanents & Command emblems across non-lost players.
     for p in state.players() {
@@ -1744,6 +1791,10 @@ fn collect_candidates_on_current_board(
                 continue;
             }
             if src_obj.zone == Zone::Command && !src_obj.flags.contains(ObjectFlags::IS_EMBLEM) {
+                continue;
+            }
+            // What enters at the same time has no say in how this enters (CR 614.12).
+            if entering_with.iter().any(|o| o.index == src_id.index) {
                 continue;
             }
             let eval_obj = cache.get(src_id);
@@ -1859,7 +1910,7 @@ fn collect_candidates_on_current_board(
     } = event
         && let Some(mov_obj) = state.object(*object)
     {
-        if *from != Zone::Battlefield && *to != Zone::Battlefield {
+        if from.is_some_and(|from| from != Zone::Battlefield) && *to != Zone::Battlefield {
             for ab in active_abilities_with_card_def(state, *object, mov_obj, |_| true) {
                 if let AbilityDef::Replacement(rep_ab) = ab.ability {
                     let source_id = ReplacementSourceId::printed_component(
@@ -1896,7 +1947,7 @@ fn collect_candidates_on_current_board(
             }
         }
 
-        if *from == Zone::Battlefield && *to == Zone::Graveyard {
+        if *from == Some(Zone::Battlefield) && *to == Zone::Graveyard {
             if let Some(fin_cid) = state.db().counter_id("finality")
                 && state.counter_count(*object, fin_cid) > 0
             {
@@ -2744,7 +2795,7 @@ fn matches_replacement_def(
             {
                 if !*from_anywhere
                     && !det_from.is_empty()
-                    && !det_from.contains(ZoneMask::from_zone(*from))
+                    && !from.is_some_and(|from| det_from.contains(ZoneMask::from_zone(from)))
                 {
                     return false;
                 }
@@ -2754,7 +2805,7 @@ fn matches_replacement_def(
                     return false;
                 }
                 if let Some(nf) = not_from_zone
-                    && *nf == *from
+                    && Some(*nf) == *from
                 {
                     return false;
                 }
@@ -2776,7 +2827,7 @@ fn matches_replacement_def(
             }
             if let ReplacementWith::ZoneChange { mod_spec } = &def.with {
                 if let Some(scope) = mod_spec.dealt_damage_exile_on_die {
-                    if *from != Zone::Battlefield || *to != Zone::Graveyard {
+                    if *from != Some(Zone::Battlefield) || *to != Zone::Graveyard {
                         return false;
                     }
                     let dealt_ok = state.rare(*object).is_some_and(|r| match scope {
@@ -2810,19 +2861,19 @@ fn matches_replacement_def(
                     }
                 }
                 if mod_spec.dies_exile_and_reflexive.is_some()
-                    && (*from != Zone::Battlefield
+                    && (*from != Some(Zone::Battlefield)
                         || *to != Zone::Graveyard
                         || state.object(*object).is_none_or(|o| o.is_token()))
                 {
                     return false;
                 }
                 if mod_spec.exile_and_extra_turn_on_bf_to_gy
-                    && (*from != Zone::Battlefield || *to != Zone::Graveyard)
+                    && (*from != Some(Zone::Battlefield) || *to != Zone::Graveyard)
                 {
                     return false;
                 }
                 if mod_spec.opponent_discard_to_battlefield.is_some() {
-                    if *from != Zone::Hand || *to != Zone::Graveyard {
+                    if *from != Some(Zone::Hand) || *to != Zone::Graveyard {
                         return false;
                     }
                     let Some(move_opts) = &mods.move_opts else {
@@ -2874,7 +2925,7 @@ fn matches_replacement_def(
                 }
             }
             !(matches!(def.with, ReplacementWith::RegenerateSelfOnDestroy)
-                && (*from != Zone::Battlefield || *to != Zone::Graveyard))
+                && (*from != Some(Zone::Battlefield) || *to != Zone::Graveyard))
         }
         (
             EventKind::DrawReplacement | EventKind::DrawCard,
@@ -4374,12 +4425,12 @@ fn etb_eval_context<'a>(
 fn with_eval_on_bf_context<R>(
     state: &mut GameState,
     id: ObjectId,
-    from: Zone,
+    from: Option<Zone>,
     controller: PlayerId,
     mods: &ReplacementAccumulatedMods,
     f: impl FnOnce(&GameState) -> R,
 ) -> R {
-    if from != Zone::Battlefield {
+    if from.is_some_and(|from| from != Zone::Battlefield) {
         with_hypothetical_battlefield_presence(state, id, controller, mods, f)
     } else {
         f(state)
@@ -5754,7 +5805,7 @@ pub(crate) fn is_battlefield_entry_blocked_by_static(
     controller: PlayerId,
     mods: &ReplacementAccumulatedMods,
 ) -> bool {
-    with_eval_on_bf_context(state, object, from, controller, mods, |state| {
+    with_eval_on_bf_context(state, object, Some(from), controller, mods, |state| {
         let cache = state.evaluate_board();
         let obj_types = cache
             .get(object)
@@ -5830,7 +5881,7 @@ pub(crate) fn can_pre_block_battlefield_entry(
 ) -> bool {
     let event = ReplaceableEventKind::ZoneChange {
         object,
-        from,
+        from: Some(from),
         to: Zone::Battlefield,
         controller,
     };
@@ -7748,7 +7799,7 @@ mod tests {
             chooser: PlayerId(0),
             event: ReplaceableEventKind::ZoneChange {
                 object: c_id,
-                from: Zone::Hand,
+                from: Some(Zone::Hand),
                 to: Zone::Battlefield,
                 controller: PlayerId(0),
             },

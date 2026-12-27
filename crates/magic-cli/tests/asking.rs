@@ -521,3 +521,64 @@ fn search_for_none() {
     let asking = state(&t).pending_prompt();
     assert!(asking.is_none_or(|p| !matches!(p.request, ChoiceRequest::ChooseObjects { .. })));
 }
+
+fn land(id: &str, name: &str) -> RawCardInput {
+    card(id, name, "", &format!("Basic Land — {name}"), "")
+}
+
+/// Somebody with this spell, and Forests and Plains in the library.
+fn among_lands(text: &str) -> Table {
+    let all = [
+        spell(text),
+        land("t_forest", "Forest"),
+        land("t_plains", "Plains"),
+        bear(),
+    ];
+    let mine = ["t_ask", "t_forest", "t_forest", "t_plains", "t_plains"];
+    let mut t = Table::new(&all, &[&mine, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_ask", vec![]);
+    t
+}
+
+/// The names of what can be found now.
+fn to_find(t: &Table) -> Vec<(ObjectId, String)> {
+    let (_, ChoiceRequest::ChooseObjects { candidates, .. }) = asked(t) else {
+        panic!("which one?")
+    };
+    let name = |&id: &ObjectId| {
+        let card = t.db.get(state(t).object(id).unwrap().card_def).unwrap();
+        (id, card.name.clone())
+    };
+    candidates.iter().map(name).collect()
+}
+
+/// "A Forest card and a Plains card": one of each, and they enter together.
+#[test]
+fn search_for_one_of_each() {
+    let mut t = among_lands(
+        "Search your library for a Forest card and a Plains card, put them onto the battlefield tapped, then shuffle.",
+    );
+    for kind in ["Forest", "Plains"] {
+        let found = to_find(&t);
+        assert!(found.iter().all(|(_, name)| name == kind), "{found:?}");
+        assert!(state(&t).player(ME).unwrap().battlefield.is_empty());
+        t.say(pick(found[0].0));
+    }
+    assert_eq!((t.count(ME, "t_forest"), t.count(ME, "t_plains")), (1, 1));
+}
+
+/// "That share a land type": the second goes with the first.
+#[test]
+fn search_for_two_of_a_kind() {
+    let mut t = among_lands(
+        "Search your library for up to two basic land cards that share a land type, put them onto the battlefield tapped, then shuffle.",
+    );
+    let first = to_find(&t);
+    assert!(first.iter().any(|(_, name)| *name != first[0].1));
+    t.say(pick(first[0].0));
+    let second = to_find(&t);
+    assert!(second.iter().all(|(_, name)| *name == first[0].1));
+    t.say(pick(second[0].0));
+    assert_eq!(state(&t).player(ME).unwrap().battlefield.len(), 2);
+}

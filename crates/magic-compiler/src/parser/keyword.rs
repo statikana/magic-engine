@@ -3884,6 +3884,8 @@ pub fn parse_keyword_line(
                 effect: vec![EffectStep {
                     op: EffectOp::Search {
                         spec: Box::new(SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(search_filter),
                             count: 1,
                             up_to: true,

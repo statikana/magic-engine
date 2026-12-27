@@ -441,7 +441,7 @@ pub fn move_object(
 
     let event = ReplaceableEventKind::ZoneChange {
         object: id,
-        from: from_zone,
+        from: Some(from_zone),
         to: dest,
         controller: target_ctrl,
     };
@@ -484,7 +484,7 @@ pub(crate) fn finalize_zone_move(
 ) -> Result<MoveObjectOutcome, EngineError> {
     let ReplaceableEventKind::ZoneChange {
         object,
-        from,
+        from: Some(from),
         to,
         controller,
     } = outcome.event
@@ -635,7 +635,7 @@ fn push_etb_counter(
     }
 }
 
-fn compute_intrinsic_etb_counters(
+pub(crate) fn compute_intrinsic_etb_counters(
     state: &GameState,
     id: ObjectId,
 ) -> SmallVec<[(magic_ir::CounterId, u32); 2]> {
@@ -1023,9 +1023,6 @@ pub fn create_token_copy_raw(
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
-    }
     crate::effects::give_token_abilities(state, oid);
     Ok(oid)
 }
@@ -1103,9 +1100,6 @@ pub fn create_token_copy_from_lki_raw(
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
-    }
     crate::effects::give_token_abilities(state, oid);
     Ok(oid)
 }
@@ -4288,7 +4282,9 @@ mod tests {
         .unwrap();
         let tok_pw =
             create_token_copy_from_lki_raw(&mut state, PlayerId(0), &lki_pw, None, false).unwrap();
-        assert_eq!(state.counter_count(tok_pw, loyalty_cid), 3);
+        let loyalty = compute_intrinsic_etb_counters(&state, tok_pw);
+        assert_eq!(loyalty[..], [(loyalty_cid, 3)]);
+        crate::events::put_counters(&mut state, tok_pw, loyalty_cid, 3, None);
         let _ = state.evaluate_board();
         assert_eq!(
             crate::sba::check_sbas(&mut state).unwrap(),
@@ -4297,7 +4293,8 @@ mod tests {
         assert_eq!(state.object(tok_pw).unwrap().zone, Zone::Battlefield);
 
         let tok_pw2 = create_token_copy_raw(&mut state, PlayerId(0), tok_pw, None, false).unwrap();
-        assert_eq!(state.counter_count(tok_pw2, loyalty_cid), 3);
+        let loyalty = compute_intrinsic_etb_counters(&state, tok_pw2);
+        assert_eq!(loyalty[..], [(loyalty_cid, 3)]);
 
         // 5. Synth Doubler-style PutCounters multiplier doubles ETB loyalty (6) and defense (10).
         let doubler_hand = spawn_hand(&mut state, CardDefId(3));

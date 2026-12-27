@@ -882,7 +882,7 @@ fn apply_resolved_create_token(
     state: &mut GameState,
     bind_as: Option<&str>,
     out: &ReplacementOutcome,
-) -> Result<Vec<ObjectId>, EngineError> {
+) -> Result<Vec<ObjectId>, Stop> {
     if out.mods.skipped {
         return Ok(Vec::new());
     }
@@ -937,7 +937,7 @@ fn apply_resolved_create_token(
         }
     }
 
-    tokens_entered(state, *controller, &created_ids);
+    let created_ids = tokens_enter(state, *controller, created_ids)?;
     if opts.attacking && state.combat().active {
         let def = state
             .players()
@@ -1036,7 +1036,76 @@ pub(crate) fn create_tokens(
     let source = opts.created_by_source;
     let out = replace::resolve_create_token(state, player, token, count, source, opts)?;
     let out = ask::decided(state, out)?;
-    Ok(apply_resolved_create_token(state, bind_as, &out)?)
+    apply_resolved_create_token(state, bind_as, &out)
+}
+
+/// These tokens have been made, all at once. Each enters like anything else: tapped, with counters, or
+/// not at all, if something says so. Gives those that did.
+pub(crate) fn tokens_enter(
+    state: &mut GameState,
+    player: PlayerId,
+    made: Vec<ObjectId>,
+) -> Result<Vec<ObjectId>, Stop> {
+    let mut entered = Vec::new();
+    for &token in &made {
+        let how = replace::resolve_token_entering(state, token, player, &made)?;
+        let how = ask::decided(state, how)?;
+        if let Some(counters) = as_it_enters(state, token, &how) {
+            for (counter, n) in counters {
+                super::counters_mods::add_counters(state, token, counter, n, player)?;
+            }
+            entered.push(token);
+        }
+    }
+    tokens_entered(state, player, &entered);
+    Ok(entered)
+}
+
+/// The counters it enters with, or nothing if it isn't created after all.
+pub(crate) fn as_it_enters(
+    state: &mut GameState,
+    token: ObjectId,
+    how: &ReplacementOutcome,
+) -> Option<Vec<(magic_ir::CounterId, u32)>> {
+    let crate::state::ReplaceableEventKind::ZoneChange { to, controller, .. } = how.event else {
+        return None;
+    };
+    let mods = &how.mods;
+    let host = state.object(token)?.controller;
+    if mods.skipped || mods.execute_instead.is_some() || to != Zone::Battlefield {
+        if let Some(p) = state.player_mut(host) {
+            p.battlefield.retain(|&id| id != token);
+        }
+        let _ = state.remove_object(token);
+        state.mark_dirty(DirtyMask::TOPOLOGY);
+        return None;
+    }
+    if host != controller {
+        if let Some(p) = state.player_mut(host) {
+            p.battlefield.retain(|&id| id != token);
+        }
+        if let Some(p) = state.player_mut(controller) {
+            p.battlefield.push(token);
+        }
+        if let Some(rare) = state.rare_or_default(token) {
+            rare.default_controller = Some(controller);
+        }
+    }
+    let o = state.object_mut(token)?;
+    o.controller = controller;
+    if let Some(tapped) = mods.enter_tapped {
+        o.flags.set(ObjectFlags::TAPPED, tapped);
+    }
+    if mods.enters_prepared {
+        o.flags.insert(ObjectFlags::PREPARED);
+    }
+    if mods.becomes_day_if_neither && state.day_night().is_none() {
+        state.set_day_night(Some(false));
+    }
+    state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::TAPPED | DirtyMask::DESIGNATIONS);
+    let mut counters = zones::compute_intrinsic_etb_counters(state, token).to_vec();
+    counters.extend(mods.extra_counters.iter().copied());
+    Some(counters)
 }
 
 fn resolve_copy_lki(state: &GameState, target: ObjectId) -> Option<Arc<LkiSnapshot>> {
@@ -1239,7 +1308,7 @@ pub(crate) fn exec_copy_permanent(
         }
         made.push(token);
     }
-    tokens_entered(state, ctrl, &made);
+    let made = tokens_enter(state, ctrl, made)?;
     let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &made);
     Ok(StepExecOutcome::Done)

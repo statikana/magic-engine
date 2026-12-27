@@ -711,6 +711,8 @@ fn synth_pausable_vm_scry_search_optional_and_bind_as_lki() {
     let mut opt_search = effect_step(
         EffectOp::Search {
             spec: Box::new(SearchSpec {
+                and_one: vec![],
+                share_land_type: false,
                 filter: Box::new(ObjectFilter {
                     types_any: CardTypeMask::LAND,
                     ..Default::default()

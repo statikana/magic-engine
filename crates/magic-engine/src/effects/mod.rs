@@ -1731,6 +1731,8 @@ mod tests {
         let mut state = synth_db_and_state(false);
         let search_step = make_step(EffectOp::Search {
             spec: Box::new(magic_ir::SearchSpec {
+                and_one: vec![],
+                share_land_type: false,
                 filter: Box::new(ObjectFilter {
                     types_any: CardTypeMask::LAND,
                     ..Default::default()
@@ -6512,6 +6514,8 @@ mod tests {
         let db = Arc::new(state.db().clone());
         let search_step = make_step(EffectOp::Search {
             spec: Box::new(magic_ir::SearchSpec {
+                and_one: vec![],
+                share_land_type: false,
                 filter: Box::new(ObjectFilter {
                     types_any: CardTypeMask::LAND,
                     ..Default::default()
@@ -7892,6 +7896,8 @@ mod tests {
             let mut state = synth_db_and_state(false);
             let step = make_step(EffectOp::Search {
                 spec: Box::new(magic_ir::SearchSpec {
+                    and_one: vec![],
+                    share_land_type: false,
                     filter: Box::new(ObjectFilter {
                         types_any: CardTypeMask::LAND,
                         ..Default::default()

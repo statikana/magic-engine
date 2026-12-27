@@ -754,6 +754,8 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                 vec![effect_step(
                     EffectOp::Search {
                         spec: Box::new(SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::LAND,
                                 ..Default::default()

@@ -2302,6 +2302,8 @@ fn t2_f13_01_choose_objects_min_zero_on_empty_candidates_no_deadlock() {
                 vec![effect_step(
                     EffectOp::Search {
                         spec: Box::new(magic_ir::SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::PLANESWALKER,
                                 ..Default::default()

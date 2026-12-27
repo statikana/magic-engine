@@ -5675,6 +5675,8 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                 vec![effect_step(
                     EffectOp::Search {
                         spec: Box::new(SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::LAND,
                                 ..Default::default()
@@ -6371,6 +6373,8 @@ fn t1_f13_02_pausable_resolution_frame_cr608_2n() {
                     effect_step(
                         EffectOp::Search {
                             spec: Box::new(magic_ir::SearchSpec {
+                                and_one: vec![],
+                                share_land_type: false,
                                 filter: Box::new(ObjectFilter {
                                     types_any: CardTypeMask::CREATURE,
                                     ..Default::default()

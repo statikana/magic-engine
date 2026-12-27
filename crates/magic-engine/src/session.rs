@@ -1936,6 +1936,8 @@ mod tests {
                     effect: vec![EffectStep {
                         op: EffectOp::Search {
                             spec: Box::new(SearchSpec {
+                                and_one: vec![],
+                                share_land_type: false,
                                 filter: Box::new(ObjectFilter::default()),
                                 count: 1,
                                 up_to: false,

@@ -429,7 +429,7 @@ fn finalize_resolved_stack_entry(
                     let token_id =
                         create_token_copy_raw(state, entry.controller, object, None, false)?;
                     attach_as_it_enters(state, token_id, attach_target);
-                    crate::events::tokens_entered(state, entry.controller, &[token_id]);
+                    enters_as_a_token(state, token_id, entry.controller)?;
                 }
                 let _ = state.remove_object(object);
             } else if is_permanent {
@@ -1104,6 +1104,29 @@ pub(crate) fn is_aura_spell(state: &GameState, object: ObjectId) -> bool {
     active_face_view(state, object).is_some_and(|v| {
         v.types.contains(CardTypeMask::ENCHANTMENT) && v.subtypes.contains(&aura_sid)
     })
+}
+
+/// A copy of a permanent spell becomes a token (CR 707.10f). It enters like any other, except that
+/// nobody can be asked anything here.
+fn enters_as_a_token(
+    state: &mut GameState,
+    token: ObjectId,
+    player: PlayerId,
+) -> Result<(), EngineError> {
+    let mut asked = state.clone();
+    let how = crate::replace::resolve_token_entering(&mut asked, token, player, &[token])?;
+    if let crate::ReplacementResult::Resolved(how) = how {
+        *state = asked;
+        let counters = crate::effects::zones_tokens::as_it_enters(state, token, &how);
+        let Some(counters) = counters else {
+            return Ok(());
+        };
+        for (counter, n) in counters {
+            crate::events::put_counters(state, token, counter, n, Some(player));
+        }
+    }
+    crate::events::tokens_entered(state, player, &[token]);
+    Ok(())
 }
 
 fn apply_mutate_merge(

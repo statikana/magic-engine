@@ -356,7 +356,7 @@ pub(crate) fn exec_search(
     };
     let shuffle_library = !spec.shuffle_only_if_library || zones_mask.contains(ZoneMask::LIBRARY);
 
-    let found = |state: &GameState| -> Vec<ObjectId> {
+    let found = |state: &GameState, kind: &magic_ir::ObjectFilter| -> Vec<ObjectId> {
         let Some(p) = state.player(searched_player) else {
             return Vec::new();
         };
@@ -375,7 +375,7 @@ pub(crate) fn exec_search(
             }
         }
         with_vm_eval(state, |ctx, _| {
-            all.retain(|&id| matches_object_filter(state, id, &spec.filter, ctx));
+            all.retain(|&id| matches_object_filter(state, id, kind, ctx));
         });
         if spec.different_names {
             let mut names = Vec::new();
@@ -388,7 +388,7 @@ pub(crate) fn exec_search(
         }
         all
     };
-    let all = found(state);
+    let all = found(state, &spec.filter);
     // "For each creature exiled this way, search for a card": as many as that is.
     let wanted = match step.amount.as_deref() {
         None | Some(magic_ir::Amount::Const { .. }) => i32::from(spec.count),
@@ -396,7 +396,7 @@ pub(crate) fn exec_search(
     } as usize;
     // CR 701.23b: whoever looks for a certain kind of card may find none.
     let may_fail = spec.up_to || spec.stated_quality;
-    let mut found: Vec<(&SearchDestination, Vec<ObjectId>)> = Vec::new();
+    let mut found_for: Vec<(&SearchDestination, Vec<ObjectId>)> = Vec::new();
     let places = &spec.destinations;
     if places.windows(2).any(|two| two[0] != two[1]) {
         // One goes here and one goes there.
@@ -409,15 +409,34 @@ pub(crate) fn exec_search(
             };
             let name = printed_name(state, id);
             left.retain(|&o| o != id && !(spec.different_names && printed_name(state, o) == name));
-            found.push((to, one));
+            found_for.push((to, one));
         }
+    } else if let Some(to) = places.first().filter(|_| !spec.and_one.is_empty()) {
+        let mut picked = Vec::new();
+        for kind in std::iter::once(&*spec.filter).chain(&spec.and_one) {
+            let left = not_in(&found(state, kind), &picked);
+            picked.extend(ask::which(state, chooser, About::Search, left, 0..=1)?);
+        }
+        found_for.push((to, picked));
+    } else if let Some(to) = places.first().filter(|_| spec.share_land_type) {
+        let mut left = all;
+        let mut picked = Vec::new();
+        while picked.len() < wanted {
+            let one = ask::which(state, chooser, About::Search, left.clone(), 0..=1)?;
+            let Some(&id) = one.first() else {
+                break;
+            };
+            left.retain(|&o| o != id && share_a_subtype(state, o, id));
+            picked.push(id);
+        }
+        found_for.push((to, picked));
     } else if let Some(to) = places.first() {
         let least = if may_fail { 0 } else { wanted };
         let picked = ask::which(state, chooser, About::Search, all, least..=wanted)?;
-        found.push((to, picked));
+        found_for.push((to, picked));
     }
     // "Then shuffle and put that card on top": what stays in the library waits for that.
-    let (stays, goes): (Vec<_>, Vec<_>) = found
+    let (stays, goes): (Vec<_>, Vec<_>) = found_for
         .into_iter()
         .partition(|(to, _)| to.zone == Zone::Library);
     let mut moved = Vec::new();
@@ -438,6 +457,15 @@ pub(crate) fn exec_search(
         record_step_bindings(state, step.bind_as.as_deref(), &[]);
     }
     Ok(StepExecOutcome::Done)
+}
+
+fn share_a_subtype(state: &GameState, a: ObjectId, b: ObjectId) -> bool {
+    let printed = |id| {
+        let card = state.db().get(state.object(id)?.card_def)?;
+        Some(&card.faces.first()?.characteristics.subtypes)
+    };
+    let both = printed(a).zip(printed(b));
+    both.is_some_and(|(a, b)| a.iter().any(|s| b.contains(s)))
 }
 
 fn printed_name(state: &GameState, id: ObjectId) -> Option<String> {
@@ -1236,8 +1264,9 @@ pub(crate) fn exec_populate(
     let one = ask::which(state, ctrl, About::Copy, token_cands, 1..=1)?;
     for id in one {
         let token = zones::create_token_copy_raw(state, ctrl, id, None, false)?;
-        crate::events::tokens_entered(state, ctrl, &[token]);
-        append_step_binding(state, step.bind_as.as_deref(), token, None);
+        for token in super::zones_tokens::tokens_enter(state, ctrl, vec![token])? {
+            append_step_binding(state, step.bind_as.as_deref(), token, None);
+        }
     }
     Ok(StepExecOutcome::Done)
 }
