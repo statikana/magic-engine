@@ -280,6 +280,9 @@ pub struct CopiableState {
     pub modifications: Option<CopyModificationSpec>,
 }
 
+// No number in it is ever NaN.
+impl Eq for CopiableState {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MergedComponent {
     pub card_def: CardDefId,
@@ -351,6 +354,9 @@ pub struct RareObjectState {
     pub token_spec: Option<Arc<TokenSpec>>,
     #[serde(with = "opt_arc_serde")]
     pub copiable: Option<Arc<CopiableState>>,
+    /// The continuous effects that give it what it says itself (`copying.rs`).
+    #[serde(default)]
+    pub own_abilities: SmallVec<[u64; 2]>,
     #[serde(with = "opt_arc_serde")]
     pub face_down: Option<Arc<FaceDownSpec>>,
     pub known_to_players: SmallVec<[PlayerId; 4]>,
@@ -441,6 +447,7 @@ impl RareObjectState {
             && !self.doesnt_untap_next_untap
             && self.switched_pt_count == 0
             && self.created_by_source.is_none()
+            && self.own_abilities.is_empty()
             && self.chosen_colors.is_empty()
             && self.chosen_players.is_empty()
             && self.chosen_anchor_word.is_none()
@@ -679,6 +686,11 @@ pub struct LkiSnapshot {
     pub chosen_subtype: Option<SubtypeId>,
     pub chosen_card_name: Option<String>,
     pub active_face_index: u8,
+    /// What it was a copy of, and what it was made with.
+    #[serde(with = "opt_arc_serde")]
+    pub copiable: Option<Arc<CopiableState>>,
+    #[serde(with = "opt_arc_serde")]
+    pub token_spec: Option<Arc<TokenSpec>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -975,7 +987,8 @@ pub struct DamagePreventionShield {
 pub enum ReplaceableEventKind {
     ZoneChange {
         object: ObjectId,
-        from: Zone,
+        /// `None` for a token that's being created.
+        from: Option<Zone>,
         to: Zone,
         controller: PlayerId,
     },
@@ -1713,6 +1726,9 @@ pub struct RareTurnState {
     pub must_attack_next_combat: Vec<ObjectId>,
     pub must_attack_player_this_turn: Vec<(ObjectId, PlayerId)>,
     pub timed_copiable_backups: Vec<TimedCopiableBackup>,
+    /// What a shield counter protects from the damage that's being dealt now, all of it.
+    #[serde(default)]
+    pub shielded_now: Vec<ObjectId>,
 }
 
 impl RareTurnState {
@@ -1728,6 +1744,7 @@ impl RareTurnState {
             && self.must_attack_next_combat.is_empty()
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
+            && self.shielded_now.is_empty()
     }
 }
 
@@ -1787,6 +1804,8 @@ pub struct ResolutionVmState {
     pub event_lki: Option<Arc<LkiSnapshot>>,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
+    #[serde(default)]
+    pub event_item: Option<StackItemId>,
     pub defending_player: Option<PlayerId>,
     /// What it has done so far (`did.rs`), and which step it's at.
     pub did: Vec<crate::did::Did>,
@@ -4935,6 +4954,8 @@ mod tests {
         }
 
         let snap_lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: obj_id,
             card_def: CardDefId(0),
             name: "Card 0".into(),
@@ -5392,6 +5413,8 @@ mod tests {
         state.pending_sba_in_cleanup = true;
 
         let lki_snap = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: obj_id,
             card_def: CardDefId(0),
             name: "Synth Bear 0".into(),
@@ -5495,6 +5518,8 @@ mod tests {
 
         let make_lki = |id: ObjectId, name: &str, attached_ids: SmallVec<[ObjectId; 2]>| {
             Arc::new(LkiSnapshot {
+                copiable: None,
+                token_spec: None,
                 object_id: id,
                 card_def: CardDefId(0),
                 name: name.into(),
@@ -5577,6 +5602,7 @@ mod tests {
         state
             .pending_triggers
             .push(crate::triggers::PendingTrigger {
+                event_item: None,
                 became: Vec::new(),
                 did: Vec::new(),
                 order: 1,

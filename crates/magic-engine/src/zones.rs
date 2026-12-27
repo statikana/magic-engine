@@ -2,8 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, CardTypeMask, ColorMask, CopyModificationSpec, RoundMode, StaticBody,
-    SupertypeMask, TokenSpec, Zone,
+    AbilityDef, CardTypeMask, ColorMask, CopyModificationSpec, StaticBody, TokenSpec, Zone,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -12,8 +11,8 @@ use crate::action::TargetRef;
 use crate::id::{ObjectId, PlayerId};
 use crate::replace::{ReplacementOutcome, ReplacementResult};
 use crate::state::{
-    CopiableState, DirtyMask, EngineError, EvaluatedObject, FaceDownSpec, GameObject, GameState,
-    LkiSnapshot, ObjectFlags, RareObjectState, ReplaceableEventKind, ReplacementAccumulatedMods,
+    DirtyMask, EngineError, EvaluatedObject, FaceDownSpec, GameObject, GameState, LkiSnapshot,
+    ObjectFlags, RareObjectState, ReplaceableEventKind, ReplacementAccumulatedMods,
     ReplacementContinuation, StackChoices, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
     evaluate_token_spec_base,
 };
@@ -441,7 +440,7 @@ pub fn move_object(
 
     let event = ReplaceableEventKind::ZoneChange {
         object: id,
-        from: from_zone,
+        from: Some(from_zone),
         to: dest,
         controller: target_ctrl,
     };
@@ -484,7 +483,7 @@ pub(crate) fn finalize_zone_move(
 ) -> Result<MoveObjectOutcome, EngineError> {
     let ReplaceableEventKind::ZoneChange {
         object,
-        from,
+        from: Some(from),
         to,
         controller,
     } = outcome.event
@@ -552,6 +551,9 @@ pub(crate) fn finalize_zone_move(
 
     let onto = final_opts.onto.take();
     let raw = move_object_raw(state, object, to, final_opts, mods.lki_eval.as_ref())?;
+    if let Some(new_id) = raw.new_id.filter(|_| raw.to_zone == Zone::Battlefield) {
+        crate::copying::take_on(state, new_id);
+    }
     let to_player = raw
         .new_id
         .and_then(|nid| state.object(nid))
@@ -635,7 +637,7 @@ fn push_etb_counter(
     }
 }
 
-fn compute_intrinsic_etb_counters(
+pub(crate) fn compute_intrinsic_etb_counters(
     state: &GameState,
     id: ObjectId,
 ) -> SmallVec<[(magic_ir::CounterId, u32); 2]> {
@@ -928,7 +930,7 @@ pub fn create_token_arc_raw(
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    crate::effects::give_token_abilities(state, oid);
+    crate::copying::take_on(state, oid);
     Ok(oid)
 }
 
@@ -950,84 +952,11 @@ pub fn create_token_copy_raw(
     modifications: Option<CopyModificationSpec>,
     tapped: bool,
 ) -> Result<ObjectId, EngineError> {
-    if usize::from(controller.0) >= state.players().len() {
-        return Err(EngineError::IllegalAction(format!(
-            "invalid controller {controller:?}"
-        )));
-    }
-    let (card_def, copiable, token_spec, transformed) = {
-        let src = state.object(source).ok_or_else(|| {
-            EngineError::IllegalAction(format!("source {source:?} does not exist"))
-        })?;
-        let src_rare = state.rare(source);
-        let copiable = if let Some(existing_arc) = src_rare.and_then(|r| r.copiable.as_ref()) {
-            if let Some(next_mods) = modifications {
-                let existing = existing_arc.as_ref();
-                let composed_mods = match existing.modifications.clone() {
-                    Some(base) => compose_copy_modifications(base, next_mods),
-                    None => next_mods,
-                };
-                Arc::new(CopiableState {
-                    modifications: Some(composed_mods),
-                    ..existing.clone()
-                })
-            } else {
-                Arc::clone(existing_arc)
-            }
-        } else {
-            Arc::new(CopiableState {
-                card_def: src.card_def,
-                face_index: Some(src.active_face_index()),
-                fused: src_rare.is_some_and(|r| r.fused),
-                is_single_face_copy: src.flags.contains(ObjectFlags::TRANSFORMED)
-                    || src_rare.is_some_and(|r| r.is_single_face_copy),
-                prototyped: src.flags.contains(ObjectFlags::PROTOTYPED),
-                merged_components: src_rare
-                    .map(|r| r.merged_components.iter().map(|m| m.card_def).collect())
-                    .unwrap_or_default(),
-                except: None,
-                modifications,
-            })
-        };
-        let token_spec = (copiable.card_def == TOKEN_CARD_DEF_ID)
-            .then(|| src_rare.and_then(|r| r.token_spec.as_ref().map(Arc::clone)))
-            .flatten();
-        (
-            src.card_def,
-            copiable,
-            token_spec,
-            src.flags.contains(ObjectFlags::TRANSFORMED),
-        )
+    let Some(of) = crate::copying::of(state, source, modifications.as_ref()) else {
+        let what = format!("source {source:?} does not exist");
+        return Err(EngineError::IllegalAction(what));
     };
-
-    let mut flags =
-        ObjectFlags::IS_TOKEN | ObjectFlags::SUMMONING_SICK | ObjectFlags::ENTERED_THIS_TURN;
-    if tapped {
-        flags.insert(ObjectFlags::TAPPED);
-    }
-    if transformed {
-        flags.insert(ObjectFlags::TRANSFORMED);
-    }
-    let ts = state.allocate_timestamp();
-    let active_face_index = copiable.face_index.unwrap_or(0);
-    let rare = RareObjectState {
-        token_spec,
-        copiable: Some(copiable),
-        created_by_source: Some(source),
-        ..Default::default()
-    };
-    let mut obj = GameObject::new(card_def, controller, Zone::Battlefield, ts, flags);
-    obj.active_face_index = active_face_index;
-    let oid = state.insert_object(obj, Some(Arc::new(rare)));
-    if let Some(p) = state.player_mut(controller) {
-        p.battlefield.push(oid);
-    }
-    state.mark_dirty(DirtyMask::TOPOLOGY);
-    for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
-    }
-    crate::effects::give_token_abilities(state, oid);
-    Ok(oid)
+    token_that_copies(state, controller, source, &of, tapped)
 }
 
 /// Creates a token copy on `controller`'s battlefield from an [`LkiSnapshot`] (CR 707.2 / 608.2h).
@@ -1038,78 +967,44 @@ pub fn create_token_copy_from_lki_raw(
     modifications: Option<CopyModificationSpec>,
     tapped: bool,
 ) -> Result<ObjectId, EngineError> {
+    let of = crate::copying::as_it_was(lki, modifications.as_ref());
+    token_that_copies(state, controller, lki.object_id, &of, tapped)
+}
+
+fn token_that_copies(
+    state: &mut GameState,
+    controller: PlayerId,
+    source: ObjectId,
+    of: &crate::copying::Original,
+    tapped: bool,
+) -> Result<ObjectId, EngineError> {
     if usize::from(controller.0) >= state.players().len() {
         return Err(EngineError::IllegalAction(format!(
             "invalid controller {controller:?}"
         )));
     }
-    let (card_def, copiable, token_spec, active_face_index) = if lki.card_def == TOKEN_CARD_DEF_ID {
-        let (power, toughness) = lki.pt.map_or((0, 0), |pt| (pt.power, pt.toughness));
-        let spec = TokenSpec {
-            name: lki.name.clone(),
-            power,
-            toughness,
-            colors: lki.colors,
-            types: lki.types,
-            supertypes: lki.supertypes,
-            subtypes: lki.subtypes.iter().copied().collect(),
-            type_line: String::new(),
-            keywords: lki.keywords.iter().copied().collect(),
-            tapped: false,
-            quoted_abilities: Vec::new(),
-            legendary: lki.supertypes.contains(SupertypeMask::LEGENDARY),
-        };
-        let copiable = Arc::new(CopiableState {
-            card_def: TOKEN_CARD_DEF_ID,
-            face_index: None,
-            fused: false,
-            is_single_face_copy: false,
-            prototyped: false,
-            merged_components: SmallVec::new(),
-            except: None,
-            modifications,
-        });
-        (TOKEN_CARD_DEF_ID, copiable, Some(Arc::new(spec)), 0)
-    } else {
-        let copiable = Arc::new(CopiableState {
-            card_def: lki.card_def,
-            face_index: Some(lki.active_face_index),
-            fused: false,
-            is_single_face_copy: false,
-            prototyped: false,
-            merged_components: SmallVec::new(),
-            except: None,
-            modifications,
-        });
-        (lki.card_def, copiable, None, lki.active_face_index)
-    };
-
     let mut flags =
         ObjectFlags::IS_TOKEN | ObjectFlags::SUMMONING_SICK | ObjectFlags::ENTERED_THIS_TURN;
-    if tapped {
-        flags.insert(ObjectFlags::TAPPED);
-    }
+    flags.set(ObjectFlags::TAPPED, tapped);
+    let transformed = |o: &GameObject| o.flags.contains(ObjectFlags::TRANSFORMED);
+    let transformed = state.object(source).is_some_and(transformed);
+    flags.set(ObjectFlags::TRANSFORMED, transformed);
     let ts = state.allocate_timestamp();
     let rare = RareObjectState {
-        token_spec,
-        copiable: Some(copiable),
-        created_by_source: Some(lki.object_id),
+        created_by_source: Some(source),
         ..Default::default()
     };
+    let card_def = of.copiable.card_def;
     let mut obj = GameObject::new(card_def, controller, Zone::Battlefield, ts, flags);
-    obj.active_face_index = active_face_index;
+    obj.active_face_index = of.copiable.face_index.unwrap_or(0);
     let oid = state.insert_object(obj, Some(Arc::new(rare)));
     if let Some(p) = state.player_mut(controller) {
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    for (cid, cnt) in compute_intrinsic_etb_counters(state, oid) {
-        crate::events::put_counters(state, oid, cid, cnt, Some(controller));
-    }
-    crate::effects::give_token_abilities(state, oid);
+    crate::copying::become_copy(state, oid, of);
     Ok(oid)
 }
-
 /// Removes all tokens currently in any zone other than `Zone::Battlefield` (CR 704.5d).
 ///
 /// Phased-out tokens on `Zone::Battlefield` are untouched (CR 702.26d).
@@ -1799,104 +1694,6 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.kicked_count = 0;
 }
 
-fn halve_copy_pt(v: i32, round: RoundMode) -> i32 {
-    match round {
-        RoundMode::Up => (v + 1).div_euclid(2),
-        RoundMode::Down => v.div_euclid(2),
-    }
-}
-
-fn compose_copy_modifications(
-    mut base: CopyModificationSpec,
-    next: CopyModificationSpec,
-) -> CopyModificationSpec {
-    let (name, override_name) = if let Some(ov) = next.override_name {
-        (next.name.or(base.name), Some(ov))
-    } else if next.name.is_some() && !next.keep_self_name {
-        (next.name, None)
-    } else {
-        (base.name, base.override_name)
-    };
-
-    let (set_types, add_types) = if next.set_types.is_some() {
-        (next.set_types, next.add_types)
-    } else {
-        (base.set_types, base.add_types | next.add_types)
-    };
-
-    let add_supertypes = (base.add_supertypes & !next.remove_supertypes) | next.add_supertypes;
-    let remove_supertypes =
-        (base.remove_supertypes & !next.add_supertypes) | next.remove_supertypes;
-
-    let (set_subtypes, add_subtypes) = if next.set_subtypes.is_some() {
-        (next.set_subtypes, next.add_subtypes)
-    } else {
-        let mut merged = base.add_subtypes;
-        for st in next.add_subtypes {
-            if !merged.contains(&st) {
-                merged.push(st);
-            }
-        }
-        (base.set_subtypes, merged)
-    };
-
-    let (set_colors, add_colors) = if next.set_colors.is_some() {
-        (next.set_colors, next.add_colors)
-    } else {
-        (base.set_colors, base.add_colors | next.add_colors)
-    };
-
-    let mut add_keywords = base.add_keywords;
-    for kw in next.add_keywords {
-        if !add_keywords.contains(&kw) {
-            add_keywords.push(kw);
-        }
-    }
-
-    if let Some(base_round) = base.halve_pt
-        && (next.power.is_some() || next.toughness.is_some() || next.halve_pt.is_some())
-    {
-        base.power = base.power.map(|p| halve_copy_pt(p, base_round));
-        base.toughness = base.toughness.map(|t| halve_copy_pt(t, base_round));
-    }
-    let power = next.power.or(base.power);
-    let toughness = next.toughness.or(base.toughness);
-    let halve_pt = if next.halve_pt.is_some() {
-        next.halve_pt
-    } else if next.power.is_none() && next.toughness.is_none() {
-        base.halve_pt
-    } else {
-        None
-    };
-
-    let mut added_ability_texts = base.added_ability_texts;
-    added_ability_texts.extend(next.added_ability_texts);
-
-    CopyModificationSpec {
-        name,
-        keep_self_name: next.keep_self_name,
-        override_name,
-        power,
-        toughness,
-        set_colors,
-        add_colors,
-        add_types,
-        set_types,
-        add_subtypes,
-        set_subtypes,
-        add_supertypes,
-        remove_supertypes,
-        add_keywords,
-        no_mana_cost: base.no_mana_cost || next.no_mana_cost,
-        added_ability_texts,
-        halve_pt,
-        keep_this_ability: base.keep_this_ability || next.keep_this_ability,
-        additional_counters: next.additional_counters,
-        conditional_counters: next.conditional_counters,
-        conditional_type_counters: next.conditional_type_counters,
-    }
-}
-
 fn has_counters_remain_in_non_hidden_zones(
     state: &GameState,
     card_def: magic_ir::CardDefId,
@@ -1949,6 +1746,7 @@ mod tests {
     use super::*;
     use crate::action::DeckSpec;
     use crate::config::{GameConfig, RngMode};
+    use crate::state::CopiableState;
     use crate::state::FaceDownKind;
     use crate::view::PowerToughness;
     use magic_ir::{
@@ -1956,6 +1754,7 @@ mod tests {
         IR_V2_VERSION, InternTables, IrV2Bundle, KeywordId, ManaCost, PrintedPt, StaticAbility,
         StaticDef, SubtypeId,
     };
+    use magic_ir::{RoundMode, SupertypeMask};
 
     fn make_test_db() -> Arc<CardDatabase> {
         let cards = vec![
@@ -4288,7 +4087,9 @@ mod tests {
         .unwrap();
         let tok_pw =
             create_token_copy_from_lki_raw(&mut state, PlayerId(0), &lki_pw, None, false).unwrap();
-        assert_eq!(state.counter_count(tok_pw, loyalty_cid), 3);
+        let loyalty = compute_intrinsic_etb_counters(&state, tok_pw);
+        assert_eq!(loyalty[..], [(loyalty_cid, 3)]);
+        crate::events::put_counters(&mut state, tok_pw, loyalty_cid, 3, None);
         let _ = state.evaluate_board();
         assert_eq!(
             crate::sba::check_sbas(&mut state).unwrap(),
@@ -4297,7 +4098,8 @@ mod tests {
         assert_eq!(state.object(tok_pw).unwrap().zone, Zone::Battlefield);
 
         let tok_pw2 = create_token_copy_raw(&mut state, PlayerId(0), tok_pw, None, false).unwrap();
-        assert_eq!(state.counter_count(tok_pw2, loyalty_cid), 3);
+        let loyalty = compute_intrinsic_etb_counters(&state, tok_pw2);
+        assert_eq!(loyalty[..], [(loyalty_cid, 3)]);
 
         // 5. Synth Doubler-style PutCounters multiplier doubles ETB loyalty (6) and defense (10).
         let doubler_hand = spawn_hand(&mut state, CardDefId(3));

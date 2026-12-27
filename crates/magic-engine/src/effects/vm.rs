@@ -856,7 +856,10 @@ pub(crate) fn finish_accepted_step(state: &mut GameState, step: &EffectStep) {
         let pc = state.resolution_frames().last().map_or(0, |f| f.pc);
         triggers::mark_do_this_once_taken(state, src, z, fi, pc);
     }
-    did::note_nothing(state, &step.op);
+    if did::note_nothing(state, &step.op) {
+        record_step_acceptance(state, StepAcceptance::Declined);
+        return;
+    }
     record_step_acceptance(state, StepAcceptance::Accepted);
     maybe_queue_reflexive_trigger(state, step);
 }

@@ -514,6 +514,7 @@ pub(crate) fn deal(
             hit(state, (source, TargetRef::Player { id }, rest))?;
         }
     }
+    replace::no_shields_now(state);
     Ok(StepExecOutcome::Done)
 }
 
@@ -565,6 +566,7 @@ pub(crate) fn exec_fight(
     if b_pow > 0 {
         hit(state, (Some(b), TargetRef::Object { id: a }, b_pow))?;
     }
+    replace::no_shields_now(state);
     Ok(StepExecOutcome::Done)
 }
 

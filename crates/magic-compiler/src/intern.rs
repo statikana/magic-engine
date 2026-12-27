@@ -2103,7 +2103,12 @@ fn remap_effect_op_ids(
             Ok(())
         }
         EffectOp::Search { spec, .. } => {
-            let SearchSpec { filter, .. } = spec.as_mut();
+            let SearchSpec {
+                filter, and_one, ..
+            } = spec.as_mut();
+            for also in and_one {
+                remap_object_filter_ids(also, remapper)?;
+            }
             remap_object_filter_ids(filter, remapper)
         }
         EffectOp::Pump { toughness, .. } => {

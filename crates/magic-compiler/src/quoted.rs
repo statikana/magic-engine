@@ -55,11 +55,16 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                     continue;
                 };
                 let mut found = Found::default();
-                if spell_out(&mut all, interner, &mut found.left_out) {
+                let itself = format!("{}: {}", card.name, says(ab));
+                let keeps_itself = this_ability(&mut all, &itself);
+                if spell_out(&mut all, interner, &mut found.left_out) | keeps_itself {
                     match serde_json::from_value(all.clone()) {
                         Ok(more) => *ab = more,
                         Err(_) => found.left_out = true,
                     }
+                }
+                if keeps_itself {
+                    table.insert(itself, vec![ab.clone()]);
                 }
                 walk(&all, &mut found);
                 found.left_out |= says_something_unread(&*ab);
@@ -81,7 +86,7 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 for text in found.texts {
                     let compiled = table
                         .entry(text)
-                        .or_insert_with_key(|t| compile_quoted(t, interner));
+                        .or_insert_with_key(|t| compile_with_itself(t, interner));
                     missing |= compiled.is_empty()
                         || compiled.iter().any(|a| {
                             matches!(a, AbilityDef::Unsupported(_)) || says_something_unread(a)
@@ -139,6 +144,51 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     }
 }
 
+fn says(ab: &AbilityDef) -> &str {
+    let text = match ab {
+        AbilityDef::Activated(a) => a.text.as_deref(),
+        AbilityDef::Triggered(t) => t.text.as_deref(),
+        _ => None,
+    };
+    text.unwrap_or_default()
+}
+
+/// "It becomes a copy of that creature, except it has this ability": this one, by the name it has in
+/// the table. Says whether there was one like that.
+fn this_ability(v: &mut Value, name: &str) -> bool {
+    match v {
+        Value::Object(m) => {
+            let mut any = false;
+            if m.get("keep_this_ability") == Some(&Value::Bool(true))
+                && let Some(Value::Array(texts)) = m.get_mut("added_ability_texts")
+            {
+                texts.push(name.into());
+                m.insert("keep_this_ability".into(), false.into());
+                any = true;
+            }
+            m.values_mut()
+                .fold(any, |any, x| this_ability(x, name) | any)
+        }
+        Value::Array(a) => a
+            .iter_mut()
+            .fold(false, |any, x| this_ability(x, name) | any),
+        _ => false,
+    }
+}
+
+fn compile_with_itself(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
+    let mut all = compile_quoted(text, interner);
+    for ab in &mut all {
+        if let Ok(mut v) = serde_json::to_value(&*ab)
+            && this_ability(&mut v, text)
+            && let Ok(again) = serde_json::from_value(v)
+        {
+            *ab = again;
+        }
+    }
+    all
+}
+
 /// Whether it uses a part of the card language that no code in the engine reads.
 fn says_something_unread<T: serde::Serialize>(what: &T) -> bool {
     let parts = parts::used_by(what);
@@ -184,8 +234,8 @@ fn spell_out(v: &mut Value, interner: &Interner, left_out: &mut bool) -> bool {
                     "token" => ("keywords", Some("quoted_abilities")),
                     "animate" => ("add_keywords", Some("granted_ability_texts")),
                     "spellGrantKeyword" => ("keywords", None),
-                    // What a copy is "except": the engine only gives it plain keywords.
-                    "copy_mod" | "modifications" => ("add_keywords", None),
+                    // What a copy is "except".
+                    "copy_mod" | "modifications" => ("add_keywords", Some("added_ability_texts")),
                     _ => {
                         added |= spell_out(x, interner, left_out);
                         continue;
@@ -264,6 +314,13 @@ fn said_by_static(ab: &AbilityDef, interner: &mut Interner) -> Vec<AbilityDef> {
         .iter()
         .flat_map(|text| compile_quoted(text, interner))
         .collect();
+    // "Ward {10} as long as it was cast": that's no price.
+    let odd = given
+        .iter()
+        .find(|a| matches!(a, AbilityDef::Unsupported(_)));
+    if let Some(odd) = odd {
+        return vec![odd.clone()];
+    }
     given
         .into_iter()
         .map(|ability| {
@@ -309,7 +366,10 @@ fn walk(v: &Value, found: &mut Found) {
                 if key == "targets" && x.to_string().contains("eachLoopPlayer") {
                     found.left_out = true;
                 }
-                if matches!(key.as_str(), "granted_ability_texts" | "quoted_abilities") {
+                if matches!(
+                    key.as_str(),
+                    "granted_ability_texts" | "quoted_abilities" | "added_ability_texts"
+                ) {
                     found.texts.extend(texts(x));
                 }
                 if key == "createEmblem" {

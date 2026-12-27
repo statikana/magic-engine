@@ -3774,6 +3774,14 @@ fn parse_token_creation_clause(
 
     // 5. Quoted-ability / named / predefined / P/T token creation
     // Extract trailing quoted abilities (`with ... "..."`) first so we don't choke on inner commas/spaces
+    // "Token named Zeppelin with flying" is a "token with flying" that has a name.
+    let named = find_word_ci(body, " named ").and_then(|n| {
+        let after = &body[n + " named ".len()..];
+        let name = after[..find_word_ci(after, " with ")?].trim();
+        let rest = format!("{}{}", &body[..n], &after[name.len()..]);
+        (!name.contains(['"', ','])).then_some((name, rest))
+    });
+    let body = named.as_ref().map_or(body, |(_, rest)| rest.as_str());
     let (head_part, quoted_list, plain_kw_with) = extract_token_with_clause(body);
     let mut quoted_abilities = Vec::new();
     for q in &quoted_list {
@@ -3787,7 +3795,7 @@ fn parse_token_creation_clause(
     let mut tapped = false;
     let mut tapped_and_attacking = false;
     let mut legendary = false;
-    let mut explicit_name: Option<&str> = None;
+    let mut explicit_name: Option<&str> = named.as_ref().map(|(name, _)| *name);
 
     // Check "a number of <X> equal to <Y>"
     let mut amount = Amount::Const { n: 1 };
@@ -3970,6 +3978,13 @@ fn parse_token_creation_clause(
     if !plain_kw_with.trim().is_empty() && parse_keyword_list_ids(plain_kw_with, ctx).is_none() {
         return false;
     }
+    // "... named Ballistic Boulder that's tapped and attacking".
+    let explicit_name = explicit_name.map(|name| {
+        let (name, how) = name.split_once(" that's ").unwrap_or((name, ""));
+        tapped |= starts_with_word_ci(how, "tapped");
+        tapped_and_attacking |= eq_ci(how, "tapped and attacking");
+        name
+    });
 
     let spec = build_token_spec_from_desc(
         pw,
@@ -5267,7 +5282,77 @@ fn substitute_defined_x_in_targets(targets: &mut [TargetSpec], x_amt: &Amount) {
     }
 }
 
+/// "Exile another card", "transform a token you control": one, which whoever does it chooses.
+fn just_one(clause: &str, steps: &mut [EffectStep]) -> bool {
+    let mut t = clause.trim();
+    for before in ["then", "you may", "may"] {
+        t = strip_prefix_word_ci(t, before).unwrap_or(t);
+    }
+    let verbs = [
+        "exile",
+        "destroy",
+        "tap",
+        "untap",
+        "transform",
+        "goad",
+        "regenerate",
+        "gain control of",
+    ];
+    let what = verbs.iter().find_map(|verb| strip_prefix_word_ci(t, verb));
+    let what = what.or_else(|| {
+        let on = find_word_ci(t, " on another ").filter(|_| starts_with_word_ci(t, "put"))?;
+        Some(&t[on + " on ".len()..])
+    });
+    let one = |what: &str| {
+        let mut words = what.split_whitespace();
+        let first = words
+            .next()
+            .is_some_and(|w| ["a", "an", "another"].iter().any(|a| eq_ci(w, a)));
+        first && !words.next().is_some_and(|w| eq_ci(w, "target"))
+    };
+    if !what.is_some_and(one) {
+        return true;
+    }
+    steps.iter_mut().all(|step| {
+        if !matches!(step.subject, Selector::All { .. }) {
+            return true;
+        }
+        let select = match &mut step.op {
+            EffectOp::Exile { select, .. }
+            | EffectOp::Destroy { select, .. }
+            | EffectOp::Tap { select, .. }
+            | EffectOp::Untap { select, .. }
+            | EffectOp::PutCounters { select, .. } => select,
+            EffectOp::Transform | EffectOp::Goad { .. } => return false,
+            EffectOp::Regenerate | EffectOp::GainControl { .. } => return false,
+            _ => return true,
+        };
+        if select.choice_count.is_none() && !select.up_to {
+            select.choice_count = Some(Box::new(Amount::Const { n: 1 }));
+        }
+        true
+    })
+}
+
 fn parse_core_imperative(
+    clause: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let mark = state.mark(ctx);
+    let before = state.steps.len();
+    if !parse_imperative(clause, span, ctx, state) {
+        return false;
+    }
+    if state.steps.len() > before && !just_one(clause, &mut state.steps[before..]) {
+        state.rollback(mark, ctx);
+        return false;
+    }
+    true
+}
+
+fn parse_imperative(
     raw: &str,
     span: Span,
     ctx: &mut ParseCtx<'_>,
@@ -9313,7 +9398,18 @@ fn parse_counter_spell_clause(
     } else {
         (None, subj_raw)
     };
-    let Some(obj) = parse_object_selector(subj_raw2, ZoneMask::STACK, ctx, state) else {
+    // What aimed at something, which may be an ability: the engine knows which it was.
+    let aimed = eq_ci(subj_raw2, "that spell or ability") || eq_ci(subj_raw2, "that spell");
+    let aimed = aimed
+        && state
+            .trigger
+            .is_some_and(|t| t.event == EventKind::BecomesTarget && t.filter.object.is_some());
+    let obj = if aimed {
+        Some(ParsedObj::EventObject)
+    } else {
+        parse_object_selector(subj_raw2, ZoneMask::STACK, ctx, state)
+    };
+    let Some(obj) = obj else {
         return false;
     };
     let (unless_amt, opt_spec) = match unless_pay {
@@ -9331,8 +9427,12 @@ fn parse_counter_spell_clause(
             (
                 None,
                 Some(OptionalSpec {
-                    chooser: PlayerRef::ControllerOf {
-                        of: Box::new(of_ref),
+                    chooser: if aimed {
+                        PlayerRef::EventPlayer
+                    } else {
+                        PlayerRef::ControllerOf {
+                            of: Box::new(of_ref),
+                        }
                     },
                     cost,
                     mode: OptionalMode::DoUnlessPaid,
@@ -9883,8 +9983,14 @@ fn parse_put_clause(
                     && let Some(pkind) = player_counter_kind_from_name(&ctr_name)
                     && let Some(psel) = parse_player_selector(target_raw, ctx, state)
                 {
-                    let mut st =
-                        make_step(EffectOp::PutPlayerCounters { counter: pkind }, psel, span);
+                    let mut st = make_step(
+                        EffectOp::PutPlayerCounters {
+                            counter: pkind,
+                            lose: false,
+                        },
+                        psel,
+                        span,
+                    );
                     st.amount = Some(Box::new(amt));
                     state.push_step(st, false);
                     return true;
@@ -10859,83 +10965,66 @@ fn parse_remove_clause(
             } else {
                 (false, false, left)
             };
-        if is_any_number
-            && let Some(mut obj) =
-                parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            let ctr_s = if left_clean.is_empty() {
-                "any"
-            } else {
-                left_clean
-            };
-            let cid = if eq_ci(ctr_s, "any") {
-                Some(ctx.interner.intern_counter("any"))
-            } else {
-                normalize_counter_name(ctr_s).map(|n| ctx.interner.intern_counter(&n))
-            };
-            if is_among && let ParsedObj::All(ref mut f) = obj {
-                f.flags |= FilterFlags::HAS_ANY_COUNTER;
-            }
+        // "All counters", "a counter": of any kind, and whoever removes them says which.
+        let (amt_s, kind) = if is_any_number {
+            ("", left_clean)
+        } else {
+            left_clean.split_once(' ').unwrap_or((left_clean, ""))
+        };
+        let counter = match kind.trim() {
+            "" | "any" => None,
+            kind => match normalize_counter_name(kind) {
+                Some(name) => Some(ctx.interner.intern_counter(&name)),
+                None => return false,
+            },
+        };
+        let all = eq_ci(amt_s, "all");
+        let amt = match amt_s.to_ascii_lowercase().as_str() {
+            "" if is_any_number => Some(Amount::Const { n: 99 }),
+            "a" | "an" => Some(Amount::Const { n: 1 }),
+            "all" => Some(Amount::Const { n: 999 }),
+            _ => parse_amount_str(amt_s, ctx, state),
+        };
+        let mark = state.mark(ctx);
+        let Some(mut obj) = parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
+        else {
+            return false;
+        };
+        if is_among && let ParsedObj::All(ref mut f) = obj {
+            f.flags |= FilterFlags::HAS_ANY_COUNTER;
+        }
+        let one = ["a", "an", "another"];
+        let one = one.iter().any(|w| starts_with_word_ci(subj_clean, w));
+        let among = matches!(obj, ParsedObj::All(_)) && (one || (is_among && !all));
+        let from = obj.into_selector();
+        // A player has other kinds.
+        let player = match &from {
+            Selector::Target { index } => state.targets.get(usize::from(*index)),
+            _ => None,
+        };
+        if counter.is_some() && player.is_some_and(|t| t.player.is_some()) {
+            state.rollback(mark, ctx);
+            return false;
+        }
+        if let Some(amt) = amt {
             let mut st = make_step(
                 EffectOp::RemoveCounters {
-                    counter: cid,
-                    up_to: true,
+                    counter,
+                    up_to: up_to || is_any_number,
                     if_unable_sacrifice_self: false,
-                    remove_all_from_target_or_player: false,
+                    remove_all_from_target_or_player: all && counter.is_none(),
+                    among,
                 },
-                obj.into_selector(),
+                from,
                 span,
             );
-            st.amount = Some(Box::new(Amount::Const { n: 99 }));
+            st.amount = Some(Box::new(amt));
             state.push_step(st, true);
             return true;
-        }
-        let parts: Vec<&str> = left_clean.split_whitespace().collect();
-        if !parts.is_empty() {
-            let (amt_s, ctr_s) = if parts.len() == 1 {
-                (parts[0], "any".to_string())
-            } else {
-                (parts[0], parts[1..].join(" "))
-            };
-            let amt = if eq_ci(amt_s, "a") || eq_ci(amt_s, "an") {
-                Some(Amount::Const { n: 1 })
-            } else if eq_ci(amt_s, "all") {
-                Some(Amount::Const { n: 999 })
-            } else {
-                parse_amount_str(amt_s, ctx, state)
-            };
-            if let Some(amt) = amt
-                && let Some(mut obj) =
-                    parse_object_selector(subj_clean, ZoneMask::BATTLEFIELD, ctx, state)
-            {
-                if is_among && let ParsedObj::All(ref mut f) = obj {
-                    f.flags |= FilterFlags::HAS_ANY_COUNTER;
-                }
-                let cid = if eq_ci(&ctr_s, "any") {
-                    Some(ctx.interner.intern_counter("any"))
-                } else {
-                    normalize_counter_name(&ctr_s).map(|n| ctx.interner.intern_counter(&n))
-                };
-                let mut st = make_step(
-                    EffectOp::RemoveCounters {
-                        counter: cid,
-                        up_to,
-                        if_unable_sacrifice_self: false,
-                        remove_all_from_target_or_player: eq_ci(amt_s, "all")
-                            && eq_ci(&ctr_s, "any"),
-                    },
-                    obj.into_selector(),
-                    span,
-                );
-                st.amount = Some(Box::new(amt));
-                state.push_step(st, true);
-                return true;
-            }
         }
     }
     false
 }
-
 fn parse_move_counters_clause(
     t: &str,
     span: Span,
@@ -12693,6 +12782,23 @@ fn parse_search_clause(
             && contains_word_ci(s, "or")
             && parts.iter().all(|p| is_numeric_mana_pip(p))
     };
+    let kinds = FilterOpts {
+        default_zone: ZoneMask::empty(),
+        strip_trailing_card: true,
+        ..Default::default()
+    };
+    let mut and_one = Vec::new();
+    let another = [" and a ", " and an ", " and/or a ", " and/or an "];
+    let split = another.iter().find_map(|and| {
+        let (one, other) = filter_str.split_once(and)?;
+        (one.ends_with(" card") && other.ends_with(" card")).then_some((one, other))
+    });
+    if let Some((one, other)) = split
+        && let Some(other) = parse_object_phrase_in(other, ctx, kinds, &*state)
+    {
+        and_one.push(other);
+        filter_str = one;
+    }
     let filter = if let Some(after_basic) = strip_prefix_word_ci(filter_str, "basic")
         && let Some(mid) = strip_suffix_word_ci(after_basic, "card")
             .or_else(|| strip_suffix_word_ci(after_basic, "cards"))
@@ -12829,6 +12935,8 @@ fn parse_search_clause(
             tapped: if is_capenna_m { false } else { tapped_op },
             spec: Box::new(SearchSpec {
                 filter: Box::new(filter),
+                and_one,
+                share_land_type: contains_word_ci(filter_raw, "that share a land type"),
                 count,
                 up_to,
                 stated_quality: has_quality,
@@ -17129,7 +17237,14 @@ fn parse_what_a_player_does(
             amt_raw
         };
         if let Some(amt) = parse_amount_str(amt_clean, ctx, state) {
-            let mut st = make_step(EffectOp::PutPlayerCounters { counter }, subj, span);
+            let mut st = make_step(
+                EffectOp::PutPlayerCounters {
+                    counter,
+                    lose: false,
+                },
+                subj,
+                span,
+            );
             st.amount = Some(Box::new(amt));
             state.push_step(st, false);
             return true;
@@ -20292,6 +20407,7 @@ fn parse_wave10_11_sentence(
                 up_to: false,
                 if_unable_sacrifice_self: false,
                 remove_all_from_target_or_player: false,
+                among: false,
             },
             Selector::SelfObj,
             span,

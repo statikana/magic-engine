@@ -1507,6 +1507,8 @@ fn resolve_and_apply_damage_packets(
         }
     }
 
+    crate::replace::no_shields_now(state);
+
     // Apply simultaneous Lifelink life gains before SBAs (CR 120.3f).
     while pending.lifelink_idx < pending.lifelink_gains.len() {
         let (ctrl, amt) = pending.lifelink_gains[pending.lifelink_idx];
@@ -2439,10 +2441,9 @@ fn can_creature_block_with_cache(
     let Some(obj) = state.object(blocker) else {
         return false;
     };
-    if obj.zone != Zone::Battlefield
-        || obj.is_phased_out()
-        || obj.flags.contains(ObjectFlags::TAPPED)
-    {
+    // CR 701.60c: a suspected creature can't block.
+    let no = ObjectFlags::TAPPED | ObjectFlags::SUSPECTED;
+    if obj.zone != Zone::Battlefield || obj.is_phased_out() || obj.flags.intersects(no) {
         return false;
     }
     check_evasion_can_block(state, blocker, attacker).is_ok()

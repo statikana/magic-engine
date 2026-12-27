@@ -3207,6 +3207,16 @@ pub fn parse_keyword_line(
             kd.cost_defs = cp.defs;
         }
 
+        // CR 702.166a: like a kicker that costs a permanent.
+        if kw_name == "bargain" {
+            let price = "Sacrifice an artifact, enchantment, or token";
+            let mut sub = ctx.with_normalized_text(price);
+            kd.kicker_costs = vec![magic_ir::KickerCostOption {
+                cost_defs: parse_cost_list(price, 0, &mut sub).defs,
+                tags: vec!["bargain".to_string()],
+            }];
+        }
+
         // Kicker / Multikicker
         if kw_name == "kicker" || kw_name == "multikicker" {
             let raw_k = kd
@@ -3884,6 +3894,8 @@ pub fn parse_keyword_line(
                 effect: vec![EffectStep {
                     op: EffectOp::Search {
                         spec: Box::new(SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(search_filter),
                             count: 1,
                             up_to: true,
@@ -4011,6 +4023,7 @@ fn build_vanishing_abilities(
                 up_to: false,
                 if_unable_sacrifice_self: false,
                 remove_all_from_target_or_player: false,
+                among: false,
             },
             subject: Selector::SelfObj,
             actor: None,
@@ -4145,6 +4158,7 @@ fn build_fading_abilities(n: i32, span: Span, interner: &mut Interner) -> Vec<Ab
                 up_to: false,
                 if_unable_sacrifice_self: true,
                 remove_all_from_target_or_player: false,
+                among: false,
             },
             subject: Selector::SelfObj,
             actor: None,

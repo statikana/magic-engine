@@ -23,8 +23,9 @@ use crate::zones;
 
 use super::vm::{
     StepExecOutcome, allocate_continuous_effect_id, append_step_binding, choose, one_object,
-    rare_turn_state_mut, record_step_bindings, resolve_selector_objects, resolve_step_actor,
-    resolve_step_amount, resolve_target_players, vm_controller, vm_source, with_vm_eval,
+    rare_turn_state_mut, record_step_bindings, resolve_selector_objects, resolve_selector_targets,
+    resolve_step_actor, resolve_step_amount, resolve_target_players, vm_controller, vm_source,
+    with_vm_eval,
 };
 
 #[inline]
@@ -78,6 +79,27 @@ fn register_timed_effect(
     );
 }
 
+/// "In addition to its other types", for good.
+pub(crate) fn also_becomes(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    subtype: magic_ir::SubtypeId,
+) {
+    register_timed_effect(
+        state,
+        player,
+        Some(object),
+        Layer::Layer4,
+        ContinuousTarget::Objects(SmallVec::from_slice(&[object])),
+        LayerMod::AddTypes {
+            types: CardTypeMask::empty(),
+            subtypes: SmallVec::from_slice(&[subtype]),
+        },
+        Duration::Permanent,
+    );
+}
+
 /// Gives these permanents what was said in quotes, for as long as `duration`.
 pub(crate) fn give_quoted_abilities(
     state: &mut GameState,
@@ -106,38 +128,6 @@ pub(crate) fn give_quoted_abilities(
             duration,
         );
     }
-}
-
-/// What a token says: what it was made with, or what its name stands for.
-pub(crate) fn token_abilities(spec: &magic_ir::TokenSpec) -> Vec<String> {
-    let named = magic_ir::NAMED_TOKENS
-        .iter()
-        .find(|(name, _)| *name == spec.name);
-    match named {
-        Some((_, text)) => vec![(*text).to_string()],
-        None => spec.quoted_abilities.clone(),
-    }
-}
-
-/// Gives a new token the abilities it was made with, or that its name stands for.
-pub(crate) fn give_token_abilities(state: &mut GameState, id: ObjectId) {
-    let Some(spec) = state.rare(id).and_then(|r| r.token_spec.clone()) else {
-        return;
-    };
-    let texts = token_abilities(&spec);
-    if texts.is_empty() {
-        return;
-    }
-    let controller = state.object(id).map_or(PlayerId(0), |o| o.controller);
-    let to = SmallVec::from_slice(&[id]);
-    give_quoted_abilities(
-        state,
-        controller,
-        Some(id),
-        &to,
-        &texts,
-        Duration::Permanent,
-    );
 }
 
 pub(crate) fn apply_resolved_put_counters(
@@ -223,12 +213,8 @@ pub(crate) fn apply_resolved_put_player_counters(
         return;
     }
     if let Some(p) = state.player_mut(player) {
-        let have = match counter {
-            PlayerCounterKind::Poison => &mut p.poison,
-            PlayerCounterKind::Experience => &mut p.experience,
-            PlayerCounterKind::Energy => &mut p.energy,
-            PlayerCounterKind::Rad => &mut p.rad,
-            PlayerCounterKind::Ticket => return,
+        let Some(have) = counters_of(p, counter) else {
+            return;
         };
         *have = have.saturating_add(count as u16);
     }
@@ -309,7 +295,67 @@ pub(crate) fn take_counters(
     gone
 }
 
-/// Of which kinds, when it can be several: `n` in all, or fewer with `up_to`.
+/// What a player can have, apart from tickets.
+const OF_PLAYERS: [PlayerCounterKind; 4] = [
+    PlayerCounterKind::Poison,
+    PlayerCounterKind::Rad,
+    PlayerCounterKind::Experience,
+    PlayerCounterKind::Energy,
+];
+
+fn counters_of(player: &mut PlayerState, kind: PlayerCounterKind) -> Option<&mut u16> {
+    Some(match kind {
+        PlayerCounterKind::Poison => &mut player.poison,
+        PlayerCounterKind::Experience => &mut player.experience,
+        PlayerCounterKind::Energy => &mut player.energy,
+        PlayerCounterKind::Rad => &mut player.rad,
+        PlayerCounterKind::Ticket => return None,
+    })
+}
+
+/// "Remove up to five counters from target opponent."
+fn take_from_player(
+    state: &mut GameState,
+    player: PlayerId,
+    whose: PlayerId,
+    n: Option<u32>,
+    up_to: bool,
+) -> Result<u32, Stop> {
+    let Some(p) = state.player(whose) else {
+        return Ok(0);
+    };
+    let has = |kind| crate::eval::player_counter_value(p, kind).max(0) as u32;
+    let mut kinds: Vec<_> = OF_PLAYERS.iter().map(|&kind| (kind, has(kind))).collect();
+    kinds.retain(|&(_, there)| there > 0);
+    if let Some(n) = n {
+        kinds = which_kinds(state, player, kinds, n, up_to, |_, kind| {
+            About::Counters(None, kind.name().to_string())
+        })?;
+    }
+    let mut total = 0;
+    for (kind, n) in kinds {
+        total += take_player_counters(state, whose, kind, n);
+    }
+    Ok(total)
+}
+
+/// How many there were to take.
+fn take_player_counters(
+    state: &mut GameState,
+    whose: PlayerId,
+    kind: PlayerCounterKind,
+    n: u32,
+) -> u32 {
+    let have = state.player_mut(whose).and_then(|p| counters_of(p, kind));
+    let gone = have.map_or(0, |have| {
+        let gone = u32::from(*have).min(n);
+        *have -= gone as u16;
+        gone
+    });
+    state.mark_dirty(DirtyMask::PLAYER_STATE);
+    gone
+}
+
 fn which_counters(
     state: &mut GameState,
     player: PlayerId,
@@ -318,6 +364,21 @@ fn which_counters(
     up_to: bool,
 ) -> Result<Vec<(CounterId, u32)>, Stop> {
     let kinds = state.counters(object).to_vec();
+    which_kinds(state, player, kinds, n, up_to, |state, counter| {
+        let name = state.db().counter_name(counter).unwrap_or_default();
+        About::Counters(Some(object), name.to_string())
+    })
+}
+
+/// Of which kinds, when it can be several: `n` in all, or fewer with `up_to`.
+fn which_kinds<K: Copy>(
+    state: &mut GameState,
+    player: PlayerId,
+    kinds: Vec<(K, u32)>,
+    n: u32,
+    up_to: bool,
+    about: impl Fn(&GameState, K) -> About,
+) -> Result<Vec<(K, u32)>, Stop> {
     let mut others: u32 = kinds.iter().map(|k| k.1).sum();
     let mut left = n;
     let mut taken = Vec::new();
@@ -329,13 +390,44 @@ fn which_counters(
         } else {
             left.saturating_sub(others).min(most)
         };
-        let name = state.db().counter_name(counter).unwrap_or_default();
-        let about = About::Counters(object, name.to_string());
+        let about = about(state, counter);
         let n = ask::number(state, player, about, at_most(least)..=at_most(most))?;
         taken.push((counter, n as u32));
         left -= n as u32;
     }
     Ok(taken)
+}
+
+/// "Remove three counters from among creatures you control": one after the other.
+fn take_from_among(
+    state: &mut GameState,
+    player: PlayerId,
+    all: Vec<ObjectId>,
+    counter: Option<CounterId>,
+    n: u32,
+    up_to: bool,
+) -> Result<u32, Stop> {
+    let mut total = 0;
+    while total < n {
+        let has = |id: &ObjectId| match counter {
+            Some(counter) => state.counter_count(*id, counter) > 0,
+            None => state.counters(*id).iter().any(|&(_, there)| there > 0),
+        };
+        let left: Vec<ObjectId> = all.iter().copied().filter(has).collect();
+        let least = usize::from(!up_to);
+        let one = ask::which(state, player, About::RemoveCounter, left, least..=1)?;
+        let Some(&id) = one.first() else {
+            break;
+        };
+        let kinds = match counter {
+            Some(counter) => vec![(counter, 1)],
+            None => which_counters(state, player, id, 1, false)?,
+        };
+        for (counter, n) in kinds {
+            total += take_counters(state, id, counter, n, player);
+        }
+    }
+    Ok(total)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -418,11 +510,16 @@ pub(crate) fn exec_remove_counters(
     up_to: bool,
     if_unable_sacrifice_self: bool,
     remove_all_from_target_or_player: bool,
+    among: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as u32;
     let mut total = 0;
-    for id in resolve_selector_objects(state, &step.subject) {
+    let mut all = resolve_selector_objects(state, &step.subject);
+    if among {
+        total = take_from_among(state, ctrl, std::mem::take(&mut all), counter, n, up_to)?;
+    }
+    for id in all {
         let kinds = if remove_all_from_target_or_player {
             state.counters(id).to_vec()
         } else if let Some(counter) = counter {
@@ -436,6 +533,12 @@ pub(crate) fn exec_remove_counters(
         };
         for (counter, n) in kinds {
             total += take_counters(state, id, counter, n, ctrl);
+        }
+    }
+    for target in resolve_selector_targets(state, &step.subject) {
+        if let (TargetRef::Player { id }, None) = (target, counter) {
+            let n = (!remove_all_from_target_or_player).then_some(n);
+            total += take_from_player(state, ctrl, id, n, up_to)?;
         }
     }
     did::note_number(state, What::RemovedCounters, None, total as i32);
@@ -572,11 +675,14 @@ pub(crate) fn exec_put_player_counters(
     state: &mut GameState,
     step: &EffectStep,
     counter: PlayerCounterKind,
+    lose: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let by = vm_controller(state);
     let n = resolve_step_amount(state, step, 1).max(0) as u32;
-    if n > 0 {
-        for player in resolve_target_players(state, step) {
+    for player in resolve_target_players(state, step) {
+        if lose {
+            take_player_counters(state, player, counter, n);
+        } else if n > 0 {
             add_player_counters(state, player, counter, n, by)?;
         }
     }
@@ -605,12 +711,7 @@ pub(crate) fn exec_proliferate(
 }
 
 fn proliferate(state: &mut GameState, player: PlayerId) -> Result<(), Stop> {
-    let kinds = [
-        PlayerCounterKind::Poison,
-        PlayerCounterKind::Rad,
-        PlayerCounterKind::Experience,
-        PlayerCounterKind::Energy,
-    ];
+    let kinds = OF_PLAYERS;
     let players = state.players().iter();
     let mut permanents: Vec<ObjectId> = players.flat_map(|p| p.battlefield.clone()).collect();
     permanents.retain(|&id| !state.counters(id).is_empty());

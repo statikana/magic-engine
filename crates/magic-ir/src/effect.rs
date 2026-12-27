@@ -141,7 +141,7 @@ pub struct EffectStep {
 
 // ---- Structured payload types for EffectOp --------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenSpec {
     pub name: String,
@@ -581,6 +581,12 @@ pub struct SearchDestination {
 #[serde(deny_unknown_fields)]
 pub struct SearchSpec {
     pub filter: Box<ObjectFilter>,
+    /// "A Forest card and a Plains card": one of each of these as well.
+    #[serde(default)]
+    pub and_one: Vec<ObjectFilter>,
+    /// "That share a land type".
+    #[serde(default)]
+    pub share_land_type: bool,
     pub count: u16,
     #[serde(default)]
     pub up_to: bool,
@@ -1219,6 +1225,9 @@ pub enum EffectOp {
         if_unable_sacrifice_self: bool,
         #[serde(default)]
         remove_all_from_target_or_player: bool,
+        /// That many of all of them together: "from among creatures you control", "from a creature".
+        #[serde(default)]
+        among: bool,
     },
     MoveCounters {
         #[serde(default)]
@@ -1230,6 +1239,9 @@ pub enum EffectOp {
     },
     PutPlayerCounters {
         counter: PlayerCounterKind,
+        /// "Loses" them instead.
+        #[serde(default)]
+        lose: bool,
     },
     Proliferate,
     Search {

@@ -1779,8 +1779,9 @@ fn restore_timed_copiable_backups(
             } else if let Some(rare) = state.rare_mut(b.object) {
                 rare.copiable = None;
                 rare.token_spec = None;
-                state.remove_rare_if_default(b.object);
             }
+            crate::copying::take_on(state, b.object);
+            state.remove_rare_if_default(b.object);
         }
     }
     state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::CONTINUOUS_EFFECTS);

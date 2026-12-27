@@ -60,6 +60,8 @@ None of them sees a word that's recognized and then simplified, or a part that's
 | State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
 | What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2) |
 | Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step |
+| Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too |
+| The game's own abilities | `inherent.rs` | What the monarch and rad counters do. They have no source, and no card says it |
 | Commander | `commander.rs` | Switched on by `GameConfig` |
 
 **An effect asks, and starts again with the answer** (`ask.rs`). In the middle of an effect, `ask::which(...)?` gives the answer if there is one. If not, the effect stops there and the player is asked. Once it's answered, the game goes back to how it was before that step of the effect, and the step runs again with the answers so far. So it reads from top to bottom and never keeps track of how far it got. This works because a step does the same thing every time it runs. Everything a resolving effect needs to know is asked this way: what to choose, "you may", how to pay, which replacement effect goes first (CR 616.1), and what the players do by hand. A question (`ask::Question`) says what it's for, so whoever shows it never has to look inside the engine. Casting, combat and the turn itself still have prompts of their own. When every player chooses, nothing happens before the last one has (CR 101.4).

@@ -6,7 +6,8 @@ mod table;
 
 use magic_compiler::RawCardInput;
 use magic_engine::{
-    Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, SpecialActionKind, TargetRef,
+    Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, PlayerId, SpecialActionKind,
+    TargetRef,
 };
 use table::*;
 
@@ -1649,5 +1650,114 @@ fn only_what_i_discarded() {
     t.finish();
     let life = t.life(ME);
     t.play(ME, "t_it", vec![]);
+    assert_eq!(t.life(ME), life + 1);
+}
+
+fn token(t: &Table, who: PlayerId) -> Vec<ObjectId> {
+    let player = t.drv.session.state().player(who).unwrap();
+    let on_table = player.battlefield.iter().copied();
+    let made = |id: &ObjectId| t.drv.session.state().object(*id).unwrap().is_token();
+    on_table.filter(made).collect()
+}
+
+/// CR 614.12: a token enters like anything else, so "enters tapped" is about it too.
+#[test]
+fn tokens_enter_the_way_things_enter() {
+    let ruler = |id: &str, text: &str| card(id, &format!("Test {id}"), "{0}", "Enchantment", text);
+    let slow = ruler("t_slow", "Creatures your opponents control enter tapped.");
+    let more = ruler(
+        "t_more",
+        "Each creature you control enters with an additional +1/+1 counter on it.",
+    );
+    let make = card(
+        "t_make",
+        "Test Make",
+        "{0}",
+        "Sorcery",
+        "Create two 1/1 white Soldier creature tokens.",
+    );
+    let mine = ["t_slow", "t_more", "t_make"];
+    let mut t = Table::new(&[bear(), slow, more, make], &[&mine, &["t_make", "t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_slow", vec![]);
+    t.play(ME, "t_more", vec![]);
+    t.play(ME, "t_make", vec![]);
+    t.main(2);
+    t.play(THEM, "t_make", vec![]);
+    let (ours, theirs) = (token(&t, ME), token(&t, THEM));
+    assert_eq!((ours.len(), theirs.len()), (2, 2));
+    for id in ours {
+        assert_eq!((t.size(id), t.tapped(id)), ((2, 2), false));
+    }
+    for id in theirs {
+        assert_eq!((t.size(id), t.tapped(id)), ((1, 1), true));
+    }
+}
+
+/// A copy enters the way the card says. What enters with it doesn't help it.
+#[test]
+fn a_token_copy_enters_as_the_card_says() {
+    let lord = creature(
+        "t_lord",
+        "Test Lord",
+        "1",
+        "This creature enters with two +1/+1 counters on it.\n\
+         Each other creature you control enters with an additional +1/+1 counter on it.",
+    );
+    let twice = card(
+        "t_twice",
+        "Test Twice",
+        "{0}",
+        "Sorcery",
+        "Create two tokens that are copies of target creature you control.",
+    );
+    let mut t = Table::new(
+        &[bear(), lord, twice],
+        &[&["t_lord", "t_twice"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_lord", vec![]);
+    let lord = t.on_table(ME, "t_lord").unwrap();
+    assert_eq!(t.size(lord), (3, 3));
+    t.play(ME, "t_twice", vec![object(lord)]);
+    let made = token(&t, ME);
+    let sizes: Vec<_> = made.iter().map(|&id| t.size(id)).collect();
+    assert_eq!(sizes, [(4, 4), (4, 4)]);
+}
+
+/// "As this enters, choose": a token copy asks as well.
+#[test]
+fn a_token_copy_asks_as_it_enters() {
+    let guard = creature(
+        "t_guard",
+        "Test Guard",
+        "1",
+        "As this creature enters, choose a color.\nThis creature has protection from the chosen color.",
+    );
+    let twin = card(
+        "t_twin",
+        "Test Twin",
+        "{0}",
+        "Sorcery",
+        "Create a token that's a copy of target creature you control. You gain 1 life.",
+    );
+    let mut t = Table::new(
+        &[bear(), guard, twin],
+        &[&["t_guard", "t_twin"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_guard", vec![]);
+    t.finish();
+    let guard = t.on_table(ME, "t_guard").unwrap();
+    let life = t.life(ME);
+    t.play(ME, "t_twin", vec![object(guard)]);
+    assert!(
+        matches!(t.drv.decision(), DecisionState::Prompt { .. }),
+        "which color?"
+    );
+    t.finish();
+    let made = token(&t, ME)[0];
+    let color = t.drv.session.state().rare(made).unwrap().chosen_color;
+    assert!(color.is_some());
     assert_eq!(t.life(ME), life + 1);
 }

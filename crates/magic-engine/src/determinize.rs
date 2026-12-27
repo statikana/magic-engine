@@ -958,6 +958,8 @@ mod tests {
         .unwrap();
 
         let secret_lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: bf_morph,
             card_def: CardDefId(2),
             name: "Synth Morph Alpha".into(),
@@ -1118,6 +1120,8 @@ mod tests {
         face_down: bool,
     ) -> Arc<LkiSnapshot> {
         Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id,
             card_def,
             name: name.into(),
@@ -1261,6 +1265,7 @@ mod tests {
         state.push_stack_trigger_meta(
             stack_id,
             crate::triggers::StackTriggerMeta {
+                event_item: None,
                 source: p0_lib_0,
                 face_index: 0,
                 ability_idx: 0,
@@ -1593,6 +1598,8 @@ mod tests {
         magic_ir::EffectStep {
             op: magic_ir::EffectOp::Search {
                 spec: Box::new(magic_ir::SearchSpec {
+                    and_one: vec![],
+                    share_land_type: false,
                     filter: Box::new(magic_ir::ObjectFilter {
                         types_any: CardTypeMask::LAND,
                         ..Default::default()

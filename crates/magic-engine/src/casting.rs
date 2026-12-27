@@ -14001,6 +14001,7 @@ mod tests {
             state.push_stack_trigger_meta(
                 sid,
                 crate::triggers::StackTriggerMeta {
+                    event_item: None,
                     source: fury_bf,
                     face_index: 0,
                     ability_idx: 0,

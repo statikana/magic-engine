@@ -862,9 +862,16 @@ impl MatchSession {
                     id: oid,
                     card_def,
                     token_name: rare
-                        .filter(|_| !hide_identity && card_def == TOKEN_CARD_DEF_ID)
-                        .and_then(|r| r.token_spec.as_ref())
-                        .map(|spec| spec.name.clone()),
+                        .filter(|_| !hide_identity)
+                        .and_then(|r| {
+                            let except = r.copiable.as_ref()?.modifications.as_ref();
+                            except?.override_name.clone()
+                        })
+                        .or_else(|| {
+                            rare.filter(|_| !hide_identity && card_def == TOKEN_CARD_DEF_ID)
+                                .and_then(|r| r.token_spec.as_ref())
+                                .map(|spec| spec.name.clone())
+                        }),
                     token_text: if hide_identity {
                         None
                     } else if obj.flags.contains(ObjectFlags::IS_EMBLEM) {
@@ -872,7 +879,7 @@ impl MatchSession {
                     } else {
                         rare.filter(|_| card_def == TOKEN_CARD_DEF_ID)
                             .and_then(|r| r.token_spec.as_ref())
-                            .map(|spec| crate::effects::token_abilities(spec).join("\n"))
+                            .map(|spec| crate::copying::token_abilities(spec).join("\n"))
                             .filter(|text| !text.is_empty())
                     },
                     owner: obj.owner,
@@ -1936,6 +1943,8 @@ mod tests {
                     effect: vec![EffectStep {
                         op: EffectOp::Search {
                             spec: Box::new(SearchSpec {
+                                and_one: vec![],
+                                share_land_type: false,
                                 filter: Box::new(ObjectFilter::default()),
                                 count: 1,
                                 up_to: false,

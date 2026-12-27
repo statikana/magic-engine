@@ -2302,6 +2302,8 @@ fn t2_f13_01_choose_objects_min_zero_on_empty_candidates_no_deadlock() {
                 vec![effect_step(
                     EffectOp::Search {
                         spec: Box::new(magic_ir::SearchSpec {
+                            and_one: vec![],
+                            share_land_type: false,
                             filter: Box::new(ObjectFilter {
                                 types_any: CardTypeMask::PLANESWALKER,
                                 ..Default::default()
@@ -2738,6 +2740,7 @@ fn t2_f14_05_ten_poison_counters_sba_loss_cr704_5c() {
                 vec![effect_step(
                     EffectOp::PutPlayerCounters {
                         counter: PlayerCounterKind::Poison,
+                        lose: false,
                     },
                     Selector::Target { index: 0 },
                     Some(Amount::Const { n: 10 }),

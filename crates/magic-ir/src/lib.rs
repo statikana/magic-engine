@@ -290,6 +290,11 @@ pub const NAMED_TOKENS: &[(&str, &str)] = &[
         "Mutagen",
         "{1}, {T}, Sacrifice ~: Put a +1/+1 counter on target creature. Activate only as a sorcery.",
     ),
+    (
+        "Vibranium",
+        "{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.",
+    ),
+    ("Heartwood", "{T}: Add {R} or {G}."),
 ];
 
 /// Runtime immutable card database shared via `Arc<CardDatabase>` across games and MCTS rollouts.

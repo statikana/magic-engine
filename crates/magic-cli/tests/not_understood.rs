@@ -88,9 +88,10 @@ fn what_points_at_nothing_is_said() {
         // There's no "that much" in attacking.
         creature("Whenever a creature you control attacks, you gain that much life."),
         creature("When Test It enters, create X 1/1 white Spirit creature tokens."),
-        artifact("{T}: Remove a counter from target creature."),
         // Whoever that is then.
         artifact("{T}: Each player may sacrifice a creature. If they do, they gain 5 life."),
+        // When that is, nobody reads yet, and it isn't part of the price.
+        creature("Test It has haste and ward {1} as long as it was cast."),
         // Both, or only the second?
         artifact(
             "{T}: Tap Test It and up to one target creature. They don't untap during their controllers' next untap steps.",
@@ -231,8 +232,7 @@ fn a_copy_is_different_in_every_way_it_says() {
     assert!(!automatic(sorcery(&format!(
         "{copy} it doesn't copy that creature's color."
     ))));
-    // The engine doesn't give a copy the abilities it says yet.
-    assert!(!automatic(sorcery(&format!(
+    assert!(automatic(sorcery(&format!(
         "{copy} it has \"{{T}}: You gain 1 life.\""
     ))));
 }

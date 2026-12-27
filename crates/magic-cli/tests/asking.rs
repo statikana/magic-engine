@@ -521,3 +521,145 @@ fn search_for_none() {
     let asking = state(&t).pending_prompt();
     assert!(asking.is_none_or(|p| !matches!(p.request, ChoiceRequest::ChooseObjects { .. })));
 }
+
+fn land(id: &str, name: &str) -> RawCardInput {
+    card(id, name, "", &format!("Basic Land — {name}"), "")
+}
+
+/// Somebody with this spell, and Forests and Plains in the library.
+fn among_lands(text: &str) -> Table {
+    let all = [
+        spell(text),
+        land("t_forest", "Forest"),
+        land("t_plains", "Plains"),
+        bear(),
+    ];
+    let mine = ["t_ask", "t_forest", "t_forest", "t_plains", "t_plains"];
+    let mut t = Table::new(&all, &[&mine, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_ask", vec![]);
+    t
+}
+
+/// The names of what can be found now.
+fn to_find(t: &Table) -> Vec<(ObjectId, String)> {
+    let (_, ChoiceRequest::ChooseObjects { candidates, .. }) = asked(t) else {
+        panic!("which one?")
+    };
+    let name = |&id: &ObjectId| {
+        let card = t.db.get(state(t).object(id).unwrap().card_def).unwrap();
+        (id, card.name.clone())
+    };
+    candidates.iter().map(name).collect()
+}
+
+/// "A Forest card and a Plains card": one of each, and they enter together.
+#[test]
+fn search_for_one_of_each() {
+    let mut t = among_lands(
+        "Search your library for a Forest card and a Plains card, put them onto the battlefield tapped, then shuffle.",
+    );
+    for kind in ["Forest", "Plains"] {
+        let found = to_find(&t);
+        assert!(found.iter().all(|(_, name)| name == kind), "{found:?}");
+        assert!(state(&t).player(ME).unwrap().battlefield.is_empty());
+        t.say(pick(found[0].0));
+    }
+    assert_eq!((t.count(ME, "t_forest"), t.count(ME, "t_plains")), (1, 1));
+}
+
+/// "That share a land type": the second goes with the first.
+#[test]
+fn search_for_two_of_a_kind() {
+    let mut t = among_lands(
+        "Search your library for up to two basic land cards that share a land type, put them onto the battlefield tapped, then shuffle.",
+    );
+    let first = to_find(&t);
+    assert!(first.iter().any(|(_, name)| *name != first[0].1));
+    t.say(pick(first[0].0));
+    let second = to_find(&t);
+    assert!(second.iter().all(|(_, name)| *name == first[0].1));
+    t.say(pick(second[0].0));
+    assert_eq!(state(&t).player(ME).unwrap().battlefield.len(), 2);
+}
+
+/// "From among", "from a creature you control": one after the other, and of any kind.
+#[test]
+fn counters_from_among_several() {
+    let grow = card(
+        "t_grow",
+        "Test Grow",
+        "{0}",
+        "Sorcery",
+        "Put a +1/+1 counter on each creature you control.",
+    );
+    let text = "Remove two counters from among creatures you control. You gain 1 life for each counter removed this way.";
+    let mut t = Table::new(
+        &[bear(), grow, spell(text)],
+        &[&["t_ask", "t_grow", "t_bear", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_grow", vec![]);
+    let life = t.life(ME);
+    t.play(ME, "t_ask", vec![]);
+    let two = t.all(ME, "t_bear");
+    let (
+        _,
+        ChoiceRequest::ChooseObjects {
+            candidates, min, ..
+        },
+    ) = asked(&t)
+    else {
+        panic!("from which?")
+    };
+    assert_eq!((candidates.len(), min), (2, 1));
+    t.say(pick(two[0]));
+    // Only one is left with a counter, so nobody is asked.
+    assert_eq!((t.size(two[0]), t.size(two[1])), ((2, 2), (2, 2)));
+    assert_eq!(t.life(ME), life + 2);
+}
+
+/// A player's counters go as well.
+#[test]
+fn counters_from_a_player() {
+    let sting = card(
+        "t_sting",
+        "Test Sting",
+        "{0}",
+        "Sorcery",
+        "Target opponent gets three poison counters.",
+    );
+    let text = "Remove up to two counters from target permanent or opponent.";
+    let mut t = Table::new(
+        &[bear(), sting, spell(text)],
+        &[&["t_ask", "t_sting"], &["t_bear"]],
+    );
+    t.main(1);
+    let them = TargetRef::Player { id: THEM };
+    t.play(ME, "t_sting", vec![them]);
+    t.play(ME, "t_ask", vec![them]);
+    t.say(ChoiceAnswer::PickNumber { value: 2 });
+    assert_eq!(state(&t).player(THEM).unwrap().poison, 1);
+}
+
+/// "Another creature" is one of them, and "another card" too.
+#[test]
+fn another_is_one() {
+    let text = "Destroy another creature. Exile another card from a graveyard. Put a +1/+1 counter on another creature you control.";
+    let mut t = Table::new(
+        &[bear(), spell(text)],
+        &[&["t_ask", "t_bear", "t_bear", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    for _ in 0..3 {
+        t.play(ME, "t_bear", vec![]);
+    }
+    let bears = t.all(ME, "t_bear");
+    t.play(ME, "t_ask", vec![]);
+    t.say(pick(bears[0]));
+    assert_eq!(state(&t).player(ME).unwrap().exile.len(), 1);
+    t.say(pick(bears[1]));
+    assert_eq!((t.size(bears[1]), t.size(bears[2])), ((3, 3), (2, 2)));
+}

@@ -192,16 +192,27 @@ fn word(op: &EffectOp) -> Option<What> {
     }
 }
 
-/// This step is done. If it did nothing at all, that's what "that many" is: none.
-pub(crate) fn note_nothing(state: &mut GameState, op: &EffectOp) {
-    let Some(vm) = state.resolution_vms().last() else {
-        return;
+/// This step is done. If it did nothing at all, that's what "that many" is: none. Says so when there
+/// was nothing to do it to, because then nobody did it: "sacrifice a creature. If you do, ...".
+pub(crate) fn note_nothing(state: &mut GameState, op: &EffectOp) -> bool {
+    let (Some(vm), Some(what)) = (state.resolution_vms().last(), word(op)) else {
+        return false;
     };
-    if let Some(what) = word(op)
-        && !vm.did.iter().any(|d| d.step == vm.step && d.counts())
-    {
-        note_number(state, what, None, 0);
+    if vm.did.iter().any(|d| d.step == vm.step && d.counts()) {
+        return false;
     }
+    note_number(state, what, None, 0);
+    let to_something = matches!(
+        what,
+        What::Destroyed
+            | What::Sacrificed
+            | What::Exiled
+            | What::Discarded
+            | What::Moved
+            | What::Tapped
+            | What::RemovedCounters
+    );
+    to_something && !matches!(op, EffectOp::DiscardHand { .. })
 }
 
 /// The list, to ask it something.

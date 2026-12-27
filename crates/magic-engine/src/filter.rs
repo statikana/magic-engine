@@ -2946,6 +2946,8 @@ mod tests {
 
         // StackEntry matching for ability entry
         let lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: elf,
             card_def: CardDefId(0),
             name: "Synth Elf".into(),
@@ -3106,6 +3108,8 @@ mod tests {
 
         // Hydra (CardDefId(2)): Legendary, Pirate (outlaw), Saga (historic), Enchantment Creature, {X}{U}{R}
         let hydra_lki = LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: ObjectId {
                 index: 901,
                 generation: 1,
@@ -3142,6 +3146,8 @@ mod tests {
             active_face_index: 0,
         };
         let adv_lki = LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: ObjectId {
                 index: 902,
                 generation: 1,
@@ -3178,6 +3184,8 @@ mod tests {
             active_face_index: 0,
         };
         let elf_lki = LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: elf,
             card_def: CardDefId(0),
             last_zone: Zone::Battlefield,
@@ -3331,6 +3339,8 @@ mod tests {
         .new_id
         .unwrap();
         let lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: other,
             card_def: CardDefId(0),
             last_zone: Zone::Battlefield,

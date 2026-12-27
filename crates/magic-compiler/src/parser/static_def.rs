@@ -828,9 +828,6 @@ fn is_valid_single_keyword(kw: &str, ctx: &mut ParseCtx<'_>) -> Option<String> {
         if !cparse.defs.is_empty() && cparse.unparsed.is_empty() {
             return Some(format!("ward {}", cost_str.trim()));
         }
-        if cost_str.trim().starts_with('{') || contains_ci(cost_str, "pay ") {
-            return Some(format!("ward {}", cost_str.trim()));
-        }
         return None;
     }
     let mut buf = [0u8; 64];
@@ -2013,10 +2010,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
         let cost_s = rest.trim();
         let cparse = parse_cost_list(cost_s, 0, ctx);
         ctx.interner.rollback(cp);
-        if (!cparse.defs.is_empty() && cparse.unparsed.is_empty())
-            || cost_s.starts_with('{')
-            || contains_ci(cost_s, "pay ")
-        {
+        if !cparse.defs.is_empty() && cparse.unparsed.is_empty() {
             let id = ctx.interner.intern_keyword(&format!("ward {cost_s}"));
             return Some(GrantedItem::Keyword(id));
         }

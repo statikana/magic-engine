@@ -684,8 +684,9 @@ fn enumerate_cast_options_with_perms_cached(
             let Some(face) = card.faces.get(usize::from(fopt.face_index)) else {
                 continue;
             };
-            if let Some(kk) =
-                find_keyword(face, db, "kicker").or_else(|| find_keyword(face, db, "multikicker"))
+            if let Some(kk) = ["kicker", "multikicker", "bargain"]
+                .iter()
+                .find_map(|name| find_keyword(face, db, name))
             {
                 // CR 702.33b: "Kicker A and/or B" is either of them, or both.
                 let all: SmallVec<[u16; 2]> = (0..kk.kicker_costs.len() as u16).collect();

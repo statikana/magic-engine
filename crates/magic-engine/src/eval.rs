@@ -7434,6 +7434,8 @@ mod tests {
         ));
         // LKI fallback for EvolveCompare (0/4 beats 2/3 via toughness)
         let ev_lki = LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: ObjectId {
                 index: 999,
                 generation: 1,

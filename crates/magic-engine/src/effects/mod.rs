@@ -25,8 +25,6 @@ use self::vm::{
     record_step_acceptance, with_vm_eval,
 };
 
-pub(crate) use counters_mods::{give_token_abilities, token_abilities};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameOutcome {
     Completed,
@@ -54,17 +52,18 @@ pub fn begin_resolution_frame(
         .iter()
         .find(|e| e.id == stack_item)
         .is_some_and(|e| !matches!(e.kind, crate::state::StackEntryKind::Triggered { .. }));
-    let (event_object, event_lki, event_player, event_amount, defending_player) =
+    let (event_object, event_lki, event_player, event_amount, event_item, defending_player) =
         if !is_non_trigger_entry && let Some(meta) = state.stack_trigger_meta(stack_item) {
             (
                 meta.event_object,
                 meta.event_lki.clone(),
                 meta.event_player,
                 meta.event_amount,
+                meta.event_item,
                 meta.defending_player,
             )
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None, None, None)
         };
     let frame = ResolutionFrame {
         stack_item,
@@ -89,6 +88,7 @@ pub fn begin_resolution_frame(
         event_lki,
         event_player,
         event_amount,
+        event_item,
         defending_player,
         did,
         step: at,
@@ -596,6 +596,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             up_to,
             if_unable_sacrifice_self,
             remove_all_from_target_or_player,
+            among,
         } => counters_mods::exec_remove_counters(
             state,
             step,
@@ -603,6 +604,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             *up_to,
             *if_unable_sacrifice_self,
             *remove_all_from_target_or_player,
+            *among,
         ),
         EffectOp::MoveCounters {
             counter,
@@ -615,8 +617,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             to_filter.as_deref(),
             spec.as_ref(),
         ),
-        EffectOp::PutPlayerCounters { counter } => {
-            counters_mods::exec_put_player_counters(state, step, *counter)
+        EffectOp::PutPlayerCounters { counter, lose } => {
+            counters_mods::exec_put_player_counters(state, step, *counter, *lose)
         }
         EffectOp::Proliferate => counters_mods::exec_proliferate(state, step),
         EffectOp::Pump {
@@ -1559,6 +1561,7 @@ mod tests {
             up_to: false,
             if_unable_sacrifice_self: false,
             remove_all_from_target_or_player: false,
+            among: false,
         });
         remove_c.subject = Selector::Target { index: 0 };
         remove_c.amount = Some(Box::new(Amount::Const { n: 1 }));
@@ -1731,6 +1734,8 @@ mod tests {
         let mut state = synth_db_and_state(false);
         let search_step = make_step(EffectOp::Search {
             spec: Box::new(magic_ir::SearchSpec {
+                and_one: vec![],
+                share_land_type: false,
                 filter: Box::new(ObjectFilter {
                     types_any: CardTypeMask::LAND,
                     ..Default::default()
@@ -5747,6 +5752,8 @@ mod tests {
             generation: 5,
         };
         let synth_elemental_lki = Arc::new(LkiSnapshot {
+            copiable: None,
+            token_spec: None,
             object_id: dead_id,
             card_def: CardDefId(1),
             name: "Synth LKI Elemental".into(),
@@ -5802,6 +5809,7 @@ mod tests {
         state.push_stack_trigger_meta(
             sid,
             crate::triggers::StackTriggerMeta {
+                event_item: None,
                 source: copier_id,
                 face_index: 0,
                 ability_idx: 0,
@@ -6512,6 +6520,8 @@ mod tests {
         let db = Arc::new(state.db().clone());
         let search_step = make_step(EffectOp::Search {
             spec: Box::new(magic_ir::SearchSpec {
+                and_one: vec![],
+                share_land_type: false,
                 filter: Box::new(ObjectFilter {
                     types_any: CardTypeMask::LAND,
                     ..Default::default()
@@ -7892,6 +7902,8 @@ mod tests {
             let mut state = synth_db_and_state(false);
             let step = make_step(EffectOp::Search {
                 spec: Box::new(magic_ir::SearchSpec {
+                    and_one: vec![],
+                    share_land_type: false,
                     filter: Box::new(ObjectFilter {
                         types_any: CardTypeMask::LAND,
                         ..Default::default()
