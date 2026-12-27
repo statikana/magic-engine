@@ -321,6 +321,16 @@ impl Table {
         self.drv.session.state().object(id).unwrap().attached_to
     }
 
+    /// Whoever is asked says this.
+    pub fn say(&mut self, answer: ChoiceAnswer) {
+        let who = self.drv.session.current_actor().unwrap();
+        let legal = self.drv.session.legal_actions(who).into_iter();
+        let said = |a: &Action| matches!(a, Action::Answer { answer: a, .. } if *a == answer);
+        let action = legal.clone().find(said);
+        let action = action.unwrap_or_else(|| panic!("{answer:?} in {:?}", legal.as_slice()));
+        self.drv.step(who, action).unwrap();
+    }
+
     /// Who has to choose one of how many.
     pub fn pick(&mut self) -> (PlayerId, usize) {
         let who = self.drv.session.current_actor().unwrap();

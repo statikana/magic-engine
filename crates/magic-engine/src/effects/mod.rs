@@ -13,6 +13,7 @@ use magic_ir::{EffectOp, EffectStep, Zone};
 use smallvec::SmallVec;
 
 use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
+use crate::ask;
 use crate::did::{self, What};
 use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
@@ -130,6 +131,7 @@ pub(crate) fn do_at_once(
     x_value: u32,
 ) -> Result<(), EngineError> {
     let mut done = state.clone();
+    done.set_asking(None);
     let outcome = begin_resolution_frame(
         &mut done,
         StackItemId(u32::MAX),
@@ -144,6 +146,7 @@ pub(crate) fn do_at_once(
         Vec::new(),
     )?;
     if !matches!(outcome, FrameOutcome::Paused { .. }) {
+        done.set_asking(state.asking().cloned().map(Box::new));
         *state = done;
         return Ok(());
     }
@@ -311,6 +314,9 @@ pub fn resume_resolution_frame(
         return Err(EngineError::IllegalAction(
             "no active resolution frame to resume".into(),
         ));
+    }
+    if state.asking().is_some() {
+        return ask::answer(state, actor, prompt_id, &answer);
     }
     if let Some(outcome) =
         handle_vm_pause_answer(state, actor, prompt_id, answer, dispatch_effect_op)?
@@ -490,7 +496,6 @@ pub fn abort_resolution_prompt_on_concede(
         Some(
             StepPauseState::SelectionPick { .. }
             | StepPauseState::SearchPick { .. }
-            | StepPauseState::ReorderLibrary { .. }
             | StepPauseState::DigPick { .. }
             | StepPauseState::ChooseNumber { .. }
             | StepPauseState::ChooseMode { .. }
@@ -509,15 +514,68 @@ pub fn abort_resolution_prompt_on_concede(
         }
     }
 
+    leave_loop(state, conceded_player);
+    run_vm_loop(state)
+}
+
+/// The step that asked, from its start, and whatever comes after it.
+pub(crate) fn do_step_again(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
+    let Some(step) = current_step_cloned(state) else {
+        return Err(EngineError::IllegalAction("no step asked".into()));
+    };
+    match dispatch_effect_op(state, &step)? {
+        StepExecOutcome::Paused { prompt_id, chooser } => {
+            return Ok(FrameOutcome::Paused { prompt_id, chooser });
+        }
+        StepExecOutcome::GameOver { winner } => {
+            pop_active_frame(state);
+            return Ok(FrameOutcome::GameOver { winner });
+        }
+        StepExecOutcome::EnterSubframe => {}
+        StepExecOutcome::Done => {
+            finish_accepted_step(state, &step);
+            advance_active_pc(state);
+        }
+        StepExecOutcome::Declined => {
+            record_step_acceptance(state, StepAcceptance::Declined);
+            advance_active_pc(state);
+        }
+    }
+    run_vm_loop(state)
+}
+
+/// The same after `gone` has left. What only they were to do isn't done.
+pub(crate) fn do_step_without(
+    state: &mut GameState,
+    gone: PlayerId,
+) -> Result<FrameOutcome, EngineError> {
+    let Some(step) = current_step_cloned(state) else {
+        state.set_asking(None);
+        return Ok(FrameOutcome::Completed);
+    };
+    let their_turn = state
+        .resolution_vms()
+        .last()
+        .is_some_and(|vm| vm.each_loop_player == Some(gone));
+    if !their_turn && vm::resolve_step_actor(state, &step) != gone {
+        return do_step_again(state);
+    }
+    state.set_asking(None);
+    record_step_acceptance(state, StepAcceptance::Declined);
+    advance_active_pc(state);
+    leave_loop(state, gone);
+    run_vm_loop(state)
+}
+
+/// "Each player": the steps that were left for `gone`.
+fn leave_loop(state: &mut GameState, gone: PlayerId) {
     if let Some(vm) = state.resolution_vms_mut().last_mut()
-        && vm.each_loop_player == Some(conceded_player)
+        && vm.each_loop_player == Some(gone)
         && let Some(ControlFlowFrame::ForEachPlayer { steps, step_pc, .. }) =
             vm.subframes.last_mut()
     {
         *step_pc = steps.len();
     }
-
-    run_vm_loop(state)
 }
 
 fn pop_active_frame(state: &mut GameState) {
@@ -1110,11 +1168,11 @@ pub(crate) fn dispatch_effect_op(
             up_to,
             reveal_drawn,
         } => library_hand::exec_draw(state, step, *up_to, *reveal_drawn),
-        EffectOp::Scry => library_hand::exec_scry(state, step),
-        EffectOp::Surveil => library_hand::exec_surveil(state, step),
-        EffectOp::LookAndReorder { may_shuffle } => {
-            library_hand::exec_look_and_reorder(state, step, *may_shuffle)
-        }
+        EffectOp::Scry => ask::run(state, |s| library_hand::scry(s, step)),
+        EffectOp::Surveil => ask::run(state, |s| library_hand::surveil(s, step)),
+        EffectOp::LookAndReorder { may_shuffle } => ask::run(state, |s| {
+            library_hand::look_and_reorder(s, step, *may_shuffle)
+        }),
         EffectOp::Search { spec, tapped } => library_hand::exec_search(state, step, spec, *tapped),
         EffectOp::Dig { spec, look_only } => library_hand::exec_dig(state, step, spec, *look_only),
         EffectOp::ExileUntil { spec } => library_hand::exec_exile_until(state, step, spec),
@@ -2182,22 +2240,33 @@ mod tests {
             hand_before + 1
         );
 
-        // Step 1 (Scry 1) should now be paused on YesNo (bottom vs top).
+        // Step 1 (Scry 1) now asks what goes to the bottom.
         let FrameOutcome::Paused {
             prompt_id: scry_pid,
             ..
         } = out2
         else {
-            panic!("expected Scry YesNo pause");
+            panic!("expected a question about the scry");
         };
+        let top = *restored
+            .player(PlayerId(0))
+            .unwrap()
+            .library
+            .last()
+            .unwrap();
+        // The game from before the scry is in the snapshot too.
+        let snap_json = serde_json::to_string(&restored.to_snapshot()).unwrap();
+        let db = Arc::new(state.db().clone());
+        let mut restored = GameState::from_snapshot(db, serde_json::from_str(&snap_json).unwrap());
         let out3 = resume_resolution_frame(
             &mut restored,
             PlayerId(0),
             scry_pid,
-            ChoiceAnswer::YesNo { value: true },
+            ChoiceAnswer::PickObject { id: top },
         )
         .unwrap();
         assert_eq!(out3, FrameOutcome::Completed);
+        assert_eq!(restored.player(PlayerId(0)).unwrap().library[0], top);
         assert!(restored.resolution_frames().is_empty());
         assert!(restored.resolution_vms().is_empty());
     }
@@ -7777,7 +7846,7 @@ mod tests {
         )
         .unwrap();
         let FrameOutcome::Paused { prompt_id: lp, .. } = out_look else {
-            panic!("expected LookAndReorder ReorderLibrary pause");
+            panic!("expected a question about the order");
         };
         assert!(matches!(
             state.pending_prompt().map(|p| &p.request),
@@ -8931,7 +9000,7 @@ mod tests {
             assert_eq!(state.decision(), &DecisionState::Priority);
         }
 
-        // 3. ReorderLibrary (Scry YesNo + LookAndReorder OrderObjects)
+        // 3. A step that asks (scry: which go to the bottom, and in what order the rest)
         {
             let mut state = synth_db_and_state(false);
             let mut scry_step = make_step(EffectOp::Scry);
@@ -8950,7 +9019,7 @@ mod tests {
                 vec![],
             )
             .unwrap() else {
-                panic!("expected Scry YesNo pause");
+                panic!("expected a question about the scry");
             };
             let pp_scry = state.pending_prompt().unwrap().clone();
             assert!(
@@ -8958,25 +9027,17 @@ mod tests {
                     &mut state,
                     PlayerId(0),
                     sp1,
-                    ChoiceAnswer::DonePicking,
+                    ChoiceAnswer::YesNo { value: true },
                 )
                 .is_err()
             );
-            assert_vm_pause_preserved(&state, &pp_scry);
+            assert_eq!(state.pending_prompt(), Some(&pp_scry));
 
             crate::choices::apply_choice_answer(
                 &mut state,
                 PlayerId(0),
                 sp1,
-                ChoiceAnswer::YesNo { value: false },
-            )
-            .unwrap();
-            let sp2 = state.pending_prompt().unwrap().prompt_id;
-            crate::choices::apply_choice_answer(
-                &mut state,
-                PlayerId(0),
-                sp2,
-                ChoiceAnswer::YesNo { value: false },
+                ChoiceAnswer::DonePicking,
             )
             .unwrap();
             // Now OrderObjects for the 2 top cards
@@ -8999,7 +9060,7 @@ mod tests {
                     )
                     .is_err()
                 );
-                assert_vm_pause_preserved(&state, &pp_ord);
+                assert_eq!(state.pending_prompt(), Some(&pp_ord));
             }
             crate::choices::apply_choice_answer(
                 &mut state,

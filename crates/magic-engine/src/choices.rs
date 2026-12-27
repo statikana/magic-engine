@@ -89,6 +89,9 @@ pub(crate) fn after_resolution(
 }
 
 pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
+    if state.asking().is_some() {
+        return crate::ask::legal_actions(state, player);
+    }
     if state.pending_replacement().is_some() {
         return legal_replacement_actions(state, player);
     }
@@ -326,6 +329,10 @@ pub fn apply_choice_answer(
     prompt_id: u32,
     answer: ChoiceAnswer,
 ) -> Result<(), EngineError> {
+    if state.asking().is_some() {
+        let outcome = crate::ask::answer(state, player, prompt_id, &answer)?;
+        return after_resolution(state, outcome);
+    }
     if state.pending_replacement().is_some() {
         let Some(pr) = state.pending_replacement() else {
             unreachable!();
@@ -570,9 +577,11 @@ pub fn apply_choice_answer(
         PromptOwner::Combat(_) => {
             crate::combat::resume_combat_prompt(state, player, prompt_id, answer).map(|_| ())
         }
-        PromptOwner::Replacement | PromptOwner::TriggerOrder => Err(EngineError::IllegalAction(
-            "unexpected direct PendingPrompt for replacement/trigger order".into(),
-        )),
+        PromptOwner::Replacement | PromptOwner::TriggerOrder | PromptOwner::Step => {
+            Err(EngineError::IllegalAction(
+                "unexpected direct PendingPrompt for replacement/trigger order".into(),
+            ))
+        }
     }
 }
 

@@ -989,19 +989,10 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                     )
                     .unwrap();
                 }
-                ChoiceRequest::ChooseObjects {
-                    prompt_id,
-                    candidates,
-                    ..
-                } => {
+                ChoiceRequest::ChooseObjects { .. } => {
                     seen_choose_objects = true;
-                    let answer = if let Some(&id) = candidates.first() {
-                        ChoiceAnswer::PickObject { id }
-                    } else {
-                        ChoiceAnswer::DonePicking
-                    };
-                    drv.step(actor, Action::Answer { prompt_id, answer })
-                        .unwrap();
+                    let first = drv.session.legal_actions(actor)[0].clone();
+                    drv.step(actor, first).unwrap();
                 }
                 ChoiceRequest::ChooseMode { prompt_id, .. } => {
                     seen_choose_mode = true;

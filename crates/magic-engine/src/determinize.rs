@@ -189,21 +189,6 @@ fn collect_viewer_prompt_pins(state: &GameState, viewer: PlayerId) -> Vec<Object
                 pins.extend_from_slice(selected);
                 pins.extend_from_slice(moved_ids);
             }
-            StepPauseState::ReorderLibrary {
-                player,
-                remaining,
-                top_order,
-                bottom_or_gy,
-                deciding_card,
-                ..
-            } if *player == viewer => {
-                pins.extend_from_slice(remaining);
-                pins.extend_from_slice(top_order);
-                pins.extend_from_slice(bottom_or_gy);
-                if let Some(dc) = deciding_card {
-                    pins.push(*dc);
-                }
-            }
             StepPauseState::DigPick {
                 player,
                 revealed,
@@ -396,6 +381,19 @@ fn scrub_bindings(
 /// Returns a cloned [`GameState`] with all information hidden from `viewer`
 /// resampled consistently and all hidden-info side tables / RNG scrubbed.
 pub fn determinize_state(state: &GameState, viewer: PlayerId, rng: &mut RngState) -> GameState {
+    // What `viewer` sees now is no guess, wherever it was before the step that asks.
+    let cache = state.evaluate_board();
+    let seen = |id: ObjectId| is_object_visible_to_cached(state, id, Some(viewer), cache);
+    let all = state.objects().iter().map(|(id, _)| id);
+    let seen: Vec<u32> = match state.asking() {
+        Some(_) => all.filter(|&id| seen(id)).map(|id| id.index).collect(),
+        None => Vec::new(),
+    };
+    crate::ask::guess(state, |game| resample(game, viewer, rng, &seen))
+        .unwrap_or_else(|| resample(state, viewer, rng, &seen))
+}
+
+fn resample(state: &GameState, viewer: PlayerId, rng: &mut RngState, seen: &[u32]) -> GameState {
     let cache = state.evaluate_board();
     let n = state.players().len();
     let mut hand_revealed: SmallVec<[bool; 4]> = SmallVec::with_capacity(n);
@@ -409,7 +407,9 @@ pub fn determinize_state(state: &GameState, viewer: PlayerId, rng: &mut RngState
             cache,
         ));
     }
-    let viewer_pins = collect_viewer_prompt_pins(state, viewer);
+    let mut viewer_pins = collect_viewer_prompt_pins(state, viewer);
+    let all = state.objects().iter().map(|(id, _)| id);
+    viewer_pins.extend(all.filter(|id| seen.contains(&id.index)));
 
     let mut cloned = state.clone();
     let mut touched_bf_or_stack = false;

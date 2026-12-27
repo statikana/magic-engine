@@ -1571,6 +1571,8 @@ pub enum PromptOwner {
     CostPayment(CostPaymentPromptState),
     TriggerOrder,
     ResolutionFrame,
+    /// A step that asks (`ask.rs`).
+    Step,
     Sba(SbaPromptKind),
     Turn(TurnPromptKind),
     Combat(CombatPromptKind),
@@ -1734,13 +1736,6 @@ pub enum StepAcceptance {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReorderMode {
-    Scry,
-    Surveil,
-    LookAndReorder,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NumberPausePurpose {
     CounterSpellUnlessPays,
     UpToDraw,
@@ -1763,9 +1758,6 @@ pub enum ModePausePurpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum YesNoPausePurpose {
     OptionalSpec { is_unless: bool },
-    MayShuffleAfterMoveOrLook,
-    ScryPutBottom,
-    SurveilPutGraveyard,
     EndTurnActiveMay,
 }
 
@@ -1795,15 +1787,6 @@ pub enum StepPauseState {
         shuffle_library: bool,
         reveal: bool,
         tapped: bool,
-    },
-    ReorderLibrary {
-        player: PlayerId,
-        mode: ReorderMode,
-        remaining: Vec<ObjectId>,
-        top_order: Vec<ObjectId>,
-        bottom_or_gy: Vec<ObjectId>,
-        deciding_card: Option<ObjectId>,
-        may_shuffle: bool,
     },
     DigPick {
         player: PlayerId,
@@ -2337,6 +2320,7 @@ pub struct GameStateSnapshot {
     pub pending_replacement_resume: Option<ReplacementResumeHook>,
     pub pending_sba_batch: Option<Box<PendingSbaBatchState>>,
     pub pending_sba_in_cleanup: bool,
+    pub asking: Option<Box<crate::ask::Asking>>,
     pub rare_turn_state: Option<Box<RareTurnState>>,
 }
 
@@ -2411,6 +2395,7 @@ pub struct GameState {
     pending_replacement_resume: Option<ReplacementResumeHook>,
     pending_sba_batch: Option<Box<PendingSbaBatchState>>,
     pending_sba_in_cleanup: bool,
+    asking: Option<Box<crate::ask::Asking>>,
     rare_turn_state: Option<Box<RareTurnState>>,
     layer_cache: OnceLock<LayerCache>,
 }
@@ -2484,6 +2469,7 @@ impl Clone for GameState {
             pending_replacement_resume: self.pending_replacement_resume,
             pending_sba_batch: self.pending_sba_batch.clone(),
             pending_sba_in_cleanup: self.pending_sba_in_cleanup,
+            asking: self.asking.clone(),
             rare_turn_state: self.rare_turn_state.clone(),
             layer_cache: OnceLock::new(),
         }
@@ -2647,6 +2633,7 @@ impl GameState {
             pending_replacement_resume: None,
             pending_sba_batch: None,
             pending_sba_in_cleanup: false,
+            asking: None,
             rare_turn_state: None,
             layer_cache: OnceLock::new(),
         })
@@ -3683,6 +3670,42 @@ impl GameState {
         self.pending_sba_batch.take().map(|b| *b)
     }
 
+    /// The step that is asking something, and what it has been told (`ask.rs`).
+    #[inline]
+    pub fn asking(&self) -> Option<&crate::ask::Asking> {
+        self.asking.as_deref()
+    }
+
+    #[inline]
+    pub(crate) fn asking_mut(&mut self) -> Option<&mut crate::ask::Asking> {
+        self.asking.as_deref_mut()
+    }
+
+    pub(crate) fn set_asking(&mut self, asking: Option<Box<crate::ask::Asking>>) {
+        self.asking = asking;
+    }
+
+    /// This game as it was `then`. No number that was given out since is given out again.
+    pub(crate) fn back_to(&self, then: &GameStateSnapshot) -> Self {
+        let mut back = Self::from_snapshot(Arc::clone(&self.db), then.clone());
+        back.next_prompt_id = self.next_prompt_id;
+        back.event_seq = self.event_seq;
+        back.event_action_depth = self.event_action_depth;
+        back
+    }
+
+    /// Asks the same as `other`, by the same number.
+    pub(crate) fn same_prompt(&mut self, other: &GameState) {
+        self.pending_prompt = other.pending_prompt.clone();
+        self.decision = other.decision.clone();
+        self.next_prompt_id = other.next_prompt_id;
+        if let (Some(mine), Some(theirs)) =
+            (&mut self.pending_replacement, &other.pending_replacement)
+        {
+            mine.prompt_id = theirs.prompt_id;
+        }
+    }
+
     #[inline]
     pub fn pending_sba_in_cleanup(&self) -> bool {
         self.pending_sba_in_cleanup
@@ -4006,24 +4029,6 @@ impl GameState {
                             push_oid(&mut keep, id);
                         }
                     }
-                    StepPauseState::ReorderLibrary {
-                        remaining,
-                        top_order,
-                        bottom_or_gy,
-                        deciding_card,
-                        ..
-                    } => {
-                        for &id in remaining
-                            .iter()
-                            .chain(top_order.iter())
-                            .chain(bottom_or_gy.iter())
-                        {
-                            push_oid(&mut keep, id);
-                        }
-                        if let Some(dc) = deciding_card {
-                            push_oid(&mut keep, *dc);
-                        }
-                    }
                     StepPauseState::DigPick {
                         revealed,
                         candidates,
@@ -4259,6 +4264,11 @@ impl GameState {
                     }
                     CombatPromptKind::AttackTaxPay | CombatPromptKind::BlockTaxPay => {}
                 },
+                PromptOwner::Step => {
+                    for id in crate::ask::mentioned(self) {
+                        push_oid(&mut keep, id);
+                    }
+                }
                 PromptOwner::Replacement
                 | PromptOwner::TriggerOrder
                 | PromptOwner::ResolutionFrame => {}
@@ -4696,6 +4706,7 @@ impl GameState {
             pending_replacement_resume: self.pending_replacement_resume,
             pending_sba_batch: self.pending_sba_batch.clone(),
             pending_sba_in_cleanup: self.pending_sba_in_cleanup,
+            asking: self.asking.clone(),
             rare_turn_state: self.rare_turn_state.clone(),
         }
     }
@@ -4768,6 +4779,7 @@ impl GameState {
             pending_replacement_resume: snap.pending_replacement_resume,
             pending_sba_batch: snap.pending_sba_batch,
             pending_sba_in_cleanup: snap.pending_sba_in_cleanup,
+            asking: snap.asking,
             rare_turn_state: snap.rare_turn_state,
             layer_cache: OnceLock::new(),
         }

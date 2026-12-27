@@ -221,6 +221,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         pending_replacement_resume: _,
         pending_sba_batch: _,
         pending_sba_in_cleanup: _,
+        asking: _,
         rare_turn_state,
     } = state.to_snapshot();
     let gone = |id: ObjectId| {
