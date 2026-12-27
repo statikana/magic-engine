@@ -4,45 +4,12 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, AttackTarget, ChoiceAnswer, DecisionState};
+use magic_engine::{Action, AttackTarget, DecisionState};
 use magic_ir::GamePhase;
 use table::*;
 
 fn enchantment(text: &str) -> RawCardInput {
     card("t_it", "Test It", "{0}", "Enchantment", text)
-}
-
-fn life(t: &Table, seat: usize) -> i32 {
-    t.drv.session.state().players()[seat].life
-}
-
-/// Goes on until nothing is left to do: yes, and otherwise what's offered first.
-fn finish(t: &mut Table) {
-    for _ in 0..80 {
-        let quiet = matches!(t.drv.decision(), DecisionState::Priority);
-        if quiet && t.drv.session.state().stack().is_empty() {
-            return;
-        }
-        let who = t.drv.session.current_actor().unwrap();
-        let mut legal = t.drv.session.legal_actions(who);
-        legal.retain(|a| !matches!(a, Action::CancelCast | Action::Concede));
-        let yes = |a: &&Action| {
-            matches!(
-                a,
-                Action::Answer {
-                    answer: ChoiceAnswer::YesNo { value: true },
-                    ..
-                }
-            )
-        };
-        let a = if quiet {
-            Action::PassPriority
-        } else {
-            legal.iter().find(yes).unwrap_or(&legal[0]).clone()
-        };
-        t.drv.step(who, a).unwrap();
-    }
-    panic!("it never ends: {:?}", t.drv.decision());
 }
 
 /// Three bears and the enchantment, in turn 3. Then they all attack.
@@ -61,7 +28,7 @@ fn three_attack(text: &str) -> Table {
             .unwrap();
     }
     t.drv.step(ME, Action::ConfirmAttackers).unwrap();
-    finish(&mut t);
+    t.finish();
     t
 }
 
@@ -69,7 +36,7 @@ fn three_attack(text: &str) -> Table {
 #[test]
 fn each_attacker_counts() {
     let t = three_attack("Whenever a creature you control attacks, you gain 1 life.");
-    assert_eq!(life(&t, 0), 23);
+    assert_eq!(t.life(ME), 23);
     let t =
         three_attack("Whenever a creature you control attacks, it gets +1/+0 until end of turn.");
     for bear in t.all(ME, "t_bear") {
@@ -77,7 +44,7 @@ fn each_attacker_counts() {
     }
     // CR 508.3d
     let t = three_attack("Whenever you attack, you gain 1 life.");
-    assert_eq!(life(&t, 0), 21);
+    assert_eq!(t.life(ME), 21);
 }
 
 /// "One or more" is once, and knows how many.
@@ -102,7 +69,7 @@ fn one_or_more_are_counted() {
         ),
     ] {
         let t = three_attack(text);
-        assert_eq!(life(&t, 0), 20 + gained, "{text}");
+        assert_eq!(t.life(ME), 20 + gained, "{text}");
     }
 }
 
@@ -115,7 +82,7 @@ fn after(text: &str, spell: &str) -> Table {
     t.main(1);
     t.play(ME, "t_it", vec![]);
     t.play(ME, "t_spell", vec![]);
-    finish(&mut t);
+    t.finish();
     t
 }
 
@@ -126,17 +93,17 @@ fn what_happens_together_is_counted_together() {
         &format!("Whenever one or more tokens you control enter, {gain}"),
         "Create three 1/1 white Spirit creature tokens.",
     );
-    assert_eq!(life(&t, 0), 23);
+    assert_eq!(t.life(ME), 23);
     let t = after(
         &format!("Whenever you discard one or more cards, {gain}"),
         "Discard two cards.",
     );
-    assert_eq!(life(&t, 0), 22);
+    assert_eq!(t.life(ME), 22);
     let t = after(
         "Whenever a creature you control enters, you gain 1 life.",
         "Create three 1/1 white Spirit creature tokens.",
     );
-    assert_eq!(life(&t, 0), 23);
+    assert_eq!(t.life(ME), 23);
 }
 
 /// They attack with a bear, and two bears block it.
@@ -172,7 +139,7 @@ fn two_block(text: &str, attacker: &str) -> Table {
             .unwrap();
     }
     t.drv.step(ME, Action::ConfirmBlockers).unwrap();
-    finish(&mut t);
+    t.finish();
     t
 }
 
@@ -194,7 +161,7 @@ fn blocks_are_counted_as_the_rules_say() {
         ("Whenever a creature blocks, you gain 1 life.", "", 2),
     ] {
         let t = two_block(rule, its_own);
-        assert_eq!(life(&t, 1), 20 + gained, "{rule} {its_own}");
+        assert_eq!(t.life(THEM), 20 + gained, "{rule} {its_own}");
     }
 }
 
@@ -250,7 +217,7 @@ fn x_is_what_was_paid_for_what_happened() {
     };
     let blast = card("t_spell", "Test Spell", "{X}", "Sorcery", "Draw a card.");
     let it = enchantment("Whenever you cast a spell with {X} in its mana cost, you gain X life.");
-    assert_eq!(life(&play(it, blast.clone(), "t_spell"), 0), 23);
+    assert_eq!(play(it, blast.clone(), "t_spell").life(ME), 23);
     let its_own = card(
         "t_spell",
         "Test Spell",
@@ -263,7 +230,7 @@ fn x_is_what_was_paid_for_what_happened() {
         toughness: Some("1".into()),
         ..its_own
     };
-    assert_eq!(life(&play(bear_named_it(), its_own, "t_spell"), 0), 23);
+    assert_eq!(play(bear_named_it(), its_own, "t_spell").life(ME), 23);
     let cycled = card(
         "t_spell",
         "Test Spell",
@@ -271,14 +238,14 @@ fn x_is_what_was_paid_for_what_happened() {
         "Enchantment",
         "Cycling {X}{B}\nWhen you cycle this card, you gain X life.",
     );
-    assert_eq!(life(&play(bear_named_it(), cycled, "t_spell"), 0), 23);
+    assert_eq!(play(bear_named_it(), cycled, "t_spell").life(ME), 23);
     let monster = creature(
         "t_it",
         "Test It",
         "2",
         "{X}{B}: Monstrosity X.\nWhen Test It becomes monstrous, you gain X life.",
     );
-    assert_eq!(life(&play(monster, blast, "t_it"), 0), 23);
+    assert_eq!(play(monster, blast, "t_it").life(ME), 23);
 }
 
 fn bear_named_it() -> RawCardInput {
@@ -313,7 +280,7 @@ fn tokens_enter() {
             0,
         ),
     ] {
-        assert_eq!(life(&after(text, three), 0), 20 + gained, "{text}");
+        assert_eq!(after(text, three).life(ME), 20 + gained, "{text}");
     }
     let mut t = {
         let cleric = creature(
@@ -333,6 +300,6 @@ fn tokens_enter() {
     t.play(ME, "t_it", vec![]);
     let it = t.on_table(ME, "t_it").unwrap();
     t.play(ME, "t_spell", vec![object(it)]);
-    finish(&mut t);
-    assert_eq!(life(&t, 0), 22);
+    t.finish();
+    assert_eq!(t.life(ME), 22);
 }

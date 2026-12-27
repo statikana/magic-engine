@@ -11,8 +11,8 @@ use crate::commander::{
 };
 use crate::eval::{BoardView, EvalContext};
 use crate::events::{
-    AtomicEventKind, BatchLkiEntry, build_batch_lki_snapshot, capture_granted_triggers_from_cache,
-    emit_event, end_simultaneous_batch,
+    AtomicEventKind, BatchLkiEntry, capture_granted_triggers_from_cache, emit_event,
+    end_simultaneous_batch,
 };
 use crate::faces::{
     battle_starting_defense, face_opts_for_object, is_saga_card, resolve_object_faces,
@@ -596,7 +596,9 @@ fn capture_pre_pass_battlefield_lki(state: &GameState) -> Vec<BatchLkiEntry> {
             let Some(eval_obj) = cache.get(id).cloned() else {
                 continue;
             };
-            let lki = build_batch_lki_snapshot(state, id, &eval_obj);
+            let Some(lki) = crate::picture::on_the_battlefield(state, id, &eval_obj) else {
+                continue;
+            };
             let granted_triggers = capture_granted_triggers_from_cache(
                 state.db(),
                 cache,

@@ -715,6 +715,8 @@ pub struct StackChoices {
     /// What was discarded for it. Apart, as "the sacrificed creature" isn't one of these.
     #[serde(with = "vec_arc_serde")]
     pub discarded_lki: Vec<Arc<LkiSnapshot>>,
+    /// What it knows to have moved, and what that is now: by paying for it, or by what set it up.
+    pub became: Vec<(ObjectId, ObjectId)>,
     /// For an ability its source was given in quotes: its text, to find it by
     /// (`CardDatabase::quoted`) when the source is gone, like a Clue that was sacrificed for it.
     pub given_ability: Option<String>,
@@ -751,6 +753,7 @@ impl Default for StackChoices {
             targets_chosen: false,
             cost_lki: Vec::new(),
             discarded_lki: Vec::new(),
+            became: Vec::new(),
             given_ability: None,
         }
     }
@@ -1972,6 +1975,8 @@ pub struct ResolutionVmState {
     /// What was sacrificed in the middle of it, or went to pay for something.
     #[serde(with = "vec_arc_serde")]
     pub paid_with: Vec<Arc<LkiSnapshot>>,
+    /// What its event, its cost or a step of it moved, and what that is now (`became.rs`).
+    pub became: Vec<(ObjectId, ObjectId)>,
     pub keeping: Keeping,
 }
 
@@ -2965,6 +2970,7 @@ impl GameState {
         }
         obj.aux_flags &= !AUX_HAS_COUNTERS;
         let id = self.objects.insert(obj);
+        self.mark_dirty(DirtyMask::TOPOLOGY);
         if let Ok(pos) = self
             .object_counters
             .binary_search_by_key(&id.index, |(idx, _)| *idx)
@@ -2988,6 +2994,7 @@ impl GameState {
 
     pub(crate) fn remove_object(&mut self, id: ObjectId) -> Option<GameObject> {
         let obj = self.objects.remove(id)?;
+        self.mark_dirty(DirtyMask::TOPOLOGY);
         if obj.has_rare()
             && let Ok(pos) = self
                 .rare_states
@@ -4496,6 +4503,12 @@ impl GameState {
             for &wo in &dt.watched_objects {
                 push_oid(&mut keep, wo);
             }
+            if let Some(id) = dt.first_event.object {
+                push_oid(&mut keep, id);
+            }
+            if let Some(lki) = &dt.first_event.lki {
+                push_lki(&mut keep, lki);
+            }
             push_bindings(&mut keep, &dt.bindings);
         }
 
@@ -5588,6 +5601,7 @@ mod tests {
         let sid = state.allocate_stack_id();
         state.resolution_vms.push(ResolutionVmState {
             paid_with: Vec::new(),
+            became: Vec::new(),
             keeping: Default::default(),
             stack_item: sid,
             controller: PlayerId(0),
@@ -5868,6 +5882,7 @@ mod tests {
         state
             .pending_triggers
             .push(crate::triggers::PendingTrigger {
+                became: Vec::new(),
                 order: 1,
                 mode: crate::triggers::TriggerMode::Stack,
                 source: src_id,
@@ -5929,6 +5944,7 @@ mod tests {
                 effect: Vec::new(),
                 expiry: crate::triggers::DelayedExpiry::ThisTurn,
                 watched_objects: SmallVec::new(),
+                first_event: Default::default(),
                 x_value: 0,
                 bindings: Vec::new(),
             });

@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod auto_tap;
+mod became;
 pub mod casting;
 pub mod choices;
 pub mod combat;
@@ -25,6 +26,7 @@ pub mod legality;
 pub mod mana;
 pub mod observe;
 pub mod payment;
+mod picture;
 pub mod pointing;
 pub mod replace;
 pub mod replay;

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, CardTypeMask, ColorMask, CopyModificationSpec, KeywordId, RoundMode, StaticBody,
+    AbilityDef, CardTypeMask, ColorMask, CopyModificationSpec, RoundMode, StaticBody,
     SupertypeMask, TokenSpec, Zone,
 };
 use serde::{Deserialize, Serialize};
@@ -147,7 +147,12 @@ pub fn move_object_raw(
         {
             Arc::clone(pre_snap)
         } else {
-            Arc::new(capture_lki_snapshot(state, id, lki_eval))
+            match lki_eval {
+                Some(seen) => crate::picture::on_the_battlefield(state, id, seen),
+                None => crate::picture::of(state, id),
+            }
+            .map(Arc::new)
+            .expect("it was there a moment ago")
         };
         state.record_lki(id, Arc::clone(&snap));
         Some(snap)
@@ -375,6 +380,7 @@ pub fn move_object_raw(
 
     insert_into_zone(state, new_id, dest, dest_player, opts.position, controller);
     mark_zone_dirty(state, from_zone, dest);
+    crate::became::note(state, id, new_id, dest);
 
     Ok(MoveRawOutcome {
         old_id: id,
@@ -1936,114 +1942,6 @@ fn base_types_for_object(
         .map_or(CardTypeMask::empty(), |v| v.types)
 }
 
-fn capture_lki_snapshot(
-    state: &GameState,
-    id: ObjectId,
-    lki_eval: Option<&EvaluatedObject>,
-) -> LkiSnapshot {
-    let obj = state.object(id).expect("object checked before capture");
-    let mut attached_ids: SmallVec<[ObjectId; 2]> = SmallVec::new();
-    if obj.zone == Zone::Battlefield {
-        for p in state.players() {
-            for &cand in &p.battlefield {
-                if state
-                    .object(cand)
-                    .is_some_and(|o| o.attached_to == Some(id))
-                {
-                    attached_ids.push(cand);
-                }
-            }
-        }
-    }
-
-    let rare = state.rare(id);
-    let active_face_index = obj.active_face_index();
-    let copiable = rare.and_then(|r| r.copiable.as_deref());
-
-    let (name, base_pt, base_types, base_subtypes, base_supertypes, base_colors, base_mv, base_kws) =
-        if !obj.is_face_down()
-            && copiable.is_none_or(|c| c.card_def == TOKEN_CARD_DEF_ID)
-            && let Some(spec) = rare.and_then(|r| r.token_spec.as_deref())
-        {
-            let (eff_name, eval) = evaluate_token_spec_base(spec, copiable);
-            (
-                eff_name,
-                eval.pt,
-                eval.types,
-                eval.subtypes,
-                eval.supertypes,
-                eval.colors,
-                eval.mana_value,
-                eval.keywords,
-            )
-        } else if let Some(opts) = crate::faces::face_opts_for_object(state, id)
-            && let Some(resolved) =
-                crate::faces::resolve_object_faces(state.db(), obj.card_def, &opts)
-        {
-            let mut kws: SmallVec<[KeywordId; 4]> =
-                resolved.extra_keywords.iter().copied().collect();
-            for ab_ref in crate::faces::active_abilities(state.db(), obj.card_def, &opts) {
-                if let AbilityDef::Keyword(k) = ab_ref.ability
-                    && !kws.contains(&k.keyword.keyword)
-                {
-                    kws.push(k.keyword.keyword);
-                }
-            }
-            (
-                resolved.name,
-                resolved.pt,
-                resolved.types,
-                resolved.subtypes,
-                resolved.supertypes,
-                resolved.colors,
-                resolved.mana_value,
-                kws,
-            )
-        } else {
-            (
-                String::new(),
-                None,
-                CardTypeMask::empty(),
-                SmallVec::new(),
-                SupertypeMask::empty(),
-                ColorMask::empty(),
-                0,
-                SmallVec::new(),
-            )
-        };
-
-    LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name,
-        owner: obj.owner,
-        controller: obj.controller,
-        last_zone: obj.zone,
-        pt: lki_eval.map_or(base_pt, |e| e.pt),
-        types: lki_eval.map_or(base_types, |e| e.types),
-        subtypes: lki_eval.map_or(base_subtypes, |e| e.subtypes.clone()),
-        supertypes: lki_eval.map_or(base_supertypes, |e| e.supertypes),
-        colors: lki_eval.map_or(base_colors, |e| e.colors),
-        mana_value: lki_eval.map_or(base_mv, |e| e.mana_value),
-        keywords: lki_eval.map_or(base_kws, |e| e.keywords.clone()),
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: lki_eval.is_some_and(|e| e.lost_all_abilities),
-        has_all_creature_types: lki_eval.is_some_and(|e| e.has_all_creature_types),
-        attached_ids,
-        attached_to: obj.attached_to,
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2055,8 +1953,8 @@ mod tests {
     use crate::view::PowerToughness;
     use magic_ir::{
         CardDatabase, CardDef, CardDefId, CardLayout, Characteristics, CounterId, FaceDef,
-        IR_V2_VERSION, InternTables, IrV2Bundle, ManaCost, PrintedPt, StaticAbility, StaticDef,
-        SubtypeId,
+        IR_V2_VERSION, InternTables, IrV2Bundle, KeywordId, ManaCost, PrintedPt, StaticAbility,
+        StaticDef, SubtypeId,
     };
 
     fn make_test_db() -> Arc<CardDatabase> {
@@ -2612,7 +2510,7 @@ mod tests {
             CreateTokenOptions::default(),
         )
         .unwrap();
-        let bf_lki = Arc::new(capture_lki_snapshot(&state, tok_bf, None));
+        let bf_lki = Arc::new(crate::picture::of(&state, tok_bf).unwrap());
         let act_sid = state.allocate_stack_id();
         state.stack_mut().push(tok_bf);
         state.stack_entries_mut().push(StackEntry {
@@ -2647,7 +2545,7 @@ mod tests {
         .unwrap()
         .new_id
         .unwrap();
-        let gy_lki = Arc::new(capture_lki_snapshot(&state, tok_gy, None));
+        let gy_lki = Arc::new(crate::picture::of(&state, tok_gy).unwrap());
         let trig_sid = state.allocate_stack_id();
         state.stack_mut().push(tok_gy);
         state.stack_entries_mut().push(StackEntry {
@@ -4379,7 +4277,7 @@ mod tests {
         let _ = state.evaluate_board();
 
         // 4. Token copy of Planeswalker gets 3 loyalty and survives SBAs (remove original first to avoid legend rule).
-        let lki_pw = capture_lki_snapshot(&state, pw_bf, None);
+        let lki_pw = crate::picture::of(&state, pw_bf).unwrap();
         let _ = move_object_raw(
             &mut state,
             pw_bf,

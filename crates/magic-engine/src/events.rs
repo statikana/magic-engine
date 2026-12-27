@@ -1,19 +1,18 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, CardDefId, CardTypeMask, ColorMask, CounterId, GamePhase, GiftKind, KeywordId,
-    ManaColor, SubtypeId, SupertypeMask, TriggeredAbility, Zone,
+    AbilityDef, CardDefId, CardTypeMask, CounterId, GamePhase, GiftKind, ManaColor, SubtypeId,
+    TriggeredAbility, Zone,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::action::TargetRef;
-use crate::faces::{active_abilities_for_object, face_opts_for_object, resolve_object_faces};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::{GrantedAbilityEntry, StaticGrantOrigin};
 use crate::state::{
-    AttackerEntry, BlockerEntry, DirtyMask, EvaluatedObject, GameState, LkiSnapshot, ObjectFlags,
-    ReplacementGrantOrigin, TOKEN_CARD_DEF_ID, arc_serde, evaluate_token_spec_base, opt_arc_serde,
+    AttackerEntry, BlockerEntry, DirtyMask, EvaluatedObject, GameState, LkiSnapshot,
+    ReplacementGrantOrigin, arc_serde, opt_arc_serde,
 };
 
 /// A deterministic, sequence-numbered game event emitted during action resolution (CR 603.2).
@@ -1405,7 +1404,9 @@ pub fn begin_simultaneous_batch(
             let Some(eval_obj) = cache.get(id).cloned() else {
                 continue;
             };
-            let lki = build_batch_lki_snapshot(state, id, &eval_obj);
+            let Some(lki) = crate::picture::on_the_battlefield(state, id, &eval_obj) else {
+                continue;
+            };
             let granted_triggers = capture_granted_triggers_from_cache(
                 state.db(),
                 cache,
@@ -1498,174 +1499,12 @@ pub fn pre_batch_lki(
     None
 }
 
-/// Builds a full [`LkiSnapshot`] for `id` from `eval_obj` while `id` is still on the battlefield.
-pub(crate) fn build_batch_lki_snapshot(
-    state: &GameState,
-    id: ObjectId,
-    eval_obj: &EvaluatedObject,
-) -> LkiSnapshot {
-    let obj = state.object(id).expect("object checked before LKI capture");
-    let mut attached_ids: SmallVec<[ObjectId; 2]> = SmallVec::new();
-    if obj.zone == Zone::Battlefield {
-        for p in state.players() {
-            for &cand in &p.battlefield {
-                if state
-                    .object(cand)
-                    .is_some_and(|o| o.attached_to == Some(id))
-                {
-                    attached_ids.push(cand);
-                }
-            }
-        }
-    }
-
-    let rare = state.rare(id);
-    let copiable = rare.and_then(|r| r.copiable.as_deref());
-    let base_name = if let Some(ov) = &eval_obj.name_override {
-        ov.clone()
-    } else if !obj.is_face_down()
-        && copiable.is_none_or(|c| c.card_def == TOKEN_CARD_DEF_ID)
-        && let Some(spec) = rare.and_then(|r| r.token_spec.as_deref())
-    {
-        evaluate_token_spec_base(spec, copiable).0
-    } else if let Some(opts) = face_opts_for_object(state, id)
-        && let Some(resolved) = resolve_object_faces(state.db(), obj.card_def, &opts)
-    {
-        resolved.name
-    } else {
-        String::new()
-    };
-
-    LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name: base_name,
-        owner: obj.owner,
-        controller: eval_obj.controller,
-        last_zone: obj.zone,
-        pt: eval_obj.pt,
-        types: eval_obj.types,
-        subtypes: eval_obj.subtypes.clone(),
-        supertypes: eval_obj.supertypes,
-        colors: eval_obj.colors,
-        mana_value: eval_obj.mana_value,
-        keywords: eval_obj.keywords.clone(),
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: eval_obj.lost_all_abilities,
-        has_all_creature_types: eval_obj.has_all_creature_types,
-        attached_ids,
-        attached_to: obj.attached_to,
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.active_face_index(),
-    }
-}
-
-/// Captures a best-effort [`LkiSnapshot`] for any live object (using `evaluate_board()` if on battlefield).
-pub(crate) fn snapshot_for_live_object(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
-    let obj = state.object(id)?;
-    if obj.zone == Zone::Battlefield
-        && let Some(eval_obj) = state.evaluate_board().get(id)
-    {
-        return Some(build_batch_lki_snapshot(state, id, eval_obj));
-    }
-    let rare = state.rare(id);
-    let copiable = rare.and_then(|r| r.copiable.as_deref());
-    let (name, pt, types, subtypes, supertypes, colors, mana_value, keywords) = if !obj
-        .is_face_down()
-        && copiable.is_none_or(|c| c.card_def == TOKEN_CARD_DEF_ID)
-        && let Some(spec) = rare.and_then(|r| r.token_spec.as_deref())
-    {
-        let (nm, ev) = evaluate_token_spec_base(spec, copiable);
-        (
-            nm,
-            ev.pt,
-            ev.types,
-            ev.subtypes,
-            ev.supertypes,
-            ev.colors,
-            ev.mana_value,
-            ev.keywords,
-        )
-    } else if let Some(opts) = face_opts_for_object(state, id)
-        && let Some(resolved) = resolve_object_faces(state.db(), obj.card_def, &opts)
-    {
-        let mut kws: SmallVec<[KeywordId; 4]> = resolved.extra_keywords.iter().copied().collect();
-        let ctx = crate::eval::EvalContext::for_source(obj.controller, id);
-        for ab in active_abilities_for_object(state, id, &ctx) {
-            if let AbilityDef::Keyword(k) = ab.ability
-                && !kws.contains(&k.keyword.keyword)
-            {
-                kws.push(k.keyword.keyword);
-            }
-        }
-        (
-            resolved.name,
-            resolved.pt,
-            resolved.types,
-            resolved.subtypes,
-            resolved.supertypes,
-            resolved.colors,
-            resolved.mana_value,
-            kws,
-        )
-    } else {
-        (
-            String::new(),
-            None,
-            CardTypeMask::empty(),
-            SmallVec::new(),
-            SupertypeMask::empty(),
-            ColorMask::empty(),
-            0,
-            SmallVec::new(),
-        )
-    };
-
-    Some(LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name,
-        owner: obj.owner,
-        controller: obj.controller,
-        last_zone: obj.zone,
-        pt,
-        types,
-        subtypes,
-        supertypes,
-        colors,
-        mana_value,
-        keywords,
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: false,
-        has_all_creature_types: false,
-        attached_ids: SmallVec::new(),
-        attached_to: None,
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.active_face_index(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::action::DeckSpec;
     use crate::config::GameConfig;
+    use crate::state::ObjectFlags;
     use crate::zones::{MoveRawOptions, move_object_raw};
     use magic_ir::{
         AbilityDef, Amount, CardDatabase, CardDef, CardLayout, CardTypeMask, Characteristics,

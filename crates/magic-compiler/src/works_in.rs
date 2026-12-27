@@ -11,7 +11,7 @@ use crate::points_at_nothing::{any, named_zone, variant};
 /// Puts down where it works, unless the card says so in as many words ("activate only if this card is
 /// in your graveyard"): then it's there already.
 pub(crate) fn settle(ability: &mut AbilityDef) {
-    let taken = taken_from(ability).filter(|t| t.already_there.is_none());
+    let taken = taken_from(ability).filter(|t| !t.already_there);
     match ability {
         AbilityDef::Activated(a) if a.activation_zones == ZoneMask::BATTLEFIELD => {
             let zone = a.cost.iter().find_map(paid_from);
@@ -114,17 +114,9 @@ fn not_from_the_battlefield(t: &TriggerDef) -> Option<ZoneMask> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taken {
     pub zone: ZoneMask,
-    /// Not from where it works: something put it there first.
-    pub already_there: Option<Because>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Because {
-    /// "Exile it, then return it", "when this creature dies, return it".
-    ItsOwnDoing,
-    /// It was discarded to pay for it, it was sacrificed, or it's an Aura and what it enchanted has
-    /// left. All fine, but the engine doesn't know yet which card it is then.
-    LostTrackOf,
+    /// Not from where it works, because something put it there first: "exile it, then return it",
+    /// "when this creature dies, return it".
+    pub already_there: bool,
 }
 
 /// CR 113.6m. An ability that "returns this card from your graveyard to your hand" works there and
@@ -176,25 +168,19 @@ pub(crate) fn taken_from(ability: &AbilityDef) -> Option<Taken> {
         (f["object"] == whom || own) && (left || there)
     };
     let given_up = |t: &&Value| {
-        let gone = t["event"] == "discard" || t["event"] == "cycle";
+        let gone = ["discard", "cycle", "sacrificed"]
+            .iter()
+            .any(|e| t["event"] == *e);
         gone && t["filter"]["object"] == "selfObj"
     };
-    let already_there = if all[..at].iter().any(puts_it_there)
+    // An Aura goes to the graveyard when what it's on leaves.
+    let already_there = all[..at].iter().any(puts_it_there)
         || paid("sacrifice")
+        || paid("discard")
         || paid("exileFrom") && zone == ZoneMask::EXILE
-        || events.iter().any(|t| goes(t, "selfObj") || given_up(t))
-    {
-        Some(Because::ItsOwnDoing)
-    } else if paid("discard")
-        || events.iter().any(|t| {
-            let sacrificed = t["event"] == "sacrificed" && t["filter"]["object"] == "selfObj";
-            sacrificed || goes(t, "attachedTo")
-        })
-    {
-        Some(Because::LostTrackOf)
-    } else {
-        None
-    };
+        || events
+            .iter()
+            .any(|t| goes(t, "selfObj") || goes(t, "attachedTo") || given_up(t));
     Some(Taken {
         zone,
         already_there,

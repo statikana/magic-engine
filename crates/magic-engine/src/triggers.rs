@@ -248,6 +248,8 @@ pub struct PendingTrigger {
     /// "One or more": what else happens at the same time is counted in here.
     #[serde(default)]
     pub batch: Option<BatchTriggerKey>,
+    /// What the ability that set it up had moved.
+    pub became: Vec<(ObjectId, ObjectId)>,
 }
 
 /// Expiration rule for delayed triggers (`CR 603.7`).
@@ -269,6 +271,34 @@ pub enum DelayedExpiry {
     Permanent,
 }
 
+/// What the ability that set up a delayed trigger was about. "At end of combat, destroy that creature"
+/// means that one: the beginning of a step has no creature of its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FirstEvent {
+    pub object: Option<ObjectId>,
+    #[serde(with = "opt_arc_serde")]
+    pub lki: Option<Arc<LkiSnapshot>>,
+    pub player: Option<PlayerId>,
+    pub amount: Option<i32>,
+    /// What had moved by then, and what that is now.
+    pub became: Vec<(ObjectId, ObjectId)>,
+}
+
+impl FirstEvent {
+    pub(crate) fn of_this_ability(state: &GameState) -> Self {
+        let Some(vm) = state.resolution_vms().last() else {
+            return Self::default();
+        };
+        Self {
+            object: crate::effects::vm::active_event_object(state),
+            lki: vm.event_lki.clone(),
+            player: crate::effects::vm::active_event_player(state),
+            amount: vm.event_amount,
+            became: vm.became.clone(),
+        }
+    }
+}
+
 /// Registered delayed trigger (`CR 603.7`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DelayedTriggerEntry {
@@ -284,6 +314,7 @@ pub struct DelayedTriggerEntry {
     pub effect: Vec<EffectStep>,
     pub expiry: DelayedExpiry,
     pub watched_objects: SmallVec<[ObjectId; 4]>,
+    pub first_event: FirstEvent,
     pub x_value: u32,
     #[serde(default)]
     pub bindings: Vec<ResolutionBinding>,
@@ -292,6 +323,7 @@ pub struct DelayedTriggerEntry {
 /// Reflexive trigger queued during step resolution (`CR 603.12`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingReflexiveTrigger {
+    pub became: Vec<(ObjectId, ObjectId)>,
     pub id: u32,
     pub controller: PlayerId,
     pub source: ObjectId,
@@ -811,7 +843,10 @@ fn collect_trigger_candidates(
             if eval_obj.lost_all_abilities {
                 continue;
             }
-            let lki = Arc::new(crate::events::build_batch_lki_snapshot(state, id, eval_obj));
+            let Some(lki) = crate::picture::on_the_battlefield(state, id, eval_obj) else {
+                continue;
+            };
+            let lki = Arc::new(lki);
             let ctx = EvalContext::for_source(eval_obj.controller, id);
             for ab in active_abilities_with_card_for_object(state, id, &ctx) {
                 push_ability_candidate(
@@ -848,7 +883,7 @@ fn collect_trigger_candidates(
                 continue;
             };
             let is_emblem = obj.flags.contains(ObjectFlags::IS_EMBLEM);
-            let Some(lki) = crate::events::snapshot_for_live_object(state, id).map(Arc::new) else {
+            let Some(lki) = crate::picture::of(state, id).map(Arc::new) else {
                 continue;
             };
             let Some(opts) = face_opts_for_object(state, id) else {
@@ -897,8 +932,7 @@ fn collect_trigger_candidates(
                         if allows {
                             let lki = zone_lki.get_or_insert_with(|| {
                                 Arc::new(
-                                    crate::events::snapshot_for_live_object(state, id)
-                                        .expect("live object checked"),
+                                    crate::picture::of(state, id).expect("live object checked"),
                                 )
                             });
                             push_ability_candidate(
@@ -943,10 +977,7 @@ fn collect_trigger_candidates(
                         .any(|o| allows_self_stack_cast(o, t.trigger.from_zones));
                 if allows {
                     let lki = stack_lki.get_or_insert_with(|| {
-                        Arc::new(
-                            crate::events::snapshot_for_live_object(state, id)
-                                .expect("stack object checked"),
-                        )
+                        Arc::new(crate::picture::of(state, id).expect("stack object checked"))
                     });
                     push_ability_candidate(
                         &mut out,
@@ -963,14 +994,19 @@ fn collect_trigger_candidates(
         }
     }
 
-    // 3. CR 603.10a Pre-Leave Lookback for ZoneChange leaving Battlefield.
-    if let crate::events::AtomicEventKind::ZoneChange {
-        object,
-        from: Some(Zone::Battlefield),
-        lki,
-        ..
-    } = ev_kind
-    {
+    // 3. CR 603.10a: what leaves the battlefield, also by being sacrificed, is seen by what was there
+    // just before.
+    let left = match ev_kind {
+        crate::events::AtomicEventKind::ZoneChange {
+            object,
+            from: Some(Zone::Battlefield),
+            lki,
+            ..
+        } => Some((object, lki.as_ref())),
+        crate::events::AtomicEventKind::Sacrificed { object, lki, .. } => Some((object, Some(lki))),
+        _ => None,
+    };
+    if let Some((object, lki)) = left {
         let mut covered_ids: SmallVec<[ObjectId; 8]> = SmallVec::new();
         // 3a. Simultaneous batch lookback entries (for all objects captured before leaving).
         for scope in state.batch_lki_scopes().iter().rev() {
@@ -1032,38 +1068,12 @@ fn collect_trigger_candidates(
         }
         let src_id = dt.source_object.unwrap_or(NONE_OBJECT_ID);
         let src_lki = dt.source_lki.clone().unwrap_or_else(|| {
+            let card = state.db().get(dt.source_card);
             Arc::new(LkiSnapshot {
-                object_id: src_id,
                 card_def: dt.source_card,
-                name: state
-                    .db()
-                    .get(dt.source_card)
-                    .map_or_else(String::new, |c| c.name.clone()),
-                owner: dt.controller,
-                controller: dt.controller,
+                name: card.map_or_else(String::new, |c| c.name.clone()),
                 last_zone: Zone::Command,
-                pt: None,
-                types: CardTypeMask::empty(),
-                subtypes: SmallVec::new(),
-                supertypes: magic_ir::SupertypeMask::empty(),
-                colors: ColorMask::empty(),
-                mana_value: 0,
-                keywords: SmallVec::new(),
-                counters: SmallVec::new(),
-                damage_marked: 0,
-                is_token: false,
-                is_commander: false,
-                tapped: false,
-                phased_out: false,
-                face_down: false,
-                lost_all_abilities: false,
-                has_all_creature_types: false,
-                attached_ids: SmallVec::new(),
-                attached_to: None,
-                chosen_color: None,
-                chosen_subtype: None,
-                chosen_card_name: None,
-                active_face_index: 0,
+                ..crate::picture::nothing(src_id, dt.controller)
             })
         });
         out.push(TriggerCandidate {
@@ -2340,6 +2350,7 @@ fn extract_matching_subevents(
             {
                 out.push(MatchedSubEvent {
                     event_object: Some(*object),
+                    event_new_id: crate::became::next(state, *object),
                     event_lki: Some(Arc::clone(lki)),
                     event_player: Some(*player),
                     ..Default::default()
@@ -2736,6 +2747,25 @@ fn extract_matching_subevents(
         | EventKind::ProliferateReplacement => {}
     }
     out
+}
+
+/// "Whenever this deals combat damage to a creature, destroy that creature": not the one that dealt it.
+fn dealt_damage_to(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<ObjectId> {
+    let to_a_creature = matches!(
+        trigger.filter.detail,
+        Some(magic_ir::EventDetail::Damage {
+            damage_to: Some(magic_ir::DamageRecipient::Creature),
+            ..
+        })
+    );
+    match sub.damage_target {
+        Some(TargetRef::Object { id })
+            if to_a_creature && trigger.event == EventKind::DealsDamage =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }
 }
 
 fn build_trigger_eval_ctx<'a>(
@@ -4114,40 +4144,12 @@ fn event_matches_pattern(
         source_id: mult_source,
         source_zone: Zone::Battlefield,
         source_ctrl: mult_ctrl,
-        source_lki: Arc::new(
-            crate::events::snapshot_for_live_object(state, mult_source).unwrap_or_else(|| {
-                LkiSnapshot {
-                    object_id: mult_source,
-                    card_def: CardDefId(0),
-                    name: String::new(),
-                    owner: mult_ctrl,
-                    controller: mult_ctrl,
-                    last_zone: Zone::Battlefield,
-                    pt: None,
-                    types: CardTypeMask::empty(),
-                    subtypes: SmallVec::new(),
-                    supertypes: magic_ir::SupertypeMask::empty(),
-                    colors: ColorMask::empty(),
-                    mana_value: 0,
-                    keywords: SmallVec::new(),
-                    counters: SmallVec::new(),
-                    damage_marked: 0,
-                    is_token: false,
-                    is_commander: false,
-                    tapped: false,
-                    phased_out: false,
-                    face_down: false,
-                    lost_all_abilities: false,
-                    has_all_creature_types: false,
-                    attached_ids: SmallVec::new(),
-                    attached_to: None,
-                    chosen_color: None,
-                    chosen_subtype: None,
-                    chosen_card_name: None,
-                    active_face_index: 0,
-                }
-            }),
-        ),
+        source_lki: Arc::new(crate::picture::of(state, mult_source).unwrap_or_else(|| {
+            LkiSnapshot {
+                last_zone: Zone::Battlefield,
+                ..crate::picture::nothing(mult_source, mult_ctrl)
+            }
+        })),
         face_index: 0,
         ability_idx: 0,
         kind: TriggerSourceKind::Innate {
@@ -4280,6 +4282,16 @@ fn record_pending_trigger(
     if let Some(key) = batch {
         state.batch_triggered_keys_mut().push(key);
     }
+    let set_up = |id| state.delayed_triggers().iter().find(|d| d.id == id);
+    let set_up = cand.delayed_id.and_then(set_up);
+    let mut first = set_up.map(|d| d.first_event.clone()).unwrap_or_default();
+    // Only the beginning of a step has nothing of its own.
+    if alt.event != EventKind::PhaseBegin {
+        first = FirstEvent {
+            became: first.became,
+            ..FirstEvent::default()
+        };
+    }
     // "At the beginning of your next upkeep" is over once it has been, like any other one-shot.
     if let (Some(did), Some(DelayedExpiry::OneShot | DelayedExpiry::NextUpkeep { .. })) =
         (cand.delayed_id, cand.delayed_expiry)
@@ -4304,8 +4316,10 @@ fn record_pending_trigger(
                 _ => None,
             })
             .or(sub.event_new_id.or(sub.event_object))
+    } else if let Some(hit) = dealt_damage_to(alt, sub) {
+        Some(hit)
     } else {
-        sub.event_new_id.or(sub.event_object)
+        sub.event_new_id.or(sub.event_object).or(first.object)
     };
 
     for _ in 0..count {
@@ -4323,9 +4337,9 @@ fn record_pending_trigger(
             effect: cand.effect.clone(),
             modal: cand.modal.clone(),
             event_object,
-            event_lki: sub.event_lki.clone(),
-            event_player: sub.event_player,
-            event_amount: sub.event_amount,
+            event_lki: sub.event_lki.clone().or_else(|| first.lki.clone()),
+            event_player: first.player.or(sub.event_player),
+            event_amount: sub.event_amount.or(first.amount),
             defending_player: sub.defending_player,
             last_tapped_mana_colors: sub.last_tapped_mana_colors.clone(),
             is_look_back: cand.is_look_back,
@@ -4333,6 +4347,7 @@ fn record_pending_trigger(
             x_value: sub.event_x.unwrap_or(cand.x_value),
             bindings: cand.bindings.clone(),
             batch,
+            became: first.became.clone(),
         });
     }
     true
@@ -4821,7 +4836,8 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
                 }
 
                 let lki = lki_opt.get_or_insert_with(|| {
-                    Arc::new(crate::events::build_batch_lki_snapshot(state, id, eval_obj))
+                    let now = crate::picture::on_the_battlefield(state, id, eval_obj);
+                    Arc::new(now.expect("it's on the battlefield"))
                 });
                 to_queue.push(TriggerCandidate {
                     source_id: id,
@@ -4867,6 +4883,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
         }
         let order = state.allocate_trigger_order();
         state.pending_triggers_mut().push(PendingTrigger {
+            became: Vec::new(),
             order,
             mode: TriggerMode::Stack,
             source: cand.source_id,
@@ -5231,7 +5248,10 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
             lki: Arc::clone(&t.source_lki),
         },
         controller: t.controller,
-        choices: StackChoices::default(),
+        choices: StackChoices {
+            became: t.became.clone(),
+            ..StackChoices::default()
+        },
         targets: Vec::new(),
         x_value: t.x_value,
         paid_mana_colors: ColorMask::empty(),
@@ -5278,6 +5298,7 @@ fn push_reflexive_trigger_to_stack(
         controller: rt.controller,
         choices: StackChoices {
             cost_lki: rt.paid_with.clone(),
+            became: rt.became.clone(),
             ..StackChoices::default()
         },
         targets: Vec::new(),
@@ -6362,6 +6383,7 @@ mod tests {
                 effect: vec![gain_life_step(3)],
                 expiry: DelayedExpiry::OneShot,
                 watched_objects: SmallVec::new(),
+                first_event: FirstEvent::default(),
                 x_value: 0,
                 bindings: Vec::new(),
             },
@@ -6390,10 +6412,11 @@ mod tests {
         state.stack_entries_mut().clear();
 
         // 2) Reflexive trigger flushes in APNAP order WITHOUT trigger multiplication (CR 603.2d / 603.12).
-        let lki = Arc::new(crate::events::snapshot_for_live_object(&state, mult_bf).unwrap());
+        let lki = Arc::new(crate::picture::of(&state, mult_bf).unwrap());
         queue_reflexive_trigger(
             &mut state,
             PendingReflexiveTrigger {
+                became: Vec::new(),
                 paid_with: Vec::new(),
                 id: 0,
                 controller: PlayerId(0),
@@ -6608,6 +6631,7 @@ mod tests {
                 effect: vec![gain_life_step(9)],
                 expiry: DelayedExpiry::ThisTurn,
                 watched_objects: SmallVec::new(),
+                first_event: FirstEvent::default(),
                 x_value: 0,
                 bindings: Vec::new(),
             },
@@ -9158,7 +9182,7 @@ mod tests {
         };
 
         let mut cands = Vec::new();
-        let lki = Arc::new(crate::events::snapshot_for_live_object(&state, host_id).unwrap());
+        let lki = Arc::new(crate::picture::of(&state, host_id).unwrap());
         push_granted_ability_candidates(
             &state,
             &mut cands,
@@ -9530,7 +9554,7 @@ mod tests {
             flush_triggers(&mut state);
             assert!(state.stack().is_empty());
 
-            let lki = Arc::new(crate::events::snapshot_for_live_object(&state, bear).unwrap());
+            let lki = Arc::new(crate::picture::of(&state, bear).unwrap());
             let mut rt_spec_targets = vec![
                 make_spec(
                     Some(RelativeControl::You),
@@ -9553,6 +9577,7 @@ mod tests {
             state
                 .pending_reflexive_triggers_mut()
                 .push(PendingReflexiveTrigger {
+                    became: Vec::new(),
                     paid_with: Vec::new(),
                     id: 1,
                     controller: PlayerId(0),
@@ -9656,9 +9681,10 @@ mod tests {
         let db = build_trig_db(vec![trig_land]);
         let mut state = setup_2p(db);
         let src = add_to_bf(&mut state, PlayerId(0), CardDefId(1));
-        let lki = Arc::new(crate::events::snapshot_for_live_object(&state, src).unwrap());
+        let lki = Arc::new(crate::picture::of(&state, src).unwrap());
 
         let make_pt = |order: u64, step: EffectStep| PendingTrigger {
+            became: Vec::new(),
             order,
             mode: TriggerMode::Inline,
             source: src,
@@ -9796,7 +9822,7 @@ mod tests {
         let db = build_trig_db(vec![trig_land, gg_cre, wu_cre, r_cre]);
         let mut state = setup_2p(db);
         let src = add_to_bf(&mut state, PlayerId(0), CardDefId(1));
-        let base_lki = Arc::new(crate::events::snapshot_for_live_object(&state, src).unwrap());
+        let base_lki = Arc::new(crate::picture::of(&state, src).unwrap());
 
         let make_step = |production: ManaProduction, step_amt: i32| EffectStep {
             op: EffectOp::AddMana {
@@ -9819,6 +9845,7 @@ mod tests {
 
         let make_pt = |order: u64, step: EffectStep, lki: Arc<LkiSnapshot>, is_look_back: bool| {
             PendingTrigger {
+                became: Vec::new(),
                 order,
                 mode: TriggerMode::Inline,
                 source: src,
@@ -9969,7 +9996,7 @@ mod tests {
         let _wu = add_to_bf(&mut state, PlayerId(0), CardDefId(3));
         let _r = add_to_bf(&mut state, PlayerId(0), CardDefId(4));
         let per_color_step = make_step(ManaProduction::PerColorControlled, 1);
-        let lki_now = Arc::new(crate::events::snapshot_for_live_object(&state, src).unwrap());
+        let lki_now = Arc::new(crate::picture::of(&state, src).unwrap());
         execute_inline_mana_trigger(&mut state, &make_pt(8, per_color_step, lki_now, false));
         assert_eq!(
             state.player(PlayerId(0)).unwrap().mana_pool,
@@ -9979,7 +10006,7 @@ mod tests {
         // 9. WithChosenColor LKI look-back fallback after source leaves battlefield
         state.player_mut(PlayerId(0)).unwrap().mana_pool = [0; 6];
         state.rare_or_default(src).unwrap().chosen_color = Some(ColorMask::B);
-        let lki_b = Arc::new(crate::events::snapshot_for_live_object(&state, src).unwrap());
+        let lki_b = Arc::new(crate::picture::of(&state, src).unwrap());
         let _ = move_object_raw(
             &mut state,
             src,

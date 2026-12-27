@@ -4,7 +4,7 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::{Action, AttackTarget, ChoiceAnswer, DecisionState, ObjectId, PlayerId};
+use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId};
 use magic_ir::GamePhase;
 use table::*;
 
@@ -27,78 +27,6 @@ fn with(text: &str, more: &[magic_compiler::RawCardInput], hand: &[&str]) -> (Ta
     t.main(3);
     let it = t.on_table(ME, "t_it").expect("it stays on the table");
     (t, it)
-}
-
-impl Table {
-    fn attack(&mut self, with: &[ObjectId]) {
-        while !matches!(self.drv.decision(), DecisionState::DeclareAttackers) {
-            self.drv.pass_priority();
-        }
-        for &attacker in with {
-            let target = AttackTarget::Player { id: THEM };
-            self.drv
-                .step(ME, Action::AssignAttacker { attacker, target })
-                .unwrap();
-        }
-        self.drv.step(ME, Action::ConfirmAttackers).unwrap();
-    }
-
-    fn block(&mut self, blocks: &[(ObjectId, ObjectId)]) {
-        while !matches!(self.drv.decision(), DecisionState::DeclareBlockers) {
-            self.drv.pass_priority();
-        }
-        for &(blocker, attacker) in blocks {
-            self.drv
-                .step(THEM, Action::AssignBlocker { blocker, attacker })
-                .unwrap();
-        }
-        self.drv.step(THEM, Action::ConfirmBlockers).unwrap();
-    }
-
-    /// Activates the only thing it can do that isn't mana, wherever it is.
-    fn activate(&mut self, object: ObjectId) {
-        let me = self.drv.session.current_actor().unwrap();
-        let legal = self.drv.session.legal_actions(me);
-        let a = legal
-            .iter()
-            .find(|a| matches!(a, Action::BeginActivate { object: o, .. } if *o == object))
-            .unwrap_or_else(|| panic!("nothing to activate"))
-            .clone();
-        self.drv.step(me, a).unwrap();
-        self.finish();
-    }
-
-    /// Pays, picks the first of everything, says yes, and lets it all resolve.
-    fn finish(&mut self) {
-        for _ in 0..60 {
-            match self.drv.decision() {
-                DecisionState::Priority if self.drv.session.state().stack().is_empty() => return,
-                DecisionState::Priority => {
-                    self.drv.pass_priority();
-                }
-                DecisionState::CastingSequence | DecisionState::Prompt { .. } => {
-                    let who = self.drv.session.current_actor().unwrap();
-                    let legal = self.drv.session.legal_actions(who);
-                    let a = legal
-                        .iter()
-                        .find(|a| !matches!(a, Action::CancelCast | Action::Concede))
-                        .unwrap()
-                        .clone();
-                    self.drv.step(who, a).unwrap();
-                }
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        panic!("it doesn't end");
-    }
-
-    fn life(&self, p: PlayerId) -> i32 {
-        self.drv.session.state().player(p).unwrap().life
-    }
-
-    fn hand(&self, p: PlayerId) -> usize {
-        self.drv.session.state().player(p).unwrap().hand.len()
-    }
 }
 
 fn spell() -> magic_compiler::RawCardInput {
@@ -269,7 +197,8 @@ fn cycling_draws_and_counts_as_cycled() {
     t.mana(ME);
     let it = t.in_hand(ME, "t_cycler");
     let (hand, life) = (t.hand(ME), t.life(ME));
-    t.activate(it);
+    t.activate(ME, it, &[]);
+    t.finish();
     assert_eq!(t.hand(ME), hand, "one away, one drawn");
     assert!(t.in_graveyard(ME, "t_cycler").is_some());
     assert_eq!(t.life(ME), life + 1);
@@ -282,7 +211,8 @@ fn typecycling_finds_its_kind() {
     t.mana(ME);
     let it = t.in_hand(ME, "t_cycler");
     let hand = t.hand(ME);
-    t.activate(it);
+    t.activate(ME, it, &[]);
+    t.finish();
     assert_eq!(t.hand(ME), hand);
     assert!(t.in_graveyard(ME, "t_cycler").is_some());
 }
@@ -296,7 +226,8 @@ fn crewed_vehicles_attack() {
     t.play(ME, "t_car", vec![]);
     t.main(5);
     let car = t.on_table(ME, "t_car").unwrap();
-    t.activate(car);
+    t.activate(ME, car, &[]);
+    t.finish();
     assert!(t.tapped(it));
     assert_eq!(t.size(car), (4, 4));
     let before = t.life(THEM);
@@ -311,7 +242,8 @@ fn unearthed_creatures_are_exiled() {
     t.play(ME, "t_kill", vec![object(it)]);
     t.mana(ME);
     let dead = t.in_graveyard(ME, "t_it").unwrap();
-    t.activate(dead);
+    t.activate(ME, dead, &[]);
+    t.finish();
     let back = t.on_table(ME, "t_it").expect("back on the table");
     t.attack(&[back]);
     t.main(4);
@@ -325,7 +257,8 @@ fn embalm_scavenge_outlast_and_level_up() {
     t.play(ME, "t_kill", vec![object(it)]);
     t.mana(ME);
     let dead = t.in_graveyard(ME, "t_it").unwrap();
-    t.activate(dead);
+    t.activate(ME, dead, &[]);
+    t.finish();
     assert!(t.in_graveyard(ME, "t_it").is_none());
     assert_eq!(t.tokens(ME), 1);
 
@@ -334,13 +267,15 @@ fn embalm_scavenge_outlast_and_level_up() {
     t.play(ME, "t_kill", vec![object(it)]);
     t.mana(ME);
     let dead = t.in_graveyard(ME, "t_it").unwrap();
-    t.activate(dead);
+    t.activate(ME, dead, &[]);
+    t.finish();
     let sizes = [ME, THEM].map(|p| t.on_table(p, "t_bear").map(|b| t.size(b)));
     assert!(sizes.contains(&Some((4, 4))), "{sizes:?}");
 
     let (mut t, it) = with("Outlast {1}", &[], &[]);
     t.mana(ME);
-    t.activate(it);
+    t.activate(ME, it, &[]);
+    t.finish();
     assert_eq!((t.size(it), t.tapped(it)), ((3, 3), true));
 }
 
@@ -445,7 +380,8 @@ fn stationing_taps_a_creature_for_counters() {
     let (mut t, it) = with("", &[ship], &["t_ship"]);
     t.play(ME, "t_ship", vec![]);
     let ship = t.on_table(ME, "t_ship").unwrap();
-    t.activate(ship);
+    t.activate(ME, ship, &[]);
+    t.finish();
     assert!(t.tapped(it));
     let counters = t.drv.session.state().counters(ship).to_vec();
     assert_eq!(counters.iter().map(|c| c.1).collect::<Vec<_>>(), [2]);
@@ -477,7 +413,8 @@ fn transmute_finds_the_same_mana_value() {
     let (mut t, _) = with("", &[key, two], &["t_key", "t_two"]);
     t.mana(ME);
     let (key, hand) = (t.in_hand(ME, "t_key"), t.hand(ME));
-    t.activate(key);
+    t.activate(ME, key, &[]);
+    t.finish();
     assert_eq!(t.hand(ME), hand);
     assert!(t.in_graveyard(ME, "t_key").is_some());
 }

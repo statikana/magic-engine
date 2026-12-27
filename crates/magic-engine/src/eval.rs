@@ -628,7 +628,6 @@ fn snapshot_from_live_object(
     ctx: &EvalContext<'_>,
 ) -> Option<LkiSnapshot> {
     let obj = state.object(id)?;
-    let rare = state.rare(id);
     let eff_zone = ctx.zone_override.unwrap_or(obj.zone);
     let eff_ctrl = effective_controller_for_object(state, id, ctx).unwrap_or(obj.controller);
     let pt = object_pt(state, id, ctx);
@@ -637,81 +636,21 @@ fn snapshot_from_live_object(
         && !matches!(ctx.board, BoardView::BaseOnly)
         && let Some(ev) = ctx.board.resolve_eval(state, id)
     {
-        let name = object_name_in_ctx(state, id, ctx);
-        let attached_ids = state
-            .players()
-            .iter()
-            .filter(|p| !p.lost)
-            .flat_map(|p| p.battlefield.iter().copied())
-            .filter(|&cand| {
-                state
-                    .object(cand)
-                    .is_some_and(|co| co.attached_to == Some(id) && !co.is_phased_out())
-            })
-            .collect();
-        return Some(LkiSnapshot {
-            object_id: id,
-            card_def: obj.card_def,
-            name,
-            owner: obj.owner,
-            controller: eff_ctrl,
-            last_zone: eff_zone,
-            pt,
-            types: ev.types,
-            subtypes: ev.subtypes.clone(),
-            supertypes: ev.supertypes,
-            colors: ev.colors,
-            mana_value: mv,
-            keywords: ev.keywords.clone(),
-            counters: state.counters(id).iter().copied().collect(),
-            damage_marked: obj.damage_marked,
-            is_token: obj.is_token(),
-            is_commander: obj.is_commander(),
-            tapped: obj.flags.contains(ObjectFlags::TAPPED),
-            phased_out: obj.is_phased_out(),
-            face_down: obj.is_face_down(),
-            lost_all_abilities: ev.lost_all_abilities,
-            has_all_creature_types: ev.has_all_creature_types,
-            attached_ids,
-            attached_to: obj.attached_to,
-            chosen_color: rare.and_then(|r| r.chosen_color),
-            chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-            chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-            active_face_index: obj.active_face_index(),
-        });
+        let mut out = crate::picture::on_the_battlefield(state, id, ev)?;
+        out.name = object_name_in_ctx(state, id, ctx);
+        out.controller = eff_ctrl;
+        out.pt = pt;
+        out.mana_value = mv;
+        return Some(out);
     }
 
     let chars = off_battlefield_characteristics(state, id, obj, eff_zone, ctx);
-    Some(LkiSnapshot {
-        object_id: id,
-        card_def: obj.card_def,
-        name: chars.name,
-        owner: obj.owner,
-        controller: eff_ctrl,
-        last_zone: eff_zone,
-        pt,
-        types: chars.types,
-        subtypes: chars.subtypes,
-        supertypes: chars.supertypes,
-        colors: chars.colors,
-        mana_value: mv,
-        keywords: chars.keywords,
-        counters: state.counters(id).iter().copied().collect(),
-        damage_marked: obj.damage_marked,
-        is_token: obj.is_token(),
-        is_commander: obj.is_commander(),
-        tapped: obj.flags.contains(ObjectFlags::TAPPED),
-        phased_out: obj.is_phased_out(),
-        face_down: obj.is_face_down(),
-        lost_all_abilities: false,
-        has_all_creature_types: chars.has_all_creature_types,
-        attached_ids: SmallVec::new(),
-        attached_to: None,
-        chosen_color: rare.and_then(|r| r.chosen_color),
-        chosen_subtype: rare.and_then(|r| r.chosen_subtype),
-        chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
-        active_face_index: obj.active_face_index(),
-    })
+    let mut out = crate::picture::elsewhere(state, id, chars)?;
+    out.controller = eff_ctrl;
+    out.last_zone = eff_zone;
+    out.pt = pt;
+    out.mana_value = mv;
+    Some(out)
 }
 
 /// Resolves a [`PlayerRef`] to a [`PlayerId`].
@@ -7957,6 +7896,7 @@ mod tests {
         // BaseOnly GreatestBaseToughnessControlled ignores counters + reads TokenSpec
         let h_elf = state.players()[0].hand[0];
         state.object_mut(h_elf).unwrap().card_def = CardDefId(0);
+        state.mark_dirty(DirtyMask::TOPOLOGY);
         let elf = move_object_raw(
             &mut state,
             h_elf,
@@ -8034,6 +7974,7 @@ mod tests {
         // 1. Emblem with RuleMod::AllOffBattlefieldAndSpellsColorless
         let h_emb = state.players()[0].hand[0];
         state.object_mut(h_emb).unwrap().card_def = CardDefId(5);
+        state.mark_dirty(DirtyMask::TOPOLOGY);
         let emb = move_object_raw(
             &mut state,
             h_emb,

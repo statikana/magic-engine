@@ -19,13 +19,12 @@ use crate::state::{
     ModePausePurpose, PendingPromptContext, PlayableFromExileState, PromptOwner, StackEntryKind,
     StepPauseState, TOKEN_CARD_DEF_ID, YesNoPausePurpose,
 };
-use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
+use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
 use super::vm::{
     SelectionResult, StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, note_paid,
     rare_turn_state_mut, resolve_selection_mod, resolve_selector_objects, resolve_selector_targets,
-    resolve_step_actor, resolve_target_players, snapshot_for_binding, vm_controller, vm_source,
-    with_vm_eval,
+    resolve_step_actor, resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
 
 fn resolve_stack_item_for_target(state: &GameState, tref: TargetRef) -> Option<StackItemId> {
@@ -653,9 +652,10 @@ pub(crate) fn exec_delayed_trigger(
 ) -> Result<StepExecOutcome, EngineError> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
-    let src_lki = src.and_then(|s| snapshot_for_binding(state, s));
+    let src_lki = src.and_then(|s| crate::picture::remembered(state, s));
     let card_def = src
         .and_then(|s| state.object(s).map(|o| o.card_def))
+        .or(src_lki.as_ref().map(|l| l.card_def))
         .unwrap_or(TOKEN_CARD_DEF_ID);
     let watched: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
         .into_iter()
@@ -666,6 +666,7 @@ pub(crate) fn exec_delayed_trigger(
         .last()
         .map(|f| f.bindings.clone())
         .unwrap_or_default();
+    let first_event = FirstEvent::of_this_ability(state);
 
     if let Some(payload) = delayed {
         let expiry = if payload.next_turn {
@@ -675,6 +676,12 @@ pub(crate) fn exec_delayed_trigger(
             }
         } else {
             match payload.trigger.spell_delayed {
+                // The next time that step comes, also when that isn't this turn (CR 603.7b).
+                Some(magic_ir::SpellDelayedDuration::ThisTurn)
+                    if payload.trigger.event == magic_ir::EventKind::PhaseBegin =>
+                {
+                    DelayedExpiry::OneShot
+                }
                 Some(magic_ir::SpellDelayedDuration::NextThisTurn) => DelayedExpiry::OneShot,
                 Some(magic_ir::SpellDelayedDuration::ThisTurn) => DelayedExpiry::ThisTurn,
                 Some(magic_ir::SpellDelayedDuration::NextUpkeep) => DelayedExpiry::NextUpkeep {
@@ -704,6 +711,7 @@ pub(crate) fn exec_delayed_trigger(
                 effect: payload.effect.clone(),
                 expiry,
                 watched_objects: watched.clone(),
+                first_event,
                 x_value,
                 bindings: bindings.clone(),
             },
@@ -753,6 +761,7 @@ pub(crate) fn exec_delayed_trigger(
                     effect,
                     expiry,
                     watched_objects: watched,
+                    first_event,
                     x_value,
                     bindings,
                 },
@@ -775,7 +784,7 @@ pub(crate) fn exec_delayed_tap_mana_trigger(
     }
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
-    let src_lki = src.and_then(|s| snapshot_for_binding(state, s));
+    let src_lki = src.and_then(|s| crate::picture::remembered(state, s));
     let card_def = src
         .and_then(|s| state.object(s).map(|o| o.card_def))
         .unwrap_or(TOKEN_CARD_DEF_ID);
@@ -848,6 +857,7 @@ pub(crate) fn exec_delayed_tap_mana_trigger(
             effect,
             expiry: DelayedExpiry::ThisTurn,
             watched_objects: SmallVec::new(),
+            first_event: FirstEvent::default(),
             x_value: 0,
             bindings: Vec::new(),
         },

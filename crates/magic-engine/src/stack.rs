@@ -4,12 +4,11 @@ use std::sync::Arc;
 use magic_ir::{
     AbilityDef, CardTypeMask, CounterReplacementZone, EffectStep, ModalDef, TargetSpec, Zone,
 };
-use smallvec::SmallVec;
 
 use crate::action::{DecisionState, TargetRef};
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::effects::{FrameOutcome, begin_guided_resolution_frame, begin_resolution_frame};
-use crate::events::{AtomicEventKind, emit_event, snapshot_for_live_object};
+use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
     active_face_view, active_stack_spell_ability, face_opts_for_object, resolve_object_faces,
 };
@@ -1200,37 +1199,12 @@ fn is_stack_item_uncounterable(state: &GameState, entry: &StackEntry) -> bool {
 
 fn build_stack_entry_lki(state: &GameState, entry: &StackEntry) -> LkiSnapshot {
     match &entry.kind {
-        StackEntryKind::Spell { object } => snapshot_for_live_object(state, *object)
-            .unwrap_or_else(|| LkiSnapshot {
-                object_id: *object,
-                card_def: TOKEN_CARD_DEF_ID,
-                name: String::new(),
-                owner: entry.controller,
-                controller: entry.controller,
-                last_zone: Zone::Stack,
-                pt: None,
-                types: CardTypeMask::empty(),
-                subtypes: SmallVec::new(),
-                supertypes: magic_ir::SupertypeMask::empty(),
-                colors: magic_ir::ColorMask::empty(),
-                mana_value: 0,
-                keywords: SmallVec::new(),
-                counters: SmallVec::new(),
-                damage_marked: 0,
-                is_token: false,
-                is_commander: false,
-                tapped: false,
-                phased_out: false,
-                face_down: false,
-                lost_all_abilities: false,
-                has_all_creature_types: false,
-                attached_ids: SmallVec::new(),
-                attached_to: None,
-                chosen_color: None,
-                chosen_subtype: None,
-                chosen_card_name: None,
+        StackEntryKind::Spell { object } => {
+            crate::picture::of(state, *object).unwrap_or_else(|| LkiSnapshot {
                 active_face_index: entry.choices.face_index,
-            }),
+                ..crate::picture::nothing(*object, entry.controller)
+            })
+        }
         StackEntryKind::Activated { lki, .. } | StackEntryKind::Triggered { lki, .. } => {
             (**lki).clone()
         }
@@ -1264,6 +1238,7 @@ mod tests {
         IrV2Bundle, ManaCost, ObjectFilter, RestrictionKind, SpellAbility, StaticAbility,
         StaticBody, StaticDef, SupertypeMask, TargetKind, TargetSpec,
     };
+    use smallvec::SmallVec;
     use std::sync::Arc;
 
     fn synth_stack_state() -> GameState {
@@ -2074,7 +2049,7 @@ mod tests {
             MoveObjectOutcome::Moved(r) => r.new_id.unwrap(),
             _ => panic!("expected BF move"),
         };
-        let lki = Arc::new(snapshot_for_live_object(&state, src_bf).unwrap());
+        let lki = Arc::new(crate::picture::of(&state, src_bf).unwrap());
         move_object(
             &mut state,
             src_bf,

@@ -74,6 +74,7 @@ fn what_points_at_nothing_is_said() {
         creature("Whenever you gain life, put that many +1/+1 counters on Test It."),
         creature("Whenever you gain life, return Test It from your graveyard to your hand."),
         creature("You may cast Test It from your graveyard as long as you control a Swamp."),
+        creature("{0}, Discard Test It: Shuffle Test It into your library from your graveyard."),
         artifact("{2}: Test It becomes a 3/3 Golem artifact creature until end of turn."),
         artifact("{T}: Remove all counters from target creature."),
     ] {
@@ -82,8 +83,7 @@ fn what_points_at_nothing_is_said() {
     for odd in [
         // It's in exile by then, and looked for in the graveyard.
         creature("{2}, Exile Test It: Return it to the battlefield under its owner's control."),
-        // The engine doesn't know which card that is now.
-        creature("{0}, Discard Test It: Shuffle Test It into your library from your graveyard."),
+        // The engine only looks on the battlefield for mana.
         artifact("Exile Test It from your hand: Add {R}."),
         // There's no "it" in gaining life, no "that much" in attacking.
         creature(

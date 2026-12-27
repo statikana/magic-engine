@@ -111,6 +111,7 @@ pub fn begin_resolution_frame(
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
         paid_with: Vec::new(),
+        became: crate::became::from_the_start(state, stack_item),
         keeping: Default::default(),
         pending_continuation: None,
     };
@@ -147,10 +148,12 @@ pub(crate) fn do_at_once(
         *state = done;
         return Ok(());
     }
-    let source_lki = source_lki.unwrap_or_else(|| Arc::new(vm::empty_lki(source, controller)));
+    let source_lki =
+        source_lki.unwrap_or_else(|| Arc::new(crate::picture::nothing(source, controller)));
     crate::triggers::queue_reflexive_trigger(
         state,
         crate::triggers::PendingReflexiveTrigger {
+            became: Vec::new(),
             paid_with: Vec::new(),
             id: 0,
             controller,
@@ -221,6 +224,7 @@ pub fn begin_guided_resolution_frame(
         counters_removed_this_way: 0,
         step_way_stats: StepWayStats::default(),
         paid_with: Vec::new(),
+        became: Vec::new(),
         keeping: Default::default(),
         pending_continuation: None,
     };
@@ -4485,7 +4489,7 @@ mod tests {
         assert_eq!(state.player(PlayerId(0)).unwrap().life, 23);
 
         // CopyPermanent when target moved off battlefield uses LKI fallback.
-        let snap = vm::snapshot_for_binding(&state, bf_bear).unwrap();
+        let snap = crate::picture::remembered(&state, bf_bear).unwrap();
         crate::zones::move_object_raw(
             &mut state,
             bf_bear,
@@ -4648,6 +4652,7 @@ mod tests {
         };
         let vm_state = crate::state::ResolutionVmState {
             paid_with: Vec::new(),
+            became: Vec::new(),
             keeping: Default::default(),
             stack_item: StackItemId(501),
             controller: PlayerId(0),

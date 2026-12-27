@@ -149,7 +149,7 @@ pub(crate) fn apply_post_zone_move_effects(
             let lki = raw
                 .lki
                 .clone()
-                .unwrap_or_else(|| Arc::new(super::vm::empty_lki(raw.old_id, obj_ctrl)));
+                .unwrap_or_else(|| Arc::new(crate::picture::nothing(raw.old_id, obj_ctrl)));
             emit_event(
                 state,
                 AtomicEventKind::Sacrificed {
