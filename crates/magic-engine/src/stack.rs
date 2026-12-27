@@ -429,14 +429,8 @@ fn finalize_resolved_stack_entry(
                 if is_permanent {
                     let token_id =
                         create_token_copy_raw(state, entry.controller, object, None, false)?;
-                    emit_event(
-                        state,
-                        AtomicEventKind::TokenCreated {
-                            player: entry.controller,
-                            object: token_id,
-                        },
-                    );
                     attach_as_it_enters(state, token_id, attach_target);
+                    crate::events::tokens_entered(state, entry.controller, &[token_id]);
                 }
                 let _ = state.remove_object(object);
             } else if is_permanent {

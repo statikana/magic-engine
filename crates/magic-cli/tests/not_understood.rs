@@ -86,10 +86,10 @@ fn what_points_at_nothing_is_said() {
         creature(
             "At the beginning of your upkeep, if Test It is tapped, put a +1/+1 counter on it.",
         ),
-        creature("Whenever one or more creatures you control attack, you gain that much life."),
+        creature("Whenever a creature you control attacks, you gain that much life."),
         // A spell can't have a +1/+1 counter.
         creature("Whenever you cast a spell that targets Test It, put a +1/+1 counter on it."),
-        creature("When you cycle Test It, create X 1/1 white Spirit creature tokens.\nCycling {X}"),
+        creature("When Test It enters, create X 1/1 white Spirit creature tokens."),
         artifact("{T}: Remove a counter from target creature."),
         artifact(
             "{T}, Sacrifice Test It: Creatures that share a creature type with it get +1/+1 until end of turn.",

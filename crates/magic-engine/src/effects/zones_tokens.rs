@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use crate::action::{AttackTarget, DecisionState, TargetRef};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
-use crate::events::{AtomicEventKind, emit_event};
+use crate::events::{AtomicEventKind, emit_event, tokens_entered};
 use crate::filter::{find_objects, matches_object_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
@@ -183,7 +183,7 @@ pub(crate) fn apply_post_zone_move_effects(
                     player: obj_owner,
                     object: final_id,
                     dest_zone: raw.to_zone,
-                    is_cycle: false,
+                    cycled: None,
                     cause_controller: Some(ctrl),
                 },
             );
@@ -1160,13 +1160,6 @@ pub(crate) fn apply_resolved_create_token(
                     Arc::clone(&arc_spec),
                     opts.clone(),
                 )?;
-                emit_event(
-                    state,
-                    AtomicEventKind::TokenCreated {
-                        player: *controller,
-                        object: tid,
-                    },
-                );
                 created_ids.push(tid);
             }
         }
@@ -1179,13 +1172,6 @@ pub(crate) fn apply_resolved_create_token(
                 Arc::clone(&arc_spec),
                 opts.clone(),
             )?;
-            emit_event(
-                state,
-                AtomicEventKind::TokenCreated {
-                    player: *controller,
-                    object: tid,
-                },
-            );
             created_ids.push(tid);
         }
     }
@@ -1199,17 +1185,11 @@ pub(crate) fn apply_resolved_create_token(
                 Arc::clone(&arc_spec),
                 opts.clone(),
             )?;
-            emit_event(
-                state,
-                AtomicEventKind::TokenCreated {
-                    player: *controller,
-                    object: tid,
-                },
-            );
             created_ids.push(tid);
         }
     }
 
+    tokens_entered(state, *controller, &created_ids);
     if opts.attacking && state.combat().active {
         let def = state
             .players()
@@ -1516,6 +1496,7 @@ pub(crate) fn copy_these(
         token_is_there(state, step, token);
         made.push(token);
     }
+    tokens_entered(state, ctrl, &made);
     let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &made);
     Ok(StepExecOutcome::Done)
@@ -1554,16 +1535,9 @@ fn ask_where(
     StepExecOutcome::Paused { prompt_id, chooser }
 }
 
-/// The token has been created: that counts now, and it attacks if it's said to.
+/// The token has been created: it attacks if it's said to.
 pub(crate) fn token_is_there(state: &mut GameState, step: &EffectStep, token: ObjectId) {
     let ctrl = resolve_step_actor(state, step);
-    emit_event(
-        state,
-        AtomicEventKind::TokenCreated {
-            player: ctrl,
-            object: token,
-        },
-    );
     let attacks = matches!(
         step.op,
         magic_ir::EffectOp::CopyPermanent {

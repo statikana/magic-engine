@@ -2,75 +2,10 @@
 //! an event that isn't about a thing, a +1/+1 counter for a spell. In a game that counts as nothing
 //! or as 0, without a word. So such a card isn't automatic.
 
-use magic_ir::{AbilityDef, CardTypeMask, FaceDef, FilterFlags, ZoneMask};
+use magic_ir::{AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags, ZoneMask};
 use serde_json::Value;
 
 use crate::intern::Interner;
-
-/// "At the beginning of your upkeep", "whenever you gain life": nothing to call "it".
-const NO_OBJECT: [&str; 30] = [
-    "phaseBegin",
-    "gainLife",
-    "loseLife",
-    "investigate",
-    "surveil",
-    "scry",
-    "becameMonarch",
-    "amass",
-    "manifestDread",
-    "committedCrime",
-    "expended",
-    "discover",
-    "forage",
-    "ringTempted",
-    "dungeonRoomEntered",
-    "dungeonCompleted",
-    "tookInitiative",
-    "stateTriggered",
-    "dayNightChanged",
-    "collectEvidence",
-    "librarySearched",
-    "libraryShuffled",
-    "playerLostGame",
-    "coinFlipped",
-    "dieRolled",
-    "energyGained",
-    "proliferated",
-    "playersFinishedVoting",
-    "clash",
-    "giftGiven",
-];
-
-/// The engine says how much or how many it was. Not yet how many of "one or more".
-const HAS_AMOUNT: [&str; 27] = [
-    "dealsDamage",
-    "dealtDamage",
-    "combatDamageBatchPlayer",
-    "counterPlaced",
-    "counterRemoved",
-    "gainLife",
-    "loseLife",
-    "tappedForMana",
-    "manaAddedByLandAbility",
-    "turnFaceUp",
-    "investigate",
-    "surveil",
-    "connive",
-    "scry",
-    "becomesCrewed",
-    "becomesSaddled",
-    "amass",
-    "expended",
-    "graveyardLeaveBatch",
-    "discover",
-    "collectEvidence",
-    "classLevelGained",
-    "ringTempted",
-    "dungeonRoomEntered",
-    "mutates",
-    "dieRolled",
-    "energyGained",
-];
 
 /// Only something on the battlefield can have this done to it.
 const TO_A_PERMANENT: [&str; 25] = [
@@ -138,6 +73,7 @@ pub(crate) fn why(
         cost: &body["cost"],
         body: ["effect", "modal", "condition"].map(|k| &body[k]),
         extra_cost: &body["additional_costs"],
+        text: body["text"].as_str(),
     };
     what.as_a_whole().or_else(|| {
         let mut all = Vec::new();
@@ -154,12 +90,31 @@ struct Ability<'a> {
     /// Effect, modes, condition.
     body: [&'a Value; 3],
     extra_cost: &'a Value,
+    /// Not of a spell.
+    text: Option<&'a str>,
 }
 
 impl Ability<'_> {
     fn event(&self) -> &str {
         self.trigger
             .map_or("", |t| t["event"].as_str().unwrap_or(""))
+    }
+
+    /// Whether any event it waits for brings this along.
+    fn brings(&self, what: impl Fn(Brings) -> bool) -> bool {
+        let known = |e: &str| serde_json::from_value::<EventKind>(e.into()).ok();
+        let kinds = self.events();
+        kinds
+            .iter()
+            .filter_map(|e| known(e))
+            .any(|e| what(e.brings()))
+    }
+
+    /// "One or more": those are always counted.
+    fn counts(&self) -> bool {
+        let one_or_more = |t: &Value| t["filter"]["one_or_more"] == true;
+        let or = self.trigger.and_then(|t| t["or"].as_array());
+        self.trigger.is_some_and(one_or_more) || or.is_some_and(|o| o.iter().any(one_or_more))
     }
 
     /// Where the event takes something from and to, when it's about that.
@@ -205,6 +160,11 @@ impl Ability<'_> {
     }
 
     fn has_x(&self) -> bool {
+        // "Where X is the number of ...": then it's that, and none that was paid.
+        let text = self.text.unwrap_or("").to_lowercase();
+        if text.contains("where x is") {
+            return false;
+        }
         let cost_has_x = |v: &Value| {
             any(v, &|v| {
                 v == "x"
@@ -225,7 +185,7 @@ impl Ability<'_> {
             || cost_has_x(self.cost)
             || cost_has_x(self.extra_cost)
             || paid_later
-            || self.event() == "turnFaceUp"
+            || self.brings(|b| b.x)
     }
 
     fn step(&self, step: &Value) -> Option<&'static str> {
@@ -270,11 +230,11 @@ impl Ability<'_> {
         let says_it = is_it
             || uses(&step["amount"], "eventObject")
             || uses(&how["copy_source"], "eventObject");
-        if says_it && events.iter().all(|e| NO_OBJECT.contains(e)) {
+        if says_it && !self.brings(|b| b.object) {
             return Some("the \"it\" of an event that isn't about a thing");
         }
         let how_much = uses(&step["amount"], "eventAmount") || uses(how, "eventAmount");
-        if how_much && !events.iter().any(|e| HAS_AMOUNT.contains(e)) {
+        if how_much && !self.counts() && !self.brings(|b| b.amount) {
             return Some("the \"that much\" of an event without an amount");
         }
         let cast = events.iter().all(|e| *e == "cast");

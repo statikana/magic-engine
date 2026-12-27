@@ -245,6 +245,9 @@ pub struct PendingTrigger {
     pub x_value: u32,
     #[serde(default)]
     pub bindings: Vec<ResolutionBinding>,
+    /// "One or more": what else happens at the same time is counted in here.
+    #[serde(default)]
+    pub batch: Option<BatchTriggerKey>,
 }
 
 /// Expiration rule for delayed triggers (`CR 603.7`).
@@ -373,6 +376,7 @@ struct MatchedSubEvent {
     event_lki: Option<Arc<LkiSnapshot>>,
     event_player: Option<PlayerId>,
     event_amount: Option<i32>,
+    event_x: Option<u32>,
     defending_player: Option<PlayerId>,
     attack_target: Option<AttackTarget>,
     is_unblocked_attack: bool,
@@ -419,6 +423,7 @@ impl Default for MatchedSubEvent {
             event_lki: None,
             event_player: None,
             event_amount: None,
+            event_x: None,
             defending_player: None,
             attack_target: None,
             is_unblocked_attack: false,
@@ -573,7 +578,9 @@ pub(crate) fn on_event_with_granted(
 
     for cand in candidates {
         let alts = std::iter::once(&cand.trigger).chain(cand.trigger.or.iter());
+        let mut noted_before: Vec<Option<ObjectId>> = Vec::new();
         for alt in alts {
+            let mut noted = Vec::new();
             let eff_from_zones = alt.from_zones.or(cand.trigger.from_zones);
             if !zone_allows_trigger(&cand, alt.event, &alt.filter, eff_from_zones, &event.kind) {
                 continue;
@@ -583,36 +590,91 @@ pub(crate) fn on_event_with_granted(
                 continue;
             }
 
-            let mut sub_events = extract_matching_subevents(state, alt, &event.kind);
-            // "One or more Rogues": once, for those that are, with the damage they did together.
-            if alt.event == EventKind::CombatDamageBatchPlayer {
-                sub_events
-                    .retain(|s| matches_event_filter_and_detail(state, &cand, alt, s, &event.kind));
-                let together = sub_events.iter().filter_map(|s| s.event_amount).sum();
-                sub_events.truncate(1);
-                if let Some(s) = sub_events.first_mut() {
-                    s.event_amount = Some(together);
-                }
-            }
-            if sub_events.is_empty() {
-                continue;
-            }
-
-            for sub in sub_events {
-                if !matches_event_filter_and_detail(state, &cand, alt, &sub, &event.kind) {
-                    continue;
-                }
-                if is_ward_suppressed(state, &cand, &sub, &event.kind) {
+            for sub in occurrences(state, &cand, alt, &event.kind) {
+                // "Whenever this enters or attacks" is one ability: it's once for each of them.
+                let same = |o: &Option<ObjectId>| *o == sub.event_object;
+                if noted_before.iter().any(same) {
                     continue;
                 }
                 if record_pending_trigger(state, &cand, alt, &sub, &event.kind) {
-                    // One alternative matched for this sub-event; do not double-match `or` branches
-                    // for the same sub-event.
-                    break;
+                    noted.push(sub.event_object);
                 }
             }
+            noted_before.append(&mut noted);
         }
     }
+}
+
+/// How often this event makes it trigger, with what each time was about (CR 603.2c). Attackers are
+/// declared together, and "whenever a creature you control attacks" is about each of them. "One or
+/// more creatures" is about all of them at once, and knows how many there were.
+fn occurrences(
+    state: &GameState,
+    cand: &TriggerCandidate,
+    alt: &TriggerDef,
+    ev_kind: &crate::events::AtomicEventKind,
+) -> SmallVec<[MatchedSubEvent; 4]> {
+    let mut all = extract_matching_subevents(state, alt, ev_kind);
+    all.retain(|s| {
+        matches_event_filter_and_detail(state, cand, alt, s, ev_kind)
+            && !is_ward_suppressed(state, cand, s, ev_kind)
+    });
+    let combat = match &alt.filter.detail {
+        Some(EventDetail::Combat {
+            blocked_attacker_filter,
+            per_attacked_player,
+            min_attackers,
+            ..
+        }) => (
+            blocked_attacker_filter.is_some(),
+            *per_attacked_player,
+            *min_attackers,
+        ),
+        _ => (false, false, None),
+    };
+    let (by_a_creature, per_player, at_least) = combat;
+    let counted =
+        alt.filter.one_or_more || per_player || alt.event == EventKind::CombatDamageBatchPlayer;
+    let mut out: SmallVec<[MatchedSubEvent; 4]> = SmallVec::new();
+    if counted {
+        let mut how_many: SmallVec<[usize; 4]> = SmallVec::new();
+        for mut s in all {
+            let n = s.event_amount.unwrap_or(1);
+            let same = |o: &MatchedSubEvent| !per_player || o.batch_qualifier == s.batch_qualifier;
+            if let Some(at) = out.iter().position(same) {
+                out[at].event_amount = out[at].event_amount.map(|sum| sum + n);
+                how_many[at] += 1;
+            } else {
+                s.event_amount = Some(n);
+                out.push(s);
+                how_many.push(1);
+            }
+        }
+        // "With two or more Dragons": of those, and not of all that attack.
+        if let Some(least) = at_least.filter(|_| alt.filter.object.is_some()) {
+            let mut n = how_many.iter();
+            out.retain(|_| n.next().is_some_and(|&n| n >= usize::from(least)));
+        }
+        return out;
+    }
+    let blocks = matches!(
+        alt.event,
+        EventKind::Blocks | EventKind::BecomesBlocked | EventKind::BlocksOrBecomesBlocked
+    );
+    for mut s in all {
+        // "Whenever this blocks" is once, however many it blocks. "Whenever this blocks a creature" is
+        // once for each (CR 509.3a to d).
+        let again = |o: &MatchedSubEvent| o.event_object == s.event_object;
+        if blocks && !by_a_creature && out.iter().any(again) {
+            continue;
+        }
+        if by_a_creature {
+            // "Destroy that creature": the other one.
+            s.event_object = s.blocker_attacker;
+        }
+        out.push(s);
+    }
+    out
 }
 
 fn zone_allows_trigger(
@@ -1459,6 +1521,11 @@ fn extract_matching_subevents(
                         event_object: Some(*object),
                         event_player: Some(*player),
                         stack_item: Some(*stack_item),
+                        event_x: state
+                            .stack_entries()
+                            .iter()
+                            .find(|e| e.id == *stack_item)
+                            .map(|e| e.x_value),
                         cast_targets: targets.clone(),
                         kicked: *kicked,
                         from_zone: Some(*from_zone),
@@ -1521,14 +1588,13 @@ fn extract_matching_subevents(
         }
         EventKind::Attacks => {
             if let AE::AttackDeclared { player, attackers } = ev {
-                let per_player = matches!(
+                let attacks_a_player = matches!(
                     trig.filter.detail.as_ref(),
                     Some(EventDetail::Combat {
                         per_attacked_player: true,
                         ..
                     })
                 );
-                let mut seen_defenders: SmallVec<[PlayerId; 4]> = SmallVec::new();
                 for att in attackers {
                     let def_pid = match att.target {
                         AttackTarget::Player { id } => Some(id),
@@ -1536,16 +1602,10 @@ fn extract_matching_subevents(
                             state.object(id).map(|o| o.controller)
                         }
                     };
-                    if per_player {
-                        if !matches!(att.target, AttackTarget::Player { .. }) {
-                            continue;
-                        }
-                        if let Some(dp) = def_pid {
-                            if seen_defenders.contains(&dp) {
-                                continue;
-                            }
-                            seen_defenders.push(dp);
-                        }
+                    // "Attacks a player", and not a planeswalker of theirs.
+                    let a_player = matches!(att.target, AttackTarget::Player { .. });
+                    if attacks_a_player && !a_player {
+                        continue;
                     }
                     out.push(MatchedSubEvent {
                         event_object: Some(att.attacker),
@@ -1571,23 +1631,7 @@ fn extract_matching_subevents(
                 }
             }
         }
-        EventKind::BecomesBlocked => {
-            if let AE::BlockersDeclared { defender, blocks } = ev {
-                let mut seen: SmallVec<[ObjectId; 8]> = SmallVec::new();
-                for b in blocks {
-                    if !seen.contains(&b.attacker) {
-                        seen.push(b.attacker);
-                        out.push(MatchedSubEvent {
-                            event_object: Some(b.attacker),
-                            event_player: Some(*defender),
-                            blocker_attacker: Some(b.blocker),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-        }
-        EventKind::BecomesBlockedBy => {
+        EventKind::BecomesBlocked | EventKind::BecomesBlockedBy => {
             if let AE::BlockersDeclared { defender, blocks } = ev {
                 for b in blocks {
                     out.push(MatchedSubEvent {
@@ -1949,13 +1993,14 @@ fn extract_matching_subevents(
                 player,
                 object,
                 dest_zone,
-                is_cycle: true,
+                cycled: Some(x),
                 cause_controller,
             } = ev
             {
                 out.push(MatchedSubEvent {
                     event_object: Some(*object),
                     event_player: Some(*player),
+                    event_x: Some(*x),
                     to_zone: Some(*dest_zone),
                     discard_caused_by_opp: cause_controller.is_some_and(|c| c != *player),
                     ..Default::default()
@@ -1998,7 +2043,7 @@ fn extract_matching_subevents(
                 out.push(MatchedSubEvent {
                     event_object: Some(*object),
                     event_player: Some(*player),
-                    event_amount: x_value.map(|x| x as i32),
+                    event_x: *x_value,
                     ..Default::default()
                 });
             }
@@ -2196,6 +2241,7 @@ fn extract_matching_subevents(
                     event_object: Some(*object),
                     event_player: Some(*player),
                     event_amount: Some(i32::from(*amount)),
+                    event_x: Some(u32::from(*amount)),
                     ..Default::default()
                 });
             }
@@ -2889,21 +2935,6 @@ fn matches_event_filter_and_detail(
         && !matches_event_detail(state, cand, sub, detail, &ctx)
     {
         return false;
-    }
-
-    // 9. `one_or_more` batch deduplication (`CR 603.2c`)
-    if f.one_or_more && state.defer_flush() > 0 {
-        let key = BatchTriggerKey {
-            object: cand.source_id,
-            zone: cand.source_zone,
-            face_index: cand.face_index,
-            ability_idx: cand.ability_idx,
-            origin: trigger_ability_origin(&cand.kind),
-            qualifier: sub.batch_qualifier,
-        };
-        if state.batch_triggered_keys().contains(&key) {
-            return false;
-        }
     }
 
     true
@@ -4138,6 +4169,26 @@ fn record_pending_trigger(
 
     let origin = trigger_ability_origin(&cand.kind);
 
+    // One or more of them have been noted already: this is one more of those (CR 603.2c).
+    let batch = (alt.filter.one_or_more && state.defer_flush() > 0).then_some(BatchTriggerKey {
+        object: cand.source_id,
+        zone: cand.source_zone,
+        face_index: cand.face_index,
+        ability_idx: cand.ability_idx,
+        origin,
+        qualifier: sub.batch_qualifier,
+    });
+    if let Some(key) = batch
+        && state.batch_triggered_keys().contains(&key)
+    {
+        let waiting = state.pending_triggers_mut().iter_mut();
+        for p in waiting.filter(|p| p.batch == Some(key)) {
+            let more = sub.event_amount.unwrap_or(1);
+            p.event_amount = Some(p.event_amount.unwrap_or(0) + more);
+        }
+        return false;
+    }
+
     // 2. CR 603.2h `do_this_once_per_turn`
     if alt.do_this_once_per_turn || cand.trigger.do_this_once_per_turn {
         let key = OncePerTurnKey {
@@ -4190,18 +4241,8 @@ fn record_pending_trigger(
     if is_only_once {
         state.triggered_once_this_turn_mut().push(opt_key);
     }
-    if alt.filter.one_or_more && state.defer_flush() > 0 {
-        let bkey = BatchTriggerKey {
-            object: cand.source_id,
-            zone: cand.source_zone,
-            face_index: cand.face_index,
-            ability_idx: cand.ability_idx,
-            origin,
-            qualifier: sub.batch_qualifier,
-        };
-        if !state.batch_triggered_keys().contains(&bkey) {
-            state.batch_triggered_keys_mut().push(bkey);
-        }
+    if let Some(key) = batch {
+        state.batch_triggered_keys_mut().push(key);
     }
     // "At the beginning of your next upkeep" is over once it has been, like any other one-shot.
     if let (Some(did), Some(DelayedExpiry::OneShot | DelayedExpiry::NextUpkeep { .. })) =
@@ -4253,11 +4294,9 @@ fn record_pending_trigger(
             last_tapped_mana_colors: sub.last_tapped_mana_colors.clone(),
             is_look_back: cand.is_look_back,
             // "When it's turned face up, all creatures get -X/-X": what was paid for that.
-            x_value: match (alt.event, sub.event_amount) {
-                (EventKind::TurnFaceUp, Some(x)) => x.max(0) as u32,
-                _ => cand.x_value,
-            },
+            x_value: sub.event_x.unwrap_or(cand.x_value),
             bindings: cand.bindings.clone(),
+            batch,
         });
     }
     true
@@ -4812,6 +4851,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
             is_look_back: false,
             x_value: 0,
             bindings: Vec::new(),
+            batch: None,
         });
     }
     added
@@ -9619,6 +9659,7 @@ mod tests {
             is_look_back: false,
             x_value: 0,
             bindings: Vec::new(),
+            batch: None,
         };
 
         // 1. Multi-symbol Fixed {R}{R} with redundant step.amount = 2 adds 2 {R} (NOT 4!).
@@ -9778,6 +9819,7 @@ mod tests {
                 is_look_back,
                 x_value: 0,
                 bindings: Vec::new(),
+                batch: None,
             }
         };
 

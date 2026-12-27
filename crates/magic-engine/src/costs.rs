@@ -5645,7 +5645,7 @@ pub fn execute_non_mana_cost_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: plan.as_deref().is_some_and(|p| p.cycling == Some(id)),
+                                cycled: plan.as_deref().and_then(|p| p.cycled(id)),
                                 cause_controller: Some(payer),
                             },
                         );
@@ -5693,7 +5693,7 @@ pub fn execute_non_mana_cost_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: plan.as_deref().is_some_and(|p| p.cycling == Some(id)),
+                                cycled: plan.as_deref().and_then(|p| p.cycled(id)),
                                 cause_controller: Some(payer),
                             },
                         );
@@ -6955,7 +6955,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                         player: payer,
                         object: raw.new_id.unwrap_or(current_object),
                         dest_zone: raw.to_zone,
-                        is_cycle: plan.cycling == Some(current_object),
+                        cycled: plan.cycled(current_object),
                         cause_controller: Some(payer),
                     },
                 );
@@ -6988,7 +6988,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                                 player: payer,
                                 object: raw.new_id.unwrap_or(id),
                                 dest_zone: raw.to_zone,
-                                is_cycle: plan.cycling == Some(id),
+                                cycled: plan.cycled(id),
                                 cause_controller: Some(payer),
                             },
                         );

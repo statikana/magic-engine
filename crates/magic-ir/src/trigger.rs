@@ -187,6 +187,93 @@ pub enum EventKind {
     ProliferateReplacement,
 }
 
+/// What a trigger can ask about its event. The engine fills in what's `true` here, and the compiler
+/// doesn't let a card ask for the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Brings {
+    /// "It", "that creature", "that card".
+    pub object: bool,
+    /// "That much", "that many". Any event counts how many there were of "one or more".
+    pub amount: bool,
+    /// The X of what happened: of the spell that was cast (CR 107.3e), of the cost a card was cycled
+    /// or turned face up for, of "monstrosity X" (CR 701.37c).
+    pub x: bool,
+}
+
+impl EventKind {
+    pub fn brings(self) -> Brings {
+        use EventKind::*;
+        let object = !matches!(
+            self,
+            PhaseBegin
+                | GainLife
+                | LoseLife
+                | Investigate
+                | Surveil
+                | Scry
+                | BecameMonarch
+                | Amass
+                | CommittedCrime
+                | Expended
+                | GraveyardLeaveBatch
+                | Discover
+                | Forage
+                | CollectEvidence
+                | RingTempted
+                | DungeonRoomEntered
+                | DungeonCompleted
+                | TookInitiative
+                | StateTriggered
+                | DayNightChanged
+                | LibrarySearched
+                | LibraryShuffled
+                | PlayerLostGame
+                | CoinFlipped
+                | DieRolled
+                | EnergyGained
+                | Proliferated
+                | PlayersFinishedVoting
+                | Clash
+                | GiftGiven
+        );
+        let amount = matches!(
+            self,
+            DealsDamage
+                | DealtDamage
+                | CombatDamageBatchPlayer
+                | CounterPlaced
+                | CounterRemoved
+                | GainLife
+                | LoseLife
+                | TappedForMana
+                | ManaAddedByLandAbility
+                | Investigate
+                | Surveil
+                | Connive
+                | Scry
+                | BecomesCrewed
+                | BecomesSaddled
+                | Amass
+                | BecameMonstrous
+                | Expended
+                | GraveyardLeaveBatch
+                | Discover
+                | CollectEvidence
+                | ClassLevelGained
+                | RingTempted
+                | DungeonRoomEntered
+                | Mutates
+                | DieRolled
+                | EnergyGained
+        );
+        Brings {
+            object,
+            amount,
+            x: matches!(self, Cast | Cycle | BecameMonstrous | TurnFaceUp),
+        }
+    }
+}
+
 /// Domain-grouped event qualifiers attached to an [`EventPattern`].
 ///
 /// Replaces TS's 70-field flat `EventFilter` struct with clean, sparse domain fields.

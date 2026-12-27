@@ -784,7 +784,7 @@ pub fn resume_turn_prompt(
                             player: actor,
                             object: actual_id,
                             dest_zone: raw.to_zone,
-                            is_cycle: false,
+                            cycled: None,
                             cause_controller: None,
                         },
                     );
@@ -867,7 +867,7 @@ pub fn resume_turn_after_replacement(
                         player: active,
                         object: actual_id,
                         dest_zone: raw.to_zone,
-                        is_cycle: false,
+                        cycled: None,
                         cause_controller: None,
                     },
                 );

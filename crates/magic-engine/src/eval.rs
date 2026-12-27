@@ -4102,7 +4102,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
 
         Condition::WasCast { from_hand } => {
-            let Some(src_id) = child_ctx.source else {
+            // "Whenever a creature enters, if it was cast": that creature.
+            let Some(src_id) = child_ctx.event_object.or(child_ctx.source) else {
                 return false;
             };
             let Some(obj) = state.object(src_id) else {

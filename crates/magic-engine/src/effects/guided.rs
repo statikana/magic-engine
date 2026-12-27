@@ -139,9 +139,14 @@ pub(crate) fn apply_guided_ops(
                     owner: Some(controller),
                     ..Default::default()
                 };
+                let mut made = Vec::new();
                 for _ in 0..count.min(100) {
-                    crate::zones::create_token_raw(state, controller, spec.clone(), opts.clone())?;
+                    let (spec, opts) = (spec.clone(), opts.clone());
+                    made.push(crate::zones::create_token_raw(
+                        state, controller, spec, opts,
+                    )?);
                 }
+                crate::events::tokens_entered(state, controller, &made);
                 StepExecOutcome::Done
             }
             GuidedOp::Move { object, to } => {
