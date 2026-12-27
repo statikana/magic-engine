@@ -15,8 +15,7 @@ use crate::observe::{
 use crate::rng::RngState;
 use crate::state::{
     CastingPromptKind, CostPromptKind, DirtyMask, FaceDownKind, FaceDownSpec, GameObject,
-    GameState, LayerCache, LkiSnapshot, PromptOwner, StackEntryKind, StepPauseState,
-    TOKEN_CARD_DEF_ID,
+    GameState, LayerCache, LkiSnapshot, PromptOwner, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::zones::is_known_to;
 
@@ -125,6 +124,10 @@ fn collect_viewer_prompt_pins(state: &GameState, viewer: PlayerId) -> Vec<Object
             _ => {}
         }
         match &pp.owner {
+            PromptOwner::Step => {
+                let question = crate::ask::open_question(state);
+                pins.extend_from_slice(question.map_or(&[], |q| q.cards()));
+            }
             PromptOwner::CostPayment(cp) => {
                 if let CostPromptKind::ObjectSelection {
                     candidates, picked, ..
@@ -161,103 +164,6 @@ fn collect_viewer_prompt_pins(state: &GameState, viewer: PlayerId) -> Vec<Object
             if let Some(em) = plan.emerge_sacrificed {
                 pins.push(em);
             }
-        }
-    }
-
-    for vm in state.resolution_vms() {
-        let Some(pause) = &vm.pause_state else {
-            continue;
-        };
-        match pause {
-            StepPauseState::SelectionPick {
-                chooser,
-                candidates,
-                selected,
-                ..
-            } if *chooser == viewer => {
-                pins.extend_from_slice(candidates);
-                pins.extend_from_slice(selected);
-            }
-            StepPauseState::SearchPick {
-                chooser,
-                candidates,
-                selected,
-                moved_ids,
-                ..
-            } if *chooser == viewer => {
-                pins.extend_from_slice(candidates);
-                pins.extend_from_slice(selected);
-                pins.extend_from_slice(moved_ids);
-            }
-            StepPauseState::DigPick {
-                player,
-                revealed,
-                candidates,
-                selected,
-                partition_picks,
-                ..
-            } if *player == viewer => {
-                pins.extend_from_slice(revealed);
-                pins.extend_from_slice(candidates);
-                pins.extend_from_slice(selected);
-                pins.extend_from_slice(partition_picks);
-            }
-            StepPauseState::MoveCountersSelectTarget {
-                chooser,
-                from_id,
-                candidates,
-                transfers,
-                ..
-            } if *chooser == viewer => {
-                pins.push(*from_id);
-                pins.extend_from_slice(candidates);
-                for &(tid, _) in transfers {
-                    pins.push(tid);
-                }
-            }
-            StepPauseState::MoveCountersChooseAmount {
-                chooser,
-                from_id,
-                candidates,
-                target_id,
-                transfers,
-                ..
-            } if *chooser == viewer => {
-                pins.push(*from_id);
-                pins.push(*target_id);
-                pins.extend_from_slice(candidates);
-                for &(tid, _) in transfers {
-                    pins.push(tid);
-                }
-            }
-            StepPauseState::WaitingOnReplacement {
-                batch_remaining,
-                batch_idx,
-                op_tag,
-            } if *op_tag == crate::effects::vm::OP_TAG_SEARCH => {
-                if let Some(cont) = vm.pending_continuation.as_deref()
-                    && cont.search_chooser == Some(viewer)
-                {
-                    if let Some(rem) = batch_remaining.get(*batch_idx..) {
-                        pins.extend_from_slice(rem);
-                    }
-                    pins.extend_from_slice(&cont.search_candidates);
-                    pins.extend_from_slice(&cont.search_moved_ids);
-                }
-            }
-            StepPauseState::WaitingOnReplacement {
-                batch_remaining,
-                batch_idx,
-                op_tag,
-            } if *op_tag == crate::effects::vm::OP_TAG_DIG => {
-                if let Some(cont) = vm.pending_continuation.as_deref()
-                    && cont.dig_player == Some(viewer)
-                    && let Some(rem) = batch_remaining.get(*batch_idx..)
-                {
-                    pins.extend_from_slice(rem);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -1799,6 +1705,20 @@ mod tests {
             crate::action::ChoiceAnswer::PickObject { id: picked_land },
         )
         .unwrap();
+        let crate::effects::FrameOutcome::Paused { prompt_id: p2, .. } = out2 else {
+            panic!("expected the second search, got {out2:?}");
+        };
+        let second = match &state.pending_prompt().unwrap().request {
+            ChoiceRequest::ChooseObjects { candidates, .. } => candidates[0],
+            other => panic!("expected ChooseObjects, got {other:?}"),
+        };
+        let out2 = crate::effects::resume_resolution_frame(
+            &mut state,
+            PlayerId(0),
+            p2,
+            crate::action::ChoiceAnswer::PickObject { id: second },
+        )
+        .unwrap();
         let crate::effects::FrameOutcome::Paused {
             prompt_id: rep_pid, ..
         } = out2
@@ -1806,13 +1726,11 @@ mod tests {
             panic!("expected WaitingOnReplacement pause, got {out2:?}");
         };
 
-        let rem_candidates = state
-            .resolution_vms()
-            .last()
-            .and_then(|v| v.pending_continuation.as_ref())
-            .expect("pending_continuation must exist")
-            .search_candidates
-            .clone();
+        let library = state.player(PlayerId(0)).unwrap().library.iter();
+        let rem_candidates: Vec<ObjectId> = library
+            .copied()
+            .filter(|&id| id != picked_land && state.object(id).unwrap().card_def == CardDefId(0))
+            .collect();
         assert_eq!(rem_candidates.len(), 2);
         let rem_land = rem_candidates[0];
         assert!(!is_known_to(&state, rem_land, PlayerId(0)));
@@ -1859,33 +1777,14 @@ mod tests {
                 );
             }
             if s == 1 {
-                let rep_out = crate::replace::resume_and_finalize_replacement(
+                let res2 = crate::effects::resume_resolution_frame(
                     &mut det,
                     PlayerId(0),
                     rep_pid,
                     crate::action::ChoiceAnswer::PickReplacement { index: 0 },
                 )
                 .unwrap();
-                let res2 = crate::effects::resume_after_replacement(&mut det, rep_out).unwrap();
-                let crate::effects::FrameOutcome::Paused { prompt_id: p2, .. } = res2 else {
-                    panic!("expected second SearchPick prompt, got {res2:?}");
-                };
-                let cands2 = match &det.pending_prompt().unwrap().request {
-                    ChoiceRequest::ChooseObjects { candidates, .. } => candidates.clone(),
-                    other => panic!("expected ChooseObjects, got {other:?}"),
-                };
-                assert_eq!(cands2.len(), 2);
-                for &c in &cands2 {
-                    assert_eq!(det.object(c).unwrap().card_def, CardDefId(0));
-                }
-                let res3 = crate::effects::resume_resolution_frame(
-                    &mut det,
-                    PlayerId(0),
-                    p2,
-                    crate::action::ChoiceAnswer::PickObject { id: cands2[0] },
-                )
-                .unwrap();
-                assert_eq!(res3, crate::effects::FrameOutcome::Completed);
+                assert_eq!(res2, crate::effects::FrameOutcome::Completed);
                 assert_eq!(det.player(PlayerId(0)).unwrap().hand.len(), 1);
                 let hand_card = det.player(PlayerId(0)).unwrap().hand[0];
                 assert_eq!(det.object(hand_card).unwrap().card_def, CardDefId(0));
@@ -2028,14 +1927,13 @@ mod tests {
             assert_eq!(det.object(land_0).unwrap().card_def, CardDefId(0));
             assert_eq!(det.object(land_1).unwrap().card_def, CardDefId(0));
             if s == 1 {
-                let rep_out = crate::replace::resume_and_finalize_replacement(
+                let res2 = crate::effects::resume_resolution_frame(
                     &mut det,
                     PlayerId(0),
                     rep_pid,
                     crate::action::ChoiceAnswer::PickReplacement { index: 0 },
                 )
                 .unwrap();
-                let res2 = crate::effects::resume_after_replacement(&mut det, rep_out).unwrap();
                 let crate::effects::FrameOutcome::Paused {
                     prompt_id: rep_pid2,
                     ..
@@ -2043,14 +1941,13 @@ mod tests {
                 else {
                     panic!("expected second WaitingOnReplacement pause for land_1, got {res2:?}");
                 };
-                let rep_out2 = crate::replace::resume_and_finalize_replacement(
+                let res3 = crate::effects::resume_resolution_frame(
                     &mut det,
                     PlayerId(0),
                     rep_pid2,
                     crate::action::ChoiceAnswer::PickReplacement { index: 0 },
                 )
                 .unwrap();
-                let res3 = crate::effects::resume_after_replacement(&mut det, rep_out2).unwrap();
                 assert_eq!(res3, crate::effects::FrameOutcome::Completed);
                 let bf_lands = det
                     .player(PlayerId(0))

@@ -5,7 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use smallvec::SmallVec;
 
 /// 0-based seat / player index (`0..player_count`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct PlayerId(pub u8);
 
 /// Generational arena handle for every MTG object across all zones (including the stack).
@@ -19,7 +21,9 @@ pub struct ObjectId {
 }
 
 /// Identifier for an item on the stack (spell or activated/triggered ability).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct StackItemId(pub u32);
 
 const CHUNK_SIZE: usize = 64;

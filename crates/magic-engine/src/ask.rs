@@ -1,7 +1,7 @@
 //! An effect that needs a decision asks for it, in the middle of what it does:
 //!
 //! ```ignore
-//! let below = ask::which(state, player, About::Scry, looked_at, 0, n)?;
+//! let below = ask::which(state, player, About::Scry, looked_at, 0..=n)?;
 //! ```
 //!
 //! Without an answer it stops there (that's the `?`) and the player is asked. With the answer, the
@@ -13,24 +13,31 @@
 //! the ids are part of the game it goes back to. While somebody thinks, the players see the game as
 //! it is at the question. What the step did until then happens again.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use magic_ir::{CostDef, EffectStep, Zone};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState};
+use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, GuidedOp, TargetRef};
 use crate::effects::vm::StepExecOutcome;
 use crate::id::{ObjectId, PlayerId};
-use crate::replace::{ReplacementResumeOutcome, resume_and_finalize_replacement};
+use crate::payment::{self, Payment};
+use crate::replace::{
+    ReplacementOutcome, ReplacementResult, ReplacementResumeOutcome, legal_replacement_actions,
+    resume_and_finalize_replacement,
+};
 use crate::state::{
-    EngineError, GameState, GameStateSnapshot, PendingPromptContext, PendingReplacementPrompt,
-    PromptOwner, ReplaceableEventKind, ReplacementSourceId,
+    ControlFlowFrame, EngineError, GameState, GameStateSnapshot, NONE_OBJECT_ID,
+    PendingPromptContext, PendingReplacementPrompt, PromptOwner, ReplaceableEventKind,
+    ReplacementSourceId,
 };
 use crate::view::PromptPurposeView;
 use crate::zones::MoveObjectOutcome;
 
-/// What a question is for. Whoever shows it puts it in words.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a question is for, and which of its words go with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum About {
     /// Which of the cards looked at go to the bottom of the library, the last one at the very
     /// bottom.
@@ -40,36 +47,62 @@ pub enum About {
     /// In what order they go on top, the first one on top.
     OnTop,
     Shuffle,
+    /// A card that is explored: into the graveyard, or not.
+    Explored(ObjectId),
+    Search,
+    /// Of the cards looked at or revealed from the library.
+    Take(Zone),
+    Put(Zone),
+    Destroy,
+    Sacrifice,
+    Discard,
+    /// What isn't kept is sacrificed.
+    Keep,
+    Tap,
+    Untap,
+    CountersOn,
+    /// What gets some of the counters of this permanent, and then how many.
+    CountersFrom(ObjectId),
+    /// How many counters of this kind to take from it.
+    Counters(ObjectId, String),
+    Proliferate,
+    Attach,
+    TurnOver,
+    Copy,
+    PhaseOut,
+    Reveal,
+    Play,
+    /// What this token goes on (CR 303.4f).
+    Enchant(ObjectId),
+    /// What goes on the first of two piles.
+    FirstPile,
+    /// One of these two.
+    Piles(Vec<ObjectId>, Vec<ObjectId>),
+    Opponent,
+    Mode,
+    Color,
+    CreatureType,
+    CardName,
+    Ability,
+    OddOrEven,
+    PowerToughness,
+    Draw,
+    /// "You may", without a price.
+    May,
+    /// This price, for what comes of it.
+    Pay(Vec<CostDef>),
+    /// What stands after "unless", so that something doesn't happen.
+    Unless(Vec<CostDef>),
+    EndTurn,
+    /// What the players do themselves, because the compiler couldn't read it.
+    ByHand,
     /// What becomes of something that several effects change, or one that needs a decision.
     Replacement,
 }
 
-impl About {
-    pub fn in_words(&self) -> &'static str {
-        match self {
-            Self::Scry => {
-                "Choose any number to put on the bottom, the last one at the very bottom."
-            }
-            Self::Surveil => "Choose any number to put into your graveyard.",
-            Self::OnTop => "Put them on top, the first one on top.",
-            Self::Shuffle => "Shuffle your library?",
-            Self::Replacement => "Choose what changes it first.",
-        }
-    }
-
-    pub fn purpose(&self) -> PromptPurposeView {
-        match self {
-            Self::Scry | Self::Surveil | Self::OnTop | Self::Shuffle => {
-                PromptPurposeView::ReorderLibrary
-            }
-            Self::Replacement => PromptPurposeView::ChooseReplacement,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
-    Which {
+    Objects {
         of: Vec<ObjectId>,
         min: u16,
         max: u16,
@@ -77,12 +110,34 @@ pub enum Kind {
     Order {
         of: Vec<ObjectId>,
     },
+    Players {
+        of: Vec<PlayerId>,
+        min: u16,
+        max: u16,
+    },
+    /// One of these permanents and players.
+    OneOf(Vec<TargetRef>),
+    /// One of these words.
+    Word(Vec<String>),
     YesNo,
+    Number {
+        min: i32,
+        max: i32,
+    },
     /// On the table as the state's pending replacement (CR 616.1).
     Replacement {
         event: Box<ReplaceableEventKind>,
         prompt: Box<PendingReplacementPrompt>,
         between: Vec<ReplacementSourceId>,
+    },
+    /// How to pay, one thing after another.
+    Payment {
+        payment: Box<Payment>,
+        question: payment::Question,
+    },
+    ByHand {
+        source: ObjectId,
+        text: String,
     },
 }
 
@@ -94,103 +149,293 @@ pub struct Question {
 }
 
 impl Question {
+    pub fn purpose(&self) -> PromptPurposeView {
+        match self.about {
+            About::Scry | About::Surveil | About::OnTop | About::Shuffle => {
+                PromptPurposeView::ReorderLibrary
+            }
+            About::Search => PromptPurposeView::SearchLibrary,
+            About::Take(_) => PromptPurposeView::DigPick,
+            About::Replacement => PromptPurposeView::ChooseReplacement,
+            About::ByHand => PromptPurposeView::GuidedResolution,
+            _ if matches!(self.kind, Kind::Payment { .. }) => PromptPurposeView::CostPayment,
+            _ => PromptPurposeView::ResolutionChoice,
+        }
+    }
+
+    pub fn in_words(&self) -> String {
+        let what_for = match self.about {
+            About::Scry => "to put on the bottom, the last one at the very bottom",
+            About::Surveil => "to put into your graveyard",
+            About::Search => "to find",
+            About::Take(Zone::Hand) => "to put into your hand",
+            About::Put(Zone::Hand) => "to return to hand",
+            About::Take(to) | About::Put(to) => match to {
+                Zone::Battlefield => "to put onto the battlefield",
+                Zone::Graveyard => "to put into the graveyard",
+                Zone::Exile => "to exile",
+                Zone::Library => "to put into the library",
+                _ => "to move",
+            },
+            About::Destroy => "to destroy",
+            About::Sacrifice => "to sacrifice",
+            About::Discard => "to discard",
+            About::Keep => "to keep. You sacrifice the rest",
+            About::Tap => "to tap",
+            About::Untap => "to untap",
+            About::CountersOn => "to put counters on",
+            About::Proliferate => "to give another counter of each kind already there",
+            About::Attach => "to attach",
+            About::TurnOver => "to turn over",
+            About::Copy => "to copy",
+            About::PhaseOut => "to phase out",
+            About::Reveal => "to reveal",
+            About::Play => "to play",
+            About::FirstPile => "for the first pile. The rest is the second one",
+            About::Counters(_, ref kind) => return format!("Take how many {kind} counters?"),
+            _ => return self.about.in_words().into(),
+        };
+        let how_many = match self.list() {
+            Some((all, 0, max)) if max >= all && all > 1 => "any number".to_string(),
+            Some((_, 0, max)) => format!("up to {max}"),
+            Some((_, min, max)) if min < max => format!("{min} to {max}"),
+            Some((_, _, max)) if max > 1 => max.to_string(),
+            _ => "one".to_string(),
+        };
+        format!("Choose {how_many} {what_for}.")
+    }
+}
+
+impl About {
+    /// The sentences that don't depend on how many there are.
+    fn in_words(&self) -> &'static str {
+        match self {
+            Self::OnTop => "Put them on top, the first one on top.",
+            Self::Shuffle => "Shuffle your library?",
+            Self::Explored(_) => "Put it into your graveyard?",
+            Self::CountersFrom(_) => "Move counters onto what, and how many?",
+            Self::Enchant(_) => "Choose what it goes on.",
+            Self::Piles(..) => "Choose a pile.",
+            Self::Opponent => "Choose an opponent.",
+            Self::Mode | Self::PowerToughness => "Choose one.",
+            Self::Color => "Choose a color.",
+            Self::CreatureType => "Choose a creature type.",
+            Self::CardName => "Choose a card name.",
+            Self::Ability => "Choose an ability.",
+            Self::OddOrEven => "Choose odd or even.",
+            Self::Draw => "Draw how many cards?",
+            Self::May => "Do it?",
+            Self::Pay(_) => "Pay?",
+            Self::Unless(_) => "Do it, so the other thing doesn't happen?",
+            Self::EndTurn => "End the turn?",
+            Self::Replacement => "Choose what changes it first.",
+            _ => "Choose.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Answer {
+    /// Which ones of the list that was asked about, in the order they were picked.
+    These(Vec<u16>),
+    Yes(bool),
+    Number(i32),
+    /// What it means is known where it was asked.
+    Said(ChoiceAnswer),
+}
+
+impl Question {
+    /// How many there are to pick from, and how many of them.
+    fn list(&self) -> Option<(usize, usize, usize)> {
+        match &self.kind {
+            Kind::Objects { of, min, max } => Some((of.len(), (*min).into(), (*max).into())),
+            Kind::Players { of, min, max } => Some((of.len(), (*min).into(), (*max).into())),
+            Kind::Order { of } => Some((of.len(), of.len(), of.len())),
+            Kind::OneOf(of) => Some((of.len(), 1, 1)),
+            Kind::Word(of) => Some((of.len(), 1, 1)),
+            Kind::YesNo
+            | Kind::Number { .. }
+            | Kind::Replacement { .. }
+            | Kind::Payment { .. }
+            | Kind::ByHand { .. } => None,
+        }
+    }
+
     /// The cards it's about, which whoever is asked gets to see.
     pub fn cards(&self) -> &[ObjectId] {
-        match &self.kind {
-            Kind::Which { of, .. } | Kind::Order { of } => of,
-            Kind::YesNo | Kind::Replacement { .. } => &[],
+        match (&self.kind, &self.about) {
+            (Kind::Objects { of, .. } | Kind::Order { of }, _) => of,
+            (
+                Kind::Payment {
+                    question: payment::Question::Objects { candidates, .. },
+                    ..
+                },
+                _,
+            ) => candidates,
+            (_, About::Explored(id) | About::CountersFrom(id) | About::Counters(id, _)) => {
+                std::slice::from_ref(id)
+            }
+            _ => &[],
         }
     }
 
     /// The answer, when there's only one.
     fn no_choice(&self) -> Option<Answer> {
-        match &self.kind {
-            Kind::Which { max: 0, .. } => Some(Answer::Objects(Vec::new())),
-            Kind::Which { of, min, .. } if of.len() <= usize::from(*min) || of.is_empty() => {
-                Some(Answer::Objects(of.clone()))
-            }
-            Kind::Order { of } if of.len() < 2 => Some(Answer::Objects(of.clone())),
+        let all = |n: usize| Some(Answer::These((0..n as u16).collect()));
+        match (&self.kind, self.list()) {
+            (Kind::Order { .. }, Some((n, ..))) => (n < 2).then(|| all(n)).flatten(),
+            (_, Some((_, _, 0))) => all(0),
+            (_, Some((n, min, _))) if n <= min => all(n),
+            (Kind::Number { min, max }, _) if min >= max => Some(Answer::Number(*max)),
             _ => None,
         }
     }
 
-    /// `picked` is what was chosen so far, one by one.
-    fn request(&self, prompt_id: u32, picked: &[ObjectId]) -> Option<ChoiceRequest> {
-        Some(match &self.kind {
-            Kind::Which { of, min, max } => ChoiceRequest::ChooseObjects {
+    /// How the one that's `n`th on the list is picked.
+    fn pick(&self, n: usize) -> ChoiceAnswer {
+        let index = n as u16;
+        match &self.kind {
+            Kind::Objects { of, .. } => ChoiceAnswer::PickObject { id: of[n] },
+            Kind::Order { of } => ChoiceAnswer::OrderNext { id: of[n] },
+            Kind::OneOf(of) => match (of[n], all_objects(of)) {
+                (TargetRef::Object { id }, Some(_)) => ChoiceAnswer::PickObject { id },
+                _ => ChoiceAnswer::PickMode { index },
+            },
+            _ => ChoiceAnswer::PickMode { index },
+        }
+    }
+
+    /// `picked` is what was picked for it so far, one by one.
+    fn request(&self, prompt_id: u32, picked: &[u16]) -> Option<ChoiceRequest> {
+        let objects =
+            |candidates: Vec<ObjectId>, min: u16, max: u16| ChoiceRequest::ChooseObjects {
                 prompt_id,
-                candidates: of.clone(),
+                candidates,
+                min,
+                max,
+            };
+        let options = |option_count: usize, min: u16, max: u16| ChoiceRequest::ChooseMode {
+            prompt_id,
+            option_count: option_count as u16,
+            min,
+            max,
+        };
+        Some(match &self.kind {
+            Kind::Objects { of, min, max } => objects(of.clone(), *min, *max),
+            Kind::Players { of, min, max } => options(of.len(), *min, *max),
+            Kind::Word(of) => options(of.len(), 1, 1),
+            Kind::OneOf(of) => match all_objects(of) {
+                Some(of) => objects(of, 1, 1),
+                None => options(of.len(), 1, 1),
+            },
+            Kind::Order { of } => {
+                let left = (0..of.len()).filter(|&n| !picked.contains(&(n as u16)));
+                ChoiceRequest::OrderObjects {
+                    prompt_id,
+                    objects: left.map(|n| of[n]).collect(),
+                }
+            }
+            Kind::YesNo => ChoiceRequest::YesNo {
+                prompt_id,
+                label: self.in_words(),
+            },
+            Kind::Number { min, max } => ChoiceRequest::ChooseNumber {
+                prompt_id,
                 min: *min,
                 max: *max,
             },
-            Kind::Order { of } => ChoiceRequest::OrderObjects {
+            Kind::Payment { question, .. } => question.request(prompt_id),
+            Kind::ByHand { source, text } => ChoiceRequest::GuidedResolution {
                 prompt_id,
-                objects: without(of, picked),
-            },
-            Kind::YesNo => ChoiceRequest::YesNo {
-                prompt_id,
-                label: self.about.in_words().into(),
+                source: *source,
+                text: text.clone(),
             },
             Kind::Replacement { .. } => return None,
         })
     }
 
-    fn answers(&self, picked: &[ObjectId]) -> Vec<ChoiceAnswer> {
+    /// Everything that can be said now, except that of many numbers it's only the first and the
+    /// last.
+    fn answers(&self, picked: &[u16]) -> Vec<ChoiceAnswer> {
+        if let Some((all, min, _)) = self.list() {
+            let left = (0..all).filter(|&n| !picked.contains(&(n as u16)));
+            let done = picked.len() >= min && !matches!(self.kind, Kind::Order { .. });
+            let done = done.then_some(ChoiceAnswer::DonePicking);
+            return left.map(|n| self.pick(n)).chain(done).collect();
+        }
         match &self.kind {
-            Kind::Which { of, min, .. } => {
-                let more = without(of, picked).into_iter();
-                let mut all: Vec<_> = more.map(|id| ChoiceAnswer::PickObject { id }).collect();
-                if picked.len() >= usize::from(*min) {
-                    all.push(ChoiceAnswer::DonePicking);
-                }
-                all
-            }
-            Kind::Order { of } => {
-                let more = without(of, picked).into_iter();
-                more.map(|id| ChoiceAnswer::OrderNext { id }).collect()
-            }
-            Kind::YesNo => [true, false]
+            Kind::Number { min, max } => numbers(*min, *max),
+            Kind::Payment { question, .. } => question.answers(),
+            Kind::YesNo | Kind::ByHand { .. } => [true, false]
                 .map(|value| ChoiceAnswer::YesNo { value })
                 .to_vec(),
-            Kind::Replacement { .. } => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
+    fn can_say(&self, picked: &[u16], said: &ChoiceAnswer) -> bool {
+        match (&self.kind, said) {
+            (Kind::Number { min, max }, ChoiceAnswer::PickNumber { value }) => {
+                (min..=max).contains(&value)
+            }
+            // That's checked where it's used.
+            (Kind::Replacement { .. }, _) => true,
+            (Kind::Payment { question, .. }, said) => question.answered_by(said),
+            (Kind::ByHand { .. }, ChoiceAnswer::Guided { .. }) => true,
+            _ => self.answers(picked).contains(said),
+        }
+    }
+
+    fn is_heard_where_it_is_asked(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Replacement { .. } | Kind::Payment { .. } | Kind::ByHand { .. }
+        )
+    }
+
     /// What `said` makes of what was picked before it: the answer, or nothing yet.
-    fn hear(&self, picked: &mut Vec<ObjectId>, said: &ChoiceAnswer) -> Option<Answer> {
-        let complete = match (&self.kind, said) {
-            (Kind::Which { of, max, .. }, ChoiceAnswer::PickObject { id }) => {
-                picked.push(*id);
-                picked.len() >= usize::from(*max).min(of.len())
-            }
-            (Kind::Which { .. }, _) => true,
-            (Kind::Order { of }, ChoiceAnswer::OrderNext { id }) => {
-                picked.push(*id);
-                let left = without(of, picked);
-                if left.len() == 1 {
-                    picked.extend(left);
-                }
-                picked.len() == of.len()
-            }
-            (Kind::Replacement { .. }, _) => return Some(Answer::Replacement(said.clone())),
-            (_, ChoiceAnswer::YesNo { value }) => return Some(Answer::Yes(*value)),
-            _ => false,
-        };
-        complete.then(|| Answer::Objects(std::mem::take(picked)))
+    fn hear(&self, picked: &mut Vec<u16>, said: &ChoiceAnswer) -> Option<Answer> {
+        match said {
+            _ if self.is_heard_where_it_is_asked() => return Some(Answer::Said(said.clone())),
+            ChoiceAnswer::YesNo { value } => return Some(Answer::Yes(*value)),
+            ChoiceAnswer::PickNumber { value } => return Some(Answer::Number(*value)),
+            _ => {}
+        }
+        let (all, _, max) = self.list()?;
+        let left: Vec<usize> = (0..all)
+            .filter(|&n| !picked.contains(&(n as u16)))
+            .collect();
+        match left.iter().find(|&&n| self.pick(n) == *said) {
+            Some(&n) => picked.push(n as u16),
+            None => return Some(Answer::These(std::mem::take(picked))),
+        }
+        // The last one of an order goes where it's left.
+        if let (Kind::Order { .. }, [a, b]) = (&self.kind, &left[..]) {
+            let last = if picked.contains(&(*a as u16)) {
+                *b
+            } else {
+                *a
+            };
+            picked.push(last as u16);
+        }
+        (picked.len() >= max.min(all)).then(|| Answer::These(std::mem::take(picked)))
     }
 }
 
-fn without(of: &[ObjectId], picked: &[ObjectId]) -> Vec<ObjectId> {
-    let left = of.iter().filter(|id| !picked.contains(id));
-    left.copied().collect()
+/// The first and the last of them, when there are many.
+pub(crate) fn numbers(min: i32, max: i32) -> Vec<ChoiceAnswer> {
+    let last = (i64::from(max) - i64::from(min) >= 64).then_some(max);
+    let all = (min..=max).take(64).chain(last);
+    all.map(|value| ChoiceAnswer::PickNumber { value })
+        .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Answer {
-    Objects(Vec<ObjectId>),
-    Yes(bool),
-    /// As it was said.
-    Replacement(ChoiceAnswer),
+fn all_objects(of: &[TargetRef]) -> Option<Vec<ObjectId>> {
+    let object = |t: &TargetRef| match t {
+        TargetRef::Object { id } => Some(*id),
+        _ => None,
+    };
+    of.iter().map(object).collect()
 }
 
 /// A step that may ask, from when it starts until it's done.
@@ -203,9 +448,11 @@ pub struct Asking {
     next: usize,
     open: Option<Question>,
     /// What has been picked for the open question, one by one.
-    picked: Vec<ObjectId>,
+    picked: Vec<u16>,
     /// How many events of the log have been told: they happen again.
     told: usize,
+    /// What an effect does instead of a move, once the step is done, and to what.
+    instead: Vec<(ObjectId, Vec<EffectStep>)>,
 }
 
 /// Why a step stopped before its end.
@@ -224,10 +471,10 @@ impl From<EngineError> for Stop {
     }
 }
 
-/// Does a step that may ask.
+/// Does a step, which may ask.
 pub(crate) fn run(
     state: &mut GameState,
-    act: impl FnOnce(&mut GameState) -> Result<(), Stop>,
+    act: impl FnOnce(&mut GameState) -> Result<StepExecOutcome, Stop>,
 ) -> Result<StepExecOutcome, EngineError> {
     if state.asking().is_none() {
         let before = Arc::new(state.to_snapshot());
@@ -238,11 +485,18 @@ pub(crate) fn run(
             open: None,
             picked: Vec::new(),
             told: 0,
+            instead: Vec::new(),
         })));
     }
     let done = match act(state) {
-        Ok(()) => StepExecOutcome::Done,
-        Err(Stop::Nobody) => StepExecOutcome::Declined,
+        Ok(done) => done,
+        // Then none of it happens.
+        Err(Stop::Nobody) => {
+            if let Some(asking) = state.asking() {
+                *state = state.back_to(&asking.before);
+            }
+            StepExecOutcome::Declined
+        }
         Err(Stop::Asked) => {
             let told = state.event_log().len();
             if let Some(asking) = state.asking_mut() {
@@ -253,8 +507,35 @@ pub(crate) fn run(
         }
         Err(Stop::Error(e)) => return Err(e),
     };
+    let instead = state.asking_mut().map(|a| std::mem::take(&mut a.instead));
     state.set_asking(None);
-    Ok(done)
+    let instead = instead.unwrap_or_default();
+    let (Some(vm), false, StepExecOutcome::Done) = (
+        state.resolution_vms_mut().last_mut(),
+        instead.is_empty(),
+        &done,
+    ) else {
+        return Ok(done);
+    };
+    let last = instead.len() - 1;
+    for (n, (object, steps)) in instead.into_iter().enumerate().rev() {
+        vm.subframes.push(ControlFlowFrame::SubSteps {
+            steps,
+            step_pc: 0,
+            event_object: Some(object),
+            event_player: None,
+            event_amount: None,
+            ends_step: n == last,
+        });
+    }
+    Ok(StepExecOutcome::EnterSubframe)
+}
+
+/// These steps happen instead of the move that `object` was to make (CR 614.6).
+pub(crate) fn instead(state: &mut GameState, object: ObjectId, steps: Vec<EffectStep>) {
+    if let Some(asking) = state.asking_mut() {
+        asking.instead.push((object, steps));
+    }
 }
 
 /// Which of these. No question when it's all of them or none.
@@ -263,15 +544,14 @@ pub(crate) fn which(
     who: PlayerId,
     about: About,
     of: Vec<ObjectId>,
-    min: usize,
-    max: usize,
+    how_many: RangeInclusive<usize>,
 ) -> Result<Vec<ObjectId>, Stop> {
-    let kind = Kind::Which {
-        max: max.min(of.len()) as u16,
-        min: min.min(of.len()) as u16,
-        of,
+    let kind = Kind::Objects {
+        min: (*how_many.start()).min(of.len()) as u16,
+        max: (*how_many.end()).min(of.len()) as u16,
+        of: of.clone(),
     };
-    objects(ask(state, Question { who, about, kind })?)
+    these(state, Question { who, about, kind }, &of)
 }
 
 pub(crate) fn order(
@@ -280,8 +560,47 @@ pub(crate) fn order(
     about: About,
     of: Vec<ObjectId>,
 ) -> Result<Vec<ObjectId>, Stop> {
-    let kind = Kind::Order { of };
-    objects(ask(state, Question { who, about, kind })?)
+    let kind = Kind::Order { of: of.clone() };
+    these(state, Question { who, about, kind }, &of)
+}
+
+pub(crate) fn players(
+    state: &mut GameState,
+    who: PlayerId,
+    about: About,
+    of: Vec<PlayerId>,
+    how_many: RangeInclusive<usize>,
+) -> Result<Vec<PlayerId>, Stop> {
+    let kind = Kind::Players {
+        min: (*how_many.start()).min(of.len()) as u16,
+        max: (*how_many.end()).min(of.len()) as u16,
+        of: of.clone(),
+    };
+    these(state, Question { who, about, kind }, &of)
+}
+
+pub(crate) fn one_of(
+    state: &mut GameState,
+    who: PlayerId,
+    about: About,
+    of: Vec<TargetRef>,
+) -> Result<Option<TargetRef>, Stop> {
+    let kind = Kind::OneOf(of.clone());
+    Ok(these(state, Question { who, about, kind }, &of)?.pop())
+}
+
+/// Which of these words, by its place.
+pub(crate) fn word(
+    state: &mut GameState,
+    who: PlayerId,
+    about: About,
+    of: Vec<String>,
+) -> Result<usize, Stop> {
+    let all: Vec<usize> = (0..of.len()).collect();
+    let kind = Kind::Word(of);
+    let picked = these(state, Question { who, about, kind }, &all)?;
+    let picked = picked.first().copied();
+    picked.ok_or_else(|| broken("there was nothing to choose").into())
 }
 
 pub(crate) fn yes(state: &mut GameState, who: PlayerId, about: About) -> Result<bool, Stop> {
@@ -289,32 +608,97 @@ pub(crate) fn yes(state: &mut GameState, who: PlayerId, about: About) -> Result<
     Ok(ask(state, Question { who, about, kind })? == Answer::Yes(true))
 }
 
-fn objects(answer: Answer) -> Result<Vec<ObjectId>, Stop> {
-    match answer {
-        Answer::Objects(ids) => Ok(ids),
-        _ => Err(broken("objects were asked for").into()),
+pub(crate) fn number(
+    state: &mut GameState,
+    who: PlayerId,
+    about: About,
+    between: RangeInclusive<i32>,
+) -> Result<i32, Stop> {
+    let (min, max) = between.into_inner();
+    let kind = Kind::Number { min, max };
+    match ask(state, Question { who, about, kind })? {
+        Answer::Number(n) => Ok(n),
+        _ => Err(broken("a number was asked for").into()),
+    }
+}
+
+fn these<T: Copy>(state: &mut GameState, question: Question, of: &[T]) -> Result<Vec<T>, Stop> {
+    match ask(state, question)? {
+        Answer::These(picked) => {
+            let picked = picked.into_iter();
+            Ok(picked
+                .filter_map(|n| of.get(usize::from(n)).copied())
+                .collect())
+        }
+        _ => Err(broken("one of a list was asked for").into()),
     }
 }
 
 /// Which effect changes what happens first, or what one of them needs to know (CR 616.1).
-pub(crate) fn replacement(state: &mut GameState) -> Result<ReplacementResumeOutcome, Stop> {
+fn replacement(state: &mut GameState) -> Result<ReplacementResumeOutcome, Stop> {
     loop {
         let pending = state.pending_replacement();
         let pending = pending.ok_or_else(|| broken("nothing to choose between"))?;
         let (who, prompt_id) = (pending.chooser, pending.prompt_id);
-        let kind = Kind::Replacement {
-            event: Box::new(pending.event.clone()),
-            prompt: Box::new(pending.prompt_kind.clone()),
-            between: pending.candidates.clone(),
-        };
-        let about = About::Replacement;
-        let Answer::Replacement(said) = ask(state, Question { who, about, kind })? else {
-            return Err(broken("a replacement was asked for").into());
+        let said = if state.player(who).is_some_and(|p| !p.lost) {
+            let kind = Kind::Replacement {
+                event: Box::new(pending.event.clone()),
+                prompt: Box::new(pending.prompt_kind.clone()),
+                between: pending.candidates.clone(),
+            };
+            let about = About::Replacement;
+            match ask(state, Question { who, about, kind })? {
+                Answer::Said(said) => said,
+                _ => return Err(broken("a replacement was asked for").into()),
+            }
+        } else {
+            // Whoever would choose has left: any of them will do.
+            let first = legal_replacement_actions(state, who).into_iter().next();
+            let Some(Action::Answer { answer, .. }) = first else {
+                return Err(Stop::Nobody);
+            };
+            answer
         };
         let done = resume_and_finalize_replacement(state, who, prompt_id, said)?;
         if !matches!(done, ReplacementResumeOutcome::Paused { .. }) {
             return Ok(done);
         }
+    }
+}
+
+/// The payment, with everything chosen for it that there is to choose.
+pub(crate) fn pay(state: &mut GameState, mut payment: Payment) -> Result<Payment, Stop> {
+    let mut open = None;
+    loop {
+        let next = match open.take() {
+            None => payment.next_question(state)?,
+            more => more,
+        };
+        let Some(question) = next else {
+            return Ok(payment);
+        };
+        let kind = Kind::Payment {
+            payment: Box::new(payment.clone()),
+            question: question.clone(),
+        };
+        let (who, about) = (payment.payer, About::Pay(payment.costs.clone()));
+        match ask(state, Question { who, about, kind })? {
+            Answer::Said(said) => open = payment.hear(state, question, said)?,
+            _ => return Err(broken("how to pay was asked").into()),
+        }
+    }
+}
+
+/// What the players did for `text`, which nobody could read.
+pub(crate) fn by_hand(state: &mut GameState, text: String) -> Result<Vec<GuidedOp>, Stop> {
+    let vm = state.resolution_vms().last();
+    let vm = vm.ok_or_else(|| broken("nothing is resolving"))?;
+    let (who, source) = (vm.controller, vm.source.unwrap_or(NONE_OBJECT_ID));
+    let kind = Kind::ByHand { source, text };
+    let about = About::ByHand;
+    match ask(state, Question { who, about, kind })? {
+        Answer::Said(ChoiceAnswer::Guided { ops }) => Ok(ops),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -332,14 +716,33 @@ pub(crate) fn settled(
     }
 }
 
+/// The same for everything that isn't a move.
+pub(crate) fn decided(
+    state: &mut GameState,
+    result: ReplacementResult,
+) -> Result<Box<ReplacementOutcome>, Stop> {
+    match result {
+        ReplacementResult::Resolved(out) => Ok(out),
+        ReplacementResult::Paused { .. } => match replacement(state)? {
+            ReplacementResumeOutcome::EffectResolved(out) => Ok(out),
+            _ => Err(broken("it wasn't a move").into()),
+        },
+    }
+}
+
 fn broken(what: &str) -> EngineError {
     EngineError::IllegalAction(what.into())
 }
 
 fn ask(state: &mut GameState, mut question: Question) -> Result<Answer, Stop> {
-    let there = who_answers(state, question.who).ok_or(Stop::Nobody)?;
-    if !matches!(question.kind, Kind::Replacement { .. }) {
-        question.who = there;
+    let who = who_answers(state, question.who).ok_or(Stop::Nobody)?;
+    if who != question.who {
+        match question.kind {
+            // Nobody else does or pays it for them.
+            Kind::YesNo => return Ok(Answer::Yes(false)),
+            Kind::Payment { .. } => return Err(Stop::Nobody),
+            _ => question.who = who,
+        }
     }
     if let Some(answer) = question.no_choice() {
         return Ok(answer);
@@ -396,14 +799,19 @@ pub fn open_question(state: &GameState) -> Option<&Question> {
     state.asking().and_then(|a| a.open.as_ref())
 }
 
-/// What `player` gets to see of it.
+/// What `player` was asked about in this step: they get to see it, wherever it is.
 pub(crate) fn shows(state: &GameState, player: PlayerId, id: ObjectId) -> bool {
-    open_question(state).is_some_and(|q| q.who == player && q.cards().contains(&id))
+    let Some(asking) = state.asking() else {
+        return false;
+    };
+    let before = asking.answered.iter().map(|(question, _)| question);
+    let mut all = before.chain(&asking.open);
+    all.any(|q| q.who == player && q.cards().contains(&id))
 }
 
 pub(crate) fn legal_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
     if state.pending_replacement().is_some() {
-        return crate::replace::legal_replacement_actions(state, player);
+        return legal_replacement_actions(state, player);
     }
     let (Some(asking), Some(prompt)) = (state.asking(), state.pending_prompt()) else {
         return Vec::new();
@@ -439,10 +847,7 @@ pub(crate) fn answer(
         .ok_or_else(|| broken("no step asked"))?;
     let question = asking.open.take().filter(|q| q.who == actor);
     let question = question.ok_or_else(|| broken("somebody else is asked"))?;
-    // An answer about a replacement is checked where it's used.
-    if !matches!(question.kind, Kind::Replacement { .. })
-        && !question.answers(&asking.picked).contains(said)
-    {
+    if !question.can_say(&asking.picked, said) {
         return Err(EngineError::IllegalAction(format!(
             "{said:?} is no answer to {:?}",
             question.about
@@ -457,7 +862,7 @@ pub(crate) fn answer(
     asking.answered.push((question, answer));
     let told = asking.told;
     let mut again = back(state, asking);
-    let outcome = crate::effects::do_step_again(&mut again)?;
+    let outcome = crate::effects::run_vm_loop(&mut again)?;
     // What the step did before the question has been told.
     let log = again.event_log_mut();
     let news = log.split_off(told.min(log.len()));
@@ -472,6 +877,7 @@ fn back(state: &GameState, mut asking: Asking) -> GameState {
     let mut again = state.back_to(&asking.before);
     asking.open = None;
     asking.picked.clear();
+    asking.instead.clear();
     asking.next = 0;
     again.set_asking(Some(Box::new(asking)));
     again
@@ -510,7 +916,7 @@ pub(crate) fn guess(
     let guess = resample(&state.back_to(&asking.before));
     asking.before = Arc::new(guess.to_snapshot());
     let mut again = back(&guess, asking.clone());
-    if crate::effects::do_step_again(&mut again).is_err() {
+    if crate::effects::run_vm_loop(&mut again).is_err() {
         again = resample(state);
         again.set_asking(Some(Box::new(asking)));
     }

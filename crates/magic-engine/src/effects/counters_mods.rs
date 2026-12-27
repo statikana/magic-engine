@@ -1,14 +1,15 @@
 use magic_ir::{
     AbilityDef, Affected, Amount, CardTypeMask, ColorMask, CombatRuleSpec, Compare, CompareOp,
     CounterId, CounterTarget, DesignationKind, DoubleOrTripleSpec, DoubleTarget, Duration,
-    EffectOp, EffectStep, KeywordId, Layer, LayerMod, ManaColor, MoveCounterSpec, ObjectFilter,
+    EffectOp, EffectStep, KeywordId, Layer, LayerMod, MoveCounterSpec, ObjectFilter,
     ObjectPredicate, ParityFilter, PlayerCounterKind, PlayerRef, RelativeControl, RestrictionKind,
     SelectionMod, Selector, Span, StaticAbility, StaticBody, StaticDef, TimedCombatRestrictionKind,
     TimedCombatRestrictionSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
-use crate::action::{ChoiceRequest, DecisionState};
+use crate::action::TargetRef;
+use crate::ask::{self, About, Stop};
 use crate::did::{self, What};
 use crate::eval::evaluate_amount;
 use crate::events::{AtomicEventKind, emit_event};
@@ -16,21 +17,14 @@ use crate::faces;
 use crate::filter::find_objects;
 use crate::id::{ObjectId, PlayerId};
 use crate::layers::predicates::{ContinuousTarget, TimedContinuousEffect};
-use crate::replace::{self, ReplacementOutcome, ReplacementResult};
-use crate::state::{
-    DirtyMask, EngineError, GameState, ModePausePurpose, ObjectFlags, PendingPromptContext,
-    PendingStepContinuation, PromptOwner, StepPauseState,
-};
+use crate::replace::{self, ReplacementOutcome};
+use crate::state::{DirtyMask, GameState, ObjectFlags, PlayerState, ReplaceableEventKind};
 use crate::zones;
 
 use super::vm::{
-    OP_TAG_MONSTROUS, OP_TAG_PROLIFERATE, OP_TAG_PROLIFERATE_COUNTER,
-    OP_TAG_PROLIFERATE_PLAYER_COUNTER, OP_TAG_PUT_COUNTERS, OP_TAG_PUT_PLAYER_COUNTERS,
-    OP_TAG_TAP_OR_UNTAP, OP_TAG_UNTAP, SelectionResult, StepExecOutcome,
-    allocate_continuous_effect_id, append_step_binding, one_object, rare_turn_state_mut,
-    record_step_bindings, resolve_selection_mod, resolve_selector_objects, resolve_step_actor,
-    resolve_step_amount, resolve_target_players, set_waiting_on_replacement, vm_controller,
-    vm_source, with_vm_eval,
+    StepExecOutcome, allocate_continuous_effect_id, append_step_binding, choose, one_object,
+    rare_turn_state_mut, record_step_bindings, resolve_selector_objects, resolve_step_actor,
+    resolve_step_amount, resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
 
 #[inline]
@@ -275,149 +269,73 @@ pub(crate) fn apply_resolved_untap(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_put_counters_targets(
+/// Puts counters on it, as many as other effects make of them. Whether it got any.
+pub(crate) fn add_counters(
     state: &mut GameState,
-    step: &EffectStep,
-    targets: Vec<ObjectId>,
-    counter: Option<CounterId>,
-    multi_counters: &[(CounterId, Box<Amount>)],
-    divided: bool,
-    remove_instead_of_add: bool,
-    copy_counters_from: Option<&Selector>,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    if targets.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
+    id: ObjectId,
+    counter: CounterId,
+    n: u32,
+    player: PlayerId,
+) -> Result<bool, Stop> {
+    let source = vm_source(state);
+    let out = replace::resolve_put_counters(state, id, counter, n, Some(player), source)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_put_counters(state, &out, player);
+    Ok(!out.mods.skipped)
+}
 
-    if let Some(from_sel) = copy_counters_from
-        && let Some(donor) = one_object(from_sel)
-    {
-        let donor_counters = with_vm_eval(state, |ctx, _| ctx.counters_on(state, &donor).to_vec());
-        for &tid in &targets {
-            for &(cid, cnt) in &donor_counters {
-                if let ReplacementResult::Resolved(out) =
-                    replace::resolve_put_counters(state, tid, cid, cnt, Some(ctrl), src)?
-                {
-                    apply_resolved_put_counters(state, &out, ctrl);
-                }
-            }
-        }
-        let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
-        record_step_bindings(state, step.bind_as.as_deref(), &acted);
-        return Ok(StepExecOutcome::Done);
+/// How many were there to take.
+pub(crate) fn take_counters(
+    state: &mut GameState,
+    object: ObjectId,
+    counter: CounterId,
+    n: u32,
+    player: PlayerId,
+) -> u32 {
+    let had = state.counter_count(object, counter);
+    let gone = state.remove_counter(object, counter, n);
+    if gone > 0 {
+        emit_event(
+            state,
+            AtomicEventKind::CounterChanged {
+                object,
+                counter,
+                previous_count: had,
+                new_count: had.saturating_sub(gone),
+                actor: Some(player),
+            },
+        );
     }
+    gone
+}
 
-    if !multi_counters.is_empty() {
-        let pairs: Vec<(CounterId, u32)> = with_vm_eval(state, |ctx, _| {
-            multi_counters
-                .iter()
-                .map(|(cid, amt)| (*cid, evaluate_amount(state, amt, ctx).max(0) as u32))
-                .collect()
-        });
-        for &tid in &targets {
-            for &(cid, cnt) in &pairs {
-                if cnt == 0 {
-                    continue;
-                }
-                if remove_instead_of_add {
-                    let prev = state.counter_count(tid, cid);
-                    let removed = state.remove_counter(tid, cid, cnt);
-                    if removed > 0 {
-                        emit_event(
-                            state,
-                            AtomicEventKind::CounterChanged {
-                                object: tid,
-                                counter: cid,
-                                previous_count: prev,
-                                new_count: prev.saturating_sub(removed),
-                                actor: Some(ctrl),
-                            },
-                        );
-                    }
-                } else if let ReplacementResult::Resolved(out) =
-                    replace::resolve_put_counters(state, tid, cid, cnt, Some(ctrl), src)?
-                {
-                    apply_resolved_put_counters(state, &out, ctrl);
-                }
-            }
-        }
-        let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
-        record_step_bindings(state, step.bind_as.as_deref(), &acted);
-        return Ok(StepExecOutcome::Done);
+/// Of which kinds, when it can be several: `n` in all, or fewer with `up_to`.
+fn which_counters(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    n: u32,
+    up_to: bool,
+) -> Result<Vec<(CounterId, u32)>, Stop> {
+    let kinds = state.counters(object).to_vec();
+    let mut others: u32 = kinds.iter().map(|k| k.1).sum();
+    let mut left = n;
+    let mut taken = Vec::new();
+    for (counter, there) in kinds {
+        others -= there;
+        let most = left.min(there);
+        let least = if up_to {
+            0
+        } else {
+            left.saturating_sub(others).min(most)
+        };
+        let name = state.db().counter_name(counter).unwrap_or_default();
+        let about = About::Counters(object, name.to_string());
+        let n = ask::number(state, player, about, at_most(least)..=at_most(most))?;
+        taken.push((counter, n as u32));
+        left -= n as u32;
     }
-
-    let cid = counter
-        .or_else(|| state.db().counter_id("+1/+1"))
-        .unwrap_or(CounterId(0));
-    let base_amt = resolve_step_amount(state, step, 1).max(0) as u32;
-
-    if divided {
-        let (divs, vm_targets) = state
-            .resolution_vms()
-            .last()
-            .map(|v| (v.divisions.clone(), v.targets.clone()))
-            .unwrap_or_default();
-        for (tref, d_amt) in divs {
-            if let crate::action::TargetRef::Object { id: tid } = tref
-                && d_amt > 0
-                && vm_targets.contains(&tref)
-            {
-                if let ReplacementResult::Resolved(out) =
-                    replace::resolve_put_counters(state, tid, cid, d_amt, Some(ctrl), src)?
-                {
-                    apply_resolved_put_counters(state, &out, ctrl);
-                }
-                append_step_binding(state, step.bind_as.as_deref(), tid, None);
-            }
-        }
-        return Ok(StepExecOutcome::Done);
-    }
-
-    for (idx, &tid) in targets.iter().enumerate() {
-        if base_amt == 0 {
-            continue;
-        }
-        if remove_instead_of_add {
-            let prev = state.counter_count(tid, cid);
-            let removed = state.remove_counter(tid, cid, base_amt);
-            if removed > 0 {
-                emit_event(
-                    state,
-                    AtomicEventKind::CounterChanged {
-                        object: tid,
-                        counter: cid,
-                        previous_count: prev,
-                        new_count: prev.saturating_sub(removed),
-                        actor: Some(ctrl),
-                    },
-                );
-            }
-            append_step_binding(state, step.bind_as.as_deref(), tid, None);
-            continue;
-        }
-        match replace::resolve_put_counters(state, tid, cid, base_amt, Some(ctrl), src)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                set_waiting_on_replacement(
-                    state,
-                    prompt_id,
-                    targets.clone(),
-                    idx,
-                    OP_TAG_PUT_COUNTERS,
-                );
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_put_counters(state, &out, ctrl);
-                if !out.mods.skipped {
-                    append_step_binding(state, step.bind_as.as_deref(), tid, None);
-                }
-            }
-        }
-    }
-    Ok(StepExecOutcome::Done)
+    Ok(taken)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -430,26 +348,67 @@ pub(crate) fn exec_put_counters(
     divided: bool,
     remove_instead_of_add: bool,
     copy_counters_from: Option<&Selector>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, ctrl, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (ctrl, About::CountersOn);
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
+    if ids.is_empty() {
+        return Ok(StepExecOutcome::Done);
+    }
+    // Several kinds: from another permanent, or because the text names them.
+    let donor = copy_counters_from.and_then(one_object);
+    let kinds: Vec<(CounterId, u32)> = with_vm_eval(state, |ctx, _| match &donor {
+        Some(donor) => ctx.counters_on(state, donor).to_vec(),
+        None => {
+            let kinds = multi_counters.iter();
+            let n = |n: &Amount| evaluate_amount(state, n, ctx).max(0) as u32;
+            kinds.map(|(kind, amount)| (*kind, n(amount))).collect()
+        }
+    });
+    if donor.is_some() || !multi_counters.is_empty() {
+        for &id in &ids {
+            for &(kind, n) in kinds.iter().filter(|k| k.1 > 0) {
+                if remove_instead_of_add && donor.is_none() {
+                    take_counters(state, id, kind, n, ctrl);
+                } else {
+                    add_counters(state, id, kind, n, ctrl)?;
+                }
             }
-            SelectionResult::Ready(v) => v,
+        }
+        let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
+        record_step_bindings(state, step.bind_as.as_deref(), &acted);
+        return Ok(StepExecOutcome::Done);
+    }
+
+    let counter = counter.or_else(|| state.db().counter_id("+1/+1"));
+    let counter = counter.unwrap_or(CounterId(0));
+    let mut each = Vec::new();
+    if divided {
+        let vm = state.resolution_vms().last();
+        let shares = vm.map(|vm| (&vm.divisions, &vm.targets));
+        for (target, n) in shares.into_iter().flat_map(|(shares, _)| shares) {
+            let still = shares.is_some_and(|(_, targets)| targets.contains(target));
+            if let (TargetRef::Object { id }, true) = (target, still) {
+                each.push((*id, *n));
+            }
+        }
+    } else {
+        let n = resolve_step_amount(state, step, 1).max(0) as u32;
+        each.extend(ids.into_iter().map(|id| (id, n)));
+    }
+    for (id, n) in each.into_iter().filter(|e| e.1 > 0) {
+        let done = if remove_instead_of_add {
+            take_counters(state, id, counter, n, ctrl);
+            true
+        } else {
+            add_counters(state, id, counter, n, ctrl)?
         };
-    run_put_counters_targets(
-        state,
-        step,
-        targets,
-        counter,
-        multi_counters,
-        divided,
-        remove_instead_of_add,
-        copy_counters_from,
-    )
+        if done {
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_remove_counters(
@@ -459,78 +418,32 @@ pub(crate) fn exec_remove_counters(
     up_to: bool,
     if_unable_sacrifice_self: bool,
     remove_all_from_target_or_player: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let targets = resolve_selector_objects(state, &step.subject);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-    let mut total_removed = 0u32;
-
-    for tid in targets {
-        if remove_all_from_target_or_player {
-            let all = state.counters(tid).to_vec();
-            for (cid, cnt) in all {
-                let removed = state.remove_counter(tid, cid, cnt);
-                total_removed += removed;
-                if removed > 0 {
-                    emit_event(
-                        state,
-                        AtomicEventKind::CounterChanged {
-                            object: tid,
-                            counter: cid,
-                            previous_count: cnt,
-                            new_count: 0,
-                            actor: Some(ctrl),
-                        },
-                    );
-                }
-            }
-        } else if let Some(cid) = counter {
-            let prev = state.counter_count(tid, cid);
-            if prev < amt && !up_to && if_unable_sacrifice_self {
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let mut total = 0;
+    for id in resolve_selector_objects(state, &step.subject) {
+        let kinds = if remove_all_from_target_or_player {
+            state.counters(id).to_vec()
+        } else if let Some(counter) = counter {
+            let there = state.counter_count(id, counter);
+            if there < n && !up_to && if_unable_sacrifice_self {
                 continue;
             }
-            let removed = state.remove_counter(tid, cid, amt);
-            total_removed += removed;
-            if removed > 0 {
-                emit_event(
-                    state,
-                    AtomicEventKind::CounterChanged {
-                        object: tid,
-                        counter: cid,
-                        previous_count: prev,
-                        new_count: prev.saturating_sub(removed),
-                        actor: Some(ctrl),
-                    },
-                );
-            }
-        } else if let Some(&(cid, prev)) = state.counters(tid).first() {
-            let removed = state.remove_counter(tid, cid, amt);
-            total_removed += removed;
-            if removed > 0 {
-                emit_event(
-                    state,
-                    AtomicEventKind::CounterChanged {
-                        object: tid,
-                        counter: cid,
-                        previous_count: prev,
-                        new_count: prev.saturating_sub(removed),
-                        actor: Some(ctrl),
-                    },
-                );
-            }
+            vec![(counter, n)]
+        } else {
+            which_counters(state, ctrl, id, n, up_to)?
+        };
+        for (counter, n) in kinds {
+            total += take_counters(state, id, counter, n, ctrl);
         }
     }
-
-    did::note_number(state, What::RemovedCounters, None, total_removed as i32);
-
+    did::note_number(state, What::RemovedCounters, None, total as i32);
     if if_unable_sacrifice_self
-        && total_removed < amt
-        && let Some(src) = vm_source(state)
-        && state
-            .object(src)
-            .is_some_and(|o| o.zone == Zone::Battlefield)
+        && total < n
+        && let Some(source) = vm_source(state)
     {
-        let _ = zones::move_object(state, src, Zone::Graveyard, Default::default(), None)?;
+        return super::zones_tokens::sacrifice_these(state, step, vec![source]);
     }
     Ok(StepExecOutcome::Done)
 }
@@ -541,523 +454,189 @@ pub(crate) fn exec_move_counters(
     counter: Option<CounterId>,
     to_filter: Option<&magic_ir::ObjectFilter>,
     spec: Option<&MoveCounterSpec>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-
-    // Interactive MoveCounters (e.g. "move any number of +1/+1 counters from ~ onto other creatures"):
-    // triggered when both `spec` and `step.amount` are None.
+    let subject = resolve_selector_objects(state, &step.subject);
+    let creatures = ObjectFilter {
+        types_any: CardTypeMask::CREATURE,
+        ..Default::default()
+    };
+    // "Move any number of +1/+1 counters from this onto other creatures."
     if spec.is_none() && step.amount.is_none() {
-        let from_id = resolve_selector_objects(state, &step.subject)
-            .into_iter()
-            .next();
-        let Some(from_id) = from_id.filter(|&id| {
-            state
-                .object(id)
-                .is_some_and(|o| o.zone == Zone::Battlefield)
-        }) else {
-            return Ok(StepExecOutcome::Done);
-        };
-        let Some(cid) = counter.or_else(|| state.counters(from_id).first().map(|&(c, _)| c)) else {
-            return Ok(StepExecOutcome::Done);
-        };
-        let available = state.counter_count(from_id, cid);
-        if available == 0 {
-            return Ok(StepExecOutcome::Done);
-        }
-        let default_filter = ObjectFilter {
-            types_any: CardTypeMask::CREATURE,
-            ..Default::default()
-        };
-        let tf = to_filter.unwrap_or(&default_filter);
-        let mut candidates: Vec<ObjectId> =
-            with_vm_eval(state, |ctx, _| find_objects(state, tf, ctx));
-        candidates.retain(|&id| {
-            id != from_id
-                && state
-                    .object(id)
-                    .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
+        let from = subject.first().copied();
+        let from = from.filter(|&id| is_on_the_battlefield(state, id));
+        let kind = from.and_then(|from| {
+            counter.or_else(|| state.counters(from).first().map(|&(kind, _)| kind))
         });
-        if candidates.is_empty() {
+        let (Some(from), Some(kind)) = (from, kind) else {
             return Ok(StepExecOutcome::Done);
-        }
-        let prompt_id = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::MoveCountersSelectTarget {
-                chooser: ctrl,
-                from_id,
-                counter: cid,
-                candidates: candidates.clone(),
-                remaining: available,
-                transfers: Vec::new(),
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::ChooseObjects {
-            prompt_id,
-            candidates,
-            min: 0,
-            max: 1,
         };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser: ctrl,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(ctrl);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id,
-            chooser: ctrl,
-        });
+        let onto = to_filter.unwrap_or(&creatures);
+        let mut onto = with_vm_eval(state, |ctx, _| find_objects(state, onto, ctx));
+        onto.retain(|&id| id != from && is_on_the_battlefield(state, id));
+        let mut left = state.counter_count(from, kind);
+        let mut shares = Vec::new();
+        while left > 0 {
+            let about = About::CountersFrom(from);
+            let one = ask::which(state, ctrl, about.clone(), onto.clone(), 0..=1)?;
+            let Some(&id) = one.first() else {
+                break;
+            };
+            let n = ask::number(state, ctrl, about, 1..=at_most(left))? as u32;
+            onto.retain(|&o| o != id);
+            left -= n;
+            shares.push((id, n));
+        }
+        for (id, n) in shares {
+            move_counters(state, from, id, kind, n, ctrl)?;
+        }
+        return Ok(StepExecOutcome::Done);
     }
 
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-
-    let (from_objs, to_objs, cid_target, move_all) = if let Some(sp) = spec {
-        let froms = resolve_selector_objects(state, &sp.from);
-        let tos = resolve_selector_objects(state, &step.subject);
-        (froms, tos, sp.counter, sp.all)
-    } else {
-        let mut objs = resolve_selector_objects(state, &step.subject);
-        let from_one = objs.first().copied().into_iter().collect::<Vec<_>>();
-        let to_list = if let Some(tf) = to_filter {
-            with_vm_eval(state, |ctx, _| find_objects(state, tf, ctx))
-        } else if objs.len() >= 2 {
-            vec![objs.remove(1)]
-        } else {
-            Vec::new()
-        };
-        let ct = counter.map_or(CounterTarget::Any, CounterTarget::Specific);
-        (from_one, to_list, ct, false)
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let (from, to, kind, all) = match spec {
+        Some(spec) => {
+            let from = resolve_selector_objects(state, &spec.from);
+            let (from, to) = (from.first().copied(), subject.first().copied());
+            (from, to, spec.counter, spec.all)
+        }
+        None => {
+            let to = match to_filter {
+                Some(f) => with_vm_eval(state, |ctx, _| find_objects(state, f, ctx)),
+                None => subject.get(1).copied().into_iter().collect(),
+            };
+            let kind = counter.map_or(CounterTarget::Any, CounterTarget::Specific);
+            (subject.first().copied(), to.first().copied(), kind, false)
+        }
     };
-
-    let (Some(from_id), Some(to_id)) = (from_objs.first().copied(), to_objs.first().copied())
-    else {
+    let (Some(from), Some(to)) = (from, to) else {
         return Ok(StepExecOutcome::Done);
     };
-
-    let kinds: Vec<(CounterId, u32)> = match cid_target {
-        CounterTarget::Specific(cid) => {
-            let cur = state.counter_count(from_id, cid);
-            let n = if move_all { cur } else { cur.min(amt) };
-            vec![(cid, n)]
-        }
-        CounterTarget::Any | CounterTarget::Each => state
-            .counters(from_id)
-            .iter()
-            .map(|&(cid, cnt)| (cid, if move_all { cnt } else { cnt.min(amt) }))
-            .collect(),
+    let kinds = match kind {
+        CounterTarget::Specific(kind) if all => vec![(kind, state.counter_count(from, kind))],
+        CounterTarget::Specific(kind) => vec![(kind, n)],
+        _ if all => state.counters(from).to_vec(),
+        CounterTarget::Each => state.counters(from).iter().map(|k| (k.0, n)).collect(),
+        CounterTarget::Any => which_counters(state, ctrl, from, n, false)?,
     };
-
-    for (cid, n) in kinds {
-        if n == 0 {
-            continue;
-        }
-        let prev_from = state.counter_count(from_id, cid);
-        let removed = state.remove_counter(from_id, cid, n);
-        if removed > 0 {
-            emit_event(
-                state,
-                AtomicEventKind::CounterChanged {
-                    object: from_id,
-                    counter: cid,
-                    previous_count: prev_from,
-                    new_count: prev_from.saturating_sub(removed),
-                    actor: Some(ctrl),
-                },
-            );
-            if let ReplacementResult::Resolved(out) =
-                replace::resolve_put_counters(state, to_id, cid, removed, Some(ctrl), src)?
-            {
-                apply_resolved_put_counters(state, &out, ctrl);
-            }
-        }
+    for (kind, n) in kinds {
+        move_counters(state, from, to, kind, n, ctrl)?;
     }
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn finalize_interactive_move_counters(
-    state: &mut GameState,
-    ctrl: PlayerId,
-    from_id: ObjectId,
-    cid: CounterId,
-    transfers: Vec<(ObjectId, u32)>,
-) -> Result<StepExecOutcome, EngineError> {
-    if !state
-        .object(from_id)
-        .is_some_and(|o| o.zone == Zone::Battlefield)
-    {
-        return Ok(StepExecOutcome::Done);
-    }
-    let src = vm_source(state);
-    for (to_id, req_n) in transfers {
-        if req_n == 0
-            || to_id == from_id
-            || !state
-                .object(to_id)
-                .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-        {
-            continue;
-        }
-        let actual = req_n.min(state.counter_count(from_id, cid));
-        if actual == 0 {
-            continue;
-        }
-        let prev_from = state.counter_count(from_id, cid);
-        let removed = state.remove_counter(from_id, cid, actual);
-        if removed > 0 {
-            emit_event(
-                state,
-                AtomicEventKind::CounterChanged {
-                    object: from_id,
-                    counter: cid,
-                    previous_count: prev_from,
-                    new_count: prev_from.saturating_sub(removed),
-                    actor: Some(ctrl),
-                },
-            );
-            if let ReplacementResult::Resolved(out) =
-                replace::resolve_put_counters(state, to_id, cid, removed, Some(ctrl), src)?
-            {
-                apply_resolved_put_counters(state, &out, ctrl);
-            }
-        }
-    }
-    Ok(StepExecOutcome::Done)
+/// So many that it doesn't fit in the answer: then as many as do.
+fn at_most(n: u32) -> i32 {
+    n.min(i32::MAX as u32) as i32
 }
 
-pub(crate) fn run_put_player_counters_players(
+fn is_on_the_battlefield(state: &GameState, id: ObjectId) -> bool {
+    let object = state.object(id);
+    object.is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
+}
+
+fn move_counters(
     state: &mut GameState,
-    players: &[PlayerId],
+    from: ObjectId,
+    to: ObjectId,
+    kind: CounterId,
+    n: u32,
+    player: PlayerId,
+) -> Result<(), Stop> {
+    // CR 122.5: only what can be put on the other one leaves this one.
+    if from == to || !is_on_the_battlefield(state, to) {
+        return Ok(());
+    }
+    let n = take_counters(state, from, kind, n, player);
+    if n > 0 {
+        add_counters(state, to, kind, n, player)?;
+    }
+    Ok(())
+}
+
+fn add_player_counters(
+    state: &mut GameState,
+    player: PlayerId,
     counter: PlayerCounterKind,
-    amt: u32,
-) -> Result<StepExecOutcome, EngineError> {
-    if amt == 0 {
-        return Ok(StepExecOutcome::Done);
-    }
-    let src = vm_source(state);
-    let ctrl = vm_controller(state);
-    for (idx, &pid) in players.iter().enumerate() {
-        match replace::resolve_put_player_counters(state, pid, counter, amt, Some(ctrl), src)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                        remaining_players: players[idx + 1..].iter().copied().collect(),
-                        ..Default::default()
-                    }));
-                }
-                set_waiting_on_replacement(
-                    state,
-                    prompt_id,
-                    Vec::new(),
-                    0,
-                    OP_TAG_PUT_PLAYER_COUNTERS,
-                );
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_put_player_counters(state, &out);
-            }
-        }
-    }
-    Ok(StepExecOutcome::Done)
+    n: u32,
+    by: PlayerId,
+) -> Result<(), Stop> {
+    let source = vm_source(state);
+    let out = replace::resolve_put_player_counters(state, player, counter, n, Some(by), source)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_put_player_counters(state, &out);
+    Ok(())
 }
 
 pub(crate) fn exec_put_player_counters(
     state: &mut GameState,
     step: &EffectStep,
     counter: PlayerCounterKind,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-    run_put_player_counters_players(state, &players, counter, amt)
-}
-
-pub(crate) fn run_proliferate_counter_queue(
-    state: &mut GameState,
-    chooser: PlayerId,
-    queue: &[(ObjectId, CounterId)],
-) -> Result<StepExecOutcome, EngineError> {
-    let src = vm_source(state);
-    for (idx, &(tid, cid)) in queue.iter().enumerate() {
-        match replace::resolve_put_counters(state, tid, cid, 1, Some(chooser), src)? {
-            ReplacementResult::Paused {
-                prompt_id,
-                chooser: rep_chooser,
-            } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                        proliferate_counter_queue: queue[idx + 1..].to_vec(),
-                        proliferate_chosen_players: smallvec::smallvec![chooser],
-                        ..Default::default()
-                    }));
-                }
-                set_waiting_on_replacement(
-                    state,
-                    prompt_id,
-                    Vec::new(),
-                    0,
-                    OP_TAG_PROLIFERATE_COUNTER,
-                );
-                return Ok(StepExecOutcome::Paused {
-                    prompt_id,
-                    chooser: rep_chooser,
-                });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_put_counters(state, &out, chooser);
-            }
+) -> Result<StepExecOutcome, Stop> {
+    let by = vm_controller(state);
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    if n > 0 {
+        for player in resolve_target_players(state, step) {
+            add_player_counters(state, player, counter, n, by)?;
         }
     }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pending_continuation = None;
-    }
-    emit_event(state, AtomicEventKind::Proliferated { player: chooser });
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn run_proliferate_player_counters_from(
-    state: &mut GameState,
-    chooser: PlayerId,
-    mut cont: PendingStepContinuation,
-    start_flat_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let count = cont.proliferate_count.max(1);
-    let n_players = cont.proliferate_chosen_players.len();
-    if n_players > 0 {
-        let src = vm_source(state);
-        let total = (count as usize) * n_players * 4;
-        for flat_idx in start_flat_idx..total {
-            let rem = flat_idx % (n_players * 4);
-            let p_idx = rem / 4;
-            let kind_idx = rem % 4;
-            let pid = cont.proliferate_chosen_players[p_idx];
-            let kind = [
-                PlayerCounterKind::Poison,
-                PlayerCounterKind::Rad,
-                PlayerCounterKind::Experience,
-                PlayerCounterKind::Energy,
-            ][kind_idx];
-            let player = state.player(pid);
-            let has_counter =
-                player.is_some_and(|p| crate::eval::player_counter_value(p, kind) > 0);
-            if !has_counter {
-                continue;
-            }
-            match replace::resolve_put_player_counters(state, pid, kind, 1, Some(chooser), src)? {
-                ReplacementResult::Paused {
-                    prompt_id,
-                    chooser: rep_chooser,
-                } => {
-                    cont.proliferate_count = count;
-                    cont.remaining_players = smallvec::smallvec![chooser];
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.pending_continuation = Some(Box::new(cont));
-                    }
-                    set_waiting_on_replacement(
-                        state,
-                        prompt_id,
-                        Vec::new(),
-                        flat_idx,
-                        OP_TAG_PROLIFERATE_PLAYER_COUNTER,
-                    );
-                    return Ok(StepExecOutcome::Paused {
-                        prompt_id,
-                        chooser: rep_chooser,
-                    });
-                }
-                ReplacementResult::Resolved(out) => {
-                    apply_resolved_put_player_counters(state, &out);
-                }
-            }
-        }
-    }
-
-    let mut counter_queue: Vec<(ObjectId, CounterId)> = Vec::new();
-    for _ in 0..count {
-        for &id in &cont.proliferate_selected_perms {
-            for &(cid, _) in state.counters(id) {
-                counter_queue.push((id, cid));
-            }
-        }
-    }
-    run_proliferate_counter_queue(state, chooser, &counter_queue)
-}
-
-pub(crate) fn finish_proliferate_choices(
-    state: &mut GameState,
-    chooser: PlayerId,
-    chosen_players: &[PlayerId],
-) -> Result<StepExecOutcome, EngineError> {
-    let mut cont = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pending_continuation.take())
-        .unwrap_or_default();
-    cont.proliferate_chosen_players = chosen_players.iter().copied().collect();
-    run_proliferate_player_counters_from(state, chooser, *cont, 0)
-}
-
-pub(crate) fn resume_proliferate_players_choice(
-    state: &mut GameState,
-    chooser: PlayerId,
-    picked: &[u16],
-) -> Result<StepExecOutcome, EngineError> {
-    let candidates = state
-        .resolution_vms()
-        .last()
-        .and_then(|vm| vm.pending_continuation.as_ref())
-        .map(|c| c.remaining_players.clone())
-        .unwrap_or_default();
-    let chosen: SmallVec<[PlayerId; 4]> = picked
-        .iter()
-        .filter_map(|&idx| candidates.get(usize::from(idx)).copied())
-        .collect();
-    finish_proliferate_choices(state, chooser, &chosen)
-}
-
-pub(crate) fn after_proliferate_perm_selection(
-    state: &mut GameState,
-    chooser: PlayerId,
-    selected_perms: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let player_cands: SmallVec<[PlayerId; 4]> = state
-        .players()
-        .iter()
-        .filter(|p| !p.lost && (p.poison > 0 || p.rad > 0 || p.experience > 0 || p.energy > 0))
-        .map(|p| p.id)
-        .collect();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        let cont = vm
-            .pending_continuation
-            .get_or_insert_with(|| Box::new(PendingStepContinuation::default()));
-        cont.proliferate_selected_perms = selected_perms;
-        cont.remaining_players = player_cands.clone();
-    }
-    if player_cands.is_empty() {
-        return finish_proliferate_choices(state, chooser, &[]);
-    }
-
-    let options: Vec<String> = player_cands
-        .iter()
-        .map(|pid| format!("Player {}", pid.0))
-        .collect();
-    let opt_cnt = options.len() as u16;
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ChooseMode {
-            chooser,
-            purpose: ModePausePurpose::ProliferatePlayers,
-            options,
-            picked: SmallVec::new(),
-            allow_duplicates: false,
-            min: 0,
-            max: opt_cnt,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseMode {
-        prompt_id,
-        option_count: opt_cnt,
-        min: 0,
-        max: opt_cnt,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
-pub(crate) fn start_proliferate_selection(
-    state: &mut GameState,
-    chooser: PlayerId,
-    count: u32,
-) -> Result<StepExecOutcome, EngineError> {
-    if count == 0 {
-        return Ok(StepExecOutcome::Done);
-    }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-            proliferate_count: count,
-            ..Default::default()
-        }));
-    }
-    let cands: Vec<ObjectId> = state
-        .players()
-        .iter()
-        .flat_map(|p| p.battlefield.iter().copied())
-        .filter(|&id| !state.counters(id).is_empty())
-        .collect();
-    if cands.is_empty() {
-        return after_proliferate_perm_selection(state, chooser, Vec::new());
-    }
-
-    let max = cands.len() as u16;
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::SelectionPick {
-            chooser,
-            candidates: cands.clone(),
-            selected: Vec::new(),
-            min: 0,
-            max,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseObjects {
-        prompt_id,
-        candidates: cands,
-        min: 0,
-        max,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
+/// CR 701.34a: any number of permanents and players, and each gets another counter of every kind
+/// it already has.
 pub(crate) fn exec_proliferate(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    match replace::resolve_proliferate(state, ctrl, 1, src)? {
-        ReplacementResult::Paused { prompt_id, chooser } => {
-            set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_PROLIFERATE);
-            Ok(StepExecOutcome::Paused { prompt_id, chooser })
-        }
-        ReplacementResult::Resolved(out) => {
-            if out.mods.skipped {
-                return Ok(StepExecOutcome::Done);
+) -> Result<StepExecOutcome, Stop> {
+    let source = vm_source(state);
+    let by = resolve_step_actor(state, step);
+    let out = replace::resolve_proliferate(state, by, 1, source)?;
+    let out = ask::decided(state, out)?;
+    let (player, times) = match out.event {
+        _ if out.mods.skipped => (by, 0),
+        ReplaceableEventKind::Proliferate { player, count, .. } => (player, count),
+        _ => (by, 1),
+    };
+    for _ in 0..times {
+        proliferate(state, player)?;
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+fn proliferate(state: &mut GameState, player: PlayerId) -> Result<(), Stop> {
+    let kinds = [
+        PlayerCounterKind::Poison,
+        PlayerCounterKind::Rad,
+        PlayerCounterKind::Experience,
+        PlayerCounterKind::Energy,
+    ];
+    let players = state.players().iter();
+    let mut permanents: Vec<ObjectId> = players.flat_map(|p| p.battlefield.clone()).collect();
+    permanents.retain(|&id| !state.counters(id).is_empty());
+    let has = |p: &PlayerState, kind| crate::eval::player_counter_value(p, kind) > 0;
+    let players = state.players().iter();
+    let players = players.filter(|p| !p.lost && kinds.iter().any(|&kind| has(p, kind)));
+    let players: Vec<PlayerId> = players.map(|p| p.id).collect();
+
+    let any = 0..=permanents.len();
+    let permanents = ask::which(state, player, About::Proliferate, permanents, any)?;
+    let any = 0..=players.len();
+    let players = ask::players(state, player, About::Proliferate, players, any)?;
+    for id in players {
+        for kind in kinds {
+            if state.player(id).is_some_and(|p| has(p, kind)) {
+                add_player_counters(state, id, kind, 1, player)?;
             }
-            let (player, count) = match out.event {
-                crate::state::ReplaceableEventKind::Proliferate { player, count, .. } => {
-                    (player, count)
-                }
-                _ => (ctrl, 1),
-            };
-            start_proliferate_selection(state, player, count)
         }
     }
+    for id in permanents {
+        for (kind, _) in state.counters(id).to_vec() {
+            add_counters(state, id, kind, 1, player)?;
+        }
+    }
+    emit_event(state, AtomicEventKind::Proliferated { player });
+    Ok(())
 }
 
 pub(crate) fn exec_pump(
@@ -1066,7 +645,7 @@ pub(crate) fn exec_pump(
     toughness: Option<&Amount>,
     duration: Option<Duration>,
     pump_choices: &[(i32, i32)],
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let objs = resolve_selector_objects(state, &step.subject);
@@ -1081,8 +660,11 @@ pub(crate) fn exec_pump(
     if targets.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
-    let (pw, tg) = if let Some(&(cp, ct)) = pump_choices.first() {
-        (Amount::Const { n: cp }, Amount::Const { n: ct })
+    let (pw, tg) = if !pump_choices.is_empty() {
+        let ways = pump_choices.iter().map(|(p, t)| format!("{p:+}/{t:+}"));
+        let ways = ways.collect();
+        let (p, t) = pump_choices[ask::word(state, ctrl, About::PowerToughness, ways)?];
+        (Amount::Const { n: p }, Amount::Const { n: t })
     } else {
         let p = resolve_step_amount(state, step, 0);
         let t = toughness
@@ -1112,7 +694,7 @@ pub(crate) fn exec_switch_pt(
     state: &mut GameState,
     step: &EffectStep,
     duration: Option<Duration>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
@@ -1221,129 +803,6 @@ pub(crate) fn apply_grant_modifiers(
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
 }
 
-pub(crate) fn resume_grant_keyword_choice(
-    state: &mut GameState,
-    step: &EffectStep,
-    options: &[String],
-    idx: u16,
-) -> Result<StepExecOutcome, EngineError> {
-    let EffectOp::Grant {
-        keywords,
-        remove_keywords,
-        cant_have_or_gain,
-        duration,
-        choose_keyword_options,
-        choose_lose_keyword_options,
-        choose_protection_color,
-        remove_all_abilities,
-        ..
-    } = &step.op
-    else {
-        return Ok(StepExecOutcome::Done);
-    };
-
-    let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
-        .into_iter()
-        .filter(|&id| {
-            state
-                .object(id)
-                .is_some_and(|o| o.zone == Zone::Battlefield)
-        })
-        .collect();
-    if targets.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let dur = duration.unwrap_or(Duration::EndOfTurn);
-
-    if *choose_protection_color {
-        let mask = options
-            .get(usize::from(idx))
-            .map(|s| match s.to_ascii_lowercase().as_str() {
-                "white" => ColorMask::W,
-                "blue" => ColorMask::U,
-                "black" => ColorMask::B,
-                "red" => ColorMask::R,
-                "green" => ColorMask::G,
-                _ => ColorMask::empty(),
-            })
-            .unwrap_or(ColorMask::empty());
-        if !mask.is_empty() {
-            register_timed_effect_with_color(
-                state,
-                ctrl,
-                src,
-                Layer::Layer6,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::ProtectionFromChosenColor {
-                    protection_attachment_exemption: None,
-                },
-                dur,
-                Some(mask),
-            );
-        }
-    } else if !choose_keyword_options.is_empty() {
-        let kid = choose_keyword_options
-            .get(usize::from(idx))
-            .copied()
-            .or_else(|| {
-                options
-                    .get(usize::from(idx))
-                    .and_then(|s| crate::keywords::keyword_id_ci(state.db(), s))
-            });
-        if let Some(k) = kid {
-            register_timed_effect(
-                state,
-                ctrl,
-                src,
-                Layer::Layer6,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::AddKeywords {
-                    keywords: smallvec::smallvec![k],
-                    protection_attachment_exemption: None,
-                },
-                dur,
-            );
-        }
-    } else if !choose_lose_keyword_options.is_empty() {
-        let kid = choose_lose_keyword_options
-            .get(usize::from(idx))
-            .copied()
-            .or_else(|| {
-                options
-                    .get(usize::from(idx))
-                    .and_then(|s| crate::keywords::keyword_id_ci(state.db(), s))
-            });
-        if let Some(k) = kid {
-            register_timed_effect(
-                state,
-                ctrl,
-                src,
-                Layer::Layer6,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::RemoveKeywords {
-                    keywords: smallvec::smallvec![k],
-                    cant_have_or_gain: *cant_have_or_gain,
-                },
-                dur,
-            );
-        }
-    }
-
-    apply_grant_modifiers(
-        state,
-        step,
-        &targets,
-        keywords,
-        remove_keywords,
-        *cant_have_or_gain,
-        dur,
-        *remove_all_abilities,
-    );
-    Ok(StepExecOutcome::Done)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_grant(
     state: &mut GameState,
@@ -1356,7 +815,7 @@ pub(crate) fn exec_grant(
     choose_lose_keyword_options: &[KeywordId],
     choose_protection_color: bool,
     remove_all_abilities: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
         .into_iter()
@@ -1371,68 +830,34 @@ pub(crate) fn exec_grant(
     }
     let dur = duration.unwrap_or(Duration::EndOfTurn);
 
-    if choose_protection_color
-        || !choose_keyword_options.is_empty()
-        || !choose_lose_keyword_options.is_empty()
-    {
-        let options: Vec<String> = if choose_protection_color {
-            vec![
-                "white".into(),
-                "blue".into(),
-                "black".into(),
-                "red".into(),
-                "green".into(),
-            ]
-        } else {
-            let list = if !choose_keyword_options.is_empty() {
-                choose_keyword_options
-            } else {
-                choose_lose_keyword_options
-            };
-            list.iter()
-                .map(|&kid| {
-                    state
-                        .db()
-                        .keyword_name(kid)
-                        .unwrap_or("keyword")
-                        .to_string()
-                })
-                .collect()
+    let src = vm_source(state);
+    let affected = ContinuousTarget::Objects(targets.clone());
+    if choose_protection_color {
+        let color = choose_color(state, ctrl)?;
+        register_timed_effect_with_color(
+            state,
+            ctrl,
+            src,
+            Layer::Layer6,
+            affected,
+            LayerMod::ProtectionFromChosenColor {
+                protection_attachment_exemption: None,
+            },
+            dur,
+            Some(color),
+        );
+    } else if let Some(keyword) = choose_keyword(state, ctrl, choose_keyword_options)? {
+        let gets = LayerMod::AddKeywords {
+            keywords: smallvec::smallvec![keyword],
+            protection_attachment_exemption: None,
         };
-        let prompt_id = state.allocate_prompt_id();
-        let opt_cnt = options.len() as u16;
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::ChooseMode {
-                chooser: ctrl,
-                purpose: ModePausePurpose::GrantKeywordChoice,
-                options,
-                picked: SmallVec::new(),
-                allow_duplicates: false,
-                min: 1,
-                max: 1,
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::ChooseMode {
-            prompt_id,
-            option_count: opt_cnt,
-            min: 1,
-            max: 1,
+        register_timed_effect(state, ctrl, src, Layer::Layer6, affected, gets, dur);
+    } else if let Some(keyword) = choose_keyword(state, ctrl, choose_lose_keyword_options)? {
+        let loses = LayerMod::RemoveKeywords {
+            keywords: smallvec::smallvec![keyword],
+            cant_have_or_gain,
         };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser: ctrl,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(ctrl);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id,
-            chooser: ctrl,
-        });
+        register_timed_effect(state, ctrl, src, Layer::Layer6, affected, loses, dur);
     }
 
     apply_grant_modifiers(
@@ -1446,6 +871,34 @@ pub(crate) fn exec_grant(
         remove_all_abilities,
     );
     Ok(StepExecOutcome::Done)
+}
+
+const COLORS: [(&str, ColorMask); 5] = [
+    ("white", ColorMask::W),
+    ("blue", ColorMask::U),
+    ("black", ColorMask::B),
+    ("red", ColorMask::R),
+    ("green", ColorMask::G),
+];
+
+fn choose_color(state: &mut GameState, player: PlayerId) -> Result<ColorMask, Stop> {
+    let names = COLORS.map(|(name, _)| name.to_string()).to_vec();
+    Ok(COLORS[ask::word(state, player, About::Color, names)?].1)
+}
+
+fn choose_keyword(
+    state: &mut GameState,
+    player: PlayerId,
+    of: &[KeywordId],
+) -> Result<Option<KeywordId>, Stop> {
+    if of.is_empty() {
+        return Ok(None);
+    }
+    let name = |&id: &KeywordId| state.db().keyword_name(id).unwrap_or("keyword").to_string();
+    let names = of.iter().map(name).collect();
+    Ok(of
+        .get(ask::word(state, player, About::Ability, names)?)
+        .copied())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1464,7 +917,7 @@ pub(crate) fn exec_animate(
     set_power: Option<&Amount>,
     set_toughness: Option<&Amount>,
     remove_all_abilities: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
@@ -1638,147 +1091,71 @@ pub(crate) fn exec_animate(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn run_tap_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    let mut acted = Vec::new();
-    for id in targets {
-        if let Some(o) = state.object_mut(id)
-            && o.zone == Zone::Battlefield
-            && !o.flags.contains(ObjectFlags::TAPPED)
-        {
-            o.flags.insert(ObjectFlags::TAPPED);
-            state.mark_dirty(DirtyMask::TAPPED);
-            emit_event(
-                state,
-                AtomicEventKind::TapStateChanged {
-                    object: id,
-                    now_tapped: true,
-                    actor: Some(actor),
-                },
-            );
-            acted.push((id, None));
-        }
-    }
-    for (id, _) in &acted {
-        if let Some(was) = crate::picture::remembered(state, *id) {
-            did::note(state, did::Did::card(What::Tapped, was, None));
-        }
-    }
-    record_step_bindings(state, step.bind_as.as_deref(), &acted);
-    Ok(StepExecOutcome::Done)
-}
-
 pub(crate) fn exec_tap(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_tap_targets(state, step, targets)
-}
-
-pub(crate) fn run_untap_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: &[ObjectId],
-    start_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    let bind_on_untap = !matches!(step.op, EffectOp::GainControl { .. });
-    for (offset, &id) in targets[start_idx..].iter().enumerate() {
-        let idx = start_idx + offset;
-        if !state
-            .object(id)
-            .is_some_and(|o| o.zone == Zone::Battlefield && o.flags.contains(ObjectFlags::TAPPED))
-        {
-            continue;
-        }
-        match replace::resolve_untap(state, id)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                set_waiting_on_replacement(state, prompt_id, targets.to_vec(), idx, OP_TAG_UNTAP);
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_untap(state, &out, actor);
-                if bind_on_untap && !out.mods.skipped {
-                    append_step_binding(state, step.bind_as.as_deref(), id, None);
-                }
-            }
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (actor, About::Tap);
+    let mut ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
+    ids.retain(|&id| tap(state, id, actor));
+    for &id in &ids {
+        if let Some(was) = crate::picture::remembered(state, id) {
+            did::note(state, did::Did::card(What::Tapped, was, None));
         }
     }
+    let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
+    record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)
+}
+
+/// Whether it was untapped before.
+fn tap(state: &mut GameState, object: ObjectId, actor: PlayerId) -> bool {
+    let Some(o) = state.object_mut(object) else {
+        return false;
+    };
+    if o.zone != Zone::Battlefield || o.flags.contains(ObjectFlags::TAPPED) {
+        return false;
+    }
+    o.flags.insert(ObjectFlags::TAPPED);
+    state.mark_dirty(DirtyMask::TAPPED);
+    emit_event(
+        state,
+        AtomicEventKind::TapStateChanged {
+            object,
+            now_tapped: true,
+            actor: Some(actor),
+        },
+    );
+    true
+}
+
+/// Whether it was tapped before, and may untap.
+fn untap(state: &mut GameState, id: ObjectId, actor: PlayerId) -> Result<bool, Stop> {
+    let tapped = state.object(id);
+    if !tapped.is_some_and(|o| o.zone == Zone::Battlefield && o.flags.contains(ObjectFlags::TAPPED))
+    {
+        return Ok(false);
+    }
+    let out = replace::resolve_untap(state, id)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_untap(state, &out, actor);
+    Ok(!out.mods.skipped)
 }
 
 pub(crate) fn exec_untap(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_untap_targets(state, step, &targets, 0)
-}
-
-pub(crate) fn run_tap_or_untap_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: &[ObjectId],
-    start_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    for (offset, &id) in targets[start_idx..].iter().enumerate() {
-        let idx = start_idx + offset;
-        let is_tapped = state
-            .object(id)
-            .is_some_and(|o| o.zone == Zone::Battlefield && o.flags.contains(ObjectFlags::TAPPED));
-        if is_tapped {
-            match replace::resolve_untap(state, id)? {
-                ReplacementResult::Paused { prompt_id, chooser } => {
-                    set_waiting_on_replacement(
-                        state,
-                        prompt_id,
-                        targets.to_vec(),
-                        idx,
-                        OP_TAG_TAP_OR_UNTAP,
-                    );
-                    return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                }
-                ReplacementResult::Resolved(out) => {
-                    apply_resolved_untap(state, &out, actor);
-                }
-            }
-        } else if let Some(o) = state.object_mut(id)
-            && o.zone == Zone::Battlefield
-        {
-            o.flags.insert(ObjectFlags::TAPPED);
-            state.mark_dirty(DirtyMask::TAPPED);
-            emit_event(
-                state,
-                AtomicEventKind::TapStateChanged {
-                    object: id,
-                    now_tapped: true,
-                    actor: Some(actor),
-                },
-            );
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (actor, About::Untap);
+    for id in choose(state, all, select, who, ZoneMask::BATTLEFIELD)? {
+        if untap(state, id, actor)? {
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
     }
     Ok(StepExecOutcome::Done)
@@ -1787,15 +1164,20 @@ pub(crate) fn run_tap_or_untap_targets(
 pub(crate) fn exec_tap_or_untap(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let targets = resolve_selector_objects(state, &step.subject);
-    run_tap_or_untap_targets(state, step, &targets, 0)
+) -> Result<StepExecOutcome, Stop> {
+    let actor = resolve_step_actor(state, step);
+    for id in resolve_selector_objects(state, &step.subject) {
+        if !tap(state, id, actor) {
+            untap(state, id, actor)?;
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_freeze_untap(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
         if let Some(r) = state.rare_or_default(id) {
@@ -1810,7 +1192,7 @@ pub(crate) fn exec_goad(
     state: &mut GameState,
     step: &EffectStep,
     duration: Option<Duration>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
     let src = vm_source(state);
     let dur = duration.unwrap_or(Duration::UntilYourNextTurn);
@@ -1905,44 +1287,25 @@ pub(crate) fn exec_combat_restriction(
     must_attack_next_combat: bool,
     must_attack_player: Option<&PlayerRef>,
     until_your_next_turn_directive: Option<(bool, bool)>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     if choose_odd_or_even_cant_block {
-        let prompt_id = state.allocate_prompt_id();
-        let options = vec!["Odd".into(), "Even".into()];
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::ChooseMode {
-                chooser: ctrl,
-                purpose: ModePausePurpose::OddOrEvenChoice,
-                options,
-                picked: SmallVec::new(),
-                allow_duplicates: false,
-                min: 1,
-                max: 1,
-            });
+        let ways = vec!["odd".to_string(), "even".to_string()];
+        let odd = ask::word(state, ctrl, About::OddOrEven, ways)? == 0;
+        if let Some(src) = src
+            && let Some(r) = state.rare_or_default(src)
+        {
+            r.chosen_odd_parity = Some(odd);
         }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::ChooseMode {
-            prompt_id,
-            option_count: 2,
-            min: 1,
-            max: 1,
+        let parity = if odd {
+            ParityFilter::Odd
+        } else {
+            ParityFilter::Even
         };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser: ctrl,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(ctrl);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id,
-            chooser: ctrl,
-        });
+        let duration = duration.unwrap_or(Duration::EndOfTurn);
+        register_odd_or_even_cant_block(state, step, parity, duration);
+        return Ok(StepExecOutcome::Done);
     }
 
     if let Some((must_attack, avoid_you)) = until_your_next_turn_directive {
@@ -2177,7 +1540,7 @@ pub(crate) fn exec_combat_restriction(
 pub(crate) fn exec_remove_from_combat(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
         crate::combat::remove_from_combat(state, id);
@@ -2189,8 +1552,8 @@ pub(crate) fn exec_gain_control(
     state: &mut GameState,
     step: &EffectStep,
     duration: Option<Duration>,
-    untap: bool,
-) -> Result<StepExecOutcome, EngineError> {
+    also_untap: bool,
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
@@ -2224,8 +1587,10 @@ pub(crate) fn exec_gain_control(
     }
     let acted: Vec<_> = targets.iter().copied().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
-    if untap {
-        return run_untap_targets(state, step, &targets, 0);
+    if also_untap {
+        for id in targets {
+            untap(state, id, ctrl)?;
+        }
     }
     Ok(StepExecOutcome::Done)
 }
@@ -2293,11 +1658,11 @@ fn object_allows_equip_planeswalker(
     false
 }
 
-pub(crate) fn run_attach_targets(
+fn attach_these(
     state: &mut GameState,
     step: &EffectStep,
     to_attach: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let hosts = resolve_selector_objects(state, &step.subject);
     let Some(host) = hosts.first().copied() else {
         return Ok(StepExecOutcome::Done);
@@ -2409,7 +1774,7 @@ pub(crate) fn exec_attach(
     step: &EffectStep,
     attach_object: Option<&Selector>,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let hosts = resolve_selector_objects(state, &step.subject);
     if hosts.is_empty() {
@@ -2419,20 +1784,15 @@ pub(crate) fn exec_attach(
         Some(sel) => resolve_selector_objects(state, sel),
         None => vm_source(state).into_iter().collect(),
     };
-    let to_attach =
-        match resolve_selection_mod(state, att_cands, select, ctrl, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_attach_targets(state, step, to_attach)
+    let who = (ctrl, About::Attach);
+    let ids = choose(state, att_cands, select, who, ZoneMask::BATTLEFIELD)?;
+    attach_these(state, step, ids)
 }
 
 pub(crate) fn exec_transform(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
         if faces::can_transform_permanent(state, id) {
@@ -2450,10 +1810,7 @@ pub(crate) fn exec_transform(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_flip(
-    state: &mut GameState,
-    step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+pub(crate) fn exec_flip(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
         if faces::can_flip_permanent(state, id) {
@@ -2463,12 +1820,12 @@ pub(crate) fn exec_flip(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn run_turn_face_targets(
+fn turn_these(
     state: &mut GameState,
     step: &EffectStep,
     targets: Vec<ObjectId>,
     face_up: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let mut acted = Vec::new();
     for id in targets {
@@ -2502,24 +1859,19 @@ pub(crate) fn exec_turn_face(
     step: &EffectStep,
     face_up: bool,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_turn_face_targets(state, step, targets, face_up)
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (actor, About::TurnOver);
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
+    turn_these(state, step, ids, face_up)
 }
 
 pub(crate) fn exec_double_or_triple(
     state: &mut GameState,
     step: &EffectStep,
     spec: &DoubleOrTripleSpec,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let factor = i32::from(spec.factor.max(1));
@@ -2576,17 +1928,8 @@ pub(crate) fn exec_double_or_triple(
                     };
                     if matches_ct && cur > 0 {
                         let add = cur.saturating_mul((mult - 1).max(0) as u32);
-                        if add > 0
-                            && let ReplacementResult::Resolved(out) = replace::resolve_put_counters(
-                                state,
-                                tid,
-                                cid,
-                                add,
-                                Some(ctrl),
-                                src,
-                            )?
-                        {
-                            apply_resolved_put_counters(state, &out, ctrl);
+                        if add > 0 {
+                            add_counters(state, tid, cid, add, ctrl)?;
                         }
                     }
                 }
@@ -2596,27 +1939,7 @@ pub(crate) fn exec_double_or_triple(
             let players = resolve_target_players(state, step);
             for pid in players {
                 let cur = state.player(pid).map_or(0, |p| p.life);
-                let delta = cur.saturating_mul(mult - 1);
-                if delta > 0 {
-                    if let ReplacementResult::Resolved(out) =
-                        replace::resolve_life_gain(state, pid, delta as u32, src)?
-                    {
-                        super::damage_life::apply_resolved_life_gain(state, pid, &out);
-                    }
-                } else if delta < 0 {
-                    let loss = (-delta) as u32;
-                    if let Some(p) = state.player_mut(pid) {
-                        p.life = p.life.saturating_sub(loss as i32);
-                    }
-                    state.mark_dirty(DirtyMask::LIFE);
-                    emit_event(
-                        state,
-                        AtomicEventKind::LifeChange {
-                            player: pid,
-                            delta: -(loss as i32),
-                        },
-                    );
-                }
+                super::damage_life::set_life(state, pid, cur.saturating_mul(mult))?;
             }
         }
     }
@@ -2627,16 +1950,10 @@ pub(crate) fn exec_choose_designation(
     state: &mut GameState,
     step: &EffectStep,
     kind: DesignationKind,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let chooser = resolve_step_actor(state, step);
     let options: Vec<String> = match kind {
-        DesignationKind::Color => vec![
-            "white".into(),
-            "blue".into(),
-            "black".into(),
-            "red".into(),
-            "green".into(),
-        ],
+        DesignationKind::Color => COLORS.map(|(name, _)| name.to_string()).to_vec(),
         DesignationKind::CreatureType => crate::replace::collect_subtype_options_for_scope(
             state,
             magic_ir::SubTypeChoiceScope::Creature,
@@ -2647,37 +1964,18 @@ pub(crate) fn exec_choose_designation(
         DesignationKind::CardName => crate::replace::card_names(state, false),
         DesignationKind::NonlandCardName => crate::replace::card_names(state, true),
     };
-    let prompt_id = state.allocate_prompt_id();
-    let opt_cnt = options.len() as u16;
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ChooseMode {
-            chooser,
-            purpose: ModePausePurpose::DesignationChoice,
-            options,
-            picked: SmallVec::new(),
-            allow_duplicates: false,
-            min: 1,
-            max: 1,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseMode {
-        prompt_id,
-        option_count: opt_cnt,
-        min: 1,
-        max: 1,
+    let about = match kind {
+        DesignationKind::Color => About::Color,
+        DesignationKind::CreatureType => About::CreatureType,
+        DesignationKind::CardName | DesignationKind::NonlandCardName => About::CardName,
     };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
+    if let Some(chosen) = options
+        .clone()
+        .get(ask::word(state, chooser, about, options)?)
+    {
+        apply_designation_choice(state, kind, chosen);
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn apply_designation_choice(state: &mut GameState, kind: DesignationKind, chosen: &str) {
@@ -2686,14 +1984,8 @@ pub(crate) fn apply_designation_choice(state: &mut GameState, kind: DesignationK
     };
     match kind {
         DesignationKind::Color => {
-            let mask = match chosen.to_ascii_lowercase().as_str() {
-                "white" => ColorMask::W,
-                "blue" => ColorMask::U,
-                "black" => ColorMask::B,
-                "red" => ColorMask::R,
-                "green" => ColorMask::G,
-                _ => ColorMask::empty(),
-            };
+            let mask = COLORS.iter().find(|(name, _)| *name == chosen);
+            let mask = mask.map_or(ColorMask::empty(), |&(_, mask)| mask);
             if let Some(r) = state.rare_or_default(src) {
                 r.chosen_color = Some(mask);
             }
@@ -2718,7 +2010,7 @@ pub(crate) fn exec_suspect(
     state: &mut GameState,
     step: &EffectStep,
     unsuspect: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
         if let Some(o) = state.object_mut(id)
@@ -2735,167 +2027,88 @@ pub(crate) fn exec_suspect(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn finish_monstrosity_target(
-    state: &mut GameState,
-    id: ObjectId,
-    ctrl: PlayerId,
-    amt: u32,
-) {
-    if let Some(o) = state.object_mut(id) {
-        o.flags.insert(ObjectFlags::MONSTROUS);
-    }
-    state.mark_dirty(DirtyMask::DESIGNATIONS);
-    emit_event(
-        state,
-        AtomicEventKind::BecameMonstrous {
-            player: ctrl,
-            object: id,
-            amount: amt as u16,
-        },
-    );
-}
-
-pub(crate) fn run_monstrosity_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: &[ObjectId],
-    start_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-    for (offset, &id) in targets[start_idx..].iter().enumerate() {
-        let idx = start_idx + offset;
-        let already = state
-            .object(id)
-            .is_some_and(|o| o.flags.contains(ObjectFlags::MONSTROUS));
-        if already {
-            continue;
-        }
-        if let Some(cid) = state.db().counter_id("+1/+1")
-            && amt > 0
-        {
-            match replace::resolve_put_counters(state, id, cid, amt, Some(ctrl), src)? {
-                ReplacementResult::Paused { prompt_id, chooser } => {
-                    set_waiting_on_replacement(
-                        state,
-                        prompt_id,
-                        targets.to_vec(),
-                        idx,
-                        OP_TAG_MONSTROUS,
-                    );
-                    return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                }
-                ReplacementResult::Resolved(out) => {
-                    apply_resolved_put_counters(state, &out, ctrl);
-                }
-            }
-        }
-        finish_monstrosity_target(state, id, ctrl, amt);
-    }
-    Ok(StepExecOutcome::Done)
-}
-
+/// CR 701.37a
 pub(crate) fn exec_monstrosity(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let targets = resolve_selector_objects(state, &step.subject);
-    run_monstrosity_targets(state, step, &targets, 0)
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    for object in resolve_selector_objects(state, &step.subject) {
+        let already = state.object(object).map(|o| o.flags);
+        if already.is_some_and(|flags| flags.contains(ObjectFlags::MONSTROUS)) {
+            continue;
+        }
+        if let (Some(counter), 1..) = (state.db().counter_id("+1/+1"), n) {
+            add_counters(state, object, counter, n, player)?;
+        }
+        if let Some(o) = state.object_mut(object) {
+            o.flags.insert(ObjectFlags::MONSTROUS);
+        }
+        state.mark_dirty(DirtyMask::DESIGNATIONS);
+        emit_event(
+            state,
+            AtomicEventKind::BecameMonstrous {
+                player,
+                object,
+                amount: n as u16,
+            },
+        );
+    }
+    Ok(StepExecOutcome::Done)
 }
 
+/// CR 701.39a: a creature with the least toughness among yours.
 pub(crate) fn exec_bolster(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-    let least_id: Option<ObjectId> = {
-        let cache = state.evaluate_board();
-        state.player(ctrl).and_then(|p| {
-            p.battlefield
-                .iter()
-                .copied()
-                .filter_map(|id| {
-                    let ev = cache.get(id)?;
-                    if ev.types.contains(CardTypeMask::CREATURE) {
-                        Some((id, ev.pt.map_or(0, |pt| pt.toughness)))
-                    } else {
-                        None
-                    }
-                })
-                .min_by_key(|&(_, t)| t)
-                .map(|(id, _)| id)
-        })
-    };
-    if let Some(tid) = least_id
-        && let Some(cid) = state.db().counter_id("+1/+1")
-        && amt > 0
-    {
-        match replace::resolve_put_counters(state, tid, cid, amt, Some(ctrl), src)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                set_waiting_on_replacement(state, prompt_id, vec![tid], 0, OP_TAG_PUT_COUNTERS);
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_put_counters(state, &out, ctrl);
-                if !out.mods.skipped {
-                    append_step_binding(state, step.bind_as.as_deref(), tid, None);
-                }
-            }
-        }
-    }
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn run_adapt_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: &[ObjectId],
-    start_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u32;
-    let Some(plus_cid) = state.db().counter_id("+1/+1") else {
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let board = state.evaluate_board();
+    let mine = state.player(player).map_or(&[][..], |p| &p.battlefield);
+    let creatures = mine.iter().filter_map(|&id| {
+        let e = board.get(id)?;
+        let creature = e.types.contains(CardTypeMask::CREATURE);
+        creature.then(|| (id, e.pt.map_or(0, |pt| pt.toughness)))
+    });
+    let creatures: Vec<(ObjectId, i32)> = creatures.collect();
+    let least = creatures.iter().map(|c| c.1).min();
+    let least = creatures.iter().filter(|c| Some(c.1) == least);
+    let least: Vec<ObjectId> = least.map(|c| c.0).collect();
+    let Some(counter) = state.db().counter_id("+1/+1").filter(|_| n > 0) else {
         return Ok(StepExecOutcome::Done);
     };
-    for (offset, &id) in targets[start_idx..].iter().enumerate() {
-        let idx = start_idx + offset;
-        if state.counter_count(id, plus_cid) == 0 && amt > 0 {
-            match replace::resolve_put_counters(state, id, plus_cid, amt, Some(ctrl), src)? {
-                ReplacementResult::Paused { prompt_id, chooser } => {
-                    set_waiting_on_replacement(
-                        state,
-                        prompt_id,
-                        targets.to_vec(),
-                        idx,
-                        OP_TAG_PUT_COUNTERS,
-                    );
-                    return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                }
-                ReplacementResult::Resolved(out) => {
-                    apply_resolved_put_counters(state, &out, ctrl);
-                }
-            }
+    for id in ask::which(state, player, About::CountersOn, least, 1..=1)? {
+        if add_counters(state, id, counter, n, player)? {
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
     }
     Ok(StepExecOutcome::Done)
 }
 
+/// CR 701.46a: only without +1/+1 counters.
 pub(crate) fn exec_adapt(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let targets = resolve_selector_objects(state, &step.subject);
-    run_adapt_targets(state, step, &targets, 0)
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let Some(counter) = state.db().counter_id("+1/+1").filter(|_| n > 0) else {
+        return Ok(StepExecOutcome::Done);
+    };
+    for id in resolve_selector_objects(state, &step.subject) {
+        if state.counter_count(id, counter) == 0 {
+            add_counters(state, id, counter, n, player)?;
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_exert(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     for id in resolve_selector_objects(state, &step.subject) {
         if let Some(o) = state.object_mut(id) {
@@ -2919,7 +2132,7 @@ pub(crate) fn exec_exert(
 pub(crate) fn exec_saddle(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     for id in resolve_selector_objects(state, &step.subject) {
         if let Some(o) = state.object_mut(id) {
@@ -2937,6 +2150,3 @@ pub(crate) fn exec_saddle(
     }
     Ok(StepExecOutcome::Done)
 }
-
-#[allow(dead_code)]
-fn _keep_used(_: ManaColor) {}

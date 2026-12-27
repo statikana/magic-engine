@@ -281,7 +281,6 @@ KeywordDef.splice_filter
 KeywordDef.suspend_x
 LibraryChoiceBy::controller
 LibraryChoiceBy::owner
-LibraryPosition::topOrBottom
 ManaSourceKind::treasure
 ManaSpendScope::selfAbility
 ModalDef.once_per_turn_unique
@@ -304,11 +303,6 @@ OnPreventedRider.recipient
 OpponentChoosesModal::opponent
 OpponentChoosesModal::targetOpponent
 OpponentDiscardToBattlefield::plain
-PileSide::opponent
-PileSide::you
-PileSplitSpec.other_random_order
-PileSplitSpec.pile_chooser
-PileSplitSpec.pile_maker
 PlanarActionKind::chaos
 PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic

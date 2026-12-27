@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    CostDef, EffectStep, OptionalMode, ReflexiveEventFilter, SelectionMod, Selector, StepGate,
-    Zone, ZoneMask,
+    CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter, SelectionMod, Selector,
+    StepGate, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
-use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
+use crate::action::TargetRef;
+use crate::ask::{self, About, Stop};
 use crate::costs;
 use crate::did::{self, Did, Done, What};
 use crate::eval::{
@@ -15,37 +16,13 @@ use crate::eval::{
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::mana;
-use crate::payment::{self, After, Payment};
-use crate::replace::ReplacementOutcome;
+use crate::payment::Payment;
 use crate::state::{
     ControlFlowFrame, EngineError, GameState, LayerCache, LkiSnapshot, NONE_OBJECT_ID,
-    PendingPromptContext, PromptOwner, RareTurnState, ResolutionBinding, ResolutionVmState,
-    StepAcceptance, StepPauseState, YesNoPausePurpose,
+    RareTurnState, ResolutionBinding, ResolutionVmState, StepAcceptance,
 };
 use crate::triggers::{self, PendingReflexiveTrigger};
-use crate::zones::{self, MoveObjectOutcome, MoveRawOptions, ZonePosition};
-
-pub(crate) const OP_TAG_DESTROY: u8 = 1;
-pub(crate) const OP_TAG_EXILE: u8 = 2;
-pub(crate) const OP_TAG_BOUNCE: u8 = 3;
-pub(crate) const OP_TAG_MOVE: u8 = 4;
-pub(crate) const OP_TAG_SACRIFICE: u8 = 5;
-pub(crate) const OP_TAG_DISCARD: u8 = 6;
-pub(crate) const OP_TAG_MILL: u8 = 7;
-pub(crate) const OP_TAG_DRAW: u8 = 8;
-pub(crate) const OP_TAG_DAMAGE: u8 = 9;
-pub(crate) const OP_TAG_GAIN_LIFE: u8 = 10;
-pub(crate) const OP_TAG_PUT_COUNTERS: u8 = 11;
-pub(crate) const OP_TAG_PUT_PLAYER_COUNTERS: u8 = 12;
-pub(crate) const OP_TAG_CREATE_TOKEN: u8 = 13;
-pub(crate) const OP_TAG_UNTAP: u8 = 14;
-pub(crate) const OP_TAG_PROLIFERATE: u8 = 15;
-pub(crate) const OP_TAG_SEARCH: u8 = 16;
-pub(crate) const OP_TAG_PROLIFERATE_COUNTER: u8 = 17;
-pub(crate) const OP_TAG_MONSTROUS: u8 = 18;
-pub(crate) const OP_TAG_TAP_OR_UNTAP: u8 = 19;
-pub(crate) const OP_TAG_PROLIFERATE_PLAYER_COUNTER: u8 = 20;
-pub(crate) const OP_TAG_DIG: u8 = 21;
+use crate::zones;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepExecOutcome {
@@ -54,12 +31,6 @@ pub(crate) enum StepExecOutcome {
     Paused { prompt_id: u32, chooser: PlayerId },
     EnterSubframe,
     GameOver { winner: Option<PlayerId> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SelectionResult {
-    Ready(Vec<ObjectId>),
-    Paused { prompt_id: u32, chooser: PlayerId },
 }
 
 #[inline]
@@ -492,153 +463,66 @@ pub(crate) fn resolve_target_players(state: &GameState, step: &EffectStep) -> Ve
     }
 }
 
-pub(crate) fn resolve_selection_mod(
+/// Which of these the step is about: all of them, or what `select` says somebody chooses.
+/// `(who, about)`: who that is unless `select` knows better, and what for.
+pub(crate) fn choose(
     state: &mut GameState,
-    subject_candidates: Vec<ObjectId>,
+    all: Vec<ObjectId>,
     select: &SelectionMod,
-    default_chooser: PlayerId,
-    default_zone: ZoneMask,
-) -> Result<SelectionResult, EngineError> {
-    resolve_selection_mod_ex(
-        state,
-        subject_candidates,
-        select,
-        default_chooser,
-        default_zone,
-        false,
-    )
-}
-
-pub(crate) fn resolve_selection_mod_ex(
-    state: &mut GameState,
-    subject_candidates: Vec<ObjectId>,
-    select: &SelectionMod,
-    default_chooser: PlayerId,
-    default_zone: ZoneMask,
-    pause_when_all_chosen_gt_one: bool,
-) -> Result<SelectionResult, EngineError> {
-    let (candidates, chooser, choice_count) = with_vm_eval(state, |ctx, _| {
-        let mut cands = if subject_candidates.is_empty() {
-            if let Some(f) = select.filter.as_deref() {
-                let mut f_owned = f.clone();
-                if f_owned.zones.is_empty() {
-                    f_owned.zones = default_zone;
+    (who, about): (PlayerId, About),
+    zones: ZoneMask,
+) -> Result<Vec<ObjectId>, Stop> {
+    let (mut all, who, count) = with_vm_eval(state, |ctx, _| {
+        let all = match select.filter.as_deref() {
+            Some(f) if all.is_empty() => {
+                let mut f = f.clone();
+                if f.zones.is_empty() {
+                    f.zones = zones;
                 }
-                find_objects(state, &f_owned, ctx)
-            } else {
-                Vec::new()
+                find_objects(state, &f, ctx)
             }
-        } else if let Some(f) = select.filter.as_deref() {
-            subject_candidates
-                .into_iter()
-                .filter(|&id| matches_object_filter(state, id, f, ctx))
-                .collect()
-        } else {
-            subject_candidates
+            Some(f) => {
+                let fits = |&id: &ObjectId| matches_object_filter(state, id, f, ctx);
+                all.into_iter().filter(fits).collect()
+            }
+            None => all,
         };
-
-        // Deduplicate preserving order.
-        let mut dedup = Vec::with_capacity(cands.len());
-        for id in cands.drain(..) {
-            if !dedup.contains(&id) {
-                dedup.push(id);
-            }
+        let opponent = || {
+            let mut players = state.players().iter();
+            let other = players.find(|p| !p.lost && p.id != ctx.controller);
+            ctx.chosen_opponent.or(other.map(|p| p.id))
+        };
+        let who = match select.chooser {
+            Some(magic_ir::ChooserOverride::You) => Some(ctx.controller),
+            Some(magic_ir::ChooserOverride::EventPlayer) => ctx.event_player,
+            Some(magic_ir::ChooserOverride::Opponent) => opponent(),
+            None => None,
         }
-
-        let chooser = match select.chooser {
-            Some(magic_ir::ChooserOverride::You) => ctx.controller,
-            Some(magic_ir::ChooserOverride::EventPlayer) => {
-                ctx.event_player.unwrap_or(default_chooser)
-            }
-            Some(magic_ir::ChooserOverride::Opponent) => ctx
-                .chosen_opponent
-                .or_else(|| {
-                    state
-                        .players()
-                        .iter()
-                        .find(|p| !p.lost && p.id != ctx.controller)
-                        .map(|p| p.id)
-                })
-                .unwrap_or(default_chooser),
-            None => default_chooser,
-        };
-
-        let choice_count = select
-            .choice_count
-            .as_deref()
-            .map(|a| evaluate_amount(state, a, ctx).max(0) as u16);
-        (dedup, chooser, choice_count)
+        .unwrap_or(who);
+        let count = select.choice_count.as_deref();
+        let count = count.map(|n| evaluate_amount(state, n, ctx).max(0) as usize);
+        (all, who, count)
     });
-
-    if select.is_empty() || (choice_count.is_none() && !select.up_to && !select.at_random) {
-        return Ok(SelectionResult::Ready(candidates));
+    let mut seen = Vec::with_capacity(all.len());
+    all.retain(|id| {
+        let new = !seen.contains(id);
+        seen.push(*id);
+        new
+    });
+    if select.is_empty() || (count.is_none() && !select.up_to && !select.at_random) {
+        return Ok(all);
     }
-
-    let max = choice_count
-        .unwrap_or(if select.up_to {
-            candidates.len() as u16
-        } else {
-            1
-        })
-        .min(candidates.len() as u16);
-
-    if max == 0 {
-        return Ok(SelectionResult::Ready(Vec::new()));
-    }
-
+    let most = count.unwrap_or(if select.up_to { all.len() } else { 1 });
     if select.at_random {
-        let mut pool = candidates;
-        let mut picked = Vec::with_capacity(usize::from(max));
-        for _ in 0..max {
-            if pool.is_empty() {
-                break;
-            }
-            let idx = state.rng_mut().next_index(pool.len());
-            picked.push(pool.swap_remove(idx));
+        let mut picked = Vec::new();
+        while picked.len() < most && !all.is_empty() {
+            let n = state.rng_mut().next_index(all.len());
+            picked.push(all.swap_remove(n));
         }
-        return Ok(SelectionResult::Ready(picked));
+        return Ok(picked);
     }
-
-    let min = if select.up_to { 0 } else { max };
-    if min == 0 && candidates.is_empty() {
-        return Ok(SelectionResult::Ready(Vec::new()));
-    }
-    if !select.up_to
-        && candidates.len() <= usize::from(min)
-        && !(pause_when_all_chosen_gt_one && candidates.len() > 1)
-    {
-        return Ok(SelectionResult::Ready(candidates));
-    }
-
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::SelectionPick {
-            chooser,
-            candidates: candidates.clone(),
-            selected: Vec::new(),
-            min,
-            max,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseObjects {
-        prompt_id,
-        candidates,
-        min,
-        max,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-
-    Ok(SelectionResult::Paused { prompt_id, chooser })
+    let least = if select.up_to { 0 } else { most };
+    ask::which(state, who, about, all, least..=most)
 }
 
 pub(crate) fn record_step_bindings(
@@ -784,16 +668,11 @@ pub(crate) fn note_revealed(state: &mut GameState, cards: &[ObjectId]) {
     }
 }
 
-/// This step has put a card somewhere else.
-pub(crate) fn note_moved(state: &mut GameState, op_tag: u8, raw: &zones::MoveRawOutcome) {
-    let what = match op_tag {
-        OP_TAG_DESTROY => What::Destroyed,
-        OP_TAG_SACRIFICE => What::Sacrificed,
-        OP_TAG_DISCARD => What::Discarded,
-        OP_TAG_MILL => What::Milled,
-        OP_TAG_DRAW => What::Drew,
-        _ if raw.to_zone == Zone::Exile => What::Exiled,
-        _ => What::Moved,
+/// This step has put a card somewhere else. `what` is the word for how.
+pub(crate) fn note_moved(state: &mut GameState, what: What, raw: &zones::MoveRawOutcome) {
+    let what = match what {
+        What::Moved if raw.to_zone == Zone::Exile => What::Exiled,
+        what => what,
     };
     let now = raw.new_id.unwrap_or(raw.old_id);
     let was = raw.lki.clone();
@@ -807,80 +686,6 @@ pub(crate) fn note_moved(state: &mut GameState, op_tag: u8, raw: &zones::MoveRaw
         };
         did::note(state, did);
     }
-}
-
-pub(crate) fn handle_zone_move_outcome(
-    state: &mut GameState,
-    mv: MoveObjectOutcome,
-    bind_as: Option<&str>,
-    batch_remaining: Vec<ObjectId>,
-    batch_idx: usize,
-    op_tag: u8,
-) -> Result<StepExecOutcome, EngineError> {
-    match mv {
-        MoveObjectOutcome::Moved(raw) => {
-            let final_id = raw.new_id.unwrap_or(raw.old_id);
-            append_step_binding(state, bind_as, final_id, raw.lki.clone());
-            note_moved(state, op_tag, &raw);
-            Ok(StepExecOutcome::Done)
-        }
-        MoveObjectOutcome::Skipped { object, zone } => {
-            if zone != Zone::Battlefield {
-                did::note_number(state, What::LeftWhereItWas, None, 0);
-            }
-            let _ = object;
-            Ok(StepExecOutcome::Done)
-        }
-        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.subframes.push(ControlFlowFrame::SubSteps {
-                    steps,
-                    step_pc: 0,
-                    event_object: Some(object),
-                    event_player: None,
-                    event_amount: None,
-                });
-            }
-            Ok(StepExecOutcome::EnterSubframe)
-        }
-        MoveObjectOutcome::Paused { prompt_id, chooser } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pause_state = Some(StepPauseState::WaitingOnReplacement {
-                    batch_remaining,
-                    batch_idx,
-                    op_tag,
-                });
-            }
-            if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                fr.pending_prompt_id = Some(prompt_id);
-            }
-            state.set_pending_replacement_resume(Some(
-                crate::state::ReplacementResumeHook::ResolutionFrame,
-            ));
-            Ok(StepExecOutcome::Paused { prompt_id, chooser })
-        }
-    }
-}
-
-pub(crate) fn set_waiting_on_replacement(
-    state: &mut GameState,
-    prompt_id: u32,
-    batch_remaining: Vec<ObjectId>,
-    batch_idx: usize,
-    op_tag: u8,
-) {
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::WaitingOnReplacement {
-            batch_remaining,
-            batch_idx,
-            op_tag,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    state
-        .set_pending_replacement_resume(Some(crate::state::ReplacementResumeHook::ResolutionFrame));
 }
 
 pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &EffectStep) {
@@ -1026,72 +831,6 @@ pub(crate) fn note_paid(state: &mut GameState, payment: Payment) -> Result<(), E
     Ok(())
 }
 
-/// "You may": what whoever was asked said. In a loop it's asked of each player in turn.
-pub(crate) fn note_answer(state: &mut GameState, yes: bool) {
-    let asked = current_step_cloned(state).and_then(|s| s.optional);
-    let who = asked
-        .and_then(|o| with_vm_eval(state, |ctx, _| resolve_player_ref(state, &o.chooser, ctx)));
-    let what = if yes { What::Agreed } else { What::Declined };
-    did::note_number(state, what, who, 0);
-}
-
-/// What comes after "you may": the step, if they did.
-pub(crate) fn finish_optional(
-    state: &mut GameState,
-    step: &EffectStep,
-    accepted: bool,
-    dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
-) -> Result<Option<StepExecOutcome>, EngineError> {
-    note_answer(state, accepted);
-    if !accepted {
-        did::note_nothing(state, &step.op);
-        record_step_acceptance(state, StepAcceptance::Declined);
-        advance_active_pc(state);
-        return Ok(None);
-    }
-    match dispatch_op(state, step)? {
-        StepExecOutcome::Done => {
-            finish_accepted_step(state, step);
-            advance_active_pc(state);
-            Ok(None)
-        }
-        StepExecOutcome::Declined => {
-            record_step_acceptance(state, StepAcceptance::Declined);
-            advance_active_pc(state);
-            Ok(None)
-        }
-        other => Ok(Some(other)),
-    }
-}
-
-pub(crate) fn push_optional_prompt(
-    state: &mut GameState,
-    chooser: PlayerId,
-    is_unless: bool,
-    label: String,
-) -> (u32, PlayerId) {
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::OptionalChoice {
-            chooser,
-            purpose: YesNoPausePurpose::OptionalSpec { is_unless },
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::YesNo { prompt_id, label };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    (prompt_id, chooser)
-}
-
 pub(crate) fn finish_accepted_step(state: &mut GameState, step: &EffectStep) {
     if step.do_this_once_per_turn {
         let src = vm_source(state).unwrap_or(NONE_OBJECT_ID);
@@ -1105,31 +844,18 @@ pub(crate) fn finish_accepted_step(state: &mut GameState, step: &EffectStep) {
     maybe_queue_reflexive_trigger(state, step);
 }
 
-pub(crate) fn execute_single_step_with_op(
-    state: &mut GameState,
-    step: &EffectStep,
-    skip_optional_prompt: bool,
-    dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
-) -> Result<StepExecOutcome, EngineError> {
-    if !skip_optional_prompt && let Some(vm) = state.resolution_vms_mut().last_mut() {
+/// One step of what is resolving, unless a condition or whoever may decide is against it.
+pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
         vm.step_acted_ids.clear();
-        vm.pending_continuation = None;
         vm.step = vm.step.saturating_add(1);
     }
-
     expect_binding(state, step);
-
-    // 1. Check StepGate
-    if !skip_optional_prompt
-        && let Some(gate) = step.gate.as_ref()
-        && !evaluate_step_gate(state, gate)
-    {
-        record_step_acceptance(state, StepAcceptance::Declined);
+    let gate = step.gate.as_ref();
+    if gate.is_some_and(|gate| !evaluate_step_gate(state, gate)) {
         return Ok(StepExecOutcome::Declined);
     }
-
-    // 2. Check do_this_once_per_turn
-    if !skip_optional_prompt && step.do_this_once_per_turn {
+    if step.do_this_once_per_turn {
         let src = vm_source(state).unwrap_or(NONE_OBJECT_ID);
         let key = crate::triggers::OncePerTurnKey {
             object: src,
@@ -1140,1357 +866,50 @@ pub(crate) fn execute_single_step_with_op(
             is_do_this_once: true,
         };
         if state.do_this_once_taken_this_turn().contains(&key) {
-            record_step_acceptance(state, StepAcceptance::Declined);
             return Ok(StepExecOutcome::Declined);
         }
     }
-
-    // 3. Check OptionalSpec
-    if !skip_optional_prompt && let Some(opt) = step.optional.as_ref() {
-        let chooser = with_vm_eval(state, |ctx, _| {
-            resolve_player_ref(state, &opt.chooser, ctx).unwrap_or(ctx.controller)
-        });
-        let src = vm_source(state).unwrap_or(NONE_OBJECT_ID);
-        let x_val = state.resolution_vms().last().map_or(0, |v| v.x_value);
-        let can_pay = can_pay_cost_list(state, chooser, src, &opt.cost, x_val);
-        match opt.mode {
-            OptionalMode::DoIfPaid => {
-                if !can_pay {
-                    did::note_number(state, What::Declined, chooser, 0);
-                    record_step_acceptance(state, StepAcceptance::Declined);
-                    return Ok(StepExecOutcome::Declined);
-                }
-                let (prompt_id, ch) = push_optional_prompt(
-                    state,
-                    chooser,
-                    false,
-                    "You may perform this action".into(),
-                );
-                return Ok(StepExecOutcome::Paused {
-                    prompt_id,
-                    chooser: ch,
-                });
-            }
-            OptionalMode::DoUnlessPaid => {
-                if can_pay {
-                    let (prompt_id, ch) = push_optional_prompt(
-                        state,
-                        chooser,
-                        true,
-                        "Pay cost to prevent this effect?".into(),
-                    );
-                    return Ok(StepExecOutcome::Paused {
-                        prompt_id,
-                        chooser: ch,
-                    });
-                }
-                // Can't pay -> effect proceeds automatically.
-            }
-        }
+    if let Some(optional) = &step.optional
+        && !goes_ahead(state, optional)?
+    {
+        did::note_nothing(state, &step.op);
+        return Ok(StepExecOutcome::Declined);
     }
-
-    // 4. Execute op
-    let outcome = dispatch_op(state, step)?;
-    match &outcome {
-        StepExecOutcome::Done => {
-            finish_accepted_step(state, step);
-        }
-        StepExecOutcome::Declined => {
-            record_step_acceptance(state, StepAcceptance::Declined);
-        }
-        StepExecOutcome::EnterSubframe
-        | StepExecOutcome::Paused { .. }
-        | StepExecOutcome::GameOver { .. } => {}
-    }
-    Ok(outcome)
+    super::perform(state, step)
 }
 
-fn validate_vm_pause_answer(
-    pause: &StepPauseState,
-    request: &ChoiceRequest,
-    actor: PlayerId,
-    prompt_id: u32,
-    answer: &ChoiceAnswer,
-) -> Result<(), EngineError> {
-    match pause {
-        StepPauseState::GuidedResolution { controller, .. } => {
-            if actor != *controller {
-                return Err(EngineError::IllegalAction(
-                    "guided resolution actor mismatch".into(),
-                ));
-            }
-            if !matches!(
-                answer,
-                ChoiceAnswer::YesNo { .. } | ChoiceAnswer::Guided { .. }
-            ) {
-                return Err(EngineError::IllegalAction(
-                    "expected YesNo for GuidedResolution".into(),
-                ));
-            }
-        }
-        StepPauseState::OptionalChoice { chooser, .. } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction(
-                    "optional choice actor mismatch".into(),
-                ));
-            }
-            if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
-                return Err(EngineError::IllegalAction(
-                    "expected YesNo for OptionalChoice".into(),
-                ));
-            }
-        }
-        StepPauseState::SelectionPick {
-            chooser,
-            candidates,
-            selected,
-            min,
-            ..
-        } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction(
-                    "selection actor mismatch".into(),
-                ));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(id) || selected.contains(id) {
-                        return Err(EngineError::IllegalAction(
-                            "invalid selection candidate".into(),
-                        ));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if selected.len() < usize::from(*min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum objects picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking".into(),
-                    ));
-                }
-            }
-        }
-        StepPauseState::SearchPick {
-            chooser,
-            candidates,
-            selected,
-            min,
-            destinations,
-            ..
-        } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction("search actor mismatch".into()));
-            }
-            if destinations.len() > 1 {
-                match answer {
-                    ChoiceAnswer::PickObject { id } => {
-                        if !candidates.contains(id) {
-                            return Err(EngineError::IllegalAction("invalid search pick".into()));
-                        }
-                    }
-                    ChoiceAnswer::DonePicking => {
-                        if *min > 0 {
-                            return Err(EngineError::IllegalAction(
-                                "fewer than minimum search objects picked".into(),
-                            ));
-                        }
-                    }
-                    _ => {
-                        return Err(EngineError::IllegalAction(
-                            "expected PickObject or DonePicking for Search".into(),
-                        ));
-                    }
-                }
-            } else {
-                match answer {
-                    ChoiceAnswer::PickObject { id } => {
-                        if !candidates.contains(id) || selected.contains(id) {
-                            return Err(EngineError::IllegalAction("invalid search pick".into()));
-                        }
-                    }
-                    ChoiceAnswer::DonePicking => {
-                        if selected.len() < usize::from(*min) {
-                            return Err(EngineError::IllegalAction(
-                                "fewer than minimum search objects picked".into(),
-                            ));
-                        }
-                    }
-                    _ => {
-                        return Err(EngineError::IllegalAction(
-                            "expected PickObject or DonePicking for Search".into(),
-                        ));
-                    }
-                }
-            }
-        }
-        StepPauseState::DigPick {
-            player,
-            candidates,
-            selected,
-            min,
-            ..
-        } => {
-            if actor != *player {
-                return Err(EngineError::IllegalAction("dig actor mismatch".into()));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(id) || selected.contains(id) {
-                        return Err(EngineError::IllegalAction("invalid dig pick".into()));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if selected.len() < usize::from(*min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum dig cards picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking for Dig".into(),
-                    ));
-                }
-            }
-        }
-        StepPauseState::ChooseNumber { chooser, .. } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction("number chooser mismatch".into()));
-            }
-            let ChoiceAnswer::PickNumber { value } = answer else {
-                return Err(EngineError::IllegalAction("expected PickNumber".into()));
-            };
-            let ChoiceRequest::ChooseNumber { min, max, .. } = request else {
-                return Err(EngineError::IllegalAction(
-                    "corrupted request shape for ChooseNumber".into(),
-                ));
-            };
-            if value < min || value > max {
-                return Err(EngineError::IllegalAction(format!(
-                    "number {value} outside {min}..={max}"
-                )));
-            }
-        }
-        StepPauseState::ChooseMode {
-            chooser,
-            options,
-            picked,
-            allow_duplicates,
-            min,
-            ..
-        } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction("mode chooser mismatch".into()));
-            }
-            match answer {
-                ChoiceAnswer::PickMode { index } => {
-                    if usize::from(*index) >= options.len()
-                        || (!*allow_duplicates && picked.contains(index))
-                    {
-                        return Err(EngineError::IllegalAction("invalid mode index".into()));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if picked.len() < usize::from(*min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum modes picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickMode or DonePicking".into(),
-                    ));
-                }
-            }
-        }
-        StepPauseState::PlaceToken { candidates, .. } => {
-            if crate::replace::picked_of_these(candidates, answer).is_none() {
-                return Err(EngineError::IllegalAction("it can't enter on that".into()));
-            }
-        }
-        StepPauseState::MoveCountersSelectTarget {
-            chooser,
-            candidates,
-            ..
-        } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction(
-                    "move counters target actor mismatch".into(),
-                ));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(id) {
-                        return Err(EngineError::IllegalAction(
-                            "invalid move counters target".into(),
-                        ));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {}
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking for MoveCounters".into(),
-                    ));
-                }
-            }
-        }
-        StepPauseState::MoveCountersChooseAmount {
-            chooser, remaining, ..
-        } => {
-            if actor != *chooser {
-                return Err(EngineError::IllegalAction(
-                    "move counters amount actor mismatch".into(),
-                ));
-            }
-            let ChoiceAnswer::PickNumber { value } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected PickNumber for MoveCounters".into(),
-                ));
-            };
-            if *value < 1 || (*value as u32) > *remaining {
-                return Err(EngineError::IllegalAction(format!(
-                    "move counters amount {value} outside 1..={remaining}"
-                )));
-            }
-        }
-        StepPauseState::WaitingOnReplacement { .. } => {
-            return Err(EngineError::IllegalAction(format!(
-                "prompt {prompt_id} is waiting on replacement, not direct choice"
-            )));
-        }
+/// "You may", "you may pay {2}. If you do", "unless they pay {2}". In a loop it's asked of each
+/// player in turn.
+fn goes_ahead(state: &mut GameState, optional: &OptionalSpec) -> Result<bool, Stop> {
+    let who = with_vm_eval(state, |ctx, _| {
+        resolve_player_ref(state, &optional.chooser, ctx).unwrap_or(ctx.controller)
+    });
+    let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
+    let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
+    let unless = optional.mode == OptionalMode::DoUnlessPaid;
+    let mut agreed = can_pay_cost_list(state, who, source, &optional.cost, x);
+    if agreed {
+        let about = match &optional.cost {
+            free if free.is_empty() => About::May,
+            cost if unless => About::Unless(cost.clone()),
+            cost => About::Pay(cost.clone()),
+        };
+        agreed = ask::yes(state, who, about)?;
     }
-    Ok(())
-}
-
-/// Completes a paused `ChoiceRequest` once an answer is received.
-pub(crate) fn handle_vm_pause_answer(
-    state: &mut GameState,
-    actor: PlayerId,
-    prompt_id: u32,
-    answer: ChoiceAnswer,
-    dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
-) -> Result<Option<StepExecOutcome>, EngineError> {
-    let pause_ref = state
-        .resolution_vms()
-        .last()
-        .and_then(|vm| vm.pause_state.as_ref())
-        .ok_or_else(|| EngineError::IllegalAction("no active resolution pause state".into()))?;
-    if matches!(pause_ref, StepPauseState::WaitingOnReplacement { .. }) {
-        return Err(EngineError::IllegalAction(format!(
-            "prompt {prompt_id} is waiting on replacement, not direct choice"
-        )));
+    if agreed && !optional.cost.is_empty() {
+        // The spell's own X, or one to choose now ("you may pay {X}").
+        let x = (x > 0).then_some(x);
+        let payment = Payment::new(who, source, optional.cost.clone(), x);
+        let payment = ask::pay(state, payment)?;
+        note_paid(state, payment)?;
     }
-    let Some(pp) = state.pending_prompt() else {
-        return Err(EngineError::IllegalAction(
-            "no active resolution prompt".into(),
-        ));
+    // What counts is whether the step happens.
+    let goes_ahead = agreed != unless;
+    let what = if goes_ahead {
+        What::Agreed
+    } else {
+        What::Declined
     };
-    if pp.chooser != actor || pp.prompt_id != prompt_id {
-        return Err(EngineError::IllegalAction(
-            "resolution prompt actor or prompt_id mismatch".into(),
-        ));
-    }
-    if !matches!(pp.owner, PromptOwner::ResolutionFrame) {
-        return Err(EngineError::IllegalAction(
-            "pending prompt is not owned by resolution frame".into(),
-        ));
-    }
-    validate_vm_pause_answer(pause_ref, &pp.request, actor, prompt_id, &answer)?;
-
-    let pause = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pause_state.take())
-        .ok_or_else(|| EngineError::IllegalAction("no active resolution pause state".into()))?;
-    state.take_pending_prompt();
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = None;
-    }
-    if matches!(state.decision(), DecisionState::Prompt { .. }) {
-        state.set_decision(DecisionState::Priority);
-    }
-
-    match pause {
-        StepPauseState::GuidedResolution { controller, .. } => {
-            if let ChoiceAnswer::Guided { ops } = answer
-                && let Some(paused) = super::guided::apply_guided_ops(state, controller, &ops)?
-            {
-                return Ok(Some(paused));
-            }
-            advance_active_pc(state);
-            Ok(None)
-        }
-        StepPauseState::OptionalChoice { chooser, purpose } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction(
-                    "optional choice actor mismatch".into(),
-                ));
-            }
-            let ChoiceAnswer::YesNo { value } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected YesNo for OptionalChoice".into(),
-                ));
-            };
-            match purpose {
-                YesNoPausePurpose::OptionalSpec { is_unless } => {
-                    let step = current_step_cloned(state)
-                        .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-                    let cost = step.optional.as_ref().map(|o| o.cost.clone());
-                    if value && let Some(cost) = cost.filter(|c| !c.is_empty()) {
-                        let src = vm_source(state).unwrap_or(NONE_OBJECT_ID);
-                        // The spell's own X, or one to choose now ("you may pay {X}").
-                        let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
-                        let payment = Payment::new(chooser, src, cost, (x > 0).then_some(x));
-                        return match payment.go_on(state, After::Optional { is_unless })? {
-                            payment::Outcome::Asks { prompt_id, chooser } => {
-                                Ok(Some(StepExecOutcome::Paused { prompt_id, chooser }))
-                            }
-                            payment::Outcome::Ready(payment) => {
-                                note_paid(state, payment)?;
-                                finish_optional(state, &step, !is_unless, dispatch_op)
-                            }
-                        };
-                    }
-                    finish_optional(state, &step, value != is_unless, dispatch_op)
-                }
-                YesNoPausePurpose::EndTurnActiveMay => {
-                    if value {
-                        return match crate::turn::end_the_turn_immediately(state, chooser)? {
-                            crate::turn::TurnAdvanceOutcome::Continued => Ok(None),
-                            crate::turn::TurnAdvanceOutcome::Paused { prompt_id, chooser } => {
-                                Ok(Some(StepExecOutcome::Paused { prompt_id, chooser }))
-                            }
-                            crate::turn::TurnAdvanceOutcome::GameOver { winner } => {
-                                Ok(Some(StepExecOutcome::GameOver { winner }))
-                            }
-                        };
-                    }
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-            }
-        }
-        StepPauseState::SelectionPick {
-            chooser,
-            candidates,
-            mut selected,
-            min,
-            max,
-        } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction(
-                    "selection actor mismatch".into(),
-                ));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(&id) || selected.contains(&id) {
-                        return Err(EngineError::IllegalAction(
-                            "invalid selection candidate".into(),
-                        ));
-                    }
-                    selected.push(id);
-                    if selected.len() < usize::from(max) && selected.len() < candidates.len() {
-                        let next_pid = state.allocate_prompt_id();
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pause_state = Some(StepPauseState::SelectionPick {
-                                chooser,
-                                candidates: candidates.clone(),
-                                selected,
-                                min,
-                                max,
-                            });
-                        }
-                        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                            fr.pending_prompt_id = Some(next_pid);
-                        }
-                        let req = ChoiceRequest::ChooseObjects {
-                            prompt_id: next_pid,
-                            candidates,
-                            min,
-                            max,
-                        };
-                        state.set_pending_prompt(Some(PendingPromptContext {
-                            prompt_id: next_pid,
-                            chooser,
-                            request: req.clone(),
-                            owner: PromptOwner::ResolutionFrame,
-                        }));
-                        state.set_decision(DecisionState::Prompt { request: req });
-                        return Ok(Some(StepExecOutcome::Paused {
-                            prompt_id: next_pid,
-                            chooser,
-                        }));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if selected.len() < usize::from(min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum objects picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking".into(),
-                    ));
-                }
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = super::resume_selection_op(state, &step, selected)?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                StepExecOutcome::Declined => {
-                    record_step_acceptance(state, StepAcceptance::Declined);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::SearchPick {
-            chooser,
-            searched_player,
-            candidates,
-            mut selected,
-            min,
-            max,
-            destinations,
-            dest_idx,
-            moved_ids,
-            shuffle_library,
-            reveal,
-            tapped,
-        } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction("search actor mismatch".into()));
-            }
-            if destinations.len() > 1 {
-                let step = current_step_cloned(state)
-                    .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-                let outcome = match answer {
-                    ChoiceAnswer::PickObject { id } => {
-                        if !candidates.contains(&id) {
-                            return Err(EngineError::IllegalAction("invalid search pick".into()));
-                        }
-                        super::library_hand::advance_multi_dest_search(
-                            state,
-                            &step,
-                            chooser,
-                            searched_player,
-                            candidates,
-                            destinations,
-                            dest_idx,
-                            moved_ids,
-                            shuffle_library,
-                            reveal,
-                            id,
-                        )?
-                    }
-                    ChoiceAnswer::DonePicking => {
-                        if min > 0 {
-                            return Err(EngineError::IllegalAction(
-                                "fewer than minimum search objects picked".into(),
-                            ));
-                        }
-                        super::library_hand::finish_multi_dest_search(
-                            state,
-                            &step,
-                            searched_player,
-                            moved_ids,
-                            shuffle_library,
-                        )?
-                    }
-                    _ => {
-                        return Err(EngineError::IllegalAction(
-                            "expected PickObject or DonePicking for Search".into(),
-                        ));
-                    }
-                };
-                return match outcome {
-                    StepExecOutcome::Done => {
-                        finish_accepted_step(state, &step);
-                        advance_active_pc(state);
-                        Ok(None)
-                    }
-                    other => Ok(Some(other)),
-                };
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(&id) || selected.contains(&id) {
-                        return Err(EngineError::IllegalAction("invalid search pick".into()));
-                    }
-                    selected.push(id);
-                    if selected.len() < usize::from(max) && selected.len() < candidates.len() {
-                        let next_pid = state.allocate_prompt_id();
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pause_state = Some(StepPauseState::SearchPick {
-                                chooser,
-                                searched_player,
-                                candidates: candidates.clone(),
-                                selected,
-                                min,
-                                max,
-                                destinations,
-                                dest_idx,
-                                moved_ids,
-                                shuffle_library,
-                                reveal,
-                                tapped,
-                            });
-                        }
-                        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                            fr.pending_prompt_id = Some(next_pid);
-                        }
-                        let req = ChoiceRequest::ChooseObjects {
-                            prompt_id: next_pid,
-                            candidates,
-                            min,
-                            max,
-                        };
-                        state.set_pending_prompt(Some(PendingPromptContext {
-                            prompt_id: next_pid,
-                            chooser,
-                            request: req.clone(),
-                            owner: PromptOwner::ResolutionFrame,
-                        }));
-                        state.set_decision(DecisionState::Prompt { request: req });
-                        return Ok(Some(StepExecOutcome::Paused {
-                            prompt_id: next_pid,
-                            chooser,
-                        }));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if selected.len() < usize::from(min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum search objects picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking for Search".into(),
-                    ));
-                }
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = super::library_hand::finalize_search_picks(
-                state,
-                &step,
-                chooser,
-                searched_player,
-                selected,
-                &destinations,
-                shuffle_library,
-                reveal,
-                tapped,
-            )?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::DigPick {
-            player,
-            revealed,
-            candidates,
-            mut selected,
-            min,
-            max,
-            partition_picks,
-        } => {
-            if actor != player {
-                return Err(EngineError::IllegalAction("dig actor mismatch".into()));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(&id) || selected.contains(&id) {
-                        return Err(EngineError::IllegalAction("invalid dig pick".into()));
-                    }
-                    selected.push(id);
-                    if selected.len() < usize::from(max) && selected.len() < candidates.len() {
-                        let next_pid = state.allocate_prompt_id();
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pause_state = Some(StepPauseState::DigPick {
-                                player,
-                                revealed,
-                                candidates: candidates.clone(),
-                                selected,
-                                min,
-                                max,
-                                partition_picks,
-                            });
-                        }
-                        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                            fr.pending_prompt_id = Some(next_pid);
-                        }
-                        let req = ChoiceRequest::ChooseObjects {
-                            prompt_id: next_pid,
-                            candidates,
-                            min,
-                            max,
-                        };
-                        state.set_pending_prompt(Some(PendingPromptContext {
-                            prompt_id: next_pid,
-                            chooser: player,
-                            request: req.clone(),
-                            owner: PromptOwner::ResolutionFrame,
-                        }));
-                        state.set_decision(DecisionState::Prompt { request: req });
-                        state.set_priority_player(player);
-                        return Ok(Some(StepExecOutcome::Paused {
-                            prompt_id: next_pid,
-                            chooser: player,
-                        }));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if selected.len() < usize::from(min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum dig cards picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickObject or DonePicking for Dig".into(),
-                    ));
-                }
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = if let magic_ir::EffectOp::Dig { spec, .. } = &step.op
-                && !spec.partitions.is_empty()
-            {
-                let picked_id = selected.into_iter().next().ok_or_else(|| {
-                    EngineError::IllegalAction("expected picked card for Dig partition".into())
-                })?;
-                super::library_hand::advance_dig_partitions(
-                    state,
-                    &step,
-                    player,
-                    spec,
-                    revealed,
-                    partition_picks,
-                    picked_id,
-                )?
-            } else {
-                super::library_hand::finalize_dig_picks(state, &step, player, revealed, selected)?
-            };
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::ChooseNumber { chooser, purpose } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction("number chooser mismatch".into()));
-            }
-            let ChoiceAnswer::PickNumber { value } = answer else {
-                return Err(EngineError::IllegalAction("expected PickNumber".into()));
-            };
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = super::resume_number_choice_op(state, &step, chooser, purpose, value)?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::ChooseMode {
-            chooser,
-            purpose,
-            options,
-            mut picked,
-            allow_duplicates,
-            min,
-            max,
-        } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction("mode chooser mismatch".into()));
-            }
-            match answer {
-                ChoiceAnswer::PickMode { index } => {
-                    if usize::from(index) >= options.len()
-                        || (!allow_duplicates && picked.contains(&index))
-                    {
-                        return Err(EngineError::IllegalAction("invalid mode index".into()));
-                    }
-                    picked.push(index);
-                    if picked.len() < usize::from(max)
-                        && (allow_duplicates || picked.len() < options.len())
-                    {
-                        let next_pid = state.allocate_prompt_id();
-                        let option_count = options.len() as u16;
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pause_state = Some(StepPauseState::ChooseMode {
-                                chooser,
-                                purpose,
-                                options,
-                                picked,
-                                allow_duplicates,
-                                min,
-                                max,
-                            });
-                        }
-                        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                            fr.pending_prompt_id = Some(next_pid);
-                        }
-                        let req = ChoiceRequest::ChooseMode {
-                            prompt_id: next_pid,
-                            option_count,
-                            min,
-                            max,
-                        };
-                        state.set_pending_prompt(Some(PendingPromptContext {
-                            prompt_id: next_pid,
-                            chooser,
-                            request: req.clone(),
-                            owner: PromptOwner::ResolutionFrame,
-                        }));
-                        state.set_decision(DecisionState::Prompt { request: req });
-                        return Ok(Some(StepExecOutcome::Paused {
-                            prompt_id: next_pid,
-                            chooser,
-                        }));
-                    }
-                }
-                ChoiceAnswer::DonePicking => {
-                    if picked.len() < usize::from(min) {
-                        return Err(EngineError::IllegalAction(
-                            "fewer than minimum modes picked".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(EngineError::IllegalAction(
-                        "expected PickMode or DonePicking".into(),
-                    ));
-                }
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome =
-                super::resume_mode_choice_op(state, &step, chooser, purpose, &options, &picked)?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                StepExecOutcome::EnterSubframe => Ok(Some(StepExecOutcome::EnterSubframe)),
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::PlaceToken {
-            token,
-            candidates,
-            to_copy,
-            mut made,
-        } => {
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let host = crate::replace::picked_of_these(&candidates, &answer);
-            crate::stack::attach_as_it_enters(state, token, host);
-            super::zones_tokens::token_is_there(state, &step, token);
-            made.push(token);
-            match super::zones_tokens::copy_these(state, &step, to_copy, made)? {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::MoveCountersSelectTarget {
-            chooser,
-            from_id,
-            counter,
-            candidates,
-            remaining,
-            transfers,
-        } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction(
-                    "move counters target actor mismatch".into(),
-                ));
-            }
-            match answer {
-                ChoiceAnswer::PickObject { id } => {
-                    if !candidates.contains(&id) {
-                        return Err(EngineError::IllegalAction(
-                            "invalid move counters target".into(),
-                        ));
-                    }
-                    let next_pid = state.allocate_prompt_id();
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.pause_state = Some(StepPauseState::MoveCountersChooseAmount {
-                            chooser,
-                            from_id,
-                            counter,
-                            candidates,
-                            target_id: id,
-                            remaining,
-                            transfers,
-                        });
-                    }
-                    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                        fr.pending_prompt_id = Some(next_pid);
-                    }
-                    let req = ChoiceRequest::ChooseNumber {
-                        prompt_id: next_pid,
-                        min: 1,
-                        max: remaining.min(i32::MAX as u32) as i32,
-                    };
-                    state.set_pending_prompt(Some(PendingPromptContext {
-                        prompt_id: next_pid,
-                        chooser,
-                        request: req.clone(),
-                        owner: PromptOwner::ResolutionFrame,
-                    }));
-                    state.set_decision(DecisionState::Prompt { request: req });
-                    state.set_priority_player(chooser);
-                    Ok(Some(StepExecOutcome::Paused {
-                        prompt_id: next_pid,
-                        chooser,
-                    }))
-                }
-                ChoiceAnswer::DonePicking => {
-                    let step = current_step_cloned(state)
-                        .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-                    let outcome = super::counters_mods::finalize_interactive_move_counters(
-                        state, chooser, from_id, counter, transfers,
-                    )?;
-                    match outcome {
-                        StepExecOutcome::Done => {
-                            finish_accepted_step(state, &step);
-                            advance_active_pc(state);
-                            Ok(None)
-                        }
-                        other => Ok(Some(other)),
-                    }
-                }
-                _ => Err(EngineError::IllegalAction(
-                    "expected PickObject or DonePicking for MoveCounters".into(),
-                )),
-            }
-        }
-        StepPauseState::MoveCountersChooseAmount {
-            chooser,
-            from_id,
-            counter,
-            mut candidates,
-            target_id,
-            remaining,
-            mut transfers,
-        } => {
-            if actor != chooser {
-                return Err(EngineError::IllegalAction(
-                    "move counters amount actor mismatch".into(),
-                ));
-            }
-            let ChoiceAnswer::PickNumber { value } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected PickNumber for MoveCounters".into(),
-                ));
-            };
-            if value < 1 || (value as u32) > remaining {
-                return Err(EngineError::IllegalAction(format!(
-                    "move counters amount {value} outside 1..={remaining}"
-                )));
-            }
-            let chosen = value as u32;
-            transfers.push((target_id, chosen));
-            let new_remaining = remaining - chosen;
-            candidates.retain(|&id| {
-                id != from_id
-                    && state
-                        .object(id)
-                        .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-            });
-            if new_remaining > 0 && !candidates.is_empty() {
-                let next_pid = state.allocate_prompt_id();
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pause_state = Some(StepPauseState::MoveCountersSelectTarget {
-                        chooser,
-                        from_id,
-                        counter,
-                        candidates: candidates.clone(),
-                        remaining: new_remaining,
-                        transfers,
-                    });
-                }
-                if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                    fr.pending_prompt_id = Some(next_pid);
-                }
-                let req = ChoiceRequest::ChooseObjects {
-                    prompt_id: next_pid,
-                    candidates,
-                    min: 0,
-                    max: 1,
-                };
-                state.set_pending_prompt(Some(PendingPromptContext {
-                    prompt_id: next_pid,
-                    chooser,
-                    request: req.clone(),
-                    owner: PromptOwner::ResolutionFrame,
-                }));
-                state.set_decision(DecisionState::Prompt { request: req });
-                state.set_priority_player(chooser);
-                return Ok(Some(StepExecOutcome::Paused {
-                    prompt_id: next_pid,
-                    chooser,
-                }));
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = super::counters_mods::finalize_interactive_move_counters(
-                state, chooser, from_id, counter, transfers,
-            )?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::WaitingOnReplacement { .. } => Err(EngineError::IllegalAction(format!(
-            "prompt {prompt_id} is waiting on replacement, not direct choice"
-        ))),
-    }
+    did::note_number(state, what, who, 0);
+    Ok(goes_ahead)
 }
-
-/// Resumes an active `ResolutionFrame` after `replace::resume_and_finalize_replacement` finishes.
-pub(crate) fn handle_replacement_resume(
-    state: &mut GameState,
-    outcome: crate::choices::ReplacementResumeOutcome,
-    dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
-) -> Result<Option<StepExecOutcome>, EngineError> {
-    let pause = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pause_state.take());
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = None;
-    }
-
-    let Some(StepPauseState::WaitingOnReplacement {
-        batch_remaining,
-        batch_idx,
-        op_tag,
-    }) = pause
-    else {
-        return Ok(None);
-    };
-
-    let step = current_step_cloned(state)
-        .ok_or_else(|| EngineError::IllegalAction("missing step after replacement".into()))?;
-
-    match outcome {
-        crate::choices::ReplacementResumeOutcome::Paused { prompt_id, chooser } => {
-            set_waiting_on_replacement(state, prompt_id, batch_remaining, batch_idx, op_tag);
-            Ok(Some(StepExecOutcome::Paused { prompt_id, chooser }))
-        }
-        crate::choices::ReplacementResumeOutcome::ZoneMove(mv) => {
-            if op_tag == OP_TAG_DIG {
-                let res = super::library_hand::resume_dig_after_replacement(
-                    state,
-                    &step,
-                    mv,
-                    &batch_remaining,
-                    batch_idx,
-                )?;
-                if !matches!(res, StepExecOutcome::Done) {
-                    return Ok(Some(res));
-                }
-                finish_accepted_step(state, &step);
-                advance_active_pc(state);
-                let _ = dispatch_op;
-                return Ok(None);
-            }
-            let bind_as = step.bind_as.as_deref();
-            let moved_raw = if let MoveObjectOutcome::Moved(ref r) = mv {
-                Some(r.clone())
-            } else {
-                None
-            };
-            let mv_res = handle_zone_move_outcome(
-                state,
-                mv,
-                bind_as,
-                batch_remaining.clone(),
-                batch_idx,
-                op_tag,
-            )?;
-            match mv_res {
-                StepExecOutcome::Paused { prompt_id, chooser } => {
-                    return Ok(Some(StepExecOutcome::Paused { prompt_id, chooser }));
-                }
-                StepExecOutcome::EnterSubframe => {
-                    return Ok(Some(StepExecOutcome::EnterSubframe));
-                }
-                _ => {}
-            }
-
-            if op_tag == OP_TAG_SEARCH {
-                let mut cont = state
-                    .resolution_vms_mut()
-                    .last_mut()
-                    .and_then(|vm| vm.pending_continuation.take())
-                    .unwrap_or_default();
-                if let Some(ref raw) = moved_raw {
-                    cont.search_moved_ids.push(raw.new_id.unwrap_or(raw.old_id));
-                }
-                let fallback_actor = resolve_step_actor(state, &step);
-                let res = if cont.search_destinations.len() > 1 {
-                    super::library_hand::continue_or_finish_multi_dest_search(
-                        state,
-                        &step,
-                        cont.search_chooser.unwrap_or(fallback_actor),
-                        cont.search_searched_player.unwrap_or(fallback_actor),
-                        cont.search_candidates,
-                        cont.search_destinations,
-                        cont.search_dest_idx + 1,
-                        cont.search_moved_ids,
-                        cont.search_shuffle,
-                        cont.search_reveal,
-                    )?
-                } else {
-                    super::library_hand::finalize_search_picks_from(
-                        state,
-                        &step,
-                        cont.search_chooser.unwrap_or(fallback_actor),
-                        cont.search_searched_player.unwrap_or(fallback_actor),
-                        &batch_remaining,
-                        batch_idx + 1,
-                        &cont.search_destinations,
-                        cont.search_shuffle,
-                        cont.search_reveal,
-                        cont.search_tapped,
-                        cont.search_moved_ids,
-                    )?
-                };
-                if !matches!(res, StepExecOutcome::Done) {
-                    return Ok(Some(res));
-                }
-            } else {
-                if let Some(ref raw) = moved_raw {
-                    super::zones_tokens::apply_post_zone_move_effects(state, &step, op_tag, raw);
-                }
-                let res = super::zones_tokens::resume_zone_move_batch(
-                    state,
-                    &step,
-                    &batch_remaining,
-                    batch_idx + 1,
-                    op_tag,
-                )?;
-                if !matches!(res, StepExecOutcome::Done) {
-                    return Ok(Some(res));
-                }
-                if op_tag == OP_TAG_DISCARD {
-                    let cont_res = super::zones_tokens::continue_discard_remaining(state, &step)?;
-                    if !matches!(cont_res, StepExecOutcome::Done) {
-                        return Ok(Some(cont_res));
-                    }
-                }
-            }
-
-            finish_accepted_step(state, &step);
-            advance_active_pc(state);
-            let _ = dispatch_op;
-            Ok(None)
-        }
-        crate::choices::ReplacementResumeOutcome::EffectResolved(rep_out) => {
-            let res = super::resume_effect_replacement_op(
-                state,
-                &step,
-                op_tag,
-                *rep_out,
-                &batch_remaining,
-                batch_idx,
-            )?;
-            match res {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-    }
-}
-
-pub(crate) fn move_opts_for_zone(
-    _dest: Zone,
-    tapped: bool,
-    controller: Option<PlayerId>,
-    pos: ZonePosition,
-) -> MoveRawOptions {
-    MoveRawOptions {
-        controller,
-        to_player: controller,
-        position: pos,
-        enter_tapped: tapped,
-        ..Default::default()
-    }
-}
-
-pub(crate) fn active_legal_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
-    let Some(pp) = state.pending_prompt() else {
-        return Vec::new();
-    };
-    if pp.chooser != player || !matches!(pp.owner, PromptOwner::ResolutionFrame) {
-        return Vec::new();
-    }
-    let Some(vm) = state.resolution_vms().last() else {
-        return Vec::new();
-    };
-    let mut actions = Vec::new();
-    match &pp.request {
-        ChoiceRequest::YesNo { prompt_id, .. }
-        | ChoiceRequest::GuidedResolution { prompt_id, .. } => {
-            actions.push(Action::Answer {
-                prompt_id: *prompt_id,
-                answer: ChoiceAnswer::YesNo { value: true },
-            });
-            actions.push(Action::Answer {
-                prompt_id: *prompt_id,
-                answer: ChoiceAnswer::YesNo { value: false },
-            });
-        }
-        ChoiceRequest::ChooseObjects {
-            prompt_id,
-            candidates,
-            min,
-            max,
-        } => {
-            let picked = match vm.pause_state.as_ref() {
-                Some(StepPauseState::SelectionPick { selected, .. })
-                | Some(StepPauseState::SearchPick { selected, .. })
-                | Some(StepPauseState::DigPick { selected, .. }) => selected.as_slice(),
-                _ => &[],
-            };
-            if picked.len() < usize::from(*max) {
-                for &id in candidates {
-                    if !picked.contains(&id) {
-                        actions.push(Action::Answer {
-                            prompt_id: *prompt_id,
-                            answer: ChoiceAnswer::PickObject { id },
-                        });
-                    }
-                }
-            }
-            if picked.len() >= usize::from(*min) {
-                actions.push(Action::Answer {
-                    prompt_id: *prompt_id,
-                    answer: ChoiceAnswer::DonePicking,
-                });
-            }
-        }
-        ChoiceRequest::ChooseMode {
-            prompt_id,
-            option_count,
-            min,
-            ..
-        } => {
-            let (picked, allow_dup) = match vm.pause_state.as_ref() {
-                Some(StepPauseState::ChooseMode {
-                    picked,
-                    allow_duplicates,
-                    ..
-                }) => (picked.as_slice(), *allow_duplicates),
-                _ => (&[][..], false),
-            };
-            for idx in 0..*option_count {
-                if allow_dup || !picked.contains(&idx) {
-                    actions.push(Action::Answer {
-                        prompt_id: *prompt_id,
-                        answer: ChoiceAnswer::PickMode { index: idx },
-                    });
-                }
-            }
-            if picked.len() >= usize::from(*min) {
-                actions.push(Action::Answer {
-                    prompt_id: *prompt_id,
-                    answer: ChoiceAnswer::DonePicking,
-                });
-            }
-        }
-        ChoiceRequest::ChooseNumber {
-            prompt_id,
-            min,
-            max,
-        } => {
-            if min <= max {
-                let count = (i64::from(*max) - i64::from(*min) + 1).min(64);
-                for off in 0..count {
-                    actions.push(Action::Answer {
-                        prompt_id: *prompt_id,
-                        answer: ChoiceAnswer::PickNumber {
-                            value: (*min as i64 + off) as i32,
-                        },
-                    });
-                }
-                if i64::from(*max) >= i64::from(*min) + 64 {
-                    actions.push(Action::Answer {
-                        prompt_id: *prompt_id,
-                        answer: ChoiceAnswer::PickNumber { value: *max },
-                    });
-                }
-            }
-        }
-        ChoiceRequest::OrderObjects { prompt_id, objects } => {
-            for &id in objects {
-                actions.push(Action::Answer {
-                    prompt_id: *prompt_id,
-                    answer: ChoiceAnswer::OrderNext { id },
-                });
-            }
-        }
-        ChoiceRequest::ChooseReplacement {
-            prompt_id,
-            option_count,
-        } => {
-            for idx in 0..*option_count {
-                actions.push(Action::Answer {
-                    prompt_id: *prompt_id,
-                    answer: ChoiceAnswer::PickReplacement { index: idx },
-                });
-            }
-        }
-    }
-    actions.push(Action::Concede);
-    actions
-}
-
-#[allow(dead_code)]
-fn _keep_imports_used(_: ReplacementOutcome) {}

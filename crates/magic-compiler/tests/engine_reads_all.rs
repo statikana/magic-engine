@@ -170,7 +170,7 @@ fn does_nothing(e: &syn::Expr) -> bool {
                         || matches!(a, Expr::Path(p) if p.path.segments.last().unwrap().ident == "Done")
                 }),
                 // Asks the players to do it by hand.
-                "Err" | "handle_phase2_op" => true,
+                "Err" | "not_written_yet" => true,
                 "new" | "empty" | "default" => c.args.is_empty(),
                 _ => false,
             }
@@ -243,11 +243,7 @@ impl<'a> Visit<'a> for Read {
             return;
         }
         let outer = std::mem::take(&mut self.calls);
-        if self
-            .within
-            .last()
-            .is_some_and(|w| w == "dispatch_effect_op")
-        {
+        if self.within.last().is_some_and(|w| w == "perform") {
             let mut calls = Calls::default();
             calls.visit_expr(&a.body);
             self.calls = calls.0;
@@ -491,18 +487,19 @@ const FINE: &[(&str, &str)] = &[
         "EffectOp::animate.still_a_land",
         "types only go when set_types says so",
     ),
-    ("DigSpec.rest_order", "nobody sees the order at the bottom"),
-    ("DigSpec.rest_random", "nobody sees the order at the bottom"),
-    (
-        "EffectOp::move.random_order",
-        "nobody sees the order at the bottom",
-    ),
     ("DigRestOrder::", "nobody sees the order at the bottom"),
     (
         "RuleMod::opponentsCantCastDuringYourTurn.spells_only",
         "spells are what it stops",
     ),
     ("PlayFromExileDuration::asLongAsExiled", "it never ends"),
+    (
+        "LibraryPosition::top",
+        "where it goes when nothing else is said",
+    ),
+    ("OptionalMode::doIfPaid", "what isn't \"unless\""),
+    ("ExileUntilHitAction::none", "it stays where it is"),
+    ("ExileUntilHitAction::stayExiled", "it stays where it is"),
 ];
 
 const LIST: &str = "src/unread.txt";

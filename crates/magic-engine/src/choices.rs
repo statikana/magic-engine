@@ -11,7 +11,6 @@ pub use crate::replace::ReplacementResumeOutcome;
 use crate::replace::{legal_replacement_actions, resume_and_finalize_replacement};
 use crate::state::{
     CastingPromptKind, CostPromptKind, EngineError, GameState, PromptOwner, ReplacementResumeHook,
-    StepPauseState,
 };
 use crate::triggers::{flush_triggers, resume_trigger_order};
 use crate::zones::MoveObjectOutcome;
@@ -162,7 +161,6 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     } => picked,
                     _ => &[],
                 },
-                PromptOwner::ResolutionFrame => crate::effects::active_selection_picked(state),
                 _ => &[],
             };
             if picked.len() < usize::from(*max) {
@@ -236,30 +234,13 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     });
                 }
             } else {
-                let (picked, allow_dup): (&[u16], bool) = match &pp.owner {
-                    PromptOwner::ResolutionFrame => state
-                        .resolution_vms()
-                        .last()
-                        .and_then(|vm| match &vm.pause_state {
-                            Some(StepPauseState::ChooseMode {
-                                picked,
-                                allow_duplicates,
-                                ..
-                            }) => Some((picked.as_slice(), *allow_duplicates)),
-                            _ => None,
-                        })
-                        .unwrap_or((&[], false)),
-                    _ => (&[], false),
-                };
-                for idx in 0..*option_count {
-                    if allow_dup || !picked.contains(&idx) {
-                        actions.push(Action::Answer {
-                            prompt_id: *prompt_id,
-                            answer: ChoiceAnswer::PickMode { index: idx },
-                        });
-                    }
+                for index in 0..*option_count {
+                    actions.push(Action::Answer {
+                        prompt_id: *prompt_id,
+                        answer: ChoiceAnswer::PickMode { index },
+                    });
                 }
-                if picked.len() >= usize::from(*min) {
+                if *min == 0 {
                     actions.push(Action::Answer {
                         prompt_id: *prompt_id,
                         answer: ChoiceAnswer::DonePicking,
@@ -366,17 +347,6 @@ pub fn apply_choice_answer(
                     return on_replacement_resumed_during_casting(state, mv);
                 }
                 match state.take_pending_replacement_resume() {
-                    Some(ReplacementResumeHook::ResolutionFrame) => {
-                        let res = crate::effects::resume_after_replacement(
-                            state,
-                            ReplacementResumeOutcome::ZoneMove(mv),
-                        )?;
-                        if matches!(res, crate::effects::FrameOutcome::Completed) {
-                            crate::stack::finish_or_resume_stack_resolution(state)?;
-                            let _ = crate::turn::grant_priority_with_sba_and_triggers(state)?;
-                        }
-                        Ok(())
-                    }
                     Some(ReplacementResumeHook::StackResolutionFinish {
                         attach_target,
                         is_adventure,
@@ -445,17 +415,6 @@ pub fn apply_choice_answer(
                     return on_effect_replacement_resumed_during_casting(state, *outcome);
                 }
                 match state.take_pending_replacement_resume() {
-                    Some(ReplacementResumeHook::ResolutionFrame) => {
-                        let res = crate::effects::resume_after_replacement(
-                            state,
-                            ReplacementResumeOutcome::EffectResolved(outcome),
-                        )?;
-                        if matches!(res, crate::effects::FrameOutcome::Completed) {
-                            crate::stack::finish_or_resume_stack_resolution(state)?;
-                            let _ = crate::turn::grant_priority_with_sba_and_triggers(state)?;
-                        }
-                        Ok(())
-                    }
                     Some(ReplacementResumeHook::StackResolutionFinish { .. }) => {
                         let _ = crate::sba::check_sbas(state)?;
                         flush_triggers(state);
@@ -541,28 +500,18 @@ pub fn apply_choice_answer(
             after_mana(state, made)
         }
         PromptOwner::Payment(_) => {
-            let (prompt, outcome) = payment::answer(state, player, prompt_id, answer)?;
+            let (after, outcome) = payment::answer(state, player, prompt_id, answer)?;
             let payment::Outcome::Ready(payment) = outcome else {
                 return Ok(());
             };
-            if matches!(prompt.after, After::ManaAbility { .. }) {
-                let made = crate::mana::make_mana_after_all(state, &prompt.after, payment)?;
+            if matches!(after, After::ManaAbility { .. }) {
+                let made = crate::mana::make_mana_after_all(state, &after, payment)?;
                 return after_mana(state, made);
             }
-            if !prompt.after.is_resolving() {
-                return crate::casting::finish_special_action(state, &prompt.after, payment);
-            }
-            let outcome =
-                crate::effects::resume_after_payment(state, &prompt.after, Some(payment))?;
-            after_resolution(state, outcome)
+            crate::casting::finish_special_action(state, &after, payment)
         }
         PromptOwner::Casting(_) => resume_casting_prompt(state, player, prompt_id, answer),
         PromptOwner::CostPayment(_) => resume_cost_payment_prompt(state, player, prompt_id, answer),
-        PromptOwner::ResolutionFrame => {
-            let outcome =
-                crate::effects::resume_resolution_frame(state, player, prompt_id, answer)?;
-            after_resolution(state, outcome)
-        }
         PromptOwner::Sba(_) => {
             let in_cleanup = state.pending_sba_in_cleanup();
             let outcome = crate::sba::resume_sba_prompt(state, player, prompt_id, answer)?;

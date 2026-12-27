@@ -1,35 +1,32 @@
 use magic_ir::{
-    CardTypeMask, ColorMask, DelayedTriggerPayload, DigKeepTo, DigRestTo, DigSpec, EffectStep,
-    ExileUntilHitAction, ExileUntilRest, ManaProduction, ManaRestrictionTag,
-    ManaSpendingRestriction, PileSplitSpec, PlayFromExileDuration, RuleMod, SearchDestination,
-    SearchSpec, SelectionMod, SubtypeId, TokenSpec, Zone, ZoneMask,
+    CardTypeMask, ColorMask, DelayedTriggerPayload, DigKeepTo, DigPartition, DigRestOrder,
+    DigRestTo, DigSpec, EffectStep, ExileUntilHitAction, ExileUntilRest, ManaProduction,
+    ManaRestrictionTag, ManaSpendingRestriction, PileSide, PileSplitSpec, PlayFromExileDuration,
+    RuleMod, SearchDestination, SearchSpec, SelectionMod, SubtypeId, TokenSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
-use crate::action::{ChoiceRequest, DecisionState};
 use crate::ask::{self, About, Stop};
 use crate::did::{self, What};
-use crate::eval::{BoardView, EvalContext, evaluate_amount, resolve_player_ref};
+use crate::eval::{BoardView, EvalContext, evaluate_amount, object_mana_value, resolve_player_ref};
 use crate::events::{AtomicEventKind, emit_event};
-use crate::filter::{find_objects, matches_object_filter};
+use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
 use crate::mana;
-use crate::replace::{self, ReplacementOutcome, ReplacementResult};
-use crate::state::{
-    ControlFlowFrame, DigMoveRole, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
-    ModePausePurpose, NumberPausePurpose, PendingPromptContext, PendingStepContinuation,
-    PlayableFromExileState, PromptOwner, StepPauseState,
+use crate::replace::{self, ReplacementOutcome};
+use crate::state::{DirtyMask, FaceDownKind, FaceDownSpec, GameState, PlayableFromExileState};
+use crate::triggers::apnap_player_order;
+use crate::zones::{
+    self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, MoveRawOutcome, ZonePosition,
 };
-use crate::zones::{self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, ZonePosition};
 
-use super::counters_mods::apply_resolved_put_counters;
+use super::counters_mods::add_counters;
 use super::vm::{
-    OP_TAG_DIG, OP_TAG_DRAW, OP_TAG_SEARCH, SelectionResult, StepExecOutcome, append_step_binding,
-    move_opts_for_zone, note_revealed, record_step_bindings, resolve_selection_mod,
+    StepExecOutcome, append_step_binding, choose, note_moved, note_revealed, record_step_bindings,
     resolve_selector_objects, resolve_selector_targets, resolve_step_actor, resolve_step_amount,
-    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
+    resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
-use super::zones_tokens::apply_resolved_create_token;
+use super::zones_tokens::{create_tokens, discard, sacrifice_these};
 
 pub(crate) fn exec_add_mana(
     state: &mut GameState,
@@ -39,7 +36,7 @@ pub(crate) fn exec_add_mana(
     restriction_spec: Option<&ManaSpendingRestriction>,
     retain_until_eot: bool,
     delayed_rider: Option<&DelayedTriggerPayload>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let src = vm_source(state);
     let mult = if mana::add_mana_ignores_step_amount(production) {
@@ -68,7 +65,7 @@ pub(crate) fn exec_retain_mana(
     state: &mut GameState,
     step: &EffectStep,
     colors: ColorMask,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     if let Some(p) = state.player_mut(actor) {
         let masks = [
@@ -92,12 +89,12 @@ pub(crate) fn exec_retain_mana(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn apply_resolved_draw(
+fn apply_resolved_draw(
     state: &mut GameState,
-    step: &EffectStep,
     outcome: &ReplacementOutcome,
     reveal_drawn: bool,
-) -> Result<(), EngineError> {
+    bind_as: Option<&str>,
+) -> Result<(), Stop> {
     if outcome.mods.skipped {
         did::note_number(state, What::Drew, None, 0);
         return Ok(());
@@ -133,7 +130,6 @@ pub(crate) fn apply_resolved_draw(
     };
 
     let mut drawn = 0u32;
-    let bind_as = step.bind_as.as_deref();
     let _ = source;
 
     // Handle Abundance replacement (land vs nonland)
@@ -166,7 +162,7 @@ pub(crate) fn apply_resolved_draw(
                     .and_then(|p| p.library.get(idx).copied())
             {
                 let mv = zones::move_object(state, cid, Zone::Hand, Default::default(), None)?;
-                if let MoveObjectOutcome::Moved(raw) = mv {
+                if let MoveObjectOutcome::Moved(raw) = ask::settled(state, mv)? {
                     let final_id = raw.new_id.unwrap_or(raw.old_id);
                     if reveal_drawn {
                         zones::reveal_to_all(state, final_id);
@@ -203,36 +199,22 @@ pub(crate) fn apply_resolved_draw(
     Ok(())
 }
 
-pub(crate) fn run_draw_players(
+/// This many cards each. Somebody else may get them, or something else happens instead.
+pub(crate) fn draw(
     state: &mut GameState,
-    step: &EffectStep,
-    players: &[PlayerId],
+    player: PlayerId,
     count: u32,
     reveal_drawn: bool,
-) -> Result<StepExecOutcome, EngineError> {
+    bind_as: Option<&str>,
+) -> Result<(), Stop> {
     if count == 0 {
         did::note_number(state, What::Drew, None, 0);
-        return Ok(StepExecOutcome::Done);
+        return Ok(());
     }
-    let src = vm_source(state);
-    for (idx, &pid) in players.iter().enumerate() {
-        match replace::resolve_draw(state, pid, count, src)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                        remaining_players: players[idx + 1..].iter().copied().collect(),
-                        ..Default::default()
-                    }));
-                }
-                set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_DRAW);
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_draw(state, step, &out, reveal_drawn)?;
-            }
-        }
-    }
-    Ok(StepExecOutcome::Done)
+    let source = vm_source(state);
+    let out = replace::resolve_draw(state, player, count, source)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_draw(state, &out, reveal_drawn, bind_as)
 }
 
 pub(crate) fn exec_draw(
@@ -240,103 +222,30 @@ pub(crate) fn exec_draw(
     step: &EffectStep,
     up_to: bool,
     reveal_drawn: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let count = resolve_step_amount(state, step, 1).max(0) as u32;
+) -> Result<StepExecOutcome, Stop> {
+    let count = resolve_step_amount(state, step, 1).max(0);
     if count == 0 {
         did::note_number(state, What::Drew, None, 0);
-        return Ok(StepExecOutcome::Done);
     }
-
-    if up_to && let Some(&chooser) = players.first() {
-        let prompt_id = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                remaining_players: players[1..].iter().copied().collect(),
-                ..Default::default()
-            }));
-            vm.pause_state = Some(StepPauseState::ChooseNumber {
-                chooser,
-                purpose: NumberPausePurpose::UpToDraw,
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::ChooseNumber {
-            prompt_id,
-            min: 0,
-            max: count as i32,
+    for player in resolve_target_players(state, step) {
+        let count = if up_to {
+            ask::number(state, player, About::Draw, 0..=count)?
+        } else {
+            count
         };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(chooser);
-        return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+        draw(
+            state,
+            player,
+            count as u32,
+            reveal_drawn,
+            step.bind_as.as_deref(),
+        )?;
     }
-
-    run_draw_players(state, step, &players, count, reveal_drawn)
-}
-
-pub(crate) fn resume_up_to_draw(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    count: i32,
-    reveal_drawn: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let rem = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pending_continuation.take())
-        .map(|c| c.remaining_players)
-        .unwrap_or_default();
-    let n = count.max(0) as u32;
-    if n == 0 {
-        did::note_number(state, What::Drew, None, 0);
-        if !rem.is_empty() {
-            let max_c = resolve_step_amount(state, step, 1).max(0) as u32;
-            return run_draw_players(state, step, &rem, max_c, reveal_drawn);
-        }
-        return Ok(StepExecOutcome::Done);
-    }
-    let src = vm_source(state);
-    match replace::resolve_draw(state, chooser, n, src)? {
-        ReplacementResult::Paused {
-            prompt_id,
-            chooser: rep_chooser,
-        } => {
-            if !rem.is_empty()
-                && let Some(vm) = state.resolution_vms_mut().last_mut()
-            {
-                vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                    remaining_players: rem,
-                    ..Default::default()
-                }));
-            }
-            set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_DRAW);
-            Ok(StepExecOutcome::Paused {
-                prompt_id,
-                chooser: rep_chooser,
-            })
-        }
-        ReplacementResult::Resolved(out) => {
-            apply_resolved_draw(state, step, &out, reveal_drawn)?;
-            if !rem.is_empty() {
-                let max_c = resolve_step_amount(state, step, 1).max(0) as u32;
-                return run_draw_players(state, step, &rem, max_c, reveal_drawn);
-            }
-            Ok(StepExecOutcome::Done)
-        }
-    }
+    Ok(StepExecOutcome::Done)
 }
 
 /// The top `n` cards of a library, the top one first.
-fn top_cards(state: &GameState, player: PlayerId, n: usize) -> Vec<ObjectId> {
+pub(crate) fn top_cards(state: &GameState, player: PlayerId, n: usize) -> Vec<ObjectId> {
     let library = state.player(player).map_or(&[][..], |p| &p.library);
     library.iter().rev().take(n).copied().collect()
 }
@@ -347,24 +256,24 @@ fn not_in(cards: &[ObjectId], gone: &[ObjectId]) -> Vec<ObjectId> {
 }
 
 /// CR 701.22a
-pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
+pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
     let cards = top_cards(state, player, n);
-    let below = ask::which(state, player, About::Scry, cards.clone(), 0, n)?;
+    let below = ask::which(state, player, About::Scry, cards.clone(), 0..=n)?;
     let top = ask::order(state, player, About::OnTop, not_in(&cards, &below))?;
     zones::rearrange_library(state, player, &cards, &top, &below)?;
     let amount = cards.len() as u16;
     emit_event(state, AtomicEventKind::Scry { player, amount });
-    Ok(())
+    Ok(StepExecOutcome::Done)
 }
 
 /// CR 701.25a
-pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
+pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
     let cards = top_cards(state, player, n);
-    let gone = ask::which(state, player, About::Surveil, cards.clone(), 0, n)?;
+    let gone = ask::which(state, player, About::Surveil, cards.clone(), 0..=n)?;
     let top = ask::order(state, player, About::OnTop, not_in(&cards, &gone))?;
     for &id in &gone {
         let moved = zones::move_object(state, id, Zone::Graveyard, Default::default(), None)?;
@@ -379,28 +288,29 @@ pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<(), St
             graveyard_count: gone.len() as u16,
         },
     );
-    Ok(())
+    Ok(StepExecOutcome::Done)
 }
 
-/// "Look at the top three cards of your library, then put them back in any order."
+/// "Look at the top three cards of target player's library, then put them back in any order."
 pub(crate) fn look_and_reorder(
     state: &mut GameState,
     step: &EffectStep,
     may_shuffle: bool,
-) -> Result<(), Stop> {
+) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
-    let cards = top_cards(state, player, n);
-    for &id in &cards {
-        zones::reveal_to_player(state, id, player);
+    for whose in resolve_target_players(state, step) {
+        let cards = top_cards(state, whose, n);
+        for &id in &cards {
+            zones::reveal_to_player(state, id, player);
+        }
+        let top = ask::order(state, player, About::OnTop, cards.clone())?;
+        zones::rearrange_library(state, whose, &cards, &top, &[])?;
+        if may_shuffle && ask::yes(state, player, About::Shuffle)? {
+            shuffle(state, whose)?;
+        }
     }
-    let top = ask::order(state, player, About::OnTop, cards.clone())?;
-    zones::rearrange_library(state, player, &cards, &top, &[])?;
-    if may_shuffle && ask::yes(state, player, About::Shuffle)? {
-        zones::shuffle_library(state, player, 0)?;
-        emit_event(state, AtomicEventKind::LibraryShuffled { player });
-    }
-    Ok(())
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_search(
@@ -408,7 +318,7 @@ pub(crate) fn exec_search(
     step: &EffectStep,
     spec: &SearchSpec,
     tapped: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let chooser = resolve_step_actor(state, step);
     let searched_player = match spec.searched_player.as_ref() {
         Some(pr) => with_vm_eval(state, |ctx, _| {
@@ -446,1004 +356,414 @@ pub(crate) fn exec_search(
     };
     let shuffle_library = !spec.shuffle_only_if_library || zones_mask.contains(ZoneMask::LIBRARY);
 
-    let mut candidates: Vec<ObjectId> = with_vm_eval(state, |ctx, _| {
-        let mut cands = Vec::new();
-        let Some(sp) = state.player(searched_player) else {
-            return cands;
+    let found = |state: &GameState| -> Vec<ObjectId> {
+        let Some(p) = state.player(searched_player) else {
+            return Vec::new();
         };
-        if zones_mask.contains(ZoneMask::LIBRARY) {
-            let lib_slice: &[ObjectId] = match top_n_limit {
-                Some(n) => {
-                    let take_n = usize::from(n).min(sp.library.len());
-                    &sp.library[sp.library.len() - take_n..]
-                }
-                None => &sp.library,
+        let seen = top_n_limit.map_or(usize::MAX, usize::from);
+        let mut all: Vec<ObjectId> = Vec::new();
+        for (zone, cards) in [
+            (ZoneMask::LIBRARY, &p.library),
+            (ZoneMask::HAND, &p.hand),
+            (ZoneMask::GRAVEYARD, &p.graveyard),
+            (ZoneMask::EXILE, &p.exile),
+        ] {
+            if zones_mask.contains(zone) && zone == ZoneMask::LIBRARY {
+                all.extend(cards.iter().rev().take(seen));
+            } else if zones_mask.contains(zone) {
+                all.extend(cards);
+            }
+        }
+        with_vm_eval(state, |ctx, _| {
+            all.retain(|&id| matches_object_filter(state, id, &spec.filter, ctx));
+        });
+        if spec.different_names {
+            let mut names = Vec::new();
+            all.retain(|&id| {
+                let name = printed_name(state, id);
+                let new = !names.contains(&name);
+                names.push(name);
+                new
+            });
+        }
+        all
+    };
+    let all = found(state);
+    // "For each creature exiled this way, search for a card": as many as that is.
+    let wanted = match step.amount.as_deref() {
+        None | Some(magic_ir::Amount::Const { .. }) => i32::from(spec.count),
+        Some(_) => resolve_step_amount(state, step, 1).max(0),
+    } as usize;
+    // CR 701.23b: whoever looks for a certain kind of card may find none.
+    let may_fail = spec.up_to || spec.stated_quality;
+    let mut found: Vec<(&SearchDestination, Vec<ObjectId>)> = Vec::new();
+    let places = &spec.destinations;
+    if places.windows(2).any(|two| two[0] != two[1]) {
+        // One goes here and one goes there.
+        let mut left = all;
+        for to in places {
+            let least = usize::from(!may_fail);
+            let one = ask::which(state, chooser, About::Search, left.clone(), least..=1)?;
+            let Some(&id) = one.first() else {
+                break;
             };
-            for &id in lib_slice.iter().rev() {
-                if matches_object_filter(state, id, &spec.filter, ctx) {
-                    cands.push(id);
-                }
-            }
+            let name = printed_name(state, id);
+            left.retain(|&o| o != id && !(spec.different_names && printed_name(state, o) == name));
+            found.push((to, one));
         }
-        if zones_mask.contains(ZoneMask::HAND) {
-            for &id in &sp.hand {
-                if matches_object_filter(state, id, &spec.filter, ctx) {
-                    cands.push(id);
-                }
-            }
-        }
-        if zones_mask.contains(ZoneMask::GRAVEYARD) {
-            for &id in &sp.graveyard {
-                if matches_object_filter(state, id, &spec.filter, ctx) {
-                    cands.push(id);
-                }
-            }
-        }
-        if zones_mask.contains(ZoneMask::EXILE) {
-            for &id in &sp.exile {
-                if matches_object_filter(state, id, &spec.filter, ctx) {
-                    cands.push(id);
-                }
-            }
-        }
-        cands
-    });
-
-    if spec.different_names {
-        let mut seen_names: Vec<String> = Vec::new();
-        candidates.retain(|&id| {
-            let name = state
-                .object(id)
-                .and_then(|o| state.db().get(o.card_def))
-                .map(|c| c.name.clone())
-                .unwrap_or_default();
-            if seen_names.contains(&name) {
-                false
-            } else {
-                seen_names.push(name);
-                true
-            }
-        });
+    } else if let Some(to) = places.first() {
+        let least = if may_fail { 0 } else { wanted };
+        let picked = ask::which(state, chooser, About::Search, all, least..=wanted)?;
+        found.push((to, picked));
     }
-
-    let is_multi_dest = spec.destinations.len() > 1;
-    let eff_tapped = if is_multi_dest {
-        false
-    } else {
-        tapped || spec.destinations.first().is_some_and(|d| d.tapped)
-    };
-    let max = if is_multi_dest {
-        if candidates.is_empty() { 0 } else { 1 }
-    } else {
-        // "For each creature exiled this way, search for a card": as many as that is.
-        let wanted = match step.amount.as_deref() {
-            None | Some(magic_ir::Amount::Const { .. }) => spec.count,
-            Some(_) => resolve_step_amount(state, step, 1).clamp(0, i32::from(u16::MAX)) as u16,
-        };
-        wanted.min(candidates.len() as u16)
-    };
-    if max == 0 || candidates.is_empty() {
-        return finalize_search_picks(
-            state,
-            step,
-            chooser,
-            searched_player,
-            Vec::new(),
-            &spec.destinations,
-            shuffle_library,
-            spec.reveal,
-            eff_tapped,
-        );
+    // "Then shuffle and put that card on top": what stays in the library waits for that.
+    let (stays, goes): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(to, _)| to.zone == Zone::Library);
+    let mut moved = Vec::new();
+    for (to, ids) in goes {
+        moved.extend(put_found(state, step, chooser, &ids, to, spec, tapped)?);
     }
-
-    let min = if spec.up_to || spec.stated_quality {
-        0
-    } else {
-        max
-    };
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::SearchPick {
-            chooser,
-            searched_player,
-            candidates: candidates.clone(),
-            selected: Vec::new(),
-            min,
-            max,
-            destinations: spec.destinations.clone(),
-            dest_idx: 0,
-            moved_ids: Vec::new(),
-            shuffle_library,
-            reveal: spec.reveal,
-            tapped: eff_tapped,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseObjects {
-        prompt_id,
-        candidates,
-        min,
-        max,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_multi_dest_search(
-    state: &mut GameState,
-    step: &EffectStep,
-    searched_player: PlayerId,
-    moved_ids: Vec<ObjectId>,
-    shuffle_library: bool,
-) -> Result<StepExecOutcome, EngineError> {
     if shuffle_library {
-        zones::shuffle_library(state, searched_player, 0)?;
-        emit_event(
-            state,
-            AtomicEventKind::LibraryShuffled {
-                player: searched_player,
-            },
-        );
+        shuffle(state, searched_player)?;
     }
-    emit_event(
-        state,
-        AtomicEventKind::LibrarySearched {
-            player: searched_player,
-        },
-    );
-    if moved_ids.is_empty() {
+    for (to, ids) in stays.into_iter().filter(|(to, _)| to.on_top) {
+        let mut ids = ask::order(state, chooser, About::OnTop, ids)?;
+        ids.reverse();
+        moved.extend(put_found(state, step, chooser, &ids, to, spec, false)?);
+    }
+    let player = searched_player;
+    emit_event(state, AtomicEventKind::LibrarySearched { player });
+    if moved.is_empty() {
         record_step_bindings(state, step.bind_as.as_deref(), &[]);
-    }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pending_continuation = None;
     }
     Ok(StepExecOutcome::Done)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn continue_or_finish_multi_dest_search(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    searched_player: PlayerId,
-    mut rem_candidates: Vec<ObjectId>,
-    destinations: Vec<SearchDestination>,
-    next_dest_idx: usize,
-    moved_ids: Vec<ObjectId>,
-    shuffle_library: bool,
-    reveal: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    rem_candidates.retain(|&id| state.object(id).is_some());
-    if next_dest_idx < destinations.len() && !rem_candidates.is_empty() {
-        let next_min = if let magic_ir::EffectOp::Search { spec, .. } = &step.op {
-            if spec.up_to || spec.stated_quality {
-                0
-            } else {
-                1
-            }
-        } else {
-            0
-        };
-        let next_pid = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::SearchPick {
-                chooser,
-                searched_player,
-                candidates: rem_candidates.clone(),
-                selected: Vec::new(),
-                min: next_min,
-                max: 1,
-                destinations,
-                dest_idx: next_dest_idx,
-                moved_ids,
-                shuffle_library,
-                reveal,
-                tapped: false,
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(next_pid);
-        }
-        let req = ChoiceRequest::ChooseObjects {
-            prompt_id: next_pid,
-            candidates: rem_candidates,
-            min: next_min,
-            max: 1,
-        };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id: next_pid,
-            chooser,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(chooser);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id: next_pid,
-            chooser,
-        });
-    }
-    finish_multi_dest_search(state, step, searched_player, moved_ids, shuffle_library)
+fn printed_name(state: &GameState, id: ObjectId) -> Option<String> {
+    let card = state.db().get(state.object(id)?.card_def)?;
+    Some(card.name.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn advance_multi_dest_search(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    searched_player: PlayerId,
-    candidates: Vec<ObjectId>,
-    destinations: Vec<SearchDestination>,
-    dest_idx: usize,
-    mut moved_ids: Vec<ObjectId>,
-    shuffle_library: bool,
-    reveal: bool,
-    picked_id: ObjectId,
-) -> Result<StepExecOutcome, EngineError> {
-    let dest_spec = destinations
-        .get(dest_idx)
-        .or_else(|| destinations.first())
-        .cloned()
-        .unwrap_or(SearchDestination {
-            zone: Zone::Hand,
-            tapped: false,
-            on_top: false,
-            attached_to: None,
-        });
-    let different_names = matches!(
-        &step.op,
-        magic_ir::EffectOp::Search { spec, .. } if spec.different_names
-    );
-    let picked_name = if different_names {
-        state
-            .object(picked_id)
-            .and_then(|o| state.db().get(o.card_def))
-            .map(|c| c.name.clone())
-    } else {
-        None
-    };
-    let mut rem_candidates: Vec<ObjectId> = candidates
-        .into_iter()
-        .filter(|&cid| {
-            if cid == picked_id {
-                return false;
-            }
-            if let Some(ref pname) = picked_name {
-                let cname = state
-                    .object(cid)
-                    .and_then(|o| state.db().get(o.card_def))
-                    .map(|c| c.name.as_str());
-                if cname == Some(pname.as_str()) {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
-
-    if reveal {
-        zones::reveal_to_all(state, picked_id);
-    }
-    let pos = if dest_spec.on_top {
-        ZonePosition::Top
-    } else {
-        ZonePosition::Default
-    };
-    let mut opts = move_opts_for_zone(dest_spec.zone, dest_spec.tapped, Some(chooser), pos);
-    let onto = dest_spec.attached_to.as_deref();
-    opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
-    match zones::move_object(state, picked_id, dest_spec.zone, opts, None)? {
-        MoveObjectOutcome::Moved(raw) => {
-            let final_id = raw.new_id.unwrap_or(raw.old_id);
-            moved_ids.push(final_id);
-            append_step_binding(state, step.bind_as.as_deref(), final_id, raw.lki);
-        }
-        MoveObjectOutcome::Paused {
-            prompt_id,
-            chooser: rep_chooser,
-        } => {
-            rem_candidates.retain(|&id| state.object(id).is_some());
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                    search_moved_ids: moved_ids,
-                    search_destinations: destinations,
-                    search_dest_idx: dest_idx,
-                    search_different_names: different_names,
-                    search_candidates: rem_candidates,
-                    search_searched_player: Some(searched_player),
-                    search_chooser: Some(chooser),
-                    search_shuffle: shuffle_library,
-                    search_reveal: reveal,
-                    search_tapped: false,
-                    ..Default::default()
-                }));
-            }
-            set_waiting_on_replacement(state, prompt_id, vec![picked_id], 0, OP_TAG_SEARCH);
-            return Ok(StepExecOutcome::Paused {
-                prompt_id,
-                chooser: rep_chooser,
-            });
-        }
-        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.subframes.push(ControlFlowFrame::SubSteps {
-                    steps,
-                    step_pc: 0,
-                    event_object: Some(object),
-                    event_player: None,
-                    event_amount: None,
-                });
-            }
-            return Ok(StepExecOutcome::EnterSubframe);
-        }
-        MoveObjectOutcome::Skipped { .. } => {}
-    }
-
-    continue_or_finish_multi_dest_search(
-        state,
-        step,
-        chooser,
-        searched_player,
-        rem_candidates,
-        destinations,
-        dest_idx + 1,
-        moved_ids,
-        shuffle_library,
-        reveal,
-    )
+pub(crate) fn shuffle(state: &mut GameState, player: PlayerId) -> Result<(), Stop> {
+    zones::shuffle_library(state, player, 0)?;
+    did::note_number(state, What::Shuffled, player, 0);
+    emit_event(state, AtomicEventKind::LibraryShuffled { player });
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finalize_search_picks_from(
+/// Puts what was found where it goes, all at once.
+fn put_found(
     state: &mut GameState,
     step: &EffectStep,
     chooser: PlayerId,
-    searched_player: PlayerId,
-    selected: &[ObjectId],
-    start_idx: usize,
-    destinations: &[SearchDestination],
-    shuffle_library: bool,
-    reveal: bool,
+    found: &[ObjectId],
+    to: &SearchDestination,
+    spec: &SearchSpec,
     tapped: bool,
-    mut moved_ids: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    for (off, &id) in selected[start_idx..].iter().enumerate() {
-        let idx = start_idx + off;
-        let dest_spec = destinations
-            .get(idx)
-            .or_else(|| destinations.first())
-            .cloned()
-            .unwrap_or(SearchDestination {
-                zone: Zone::Hand,
-                tapped: false,
-                on_top: false,
-                attached_to: None,
-            });
-        if reveal {
-            zones::reveal_to_all(state, id);
-        }
-        let pos = if dest_spec.on_top {
+) -> Result<Vec<ObjectId>, Stop> {
+    let onto = to.attached_to.as_deref();
+    let opts = MoveRawOptions {
+        controller: Some(chooser),
+        to_player: Some(chooser),
+        enter_tapped: tapped || to.tapped,
+        position: if to.on_top {
             ZonePosition::Top
         } else {
             ZonePosition::Default
-        };
-        let mut opts = move_opts_for_zone(
-            dest_spec.zone,
-            tapped || dest_spec.tapped,
-            Some(chooser),
-            pos,
-        );
-        let onto = dest_spec.attached_to.as_deref();
-        opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
-        opts.together = selected.to_vec();
-        match zones::move_object(state, id, dest_spec.zone, opts, None)? {
-            MoveObjectOutcome::Moved(raw) => {
-                let final_id = raw.new_id.unwrap_or(raw.old_id);
-                moved_ids.push(final_id);
-                append_step_binding(state, step.bind_as.as_deref(), final_id, raw.lki);
-            }
-            MoveObjectOutcome::Paused {
-                prompt_id,
-                chooser: rep_chooser,
-            } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                        search_moved_ids: moved_ids,
-                        search_destinations: destinations.to_vec(),
-                        search_searched_player: Some(searched_player),
-                        search_chooser: Some(chooser),
-                        search_shuffle: shuffle_library,
-                        search_reveal: reveal,
-                        search_tapped: tapped,
-                        ..Default::default()
-                    }));
-                }
-                set_waiting_on_replacement(state, prompt_id, selected.to_vec(), idx, OP_TAG_SEARCH);
-                return Ok(StepExecOutcome::Paused {
-                    prompt_id,
-                    chooser: rep_chooser,
-                });
-            }
-            MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.subframes.push(ControlFlowFrame::SubSteps {
-                        steps,
-                        step_pc: 0,
-                        event_object: Some(object),
-                        event_player: None,
-                        event_amount: None,
-                    });
-                }
-                return Ok(StepExecOutcome::EnterSubframe);
-            }
-            MoveObjectOutcome::Skipped { .. } => {}
+        },
+        onto: onto.map(|sel| resolve_selector_targets(state, sel)),
+        together: found.to_vec(),
+        ..Default::default()
+    };
+    let mut moved = Vec::new();
+    for &id in found {
+        if spec.reveal {
+            zones::reveal_to_all(state, id);
+        }
+        // From the library to its top: it stays the same card, and whoever put it there knows it.
+        let there = state.object(id).map(|o| (o.zone, o.owner));
+        if let (Zone::Library, Some((Zone::Library, owner))) = (to.zone, there) {
+            zones::rearrange_library(state, owner, &[id], &[id], &[])?;
+            zones::reveal_to_player(state, id, chooser);
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
+            moved.push(id);
+            continue;
+        }
+        if let Some(raw) = place(state, id, to.zone, opts.clone())? {
+            let now = raw.new_id.unwrap_or(raw.old_id);
+            note_moved(state, What::Moved, &raw);
+            append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
+            moved.push(now);
         }
     }
-    if shuffle_library {
-        zones::shuffle_library(state, searched_player, 0)?;
-        emit_event(
-            state,
-            AtomicEventKind::LibraryShuffled {
-                player: searched_player,
-            },
-        );
-    }
-    emit_event(
-        state,
-        AtomicEventKind::LibrarySearched {
-            player: searched_player,
-        },
-    );
-    if moved_ids.is_empty() {
-        record_step_bindings(state, step.bind_as.as_deref(), &[]);
-    }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pending_continuation = None;
-    }
-    Ok(StepExecOutcome::Done)
+    Ok(moved)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finalize_search_picks(
+/// Puts one card somewhere, and "it" is that card from now on.
+fn put(
     state: &mut GameState,
     step: &EffectStep,
-    chooser: PlayerId,
-    searched_player: PlayerId,
-    selected: Vec<ObjectId>,
-    destinations: &[SearchDestination],
-    shuffle_library: bool,
-    reveal: bool,
-    tapped: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    finalize_search_picks_from(
-        state,
-        step,
-        chooser,
-        searched_player,
-        &selected,
-        0,
-        destinations,
-        shuffle_library,
-        reveal,
-        tapped,
-        Vec::new(),
-    )
+    id: ObjectId,
+    to: Zone,
+    opts: MoveRawOptions,
+) -> Result<Option<ObjectId>, Stop> {
+    let Some(raw) = place(state, id, to, opts)? else {
+        return Ok(None);
+    };
+    let now = raw.new_id.unwrap_or(raw.old_id);
+    append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
+    Ok(Some(now))
 }
 
+/// The same for a card the text doesn't speak of any more.
+pub(crate) fn place(
+    state: &mut GameState,
+    id: ObjectId,
+    to: Zone,
+    opts: MoveRawOptions,
+) -> Result<Option<MoveRawOutcome>, Stop> {
+    let moved = zones::move_object(state, id, to, opts, None)?;
+    match ask::settled(state, moved)? {
+        MoveObjectOutcome::Moved(raw) => Ok(Some(raw)),
+        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
+            ask::instead(state, object, steps);
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn for_player(player: PlayerId) -> MoveRawOptions {
+    MoveRawOptions {
+        controller: Some(player),
+        to_player: Some(player),
+        ..Default::default()
+    }
+}
+
+/// CR 400.3: it goes to its owner, except onto the battlefield.
+fn wherever(state: &GameState, id: ObjectId, to: Zone, player: PlayerId) -> MoveRawOptions {
+    match state.object(id) {
+        Some(o) if to != Zone::Battlefield => for_player(o.owner),
+        _ => for_player(player),
+    }
+}
+
+/// `player` may play it from exile, until the end of this turn or for as long as it's there.
+fn may_play(
+    state: &mut GameState,
+    id: ObjectId,
+    player: PlayerId,
+    expires_turn: Option<u32>,
+    cost: Option<magic_ir::ManaCost>,
+) {
+    if state.object(id).is_none_or(|o| o.zone != Zone::Exile) {
+        return;
+    }
+    if let Some(r) = state.rare_or_default(id) {
+        r.playable_from_exile_by = Some(PlayableFromExileState {
+            player,
+            expires_turn,
+            cast_with_mana_cost: cost,
+        });
+    }
+    state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
+}
+
+/// "Look at the top five cards of your library. Put one into your hand and the rest on the bottom."
 pub(crate) fn exec_dig(
     state: &mut GameState,
     step: &EffectStep,
     spec: &DigSpec,
     look_only: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
-    let revealed: Vec<ObjectId> = state
-        .player(player)
-        .map(|p| {
-            let take_n = n.min(p.library.len());
-            p.library[p.library.len() - take_n..]
-                .iter()
-                .copied()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
-    if revealed.is_empty() {
+    let whose = resolve_target_players(state, step).into_iter();
+    let cards: Vec<ObjectId> = whose.flat_map(|p| top_cards(state, p, n)).collect();
+    if cards.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
-    for &id in &revealed {
-        if spec.reveal_all && !look_only {
+    for &id in &cards {
+        if spec.reveal_all {
             zones::reveal_to_all(state, id);
         } else {
             zones::reveal_to_player(state, id, player);
         }
     }
-
-    if !spec.partitions.is_empty() {
-        if revealed.len() == 1 {
-            let only_id = revealed[0];
-            return finalize_dig_partitions(state, step, player, spec, revealed, vec![only_id]);
-        }
-        let prompt_id = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::DigPick {
-                player,
-                revealed: revealed.clone(),
-                candidates: revealed.clone(),
-                selected: Vec::new(),
-                min: 1,
-                max: 1,
-                partition_picks: Vec::new(),
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::ChooseObjects {
-            prompt_id,
-            candidates: revealed,
-            min: 1,
-            max: 1,
-        };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser: player,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(player);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id,
-            chooser: player,
-        });
-    }
-
-    let candidates: Vec<ObjectId> = if let Some(kf) = spec.keep_filter.as_deref() {
-        with_vm_eval(state, |ctx, _| {
-            revealed
-                .iter()
-                .copied()
-                .filter(|&id| matches_object_filter(state, id, kf, ctx))
-                .collect()
-        })
-    } else {
-        revealed.clone()
-    };
-
-    if spec.keep_all_matching || candidates.is_empty() {
-        let kept = if spec.keep_all_matching {
-            candidates
-        } else {
-            Vec::new()
-        };
-        return finalize_dig_picks(state, step, player, revealed, kept);
-    }
-
-    let max = spec.keep.min(candidates.len() as u16);
-    let min = if spec.up_to { 0 } else { max };
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::DigPick {
-            player,
-            revealed,
-            candidates: candidates.clone(),
-            selected: Vec::new(),
-            min,
-            max,
-            partition_picks: Vec::new(),
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseObjects {
-        prompt_id,
-        candidates,
-        min,
-        max,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: player,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(player);
-    Ok(StepExecOutcome::Paused {
-        prompt_id,
-        chooser: player,
-    })
-}
-
-pub(crate) fn advance_dig_partitions(
-    state: &mut GameState,
-    step: &EffectStep,
-    player: PlayerId,
-    spec: &DigSpec,
-    revealed: Vec<ObjectId>,
-    mut partition_picks: Vec<ObjectId>,
-    picked_id: ObjectId,
-) -> Result<StepExecOutcome, EngineError> {
-    partition_picks.push(picked_id);
-    let rem: Vec<ObjectId> = revealed
-        .iter()
-        .copied()
-        .filter(|id| !partition_picks.contains(id))
-        .collect();
-    let has_second_non_bottom = spec
-        .partitions
-        .iter()
-        .any(|p| !p.to_hand && p.to != DigRestTo::LibraryBottom);
-    if partition_picks.len() == 1 && rem.len() >= 2 && has_second_non_bottom {
-        let next_pid = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::DigPick {
-                player,
-                revealed,
-                candidates: rem.clone(),
-                selected: Vec::new(),
-                min: 1,
-                max: 1,
-                partition_picks,
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(next_pid);
-        }
-        let req = ChoiceRequest::ChooseObjects {
-            prompt_id: next_pid,
-            candidates: rem,
-            min: 1,
-            max: 1,
-        };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id: next_pid,
-            chooser: player,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(player);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id: next_pid,
-            chooser: player,
-        });
-    }
-    finalize_dig_partitions(state, step, player, spec, revealed, partition_picks)
-}
-
-pub(crate) fn finalize_dig_partitions(
-    state: &mut GameState,
-    step: &EffectStep,
-    player: PlayerId,
-    spec: &DigSpec,
-    revealed: Vec<ObjectId>,
-    partition_picks: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let hand_part = spec.partitions.iter().find(|p| p.to_hand);
-    let second_part = spec
-        .partitions
-        .iter()
-        .find(|p| !p.to_hand && p.to != DigRestTo::LibraryBottom);
-
-    let hand_id = if hand_part.is_some() {
-        partition_picks.first().copied()
-    } else {
-        None
-    };
-    let second_id = if second_part.is_some() {
-        if hand_part.is_some() {
-            partition_picks
-                .get(1)
-                .copied()
-                .or_else(|| revealed.iter().copied().find(|id| Some(*id) != hand_id))
-        } else {
-            partition_picks.first().copied()
-        }
-    } else {
-        None
-    };
-    let bottom_ids: Vec<ObjectId> = revealed
-        .iter()
-        .copied()
-        .filter(|&id| Some(id) != hand_id && Some(id) != second_id)
-        .collect();
-
-    let mut batch = Vec::new();
-    let mut roles = SmallVec::<[DigMoveRole; 8]>::new();
-    if let Some(hid) = hand_id {
-        batch.push(hid);
-        roles.push(DigMoveRole::PartitionHand);
-    }
-    if let (Some(sid), Some(_)) = (second_id, second_part) {
-        batch.push(sid);
-        roles.push(DigMoveRole::PartitionSecond);
-    }
-    for bid in bottom_ids {
-        batch.push(bid);
-        roles.push(DigMoveRole::PartitionBottom);
-    }
-
-    record_step_bindings(state, step.bind_as.as_deref(), &[]);
-    run_dig_move_batch_from(state, step, player, spec, &batch, &roles, 0)
-}
-
-pub(crate) fn finalize_dig_picks(
-    state: &mut GameState,
-    step: &EffectStep,
-    player: PlayerId,
-    revealed: Vec<ObjectId>,
-    selected: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let EffectOpRef::Dig(spec) = EffectOpRef::from_step(step) else {
+    if look_only {
+        note_revealed(state, &cards);
+        let seen: Vec<_> = cards.into_iter().map(|id| (id, None)).collect();
+        record_step_bindings(state, step.bind_as.as_deref(), &seen);
         return Ok(StepExecOutcome::Done);
-    };
-    let mut batch = Vec::new();
-    let mut roles = SmallVec::<[DigMoveRole; 8]>::new();
-    for &id in &selected {
-        batch.push(id);
-        roles.push(DigMoveRole::PickKept);
     }
-    for id in revealed.into_iter().filter(|id| !selected.contains(id)) {
-        batch.push(id);
-        roles.push(DigMoveRole::PickRest);
-    }
-
     record_step_bindings(state, step.bind_as.as_deref(), &[]);
-    run_dig_move_batch_from(state, step, player, spec, &batch, &roles, 0)
-}
-
-fn dig_move_params(spec: &DigSpec, role: DigMoveRole) -> (Zone, ZonePosition, bool, bool) {
-    match role {
-        DigMoveRole::PartitionHand => (Zone::Hand, ZonePosition::Default, false, spec.reveal_kept),
-        DigMoveRole::PartitionSecond => {
-            let second_part = spec
-                .partitions
-                .iter()
-                .find(|p| !p.to_hand && p.to != DigRestTo::LibraryBottom);
-            let (dest, pos) = match second_part.map(|p| p.to) {
-                Some(DigRestTo::Exile) => (Zone::Exile, ZonePosition::Default),
-                Some(DigRestTo::Graveyard) => (Zone::Graveyard, ZonePosition::Default),
-                Some(DigRestTo::LibraryTop) => (Zone::Library, ZonePosition::Top),
-                Some(DigRestTo::LibraryBottom) | None => (Zone::Library, ZonePosition::Bottom),
-            };
-            (dest, pos, false, false)
-        }
-        DigMoveRole::PartitionBottom => (Zone::Library, ZonePosition::Bottom, false, false),
-        DigMoveRole::PickKept => {
-            let (dest, pos) = match spec.keep_to {
-                DigKeepTo::LibraryTop => (Zone::Library, ZonePosition::Top),
-                DigKeepTo::Hand => (Zone::Hand, ZonePosition::Default),
-                DigKeepTo::Battlefield => (Zone::Battlefield, ZonePosition::Default),
-                DigKeepTo::Graveyard => (Zone::Graveyard, ZonePosition::Default),
-                DigKeepTo::Exile | DigKeepTo::CastFree => (Zone::Exile, ZonePosition::Default),
-            };
-            (dest, pos, spec.keep_tapped, spec.reveal_kept)
-        }
-        DigMoveRole::PickRest => {
-            let (dest, pos) = if spec.rest_to_hand {
-                (Zone::Hand, ZonePosition::Default)
-            } else {
-                match spec.rest {
-                    DigRestTo::LibraryBottom => (Zone::Library, ZonePosition::Bottom),
-                    DigRestTo::LibraryTop => (Zone::Library, ZonePosition::Top),
-                    DigRestTo::Graveyard => (Zone::Graveyard, ZonePosition::Default),
-                    DigRestTo::Exile => (Zone::Exile, ZonePosition::Default),
-                }
-            };
-            (dest, pos, false, false)
-        }
+    if !spec.partitions.is_empty() {
+        deal_out(state, step, player, spec, cards)?;
+        return Ok(StepExecOutcome::Done);
     }
-}
-
-fn run_dig_move_batch_from(
-    state: &mut GameState,
-    step: &EffectStep,
-    player: PlayerId,
-    spec: &DigSpec,
-    batch: &[ObjectId],
-    roles: &[DigMoveRole],
-    start_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    for (off, &id) in batch.get(start_idx..).unwrap_or(&[]).iter().enumerate() {
-        let idx = start_idx + off;
-        let Some(&role) = roles.get(idx) else {
-            break;
-        };
-        let (dest, pos, tapped, reveal_before) = dig_move_params(spec, role);
-        if reveal_before {
+    let whose = state.object(cards[0]).map_or(player, |o| o.owner);
+    let mut fit = cards.clone();
+    if let Some(f) = spec.keep_filter.as_deref() {
+        with_vm_eval(state, |ctx, _| {
+            fit.retain(|&id| matches_object_filter(state, id, f, ctx));
+        });
+    }
+    let to = match spec.keep_to {
+        DigKeepTo::LibraryTop => Zone::Library,
+        DigKeepTo::Hand => Zone::Hand,
+        DigKeepTo::Battlefield => Zone::Battlefield,
+        DigKeepTo::Graveyard => Zone::Graveyard,
+        DigKeepTo::Exile | DigKeepTo::CastFree => Zone::Exile,
+    };
+    let kept = if spec.keep_all_matching {
+        fit
+    } else {
+        let most = usize::from(spec.keep);
+        let least = if spec.up_to { 0 } else { most };
+        ask::which(state, player, About::Take(to), fit, least..=most)?
+    };
+    let rest = not_in(&cards, &kept);
+    if spec.reveal_kept {
+        for &id in &kept {
             zones::reveal_to_all(state, id);
         }
-        let opts = move_opts_for_zone(dest, tapped, Some(player), pos);
-        let mv = zones::move_object(state, id, dest, opts, None)?;
-        let out = apply_dig_move_outcome(state, step, player, spec, role, mv, batch, roles, idx)?;
-        if !matches!(out, StepExecOutcome::Done) {
-            return Ok(out);
+    }
+    if to == Zone::Library {
+        let top = ask::order(state, player, About::OnTop, kept)?;
+        zones::rearrange_library(state, whose, &top, &top, &[])?;
+        for id in top {
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
+        }
+    } else {
+        let turn = state.turn_number();
+        for id in kept {
+            let opts = MoveRawOptions {
+                enter_tapped: spec.keep_tapped,
+                ..wherever(state, id, to, player)
+            };
+            let now = put(state, step, id, to, opts)?;
+            if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
+                let until = match play.duration {
+                    PlayFromExileDuration::ThisTurn => Some(turn),
+                    PlayFromExileDuration::UntilEndOfYourNextTurn
+                    | PlayFromExileDuration::UntilYourNextEndStep => Some(turn + 1),
+                    PlayFromExileDuration::AsLongAsExiled => None,
+                };
+                let cost = play.alternative_mana_cost.clone();
+                may_play(state, now, player, until, cost);
+            }
         }
     }
-    if spec.partitions.is_empty() && spec.shuffle_rest {
-        zones::shuffle_library(state, player, 0)?;
-        emit_event(state, AtomicEventKind::LibraryShuffled { player });
+    let random = spec.rest_random || spec.rest_order == Some(DigRestOrder::Random);
+    if spec.rest_to_hand {
+        for id in rest {
+            place(state, id, Zone::Hand, for_player(whose))?;
+        }
+    } else {
+        put_rest(state, player, whose, spec.rest, rest, random)?;
     }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pending_continuation = None;
+    if spec.shuffle_rest {
+        shuffle(state, whose)?;
     }
     Ok(StepExecOutcome::Done)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_dig_move_outcome(
+/// What's left of the cards looked at. On the bottom they lie as they came, unless it says at random.
+fn put_rest(
+    state: &mut GameState,
+    player: PlayerId,
+    whose: PlayerId,
+    to: DigRestTo,
+    mut rest: Vec<ObjectId>,
+    random: bool,
+) -> Result<(), Stop> {
+    if random {
+        state.rng_mut().shuffle(&mut rest);
+    }
+    let to = match to {
+        DigRestTo::LibraryBottom => {
+            zones::rearrange_library(state, whose, &rest, &[], &rest)?;
+            return Ok(());
+        }
+        DigRestTo::LibraryTop => {
+            let top = if random {
+                rest
+            } else {
+                ask::order(state, player, About::OnTop, rest)?
+            };
+            zones::rearrange_library(state, whose, &top, &top, &[])?;
+            return Ok(());
+        }
+        DigRestTo::Graveyard => Zone::Graveyard,
+        DigRestTo::Exile => Zone::Exile,
+    };
+    for id in rest {
+        place(state, id, to, for_player(whose))?;
+    }
+    Ok(())
+}
+
+/// "Put one of them into your hand, one into your graveyard and one on the bottom."
+fn deal_out(
     state: &mut GameState,
     step: &EffectStep,
     player: PlayerId,
     spec: &DigSpec,
-    role: DigMoveRole,
-    mv: MoveObjectOutcome,
-    batch: &[ObjectId],
-    roles: &[DigMoveRole],
-    idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    match mv {
-        MoveObjectOutcome::Moved(raw) => {
-            let final_id = raw.new_id.unwrap_or(raw.old_id);
-            match role {
-                DigMoveRole::PartitionSecond => {
-                    let second_part = spec
-                        .partitions
-                        .iter()
-                        .find(|p| !p.to_hand && p.to != DigRestTo::LibraryBottom);
-                    if second_part.is_some_and(|sp| sp.playable_this_turn)
-                        && !raw.ceased_to_exist
-                        && raw.to_zone == Zone::Exile
-                    {
-                        let cur_turn = state.turn_number();
-                        if let Some(r) = state.rare_or_default(final_id) {
-                            r.playable_from_exile_by = Some(PlayableFromExileState {
-                                player,
-                                expires_turn: Some(cur_turn),
-                                cast_with_mana_cost: None,
-                            });
-                            state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
-                        }
-                    }
-                    append_step_binding(state, step.bind_as.as_deref(), final_id, raw.lki);
-                }
-                DigMoveRole::PickKept => {
-                    if let Some(pfe) = &spec.play_from_exile
-                        && !raw.ceased_to_exist
-                        && raw.to_zone == Zone::Exile
-                    {
-                        let cur_turn = state.turn_number();
-                        if let Some(r) = state.rare_or_default(final_id) {
-                            let exp = match pfe.duration {
-                                PlayFromExileDuration::ThisTurn => Some(cur_turn),
-                                PlayFromExileDuration::UntilEndOfYourNextTurn
-                                | PlayFromExileDuration::UntilYourNextEndStep => Some(cur_turn + 1),
-                                PlayFromExileDuration::AsLongAsExiled => None,
-                            };
-                            r.playable_from_exile_by = Some(PlayableFromExileState {
-                                player,
-                                expires_turn: exp,
-                                cast_with_mana_cost: pfe.alternative_mana_cost.clone(),
-                            });
-                        }
-                        state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
-                    }
-                    append_step_binding(state, step.bind_as.as_deref(), final_id, raw.lki);
-                }
-                DigMoveRole::PartitionHand => {
-                    append_step_binding(state, step.bind_as.as_deref(), final_id, raw.lki);
-                }
-                DigMoveRole::PartitionBottom | DigMoveRole::PickRest => {}
+    mut cards: Vec<ObjectId>,
+) -> Result<(), Stop> {
+    let whose = cards.first().and_then(|&id| state.object(id));
+    let whose = whose.map_or(player, |o| o.owner);
+    let bottom = |p: &DigPartition| !p.to_hand && p.to == DigRestTo::LibraryBottom;
+    let mut parts: Vec<&DigPartition> = spec.partitions.iter().collect();
+    parts.sort_by_key(|p| (bottom(p), !p.to_hand));
+    let mut chosen = Vec::new();
+    for part in parts {
+        let to = match part.to {
+            _ if part.to_hand => Zone::Hand,
+            DigRestTo::LibraryBottom | DigRestTo::LibraryTop => Zone::Library,
+            DigRestTo::Graveyard => Zone::Graveyard,
+            DigRestTo::Exile => Zone::Exile,
+        };
+        let n = usize::from(part.count);
+        let ids = if bottom(part) {
+            std::mem::take(&mut cards)
+        } else {
+            ask::which(state, player, About::Take(to), cards.clone(), n..=n)?
+        };
+        cards.retain(|id| !ids.contains(id));
+        chosen.push((part, to, ids));
+    }
+    put_rest(state, player, whose, DigRestTo::LibraryBottom, cards, false)?;
+    for (part, to, ids) in chosen {
+        if to == Zone::Library {
+            put_rest(state, player, whose, part.to, ids.clone(), false)?;
+            for id in ids.into_iter().filter(|_| !bottom(part)) {
+                append_step_binding(state, step.bind_as.as_deref(), id, None);
             }
-            Ok(StepExecOutcome::Done)
+            continue;
         }
-        MoveObjectOutcome::Skipped { .. } => Ok(StepExecOutcome::Done),
-        MoveObjectOutcome::Paused { prompt_id, chooser } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                    dig_player: Some(player),
-                    dig_roles: roles.iter().copied().collect(),
-                    ..Default::default()
-                }));
+        for id in ids {
+            if part.to_hand && spec.reveal_kept {
+                zones::reveal_to_all(state, id);
             }
-            set_waiting_on_replacement(state, prompt_id, batch.to_vec(), idx, OP_TAG_DIG);
-            Ok(StepExecOutcome::Paused { prompt_id, chooser })
-        }
-        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.subframes.push(ControlFlowFrame::SubSteps {
-                    steps,
-                    step_pc: 0,
-                    event_object: Some(object),
-                    event_player: None,
-                    event_amount: None,
-                });
+            let opts = wherever(state, id, to, player);
+            let now = put(state, step, id, to, opts)?;
+            if let (Some(now), true) = (now, part.playable_this_turn) {
+                let turn = state.turn_number();
+                may_play(state, now, player, Some(turn), None);
             }
-            Ok(StepExecOutcome::EnterSubframe)
         }
     }
-}
-
-pub(crate) fn resume_dig_after_replacement(
-    state: &mut GameState,
-    step: &EffectStep,
-    mv: MoveObjectOutcome,
-    batch_remaining: &[ObjectId],
-    batch_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let cont = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pending_continuation.take())
-        .unwrap_or_default();
-    let player = cont
-        .dig_player
-        .unwrap_or_else(|| resolve_step_actor(state, step));
-    let roles = cont.dig_roles;
-    let EffectOpRef::Dig(spec) = EffectOpRef::from_step(step) else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let Some(&role) = roles.get(batch_idx) else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let res = apply_dig_move_outcome(
-        state,
-        step,
-        player,
-        spec,
-        role,
-        mv,
-        batch_remaining,
-        &roles,
-        batch_idx,
-    )?;
-    if !matches!(res, StepExecOutcome::Done) {
-        return Ok(res);
-    }
-    run_dig_move_batch_from(
-        state,
-        step,
-        player,
-        spec,
-        batch_remaining,
-        &roles,
-        batch_idx + 1,
-    )
-}
-
-enum EffectOpRef<'a> {
-    Dig(&'a DigSpec),
-    Other,
-}
-
-impl<'a> EffectOpRef<'a> {
-    fn from_step(step: &'a EffectStep) -> Self {
-        match &step.op {
-            magic_ir::EffectOp::Dig { spec, .. } => Self::Dig(spec),
-            _ => Self::Other,
-        }
-    }
+    Ok(())
 }
 
 pub(crate) fn exec_exile_until(
     state: &mut GameState,
     step: &EffectStep,
     spec: &magic_ir::ExileUntilSpec,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let lib_owner = match spec.library_owner.as_deref() {
         Some(sel) => {
@@ -1462,174 +782,131 @@ pub(crate) fn exec_exile_until(
         None => actor,
     };
 
-    let mut exiled_misses = Vec::new();
-    let mut hit: Option<ObjectId> = None;
-
-    loop {
-        let top = state
-            .player(lib_owner)
-            .and_then(|p| p.library.last().copied());
-        let Some(cid) = top else {
+    let mut misses = Vec::new();
+    let mut hit = None;
+    while let Some(&top) = top_cards(state, lib_owner, 1).first() {
+        let Some(raw) = place(state, top, Zone::Exile, Default::default())? else {
             break;
         };
-        let mv = zones::move_object(state, cid, Zone::Exile, Default::default(), None)?;
-        let new_id = match mv {
-            MoveObjectOutcome::Moved(raw) => raw.new_id.unwrap_or(raw.old_id),
-            _ => break,
-        };
-        let vm_src = vm_source(state);
-        if let Some(r) = state.rare_or_default(new_id) {
-            r.exiled_by = vm_src;
+        let id = raw.new_id.unwrap_or(raw.old_id);
+        let source = vm_source(state);
+        if let Some(r) = state.rare_or_default(id) {
+            r.exiled_by = source;
         }
         state.mark_dirty(DirtyMask::EXILE);
-        let is_match = with_vm_eval(state, |ctx, _| {
-            matches_object_filter(state, new_id, &spec.filter, ctx)
-        });
-        if is_match {
-            hit = Some(new_id);
+        if with_vm_eval(state, |ctx, _| {
+            matches_object_filter(state, id, &spec.filter, ctx)
+        }) {
+            hit = Some(id);
             break;
         }
-        exiled_misses.push(new_id);
+        misses.push(id);
     }
 
-    if let Some(hid) = hit {
-        let cur_turn = state.turn_number();
-        match spec.hit_action {
-            ExileUntilHitAction::Hand => {
-                let mv = zones::move_object(state, hid, Zone::Hand, Default::default(), None)?;
-                if let MoveObjectOutcome::Moved(raw) = mv {
-                    append_step_binding(
-                        state,
-                        step.bind_as.as_deref(),
-                        raw.new_id.unwrap_or(raw.old_id),
-                        raw.lki,
-                    );
-                }
+    if let Some(id) = hit {
+        let turn = state.turn_number();
+        let to = match spec.hit_action {
+            ExileUntilHitAction::Hand => Some(Zone::Hand),
+            ExileUntilHitAction::Battlefield => Some(Zone::Battlefield),
+            ExileUntilHitAction::BattlefieldOrHand => {
+                let places = ["onto the battlefield", "into your hand"];
+                let places = places.map(str::to_string).to_vec();
+                let to = ask::word(state, actor, About::Mode, places)?;
+                Some([Zone::Battlefield, Zone::Hand][to])
             }
-            ExileUntilHitAction::Battlefield | ExileUntilHitAction::BattlefieldOrHand => {
-                let opts = move_opts_for_zone(
-                    Zone::Battlefield,
-                    false,
-                    Some(actor),
-                    ZonePosition::Default,
-                );
-                let mv = zones::move_object(state, hid, Zone::Battlefield, opts, None)?;
-                if let MoveObjectOutcome::Moved(raw) = mv {
-                    append_step_binding(
-                        state,
-                        step.bind_as.as_deref(),
-                        raw.new_id.unwrap_or(raw.old_id),
-                        raw.lki,
-                    );
-                }
-            }
-            ExileUntilHitAction::PlayThisTurn => {
-                if let Some(r) = state.rare_or_default(hid) {
-                    r.playable_from_exile_by = Some(PlayableFromExileState {
-                        player: actor,
-                        expires_turn: Some(cur_turn),
-                        cast_with_mana_cost: None,
-                    });
-                }
-                state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
-                append_step_binding(state, step.bind_as.as_deref(), hid, None);
-            }
-            ExileUntilHitAction::PlayUntilEndOfNextTurn => {
-                if let Some(r) = state.rare_or_default(hid) {
-                    r.playable_from_exile_by = Some(PlayableFromExileState {
-                        player: actor,
-                        expires_turn: Some(cur_turn + 1),
-                        cast_with_mana_cost: None,
-                    });
-                }
-                state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
-                append_step_binding(state, step.bind_as.as_deref(), hid, None);
-            }
-            ExileUntilHitAction::CastFree
-            | ExileUntilHitAction::StayExiled
-            | ExileUntilHitAction::None => {
-                if matches!(spec.hit_action, ExileUntilHitAction::CastFree)
-                    && let Some(r) = state.rare_or_default(hid)
-                {
-                    r.playable_from_exile_by = Some(PlayableFromExileState {
-                        player: actor,
-                        expires_turn: Some(cur_turn),
-                        cast_with_mana_cost: Some(Default::default()),
-                    });
-                    state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
-                }
-                append_step_binding(state, step.bind_as.as_deref(), hid, None);
-            }
+            _ => None,
+        };
+        let play = match spec.hit_action {
+            ExileUntilHitAction::PlayThisTurn => Some((turn, None)),
+            ExileUntilHitAction::PlayUntilEndOfNextTurn => Some((turn + 1, None)),
+            ExileUntilHitAction::CastFree => Some((turn, Some(Default::default()))),
+            _ => None,
+        };
+        if let Some(to) = to {
+            let opts = match to {
+                Zone::Battlefield => for_player(actor),
+                _ => Default::default(),
+            };
+            put(state, step, id, to, opts)?;
+        } else {
+            append_step_binding(state, step.bind_as.as_deref(), id, None);
+        }
+        if let Some((until, cost)) = play {
+            may_play(state, id, actor, Some(until), cost);
         }
     }
 
-    match spec.rest_destination {
-        ExileUntilRest::LibraryBottomRandom => {
-            for mid in exiled_misses {
-                let opts = move_opts_for_zone(Zone::Library, false, None, ZonePosition::Bottom);
-                let _ = zones::move_object(state, mid, Zone::Library, opts, None)?;
-            }
-        }
-        ExileUntilRest::Graveyard => {
-            for mid in exiled_misses {
-                let _ = zones::move_object(state, mid, Zone::Graveyard, Default::default(), None)?;
-            }
-        }
-        ExileUntilRest::StayExiled => {}
+    let (to, position) = match spec.rest_destination {
+        ExileUntilRest::LibraryBottomRandom => (Zone::Library, ZonePosition::Bottom),
+        ExileUntilRest::Graveyard => (Zone::Graveyard, ZonePosition::Default),
+        ExileUntilRest::StayExiled => return Ok(StepExecOutcome::Done),
+    };
+    if to == Zone::Library {
+        state.rng_mut().shuffle(&mut misses);
+    }
+    for id in misses {
+        let opts = MoveRawOptions {
+            position,
+            ..Default::default()
+        };
+        place(state, id, to, opts)?;
     }
     Ok(StepExecOutcome::Done)
 }
 
+/// "An opponent separates them into two piles. Put one into your hand and the other into your
+/// graveyard." (CR 700.3)
 pub(crate) fn exec_pile_split(
     state: &mut GameState,
     step: &EffectStep,
     spec: &PileSplitSpec,
-) -> Result<StepExecOutcome, EngineError> {
-    let objs = resolve_selector_objects(state, &step.subject);
-    if objs.is_empty() {
+) -> Result<StepExecOutcome, Stop> {
+    let all = resolve_selector_objects(state, &step.subject);
+    if all.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
     if spec.reveal {
-        for &id in &objs {
+        for &id in &all {
             zones::reveal_to_all(state, id);
         }
     }
-    let mid = objs.len() / 2;
-    let pile_a = &objs[..mid];
-    let pile_b = &objs[mid..];
-    for &id in pile_b {
-        let _ = zones::move_object(state, id, spec.chosen_to, Default::default(), None)?;
+    let you = resolve_step_actor(state, step);
+    let mut opponent = you;
+    if [spec.pile_maker, spec.pile_chooser].contains(&PileSide::Opponent) {
+        let mut others = apnap_player_order(state).to_vec();
+        others.retain(|&p| p != you);
+        let one = ask::players(state, you, About::Opponent, others, 1..=1)?;
+        opponent = one.first().copied().unwrap_or(you);
     }
-    let other_dest = match spec.other_to {
-        DigRestTo::LibraryBottom => (Zone::Library, ZonePosition::Bottom),
-        DigRestTo::LibraryTop => (Zone::Library, ZonePosition::Top),
-        DigRestTo::Graveyard => (Zone::Graveyard, ZonePosition::Default),
-        DigRestTo::Exile => (Zone::Exile, ZonePosition::Default),
+    let who = |side| match side {
+        PileSide::You => you,
+        PileSide::Opponent => opponent,
     };
-    for &id in pile_a {
-        let opts = move_opts_for_zone(other_dest.0, false, None, other_dest.1);
-        let _ = zones::move_object(state, id, other_dest.0, opts, None)?;
+    let maker = who(spec.pile_maker);
+    let about = About::FirstPile;
+    let first = ask::which(state, maker, about, all.clone(), 0..=all.len())?;
+    let second = not_in(&all, &first);
+    let piles = ["the first pile", "the second pile"];
+    let piles = piles.map(str::to_string).to_vec();
+    let about = About::Piles(first.clone(), second.clone());
+    let picked = ask::word(state, who(spec.pile_chooser), about, piles)?;
+    let (picked, other) = match picked {
+        0 => (first, second),
+        _ => (second, first),
+    };
+    for id in picked {
+        put(state, step, id, spec.chosen_to, Default::default())?;
     }
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn run_reveal_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    targets: Vec<ObjectId>,
-    look_only: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    for &id in &targets {
-        if look_only {
-            zones::reveal_to_player(state, id, actor);
-        } else {
-            zones::reveal_to_all(state, id);
-        }
-    }
-    note_revealed(state, &targets);
-    let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
-    record_step_bindings(state, step.bind_as.as_deref(), &acted);
+    let whose = other.first().and_then(|&id| state.object(id));
+    let whose = whose.map_or(you, |o| o.owner);
+    put_rest(
+        state,
+        you,
+        whose,
+        spec.other_to,
+        other,
+        spec.other_random_order,
+    )?;
     Ok(StepExecOutcome::Done)
 }
 
@@ -1638,22 +915,27 @@ pub(crate) fn exec_reveal(
     step: &EffectStep,
     select: &SelectionMod,
     look_only: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
-    let raw_cands = super::vm::resolve_step_objects(state, step);
-    let targets = match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::HAND)? {
-        SelectionResult::Paused { prompt_id, chooser } => {
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+    let all = super::vm::resolve_step_objects(state, step);
+    let ids = choose(state, all, select, (actor, About::Reveal), ZoneMask::HAND)?;
+    for &id in &ids {
+        if look_only {
+            zones::reveal_to_player(state, id, actor);
+        } else {
+            zones::reveal_to_all(state, id);
         }
-        SelectionResult::Ready(v) => v,
-    };
-    run_reveal_targets(state, step, targets, look_only)
+    }
+    note_revealed(state, &ids);
+    let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
+    record_step_bindings(state, step.bind_as.as_deref(), &acted);
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_pay_cost(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let amt = resolve_step_amount(state, step, 0).max(0) as u32;
     let cost = magic_ir::ManaCost {
@@ -1668,43 +950,10 @@ pub(crate) fn exec_pay_cost(
     Ok(StepExecOutcome::Declined)
 }
 
-fn create_simple_token(
-    state: &mut GameState,
-    ctrl: PlayerId,
-    spec: TokenSpec,
-    count: u32,
-    bind_as: Option<&str>,
-) -> Result<(), EngineError> {
-    let src = vm_source(state);
-    let opts = CreateTokenOptions {
-        owner: Some(ctrl),
-        created_by_source: src,
-        ..Default::default()
-    };
-    if let ReplacementResult::Resolved(out) =
-        replace::resolve_create_token(state, ctrl, Some(spec), count, src, opts)?
-    {
-        let dummy_step = EffectStep {
-            op: magic_ir::EffectOp::Investigate,
-            subject: magic_ir::Selector::None,
-            actor: None,
-            amount: None,
-            optional: None,
-            gate: None,
-            bind_as: bind_as.map(str::to_string),
-            do_this_once_per_turn: false,
-            reflexive_trigger: None,
-            span: Default::default(),
-        };
-        apply_resolved_create_token(state, &dummy_step, &out)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn exec_investigate(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let count = resolve_step_amount(state, step, 1).max(0) as u32;
     if count == 0 {
@@ -1728,7 +977,7 @@ pub(crate) fn exec_investigate(
         quoted_abilities: vec!["{2}, Sacrifice this artifact: Draw a card.".into()],
         legendary: false,
     };
-    create_simple_token(state, ctrl, spec, count, step.bind_as.as_deref())?;
+    make_tokens(state, step, ctrl, spec, count)?;
     emit_event(
         state,
         AtomicEventKind::Investigate {
@@ -1739,109 +988,116 @@ pub(crate) fn exec_investigate(
     Ok(StepExecOutcome::Done)
 }
 
+fn make_tokens(
+    state: &mut GameState,
+    step: &EffectStep,
+    player: PlayerId,
+    token: TokenSpec,
+    count: u32,
+) -> Result<Vec<ObjectId>, Stop> {
+    let opts = CreateTokenOptions {
+        owner: Some(player),
+        created_by_source: vm_source(state),
+        ..Default::default()
+    };
+    let bind_as = step.bind_as.as_deref();
+    create_tokens(state, player, Some(token), count, opts, bind_as)
+}
+
+fn is_land_card(state: &GameState, id: ObjectId) -> bool {
+    let cache = state.evaluate_board();
+    state.object(id).is_some_and(|o| {
+        let ctx = EvalContext::new(o.controller).with_board(BoardView::Cached(cache));
+        crate::eval::off_battlefield_characteristics(state, id, o, o.zone, &ctx)
+            .types
+            .contains(CardTypeMask::LAND)
+    })
+}
+
+/// Whose permanent it is, or was.
+fn controller_of(state: &GameState, id: ObjectId) -> Option<PlayerId> {
+    let now = state.object(id).map(|o| o.controller);
+    now.or_else(|| crate::picture::remembered(state, id).map(|was| was.controller))
+}
+
+fn plus_one_counters(
+    state: &mut GameState,
+    id: ObjectId,
+    n: u32,
+    player: PlayerId,
+) -> Result<(), Stop> {
+    let Some(counter) = state.db().counter_id("+1/+1") else {
+        return Ok(());
+    };
+    let there = state.object(id);
+    if n > 0 && there.is_some_and(|o| o.zone == Zone::Battlefield) {
+        add_counters(state, id, counter, n, player)?;
+    }
+    Ok(())
+}
+
+/// CR 701.44a
 pub(crate) fn exec_explore(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let subjects = resolve_selector_objects(state, &step.subject);
-    for id in subjects {
-        let top = state.player(ctrl).and_then(|p| p.library.last().copied());
-        let Some(top_id) = top else {
-            emit_event(
-                state,
-                AtomicEventKind::Explore {
-                    player: ctrl,
-                    object: id,
-                    revealed_land: false,
-                },
-            );
-            continue;
-        };
-        zones::reveal_to_all(state, top_id);
-        let is_land = {
-            let cache = state.evaluate_board();
-            state.object(top_id).is_some_and(|o| {
-                let ctx = EvalContext::new(o.controller).with_board(BoardView::Cached(cache));
-                crate::eval::off_battlefield_characteristics(state, top_id, o, Zone::Library, &ctx)
-                    .types
-                    .contains(CardTypeMask::LAND)
-            })
-        };
-        if is_land {
-            let _ = zones::move_object(state, top_id, Zone::Hand, Default::default(), None)?;
-        } else if let Some(cid) = state.db().counter_id("+1/+1")
-            && let ReplacementResult::Resolved(out) =
-                replace::resolve_put_counters(state, id, cid, 1, Some(ctrl), src)?
-        {
-            apply_resolved_put_counters(state, &out, ctrl);
+) -> Result<StepExecOutcome, Stop> {
+    let actor = resolve_step_actor(state, step);
+    for object in resolve_selector_objects(state, &step.subject) {
+        let player = controller_of(state, object).unwrap_or(actor);
+        let top = top_cards(state, player, 1).first().copied();
+        if let Some(top) = top {
+            zones::reveal_to_all(state, top);
+        }
+        let land = top.filter(|&top| is_land_card(state, top));
+        if let Some(land) = land {
+            place(state, land, Zone::Hand, Default::default())?;
+        } else {
+            plus_one_counters(state, object, 1, player)?;
+            if let Some(top) = top
+                && ask::yes(state, player, About::Explored(top))?
+            {
+                place(state, top, Zone::Graveyard, Default::default())?;
+            }
         }
         emit_event(
             state,
             AtomicEventKind::Explore {
-                player: ctrl,
-                object: id,
-                revealed_land: is_land,
+                player,
+                object,
+                revealed_land: land.is_some(),
             },
         );
     }
     Ok(StepExecOutcome::Done)
 }
 
+/// CR 701.50a
 pub(crate) fn exec_connive(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let n = resolve_step_amount(state, step, 1).max(0) as u32;
-    let subjects = resolve_selector_objects(state, &step.subject);
-    for id in subjects {
-        for _ in 0..n {
-            let _ = zones::draw_one_raw(state, ctrl)?;
-        }
-        let mut nonland = 0u16;
-        for _ in 0..n {
-            let disc = state.player(ctrl).and_then(|p| p.hand.last().copied());
-            let Some(did) = disc else { break };
-            let is_land = {
-                let cache = state.evaluate_board();
-                state.object(did).is_some_and(|o| {
-                    let ctx = EvalContext::new(o.controller).with_board(BoardView::Cached(cache));
-                    crate::eval::off_battlefield_characteristics(state, did, o, Zone::Hand, &ctx)
-                        .types
-                        .contains(CardTypeMask::LAND)
-                })
-            };
-            let _ = zones::move_object(
-                state,
-                did,
-                Zone::Graveyard,
-                MoveRawOptions {
-                    is_discard: true,
-                    discard_caused_by: Some(ctrl),
-                    ..Default::default()
-                },
-                None,
-            )?;
-            if !is_land {
-                nonland += 1;
-            }
-        }
-        if nonland > 0
-            && let Some(cid) = state.db().counter_id("+1/+1")
-            && let ReplacementResult::Resolved(out) =
-                replace::resolve_put_counters(state, id, cid, u32::from(nonland), Some(ctrl), src)?
-        {
-            apply_resolved_put_counters(state, &out, ctrl);
-        }
+) -> Result<StepExecOutcome, Stop> {
+    let actor = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    // "It" is still the creature, not one of these cards.
+    let cards = EffectStep {
+        bind_as: None,
+        ..step.clone()
+    };
+    for object in resolve_selector_objects(state, &step.subject) {
+        let player = controller_of(state, object).unwrap_or(actor);
+        draw(state, player, n as u32, false, None)?;
+        let hand = state.player(player).map(|p| p.hand.clone());
+        let hand = hand.unwrap_or_default();
+        let gone = ask::which(state, player, About::Discard, hand, n..=n)?;
+        let nonland = gone.iter().filter(|&&id| !is_land_card(state, id)).count();
+        discard(state, &cards, &gone)?;
+        plus_one_counters(state, object, nonland as u32, player)?;
         emit_event(
             state,
             AtomicEventKind::Connive {
-                player: ctrl,
-                object: id,
-                nonland_discarded: nonland,
+                player,
+                object,
+                nonland_discarded: nonland as u16,
             },
         );
     }
@@ -1852,23 +1108,20 @@ pub(crate) fn exec_amass(
     state: &mut GameState,
     step: &EffectStep,
     subtype: Option<SubtypeId>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
     let n = resolve_step_amount(state, step, 1).max(0) as u32;
     let army_sid = state.db().subtype_id("Army");
-    let existing_army = army_sid.and_then(|asid| {
-        let cache = state.evaluate_board();
-        state
-            .player(ctrl)?
-            .battlefield
-            .iter()
-            .copied()
-            .find(|&id| cache.get(id).is_some_and(|e| e.subtypes.contains(&asid)))
-    });
-    let target_army = if let Some(aid) = existing_army {
-        aid
-    } else {
+    let armies = |state: &GameState| -> Vec<ObjectId> {
+        let board = state.evaluate_board();
+        let army = |&id: &ObjectId| {
+            let e = board.get(id);
+            e.is_some_and(|e| army_sid.is_some_and(|army| e.subtypes.contains(&army)))
+        };
+        let mine = state.player(ctrl).map_or(&[][..], |p| &p.battlefield);
+        mine.iter().copied().filter(army).collect()
+    };
+    if armies(state).is_empty() {
         let mut subtypes = SmallVec::new();
         // CR 701.47a: "a 0/0 black Zombie Army creature token". Without a name of its own it's
         // called what it is (CR 111.4).
@@ -1896,17 +1149,14 @@ pub(crate) fn exec_amass(
             quoted_abilities: Vec::new(),
             legendary: false,
         };
-        let tid = zones::create_token_raw(state, ctrl, spec, Default::default())?;
-        crate::events::tokens_entered(state, ctrl, &[tid]);
-        tid
-    };
-    if n > 0
-        && let Some(cid) = state.db().counter_id("+1/+1")
-        && let ReplacementResult::Resolved(out) =
-            replace::resolve_put_counters(state, target_army, cid, n, Some(ctrl), src)?
-    {
-        apply_resolved_put_counters(state, &out, ctrl);
+        make_tokens(state, step, ctrl, spec, 1)?;
     }
+    let all = armies(state);
+    let army = ask::which(state, ctrl, About::CountersOn, all, 1..=1)?;
+    let Some(&target_army) = army.first() else {
+        return Ok(StepExecOutcome::Done);
+    };
+    plus_one_counters(state, target_army, n, ctrl)?;
     let event_subtype = subtype
         .or_else(|| state.db().subtype_id("Zombie"))
         .unwrap_or(SubtypeId(0));
@@ -1919,7 +1169,7 @@ pub(crate) fn exec_amass(
             amount: n as u16,
         },
     );
-    append_step_binding(state, step.bind_as.as_deref(), target_army, None);
+    record_step_bindings(state, step.bind_as.as_deref(), &[(target_army, None)]);
     Ok(StepExecOutcome::Done)
 }
 
@@ -1927,9 +1177,8 @@ pub(crate) fn exec_incubate(
     state: &mut GameState,
     step: &EffectStep,
     count: Option<&magic_ir::Amount>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
     let n = count
         .map(|a| with_vm_eval(state, |ctx, _| evaluate_amount(state, a, ctx).max(0) as u32))
         .unwrap_or_else(|| resolve_step_amount(state, step, 1).max(0) as u32);
@@ -1951,29 +1200,8 @@ pub(crate) fn exec_incubate(
         quoted_abilities: Vec::new(),
         legendary: false,
     };
-    let tid = zones::create_token_raw(state, ctrl, spec, Default::default())?;
-    crate::events::tokens_entered(state, ctrl, &[tid]);
-    if n > 0
-        && let Some(cid) = state.db().counter_id("+1/+1")
-        && let ReplacementResult::Resolved(out) =
-            replace::resolve_put_counters(state, tid, cid, n, Some(ctrl), src)?
-    {
-        apply_resolved_put_counters(state, &out, ctrl);
-    }
-    append_step_binding(state, step.bind_as.as_deref(), tid, None);
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn run_populate_targets(
-    state: &mut GameState,
-    step: &EffectStep,
-    picked: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    for id in picked {
-        let tid = zones::create_token_copy_raw(state, ctrl, id, None, false)?;
-        crate::events::tokens_entered(state, ctrl, &[tid]);
-        append_step_binding(state, step.bind_as.as_deref(), tid, None);
+    for id in make_tokens(state, step, ctrl, spec, 1)? {
+        plus_one_counters(state, id, n, ctrl)?;
     }
     Ok(StepExecOutcome::Done)
 }
@@ -1981,7 +1209,7 @@ pub(crate) fn run_populate_targets(
 pub(crate) fn exec_populate(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let token_cands: Vec<ObjectId> = {
         let cache = state.evaluate_board();
@@ -2004,39 +1232,24 @@ pub(crate) fn exec_populate(
     if token_cands.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
-    let sel_mod = SelectionMod {
-        choice_count: Some(Box::new(magic_ir::Amount::Const { n: 1 })),
-        ..Default::default()
-    };
-    let picked =
-        match resolve_selection_mod(state, token_cands, &sel_mod, ctrl, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_populate_targets(state, step, picked)
+    let one = ask::which(state, ctrl, About::Copy, token_cands, 1..=1)?;
+    for id in one {
+        let token = zones::create_token_copy_raw(state, ctrl, id, None, false)?;
+        crate::events::tokens_entered(state, ctrl, &[token]);
+        append_step_binding(state, step.bind_as.as_deref(), token, None);
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_manifest_or_cloak(
     state: &mut GameState,
     step: &EffectStep,
     kind: FaceDownKind,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
     let cards: Vec<ObjectId> = if matches!(step.subject, magic_ir::Selector::None) {
-        state
-            .player(ctrl)
-            .map(|p| {
-                let take_n = n.min(p.library.len());
-                p.library[p.library.len() - take_n..]
-                    .iter()
-                    .copied()
-                    .rev()
-                    .collect()
-            })
-            .unwrap_or_default()
+        top_cards(state, ctrl, n)
     } else {
         super::vm::resolve_step_objects(state, step)
     };
@@ -2060,71 +1273,48 @@ pub(crate) fn exec_manifest_or_cloak(
             enter_face_down: Some(fd),
             ..Default::default()
         };
-        let mv = zones::move_object(state, id, Zone::Battlefield, opts, None)?;
-        if let MoveObjectOutcome::Moved(raw) = mv {
-            append_step_binding(
-                state,
-                step.bind_as.as_deref(),
-                raw.new_id.unwrap_or(raw.old_id),
-                raw.lki,
-            );
-        }
+        put(state, step, id, Zone::Battlefield, opts)?;
     }
     Ok(StepExecOutcome::Done)
 }
 
+/// CR 701.62a
 pub(crate) fn exec_manifest_dread(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let cards: Vec<ObjectId> = state
-        .player(ctrl)
-        .map(|p| {
-            let take_n = 2.min(p.library.len());
-            p.library[p.library.len() - take_n..]
-                .iter()
-                .copied()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
-    if cards.is_empty() {
-        return Ok(StepExecOutcome::Done);
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let cards = top_cards(state, player, 2);
+    for &id in &cards {
+        zones::reveal_to_player(state, id, player);
     }
-    let manifest_id = cards[0];
-    let fd = FaceDownSpec {
-        kind: FaceDownKind::Manifest,
-        known_to: smallvec::smallvec![ctrl],
-        ..Default::default()
-    };
-    let opts = MoveRawOptions {
-        controller: Some(ctrl),
-        enter_face_down: Some(fd),
-        ..Default::default()
-    };
-    let mv = zones::move_object(state, manifest_id, Zone::Battlefield, opts, None)?;
-    let final_manifested = match mv {
-        MoveObjectOutcome::Moved(raw) => {
-            let fid = raw.new_id.unwrap_or(raw.old_id);
-            append_step_binding(state, step.bind_as.as_deref(), fid, raw.lki);
-            Some(fid)
-        }
-        _ => None,
-    };
-    let mut graveyard_ids = Vec::with_capacity(cards.len().saturating_sub(1));
-    for &gid in &cards[1..] {
-        let gmv = zones::move_object(state, gid, Zone::Graveyard, Default::default(), None)?;
-        if let MoveObjectOutcome::Moved(raw) = gmv {
-            graveyard_ids.push(raw.new_id.unwrap_or(raw.old_id));
-        }
+    let about = About::Take(Zone::Battlefield);
+    let one = ask::which(state, player, about, cards.clone(), 1..=1)?;
+    let mut manifested = None;
+    for &id in &one {
+        let face_down = FaceDownSpec {
+            kind: FaceDownKind::Manifest,
+            known_to: smallvec::smallvec![player],
+            ..Default::default()
+        };
+        let opts = MoveRawOptions {
+            controller: Some(player),
+            enter_face_down: Some(face_down),
+            ..Default::default()
+        };
+        manifested = put(state, step, id, Zone::Battlefield, opts)?;
     }
-    if final_manifested.is_some() || !graveyard_ids.is_empty() {
+    let mut graveyard_ids = Vec::new();
+    for id in not_in(&cards, &one) {
+        let raw = place(state, id, Zone::Graveyard, Default::default())?;
+        graveyard_ids.extend(raw.map(|raw| raw.new_id.unwrap_or(raw.old_id)));
+    }
+    if manifested.is_some() || !graveyard_ids.is_empty() {
         emit_event(
             state,
             AtomicEventKind::ManifestDread {
-                player: ctrl,
-                manifested: final_manifested,
+                player,
+                manifested,
                 graveyard_ids,
             },
         );
@@ -2132,84 +1322,82 @@ pub(crate) fn exec_manifest_dread(
     Ok(StepExecOutcome::Done)
 }
 
+/// "Exile three cards from your graveyard or sacrifice a Food" (CR 701.61a).
 pub(crate) fn exec_forage(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let food_sid = state.db().subtype_id("Food");
-    let food_id = food_sid.and_then(|fsid| {
-        let cache = state.evaluate_board();
-        state
-            .player(ctrl)?
-            .battlefield
-            .iter()
-            .copied()
-            .find(|&id| cache.get(id).is_some_and(|e| e.subtypes.contains(&fsid)))
-    });
-    if let Some(fid) = food_id {
-        let _ = zones::move_object(state, fid, Zone::Graveyard, Default::default(), None)?;
-        emit_event(state, AtomicEventKind::Forage { player: ctrl });
-        return Ok(StepExecOutcome::Done);
-    }
-    let gy = state
-        .player(ctrl)
-        .map(|p| p.graveyard.clone())
-        .unwrap_or_default();
-    if gy.len() >= 3 {
-        for &id in gy.iter().take(3) {
-            let _ = zones::move_object(state, id, Zone::Exile, Default::default(), None)?;
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let food = state.db().subtype_id("Food");
+    let board = state.evaluate_board();
+    let is_food = |id: &ObjectId| {
+        let e = board.get(*id);
+        e.is_some_and(|e| food.is_some_and(|food| e.subtypes.contains(&food)))
+    };
+    let (foods, cards): (Vec<ObjectId>, Vec<ObjectId>) = match state.player(player) {
+        Some(p) => {
+            let foods = p.battlefield.iter().filter(|id| is_food(id));
+            (foods.copied().collect(), p.graveyard.clone())
         }
-        emit_event(state, AtomicEventKind::Forage { player: ctrl });
-        return Ok(StepExecOutcome::Done);
+        None => Default::default(),
+    };
+    let sacrifices = match (foods.is_empty(), cards.len() < 3) {
+        (true, true) => return Ok(StepExecOutcome::Declined),
+        (false, false) => {
+            let ways = ["sacrifice a Food", "exile three cards from your graveyard"];
+            let ways = ways.map(str::to_string).to_vec();
+            ask::word(state, player, About::Mode, ways)? == 0
+        }
+        (no_food, _) => !no_food,
+    };
+    if sacrifices {
+        let one = ask::which(state, player, About::Sacrifice, foods, 1..=1)?;
+        sacrifice_these(state, step, one)?;
+    } else {
+        let about = About::Put(Zone::Exile);
+        for id in ask::which(state, player, about, cards, 3..=3)? {
+            place(state, id, Zone::Exile, Default::default())?;
+        }
     }
-    Ok(StepExecOutcome::Declined)
+    emit_event(state, AtomicEventKind::Forage { player });
+    Ok(StepExecOutcome::Done)
 }
 
+/// Exile cards worth this much mana together, one after the other (CR 701.59a).
 pub(crate) fn exec_collect_evidence(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
     let need = resolve_step_amount(state, step, 0).max(0) as u32;
-    let gy = state
-        .player(ctrl)
-        .map(|p| p.graveyard.clone())
-        .unwrap_or_default();
-    let mut picked = Vec::new();
-    let mut acc = 0u32;
-    for id in gy {
-        if acc >= need {
-            break;
-        }
-        let mv = state
-            .object(id)
-            .and_then(|o| state.db().get(o.card_def))
-            .and_then(|c| c.faces.first())
-            .map_or(0, |f| f.characteristics.mana_cost.mana_value());
-        picked.push(id);
-        acc = acc.saturating_add(mv);
-    }
-    if acc < need {
+    let worth = |state: &GameState, ids: &[ObjectId]| -> u32 {
+        let ctx = EvalContext::new(player);
+        let all = ids.iter();
+        all.map(|&id| object_mana_value(state, id, &ctx)).sum()
+    };
+    let cards = state.player(player).map(|p| p.graveyard.clone());
+    let mut left = cards.unwrap_or_default();
+    if worth(state, &left) < need {
         return Ok(StepExecOutcome::Declined);
     }
-    for id in picked {
-        let _ = zones::move_object(state, id, Zone::Exile, Default::default(), None)?;
+    let mut picked = Vec::new();
+    while worth(state, &picked) < need {
+        let about = About::Put(Zone::Exile);
+        picked.extend(ask::which(state, player, about, left.clone(), 1..=1)?);
+        left.retain(|id| !picked.contains(id));
     }
-    emit_event(
-        state,
-        AtomicEventKind::CollectEvidence {
-            player: ctrl,
-            total_mv: acc,
-        },
-    );
+    let total_mv = worth(state, &picked);
+    for id in picked {
+        place(state, id, Zone::Exile, Default::default())?;
+    }
+    emit_event(state, AtomicEventKind::CollectEvidence { player, total_mv });
     Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_become_monarch(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     let pid = players
         .first()
@@ -2225,14 +1413,6 @@ pub(crate) fn exec_become_monarch(
         },
     );
     Ok(StepExecOutcome::Done)
-}
-
-#[allow(dead_code)]
-fn _keep_used(
-    _: ModePausePurpose,
-    _: fn(&GameState, &magic_ir::ObjectFilter, &EvalContext<'_>) -> Vec<ObjectId>,
-) {
-    let _ = find_objects;
 }
 
 #[cfg(test)]

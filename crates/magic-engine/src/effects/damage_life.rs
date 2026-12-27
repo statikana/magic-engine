@@ -1,33 +1,30 @@
 use magic_ir::{
     CardTypeMask, DamagePreventionSpec, EachCreatureDealsDamage, EffectStep, ManaColor,
-    PlayerFilter, PlayerRef, PreventReflectTarget, Selector,
+    OnPreventedKind, PlayerFilter, PlayerRef, PreventReflectTarget, Selector,
 };
+use smallvec::SmallVec;
 
 use crate::action::TargetRef;
+use crate::ask::{self, Stop};
 use crate::did::{self, Did, What};
 use crate::eval::evaluate_amount;
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{has_deathtouch, has_infect, has_lifelink, has_trample, has_wither};
-use crate::replace::{self, ReplacementOutcome, ReplacementResult};
+use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
-    DirtyMask, EngineError, GameState, ObjectFlags, PendingStepContinuation, ShieldRemaining,
+    DamagePreventionShield, DirtyMask, EngineError, GameState, ObjectFlags, ShieldRemaining,
 };
-use crate::zones;
 
+use super::library_hand::draw;
 use super::vm::{
-    OP_TAG_DAMAGE, OP_TAG_GAIN_LIFE, StepExecOutcome, done, rare_turn_state_mut,
-    resolve_selector_objects, resolve_selector_targets, resolve_step_amount,
-    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, vm_stack_item,
+    StepExecOutcome, done, rare_turn_state_mut, resolve_selector_objects, resolve_selector_targets,
+    resolve_step_amount, resolve_target_players, vm_controller, vm_source, vm_stack_item,
     with_vm_eval,
 };
 
-pub(crate) fn apply_resolved_life_gain(
-    state: &mut GameState,
-    player: PlayerId,
-    outcome: &ReplacementOutcome,
-) {
+fn apply_resolved_life_gain(state: &mut GameState, player: PlayerId, outcome: &ReplacementOutcome) {
     if outcome.mods.skipped {
         return;
     }
@@ -80,10 +77,7 @@ fn note_damage(state: &mut GameState, to: TargetRef, amount: i32) {
     did::note(state, did);
 }
 
-pub(crate) fn apply_resolved_damage(
-    state: &mut GameState,
-    outcome: &ReplacementOutcome,
-) -> Result<(), EngineError> {
+fn apply_resolved_damage(state: &mut GameState, outcome: &ReplacementOutcome) -> Result<(), Stop> {
     let crate::state::ReplaceableEventKind::Damage {
         source,
         target,
@@ -97,116 +91,69 @@ pub(crate) fn apply_resolved_damage(
     let mods = &outcome.mods;
 
     // Handle prevented-damage riders first (before skipping remaining damage).
-    for (shield, prevented_amt) in &mods.prevented_riders {
-        if *prevented_amt == 0 {
-            continue;
-        }
-        if let Some(rider) = &shield.on_prevented {
-            let recipient = if shield.on_prevented_to_damage_source_controller {
-                source
-                    .and_then(|s| state.object(s).map(|o| o.controller))
-                    .map(|id| TargetRef::Player { id })
-            } else {
-                Some(TargetRef::Player {
-                    id: shield.controller,
-                })
-            };
-            match rider.kind {
-                magic_ir::OnPreventedKind::GainLifeEqual => {
-                    if let Some(TargetRef::Player { id }) = recipient
-                        && let ReplacementResult::Resolved(lg) =
-                            replace::resolve_life_gain(state, id, *prevented_amt, source)?
-                    {
-                        apply_resolved_life_gain(state, id, &lg);
-                    }
-                }
-                magic_ir::OnPreventedKind::DealDamageEqual => {
-                    if let Some(t) = recipient
-                        && let ReplacementResult::Resolved(dmg) =
-                            replace::resolve_damage(state, source, t, *prevented_amt, false, false)?
-                    {
-                        apply_resolved_damage(state, &dmg)?;
-                    }
-                }
-                magic_ir::OnPreventedKind::PutCountersEqual => {
-                    if let Some(cid) = rider.counter
-                        && let TargetRef::Object { id } = target
-                    {
-                        crate::events::put_counters(
-                            state,
-                            id,
-                            cid,
-                            *prevented_amt,
-                            Some(shield.controller),
-                        );
-                    }
-                }
-                magic_ir::OnPreventedKind::DrawEqual => {
-                    for _ in 0..*prevented_amt {
-                        let _ = zones::draw_one_raw(state, shield.controller)?;
-                    }
-                }
-                magic_ir::OnPreventedKind::DrawOne => {
-                    let _ = zones::draw_one_raw(state, shield.controller)?;
-                }
-            }
-        }
-        if let Some(reflect) = shield.on_prevented_creature
-            && source.is_some_and(|s| {
-                state
-                    .evaluate_board()
-                    .get(s)
-                    .is_some_and(|e| e.types.contains(CardTypeMask::CREATURE))
-            })
-        {
-            let tgt = match reflect {
-                PreventReflectTarget::SourceCreature => source.map(|id| TargetRef::Object { id }),
-                PreventReflectTarget::SourceController => source
-                    .and_then(|s| state.object(s).map(|o| o.controller))
-                    .map(|id| TargetRef::Player { id }),
-            };
-            if let Some(t) = tgt
-                && let ReplacementResult::Resolved(dmg) =
-                    replace::resolve_damage(state, source, t, *prevented_amt, false, false)?
-            {
-                apply_resolved_damage(state, &dmg)?;
-            }
-        }
-        if let Some(reflect) = shield.on_prevented_noncreature
-            && source.is_some_and(|s| {
-                state
-                    .evaluate_board()
-                    .get(s)
-                    .is_some_and(|e| !e.types.contains(CardTypeMask::CREATURE))
-            })
-        {
-            let tgt = match reflect {
-                PreventReflectTarget::SourceCreature => source.map(|id| TargetRef::Object { id }),
-                PreventReflectTarget::SourceController => source
-                    .and_then(|s| state.object(s).map(|o| o.controller))
-                    .map(|id| TargetRef::Player { id }),
-            };
-            if let Some(t) = tgt
-                && let ReplacementResult::Resolved(dmg) =
-                    replace::resolve_damage(state, source, t, *prevented_amt, false, false)?
-            {
-                apply_resolved_damage(state, &dmg)?;
-            }
-        }
+    for (shield, prevented) in mods.prevented_riders.iter().filter(|r| r.1 > 0) {
+        after_prevented(state, shield, *prevented, source, target)?;
     }
-
-    // Apply redirected damage packets recursively.
-    for &(redir_target, redir_amt) in &mods.redirected_damage {
-        if redir_amt > 0 {
-            apply_single_damage_packet(state, source, redir_target, redir_amt, is_combat, mods)?;
-        }
+    for &(target, amount) in &mods.redirected_damage {
+        apply_single_damage_packet(state, source, target, amount, is_combat, mods)?;
     }
-
-    if mods.skipped || amount == 0 {
+    if mods.skipped {
         return Ok(());
     }
-
     apply_single_damage_packet(state, source, target, amount, is_combat, mods)
+}
+
+/// "If damage is prevented this way, you gain that much life", and the like.
+fn after_prevented(
+    state: &mut GameState,
+    shield: &DamagePreventionShield,
+    prevented: u32,
+    source: Option<ObjectId>,
+    target: TargetRef,
+) -> Result<(), Stop> {
+    let sources_controller = |state: &GameState| {
+        let source = source.and_then(|s| state.object(s));
+        source.map(|o| TargetRef::Player { id: o.controller })
+    };
+    if let Some(rider) = &shield.on_prevented {
+        let you = shield.controller;
+        let recipient = if shield.on_prevented_to_damage_source_controller {
+            sources_controller(state)
+        } else {
+            Some(TargetRef::Player { id: you })
+        };
+        match (rider.kind, recipient) {
+            (OnPreventedKind::GainLifeEqual, Some(TargetRef::Player { id })) => {
+                gain_life(state, id, prevented, source)?;
+            }
+            (OnPreventedKind::DealDamageEqual, Some(target)) => {
+                hit(state, (source, target, prevented))?;
+            }
+            (OnPreventedKind::PutCountersEqual, _) => {
+                if let (Some(counter), TargetRef::Object { id }) = (rider.counter, target) {
+                    crate::events::put_counters(state, id, counter, prevented, Some(you));
+                }
+            }
+            (OnPreventedKind::DrawEqual, _) => draw(state, you, prevented, false, None)?,
+            (OnPreventedKind::DrawOne, _) => draw(state, you, 1, false, None)?,
+            _ => {}
+        }
+    }
+    let types = source.and_then(|s| state.evaluate_board().get(s).map(|e| e.types));
+    let reflect = match types.map(|t| t.contains(CardTypeMask::CREATURE)) {
+        Some(true) => shield.on_prevented_creature,
+        Some(false) => shield.on_prevented_noncreature,
+        None => None,
+    };
+    let back = match reflect {
+        Some(PreventReflectTarget::SourceCreature) => source.map(|id| TargetRef::Object { id }),
+        Some(PreventReflectTarget::SourceController) => sources_controller(state),
+        None => None,
+    };
+    if let Some(back) = back {
+        hit(state, (source, back, prevented))?;
+    }
+    Ok(())
 }
 
 fn apply_single_damage_packet(
@@ -216,7 +163,7 @@ fn apply_single_damage_packet(
     amount: u32,
     is_combat: bool,
     mods: &crate::state::ReplacementAccumulatedMods,
-) -> Result<(), EngineError> {
+) -> Result<(), Stop> {
     if amount == 0 {
         return Ok(());
     }
@@ -400,11 +347,8 @@ fn apply_single_damage_packet(
                 is_combat,
             },
         );
-        if src_lifelink
-            && let ReplacementResult::Resolved(lg) =
-                replace::resolve_life_gain(state, src_ctrl, total_dealt, source)?
-        {
-            apply_resolved_life_gain(state, src_ctrl, &lg);
+        if src_lifelink {
+            gain_life(state, src_ctrl, total_dealt, source)?;
         }
     }
     Ok(())
@@ -422,7 +366,7 @@ pub(crate) fn exec_damage(
     or_planeswalker_controlled_by: Option<&PlayerRef>,
     damage_attacked_target_by_self: bool,
     each_creature_deals: Option<&EachCreatureDealsDamage>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
     let dmg_source = match source_sel {
         Some(sel) => resolve_selector_objects(state, sel).into_iter().next(),
@@ -447,7 +391,7 @@ pub(crate) fn exec_damage(
                 })
                 .collect()
         });
-        let packets: Vec<(Option<ObjectId>, TargetRef, u32)> = creatures
+        let packets: Vec<Hit> = creatures
             .into_iter()
             .filter(|&(_, _, amt)| amt > 0)
             .map(|(cid, c_ctrl, amt)| {
@@ -459,11 +403,11 @@ pub(crate) fn exec_damage(
                 (Some(cid), tgt, amt as u32)
             })
             .collect();
-        return run_damage_packets(state, packets, false, None, None);
+        return deal(state, packets, false);
     }
 
     let base_amt = resolve_step_amount(state, step, 0).max(0) as u32;
-    let mut packets: Vec<(Option<ObjectId>, TargetRef, u32)> = Vec::new();
+    let mut packets: Vec<Hit> = Vec::new();
 
     if divided {
         let (divs, vm_targets) = state
@@ -514,117 +458,53 @@ pub(crate) fn exec_damage(
 
     let src_has_trample = dmg_source.is_some_and(|s| has_trample(state, s));
     let do_excess = excess_to_controller || (excess_to_controller_if_trample && src_has_trample);
-    run_damage_packets(state, packets, do_excess, None, None)
+    deal(state, packets, do_excess)
 }
 
-pub(crate) fn apply_fight_excess_mana(
-    state: &mut GameState,
-    excess_mana: Option<ManaColor>,
-) -> Result<(), EngineError> {
-    if let Some(mc) = excess_mana
-        && let Some(ex) = state
-            .resolution_vms()
-            .last()
-            .map(|v| done(v).excess())
-            .filter(|&e| e > 0)
-    {
-        let ctrl = vm_controller(state);
-        let syms: smallvec::SmallVec<[ManaColor; 4]> = (0..ex).map(|_| mc).collect();
-        let _ = crate::mana::add_mana_from_production(
-            state,
-            ctrl,
-            vm_source(state),
-            &magic_ir::ManaProduction::Fixed { symbols: syms },
-            None,
-            None,
-            false,
-            None,
-            None,
-            1,
-        )?;
+/// What the last damage was beyond what it took to kill it.
+fn excess(state: &GameState) -> u32 {
+    let vm = state.resolution_vms().last();
+    vm.map_or(0, |vm| done(vm).excess().max(0) as u32)
+}
+
+/// "If excess damage was dealt this way, add that much {R}."
+fn mana_for_excess(state: &mut GameState, color: ManaColor) -> Result<(), EngineError> {
+    let symbols: SmallVec<[ManaColor; 4]> = (0..excess(state)).map(|_| color).collect();
+    if symbols.is_empty() {
+        return Ok(());
     }
+    let (who, source) = (vm_controller(state), vm_source(state));
+    let made = magic_ir::ManaProduction::Fixed { symbols };
+    crate::mana::add_mana_from_production(
+        state, who, source, &made, None, None, false, None, None, 1,
+    )?;
     Ok(())
 }
 
-pub(crate) fn run_damage_packets(
+/// From what, to whom, and how much.
+pub(crate) type Hit = (Option<ObjectId>, TargetRef, u32);
+
+fn hit(state: &mut GameState, (source, target, amount): Hit) -> Result<(), Stop> {
+    let out = replace::resolve_damage(state, source, target, amount, false, false)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_damage(state, &out)
+}
+
+pub(crate) fn deal(
     state: &mut GameState,
-    packets: Vec<(Option<ObjectId>, TargetRef, u32)>,
-    do_excess: bool,
-    fight_return: Option<(ObjectId, ObjectId, u32)>,
-    mut fight_excess_mana: Option<ManaColor>,
-) -> Result<StepExecOutcome, EngineError> {
-    for (idx, &(src, t, amt)) in packets.iter().enumerate() {
-        match replace::resolve_damage(state, src, t, amt, false, false)? {
-            ReplacementResult::Paused { prompt_id, chooser } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                        remaining_damage: packets[idx + 1..].to_vec(),
-                        damage_do_excess: do_excess,
-                        fight_return_damage: fight_return,
-                        fight_excess_mana,
-                        ..Default::default()
-                    }));
-                }
-                set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_DAMAGE);
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            ReplacementResult::Resolved(out) => {
-                apply_resolved_damage(state, &out)?;
-                apply_fight_excess_mana(state, fight_excess_mana.take())?;
-                if do_excess
-                    && let TargetRef::Object { id: oid } = t
-                    && let Some(excess) = state
-                        .resolution_vms()
-                        .last()
-                        .map(|v| done(v).excess())
-                        .filter(|&e| e > 0)
-                    && let Some(def_ctrl) = state.object(oid).map(|o| o.controller)
-                {
-                    match replace::resolve_damage(
-                        state,
-                        src,
-                        TargetRef::Player { id: def_ctrl },
-                        excess as u32,
-                        false,
-                        false,
-                    )? {
-                        ReplacementResult::Paused { prompt_id, chooser } => {
-                            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                                vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                                    remaining_damage: packets[idx + 1..].to_vec(),
-                                    damage_do_excess: do_excess,
-                                    fight_return_damage: fight_return,
-                                    fight_excess_mana: None,
-                                    ..Default::default()
-                                }));
-                            }
-                            set_waiting_on_replacement(
-                                state,
-                                prompt_id,
-                                Vec::new(),
-                                0,
-                                OP_TAG_DAMAGE,
-                            );
-                            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                        }
-                        ReplacementResult::Resolved(ex_out) => {
-                            apply_resolved_damage(state, &ex_out)?;
-                        }
-                    }
-                }
-            }
+    hits: Vec<Hit>,
+    excess_to_controller: bool,
+) -> Result<StepExecOutcome, Stop> {
+    for one in hits {
+        hit(state, one)?;
+        let (source, target, _) = one;
+        if excess_to_controller
+            && let TargetRef::Object { id } = target
+            && let Some(id) = state.object(id).map(|o| o.controller)
+            && let rest @ 1.. = excess(state)
+        {
+            hit(state, (source, TargetRef::Player { id }, rest))?;
         }
-    }
-    if let Some((b_id, a_id, b_pow)) = fight_return
-        && b_pow > 0
-    {
-        return run_damage_packets(
-            state,
-            vec![(Some(b_id), TargetRef::Object { id: a_id }, b_pow)],
-            false,
-            None,
-            None,
-        );
     }
     Ok(StepExecOutcome::Done)
 }
@@ -634,7 +514,7 @@ pub(crate) fn exec_fight(
     step: &EffectStep,
     with_sel: &Selector,
     excess_damage_to_mana: Option<ManaColor>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let a_opt = resolve_selector_objects(state, &step.subject)
         .into_iter()
         .next();
@@ -668,137 +548,82 @@ pub(crate) fn exec_fight(
     if !a_ok || !b_ok {
         return Ok(StepExecOutcome::Done);
     }
-    let fight_ret = (b_pow > 0).then_some((b, a, b_pow));
     if a_pow > 0 {
-        run_damage_packets(
-            state,
-            vec![(Some(a), TargetRef::Object { id: b }, a_pow)],
-            false,
-            fight_ret,
-            excess_damage_to_mana,
-        )
-    } else if let Some((b_id, a_id, bp)) = fight_ret {
-        run_damage_packets(
-            state,
-            vec![(Some(b_id), TargetRef::Object { id: a_id }, bp)],
-            false,
-            None,
-            None,
-        )
-    } else {
-        Ok(StepExecOutcome::Done)
-    }
-}
-
-pub(crate) fn run_gain_life_players(
-    state: &mut GameState,
-    players: &[PlayerId],
-    amt: i32,
-    set_life_total: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let src = vm_source(state);
-    for (idx, &pid) in players.iter().enumerate() {
-        if set_life_total {
-            let cur = state.player(pid).map_or(0, |p| p.life);
-            let delta = amt.saturating_sub(cur);
-            if delta > 0 {
-                match replace::resolve_life_gain(state, pid, delta as u32, src)? {
-                    ReplacementResult::Paused { prompt_id, chooser } => {
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                                remaining_players: players[idx + 1..].iter().copied().collect(),
-                                ..Default::default()
-                            }));
-                        }
-                        set_waiting_on_replacement(
-                            state,
-                            prompt_id,
-                            Vec::new(),
-                            0,
-                            OP_TAG_GAIN_LIFE,
-                        );
-                        return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                    }
-                    ReplacementResult::Resolved(out) => apply_resolved_life_gain(state, pid, &out),
-                }
-            } else if delta < 0 {
-                let loss = (-delta) as u32;
-                let cant_change = state
-                    .evaluate_board()
-                    .player(pid)
-                    .is_some_and(|ep| ep.life_cant_change);
-                if !cant_change {
-                    if let Some(p) = state.player_mut(pid) {
-                        p.life = p.life.saturating_sub(loss as i32);
-                    }
-                    state.mark_dirty(DirtyMask::LIFE);
-                    emit_event(
-                        state,
-                        AtomicEventKind::LifeChange {
-                            player: pid,
-                            delta: -(loss as i32),
-                        },
-                    );
-                }
-            }
-        } else if amt > 0 {
-            match replace::resolve_life_gain(state, pid, amt as u32, src)? {
-                ReplacementResult::Paused { prompt_id, chooser } => {
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                            remaining_players: players[idx + 1..].iter().copied().collect(),
-                            ..Default::default()
-                        }));
-                    }
-                    set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_GAIN_LIFE);
-                    return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                }
-                ReplacementResult::Resolved(out) => apply_resolved_life_gain(state, pid, &out),
-            }
+        hit(state, (Some(a), TargetRef::Object { id: b }, a_pow))?;
+        if let Some(color) = excess_damage_to_mana {
+            mana_for_excess(state, color)?;
         }
     }
+    if b_pow > 0 {
+        hit(state, (Some(b), TargetRef::Object { id: a }, b_pow))?;
+    }
     Ok(StepExecOutcome::Done)
+}
+
+pub(crate) fn gain_life(
+    state: &mut GameState,
+    player: PlayerId,
+    amount: u32,
+    source: Option<ObjectId>,
+) -> Result<(), Stop> {
+    let out = replace::resolve_life_gain(state, player, amount, source)?;
+    let out = ask::decided(state, out)?;
+    apply_resolved_life_gain(state, player, &out);
+    Ok(())
+}
+
+pub(crate) fn lose_life(state: &mut GameState, player: PlayerId, amount: u32) {
+    let board = state.evaluate_board();
+    if board.player(player).is_some_and(|p| p.life_cant_change) {
+        return;
+    }
+    let amount = amount as i32;
+    if let Some(p) = state.player_mut(player) {
+        p.life = p.life.saturating_sub(amount);
+    }
+    state.mark_dirty(DirtyMask::LIFE);
+    let delta = -amount;
+    emit_event(state, AtomicEventKind::LifeChange { player, delta });
+    did::note_number(state, What::LostLife, player, amount);
+}
+
+/// CR 119.5: setting a life total is gaining or losing the difference.
+pub(crate) fn set_life(state: &mut GameState, player: PlayerId, to: i32) -> Result<(), Stop> {
+    let now = state.player(player).map_or(0, |p| p.life);
+    let more = to.saturating_sub(now);
+    if more > 0 {
+        gain_life(state, player, more as u32, vm_source(state))?;
+    } else if more < 0 {
+        lose_life(state, player, more.unsigned_abs());
+    }
+    Ok(())
 }
 
 pub(crate) fn exec_gain_life(
     state: &mut GameState,
     step: &EffectStep,
     set_life_total: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 0);
-    run_gain_life_players(state, &players, amt, set_life_total)
+) -> Result<StepExecOutcome, Stop> {
+    let amount = resolve_step_amount(state, step, 0);
+    for player in resolve_target_players(state, step) {
+        if set_life_total {
+            set_life(state, player, amount)?;
+        } else if amount > 0 {
+            gain_life(state, player, amount as u32, vm_source(state))?;
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_lose_life(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 0).max(0) as u32;
-    if amt == 0 {
-        return Ok(StepExecOutcome::Done);
-    }
-    for pid in players {
-        let cant_change = state
-            .evaluate_board()
-            .player(pid)
-            .is_some_and(|ep| ep.life_cant_change);
-        if cant_change {
-            continue;
+) -> Result<StepExecOutcome, Stop> {
+    let amount = resolve_step_amount(state, step, 0).max(0) as u32;
+    if amount > 0 {
+        for player in resolve_target_players(state, step) {
+            lose_life(state, player, amount);
         }
-        if let Some(p) = state.player_mut(pid) {
-            p.life = p.life.saturating_sub(amt as i32);
-        }
-        state.mark_dirty(DirtyMask::LIFE);
-        emit_event(
-            state,
-            AtomicEventKind::LifeChange {
-                player: pid,
-                delta: -(amt as i32),
-            },
-        );
-        did::note_number(state, What::LostLife, pid, amt as i32);
     }
     Ok(StepExecOutcome::Done)
 }
@@ -807,7 +632,7 @@ pub(crate) fn exec_prevent_damage(
     state: &mut GameState,
     step: &EffectStep,
     spec: &DamagePreventionSpec,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
     let amt = resolve_step_amount(state, step, 0).max(0) as u32;
     let targets = resolve_selector_targets(state, &step.subject);
@@ -826,7 +651,7 @@ pub(crate) fn exec_prevent_damage(
 pub(crate) fn exec_regenerate(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let objs = resolve_selector_objects(state, &step.subject);
     for id in objs {
         let rts = rare_turn_state_mut(state);
@@ -849,7 +674,7 @@ pub(crate) fn exec_regenerate(
 pub(crate) fn exec_cant_regenerate(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let objs = resolve_selector_objects(state, &step.subject);
     let rts = rare_turn_state_mut(state);
     for id in objs {
@@ -864,7 +689,7 @@ pub(crate) fn exec_cant_regenerate(
 pub(crate) fn exec_exile_instead_of_dying(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let objs = resolve_selector_objects(state, &step.subject);
     for id in objs {
         if let Some(r) = state.rare_or_default(id) {
@@ -878,7 +703,7 @@ pub(crate) fn exec_exile_instead_of_dying(
 pub(crate) fn exec_gain_energy(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     let amt = resolve_step_amount(state, step, 1).max(0) as u16;
     if amt == 0 {

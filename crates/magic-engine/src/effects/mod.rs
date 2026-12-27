@@ -12,27 +12,18 @@ use std::sync::Arc;
 use magic_ir::{EffectOp, EffectStep, Zone};
 use smallvec::SmallVec;
 
-use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
-use crate::ask;
-use crate::did::{self, What};
+use crate::action::{ChoiceAnswer, DecisionState, TargetRef};
+use crate::ask::{self, Stop};
 use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
-use crate::payment::{After, Payment};
-use crate::replace::ReplacementOutcome;
 use crate::state::{
-    ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ModePausePurpose,
-    NumberPausePurpose, PendingPromptContext, PromptOwner, ResolutionBinding, ResolutionFrame,
-    ResolutionVmState, StepAcceptance, StepPauseState, YesNoPausePurpose,
+    ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ResolutionBinding,
+    ResolutionFrame, ResolutionVmState, StepAcceptance,
 };
 
 use self::vm::{
-    OP_TAG_BOUNCE, OP_TAG_CREATE_TOKEN, OP_TAG_DAMAGE, OP_TAG_DRAW, OP_TAG_GAIN_LIFE,
-    OP_TAG_MONSTROUS, OP_TAG_PROLIFERATE, OP_TAG_PROLIFERATE_COUNTER,
-    OP_TAG_PROLIFERATE_PLAYER_COUNTER, OP_TAG_PUT_COUNTERS, OP_TAG_PUT_PLAYER_COUNTERS,
-    OP_TAG_SACRIFICE, OP_TAG_TAP_OR_UNTAP, OP_TAG_UNTAP, StepExecOutcome, active_legal_actions,
-    advance_active_pc, current_step_cloned, execute_single_step_with_op, finish_accepted_step,
-    handle_replacement_resume, handle_vm_pause_answer, maybe_queue_reflexive_trigger,
-    record_step_acceptance, record_step_bindings, resolve_step_actor, vm_controller, with_vm_eval,
+    StepExecOutcome, advance_active_pc, current_step_cloned, finish_accepted_step,
+    record_step_acceptance, with_vm_eval,
 };
 
 pub(crate) use counters_mods::{give_token_abilities, token_abilities};
@@ -82,7 +73,7 @@ pub fn begin_resolution_frame(
         steps_remaining: steps,
         pc: 0,
         bindings: initial_bindings,
-        pending_prompt_id: None,
+        by_hand: None,
     };
     let did = crate::did::from_the_start(state, stack_item);
     // It goes on from where the ability it comes from was.
@@ -96,13 +87,6 @@ pub fn begin_resolution_frame(
         targets,
         targets_by_spec,
         divisions,
-        step_results: Vec::new(),
-        pause_state: None,
-        subframes: Vec::new(),
-        step_acted_ids: Vec::new(),
-        already_selected_controllers: SmallVec::new(),
-        each_loop_player: None,
-        chosen_opponent: None,
         event_object,
         event_lki,
         event_player,
@@ -110,10 +94,8 @@ pub fn begin_resolution_frame(
         defending_player,
         did,
         step: at,
-        paid_with: Vec::new(),
         became: crate::became::from_the_start(state, stack_item),
-        keeping: Default::default(),
-        pending_continuation: None,
+        ..Default::default()
     };
     state.resolution_frames_mut().push(frame);
     state.resolution_vms_mut().push(vm);
@@ -181,8 +163,8 @@ pub(crate) fn do_at_once(
     Ok(())
 }
 
-/// Begins a single-step `ChoiceRequest::GuidedResolution` frame for an unsupported ability when
-/// `allow_guided_fallback` is enabled.
+/// For an ability nobody could read, when `allow_guided_fallback` is on: whoever controls it says
+/// what it did.
 pub fn begin_guided_resolution_frame(
     state: &mut GameState,
     stack_item: StackItemId,
@@ -190,392 +172,45 @@ pub fn begin_guided_resolution_frame(
     source: ObjectId,
     text: String,
 ) -> Result<FrameOutcome, EngineError> {
-    let prompt_id = state.allocate_prompt_id();
-    let frame = ResolutionFrame {
+    state.resolution_frames_mut().push(ResolutionFrame {
         stack_item,
-        steps_remaining: Vec::new(),
-        pc: 0,
-        bindings: Vec::new(),
-        pending_prompt_id: Some(prompt_id),
-    };
-    let vm = ResolutionVmState {
+        by_hand: Some(text),
+        ..Default::default()
+    });
+    state.resolution_vms_mut().push(ResolutionVmState {
         stack_item,
         controller,
         source: Some(source),
-        source_lki: None,
-        x_value: 0,
-        targets: Vec::new(),
-        targets_by_spec: Vec::new(),
-        divisions: SmallVec::new(),
-        step_results: Vec::new(),
-        pause_state: Some(StepPauseState::GuidedResolution { controller, source }),
-        subframes: Vec::new(),
-        step_acted_ids: Vec::new(),
-        already_selected_controllers: SmallVec::new(),
-        each_loop_player: None,
-        chosen_opponent: None,
-        event_object: None,
-        event_lki: None,
-        event_player: None,
-        event_amount: None,
-        defending_player: None,
-        did: Vec::new(),
-        step: 0,
-        paid_with: Vec::new(),
-        became: Vec::new(),
-        keeping: Default::default(),
-        pending_continuation: None,
-    };
-    state.resolution_frames_mut().push(frame);
-    state.resolution_vms_mut().push(vm);
-
-    let req = ChoiceRequest::GuidedResolution {
-        prompt_id,
-        source,
-        text,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: controller,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(controller);
-    Ok(FrameOutcome::Paused {
-        prompt_id,
-        chooser: controller,
-    })
+        ..Default::default()
+    });
+    run_vm_loop(state)
 }
 
-/// Goes on when what a step asked to pay is all chosen, or when who should pay has left (`None`).
-pub(crate) fn resume_after_payment(
-    state: &mut GameState,
-    after: &After,
-    payment: Option<Payment>,
-) -> Result<FrameOutcome, EngineError> {
-    let Some(step) = current_step_cloned(state) else {
-        return Err(EngineError::IllegalAction(
-            "no step that asked for it".into(),
-        ));
-    };
-    let paid = payment.is_some();
-    let payer = payment.as_ref().map(|p| p.payer);
-    if let Some(payment) = payment {
-        vm::note_paid(state, payment)?;
-    }
-    let outcome = match after {
-        After::Optional { is_unless } => {
-            vm::finish_optional(state, &step, paid != *is_unless, dispatch_effect_op)?
-        }
-        After::Unless => {
-            let EffectOp::PunisherChoice { spec } = &step.op else {
-                return Err(EngineError::IllegalAction("it had no unless".into()));
-            };
-            let payer = payer.unwrap_or_else(|| {
-                vm::with_vm_eval(state, |ctx, _| {
-                    let who = crate::eval::resolve_player_ref(state, &spec.unless_who, ctx);
-                    who.unwrap_or(ctx.controller)
-                })
-            });
-            match stack_control::after_unless(state, spec, payer, paid) {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    None
-                }
-                other => Some(other),
-            }
-        }
-        After::ManaAbility { .. } | After::TurnFaceUp | After::Plot => {
-            return Err(EngineError::IllegalAction("nothing was resolving".into()));
-        }
-    };
-    match outcome {
-        Some(StepExecOutcome::Paused { prompt_id, chooser }) => {
-            Ok(FrameOutcome::Paused { prompt_id, chooser })
-        }
-        Some(StepExecOutcome::GameOver { winner }) => {
-            pop_active_frame(state);
-            Ok(FrameOutcome::GameOver { winner })
-        }
-        _ => run_vm_loop(state),
-    }
-}
-
-/// Resumes a paused [`ResolutionFrame`] with `answer` from `actor`.
+/// An answer to what the step that's resolving asks.
 pub fn resume_resolution_frame(
     state: &mut GameState,
     actor: PlayerId,
     prompt_id: u32,
     answer: ChoiceAnswer,
 ) -> Result<FrameOutcome, EngineError> {
-    if state.resolution_frames().is_empty() || state.resolution_vms().is_empty() {
-        return Err(EngineError::IllegalAction(
-            "no active resolution frame to resume".into(),
-        ));
-    }
-    if state.asking().is_some() {
-        return ask::answer(state, actor, prompt_id, &answer);
-    }
-    if let Some(outcome) =
-        handle_vm_pause_answer(state, actor, prompt_id, answer, dispatch_effect_op)?
-    {
-        match outcome {
-            StepExecOutcome::Paused { prompt_id, chooser } => {
-                return Ok(FrameOutcome::Paused { prompt_id, chooser });
-            }
-            StepExecOutcome::GameOver { winner } => {
-                pop_active_frame(state);
-                return Ok(FrameOutcome::GameOver { winner });
-            }
-            StepExecOutcome::EnterSubframe | StepExecOutcome::Done | StepExecOutcome::Declined => {}
-        }
-    }
-    run_vm_loop(state)
+    ask::answer(state, actor, prompt_id, &answer)
 }
 
-/// Resumes an active [`ResolutionFrame`] after a mid-step replacement prompt completes.
-pub fn resume_after_replacement(
-    state: &mut GameState,
-    outcome: crate::choices::ReplacementResumeOutcome,
-) -> Result<FrameOutcome, EngineError> {
-    if state.resolution_frames().is_empty() || state.resolution_vms().is_empty() {
-        return Ok(FrameOutcome::Completed);
-    }
-    if let Some(step_res) = handle_replacement_resume(state, outcome, dispatch_effect_op)? {
-        match step_res {
-            StepExecOutcome::Paused { prompt_id, chooser } => {
-                return Ok(FrameOutcome::Paused { prompt_id, chooser });
-            }
-            StepExecOutcome::GameOver { winner } => {
-                pop_active_frame(state);
-                return Ok(FrameOutcome::GameOver { winner });
-            }
-            StepExecOutcome::EnterSubframe | StepExecOutcome::Done | StepExecOutcome::Declined => {}
-        }
-    }
-    run_vm_loop(state)
-}
-
-/// Returns already-selected `ObjectId`s for an active `ChooseObjects` pause in `ResolutionFrame`.
-pub fn active_selection_picked(state: &GameState) -> &[ObjectId] {
-    let Some(vm) = state.resolution_vms().last() else {
-        return &[];
-    };
-    match vm.pause_state.as_ref() {
-        Some(StepPauseState::SelectionPick { selected, .. })
-        | Some(StepPauseState::SearchPick { selected, .. })
-        | Some(StepPauseState::DigPick { selected, .. }) => selected.as_slice(),
-        _ => &[],
-    }
-}
-
-/// Returns legal [`Action`]s for `player` when a `ResolutionFrame` prompt is active.
-pub fn legal_resolution_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
-    active_legal_actions(state, player)
-}
-
-/// Aborts/resolves a paused [`ResolutionFrame`] prompt when `conceded_player` leaves the game (`CR 800.4a`).
-pub fn abort_resolution_prompt_on_concede(
-    state: &mut GameState,
-    conceded_player: PlayerId,
-) -> Result<FrameOutcome, EngineError> {
-    if state.resolution_frames().is_empty() || state.resolution_vms().is_empty() {
-        return Ok(FrameOutcome::Completed);
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = None;
-    }
-    let pause = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pause_state.take());
-
-    match pause {
-        Some(StepPauseState::OptionalChoice { purpose, .. }) => {
-            if matches!(purpose, YesNoPausePurpose::OptionalSpec { is_unless: true })
-                && let Some(step) = current_step_cloned(state)
-            {
-                vm::note_answer(state, true);
-                match dispatch_effect_op(state, &step)? {
-                    StepExecOutcome::Done => {
-                        finish_accepted_step(state, &step);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::Declined => {
-                        record_step_acceptance(state, StepAcceptance::Declined);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::EnterSubframe => {}
-                    StepExecOutcome::Paused { prompt_id, chooser } => {
-                        return Ok(FrameOutcome::Paused { prompt_id, chooser });
-                    }
-                    StepExecOutcome::GameOver { winner } => {
-                        pop_active_frame(state);
-                        return Ok(FrameOutcome::GameOver { winner });
-                    }
-                }
-            } else {
-                vm::note_answer(state, false);
-                record_step_acceptance(state, StepAcceptance::Declined);
-                advance_active_pc(state);
-            }
-        }
-        Some(StepPauseState::ChooseNumber {
-            chooser,
-            purpose:
-                purpose @ (NumberPausePurpose::CounterSpellUnlessPays | NumberPausePurpose::UpToDraw),
-        }) => {
-            if purpose == NumberPausePurpose::UpToDraw {
-                let alive: SmallVec<[PlayerId; 4]> = state
-                    .players()
-                    .iter()
-                    .filter(|p| !p.lost)
-                    .map(|p| p.id)
-                    .collect();
-                if let Some(vm) = state.resolution_vms_mut().last_mut()
-                    && let Some(cont) = vm.pending_continuation.as_mut()
-                {
-                    cont.remaining_players.retain(|p| alive.contains(p));
-                }
-            }
-            if let Some(step) = current_step_cloned(state) {
-                match resume_number_choice_op(state, &step, chooser, purpose, 0)? {
-                    StepExecOutcome::Done => {
-                        finish_accepted_step(state, &step);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::Declined => {
-                        record_step_acceptance(state, StepAcceptance::Declined);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::EnterSubframe => {}
-                    StepExecOutcome::Paused { prompt_id, chooser } => {
-                        return Ok(FrameOutcome::Paused { prompt_id, chooser });
-                    }
-                    StepExecOutcome::GameOver { winner } => {
-                        pop_active_frame(state);
-                        return Ok(FrameOutcome::GameOver { winner });
-                    }
-                }
-            } else {
-                record_step_acceptance(state, StepAcceptance::Declined);
-                advance_active_pc(state);
-            }
-        }
-        Some(StepPauseState::ChooseMode {
-            chooser,
-            purpose: purpose @ (ModePausePurpose::PunisherChoice | ModePausePurpose::Opponent),
-            ..
-        }) => {
-            if let Some(step) = current_step_cloned(state) {
-                match resume_mode_choice_op(state, &step, chooser, purpose, &[], &[0])? {
-                    StepExecOutcome::Done => {
-                        finish_accepted_step(state, &step);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::Declined => {
-                        record_step_acceptance(state, StepAcceptance::Declined);
-                        advance_active_pc(state);
-                    }
-                    StepExecOutcome::EnterSubframe => {}
-                    StepExecOutcome::Paused { prompt_id, chooser } => {
-                        return Ok(FrameOutcome::Paused { prompt_id, chooser });
-                    }
-                    StepExecOutcome::GameOver { winner } => {
-                        pop_active_frame(state);
-                        return Ok(FrameOutcome::GameOver { winner });
-                    }
-                }
-            } else {
-                record_step_acceptance(state, StepAcceptance::Declined);
-                advance_active_pc(state);
-            }
-        }
-        Some(
-            StepPauseState::SelectionPick { .. }
-            | StepPauseState::SearchPick { .. }
-            | StepPauseState::DigPick { .. }
-            | StepPauseState::ChooseNumber { .. }
-            | StepPauseState::ChooseMode { .. }
-            | StepPauseState::PlaceToken { .. }
-            | StepPauseState::MoveCountersSelectTarget { .. }
-            | StepPauseState::MoveCountersChooseAmount { .. }
-            | StepPauseState::GuidedResolution { .. }
-            | StepPauseState::WaitingOnReplacement { .. },
-        )
-        | None => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pending_continuation = None;
-            }
-            record_step_acceptance(state, StepAcceptance::Declined);
-            advance_active_pc(state);
-        }
-    }
-
-    leave_loop(state, conceded_player);
-    run_vm_loop(state)
-}
-
-/// The step that asked, from its start, and whatever comes after it.
-pub(crate) fn do_step_again(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
-    let Some(step) = current_step_cloned(state) else {
-        return Err(EngineError::IllegalAction("no step asked".into()));
-    };
-    match dispatch_effect_op(state, &step)? {
-        StepExecOutcome::Paused { prompt_id, chooser } => {
-            return Ok(FrameOutcome::Paused { prompt_id, chooser });
-        }
-        StepExecOutcome::GameOver { winner } => {
-            pop_active_frame(state);
-            return Ok(FrameOutcome::GameOver { winner });
-        }
-        StepExecOutcome::EnterSubframe => {}
-        StepExecOutcome::Done => {
-            finish_accepted_step(state, &step);
-            advance_active_pc(state);
-        }
-        StepExecOutcome::Declined => {
-            record_step_acceptance(state, StepAcceptance::Declined);
-            advance_active_pc(state);
-        }
-    }
-    run_vm_loop(state)
-}
-
-/// The same after `gone` has left. What only they were to do isn't done.
-pub(crate) fn do_step_without(
+/// The step that asked, and what comes after it, now that `gone` has left. What only they were to
+/// do isn't done.
+pub(crate) fn go_on_without(
     state: &mut GameState,
     gone: PlayerId,
 ) -> Result<FrameOutcome, EngineError> {
-    let Some(step) = current_step_cloned(state) else {
-        state.set_asking(None);
-        return Ok(FrameOutcome::Completed);
-    };
-    let their_turn = state
-        .resolution_vms()
-        .last()
-        .is_some_and(|vm| vm.each_loop_player == Some(gone));
-    if !their_turn && vm::resolve_step_actor(state, &step) != gone {
-        return do_step_again(state);
-    }
-    state.set_asking(None);
-    record_step_acceptance(state, StepAcceptance::Declined);
-    advance_active_pc(state);
-    leave_loop(state, gone);
-    run_vm_loop(state)
-}
-
-/// "Each player": the steps that were left for `gone`.
-fn leave_loop(state: &mut GameState, gone: PlayerId) {
-    if let Some(vm) = state.resolution_vms_mut().last_mut()
-        && vm.each_loop_player == Some(gone)
-        && let Some(ControlFlowFrame::ForEachPlayer { steps, step_pc, .. }) =
-            vm.subframes.last_mut()
+    if let Some(step) = current_step_cloned(state)
+        && step.actor.is_some()
+        && vm::resolve_step_actor(state, &step) == gone
     {
-        *step_pc = steps.len();
+        state.set_asking(None);
+        record_step_acceptance(state, StepAcceptance::Declined);
+        advance_active_pc(state);
     }
+    run_vm_loop(state)
 }
 
 fn pop_active_frame(state: &mut GameState) {
@@ -583,19 +218,26 @@ fn pop_active_frame(state: &mut GameState) {
     state.resolution_vms_mut().pop();
 }
 
-fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
+pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
     loop {
         if let DecisionState::GameOver { winner } = state.decision().clone() {
             pop_active_frame(state);
             return Ok(FrameOutcome::GameOver { winner });
         }
-        let Some(frame_len) = state
-            .resolution_frames()
-            .last()
-            .map(|f| f.steps_remaining.len())
-        else {
+        let Some(frame) = state.resolution_frames().last() else {
             return Ok(FrameOutcome::Completed);
         };
+        let frame_len = frame.steps_remaining.len();
+        if let Some(text) = frame.by_hand.clone() {
+            let done = ask::run(state, |s| guided::do_by_hand(s, text))?;
+            if let StepExecOutcome::Paused { prompt_id, chooser } = done {
+                return Ok(FrameOutcome::Paused { prompt_id, chooser });
+            }
+            if let Some(frame) = state.resolution_frames_mut().last_mut() {
+                frame.by_hand = None;
+            }
+            continue;
+        }
         let has_subframe = state
             .resolution_vms()
             .last()
@@ -604,6 +246,7 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
         if has_subframe {
             // Inspect active subframe
             enum SubAction {
+                Pop,
                 PopAndAdvanceParent,
                 NextPlayerOrPop {
                     next_idx: usize,
@@ -618,8 +261,15 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
                 let vm = state.resolution_vms().last().expect("vm checked");
                 let sub = vm.subframes.last().expect("subframe checked");
                 match sub {
-                    ControlFlowFrame::SubSteps { steps, step_pc, .. } => {
-                        if *step_pc >= steps.len() {
+                    ControlFlowFrame::SubSteps {
+                        steps,
+                        step_pc,
+                        ends_step,
+                        ..
+                    } => {
+                        if *step_pc >= steps.len() && !*ends_step {
+                            SubAction::Pop
+                        } else if *step_pc >= steps.len() {
                             SubAction::PopAndAdvanceParent
                         } else {
                             SubAction::ExecuteStep(Box::new(steps[*step_pc].clone()))
@@ -674,6 +324,11 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
             };
 
             match act {
+                SubAction::Pop => {
+                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                        vm.subframes.pop();
+                    }
+                }
                 SubAction::PopAndAdvanceParent => {
                     if let Some(vm) = state.resolution_vms_mut().last_mut() {
                         vm.subframes.pop();
@@ -731,18 +386,8 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
                     }
                 }
                 SubAction::ExecuteStep(step) => {
-                    match execute_single_step_with_op(state, &step, false, dispatch_effect_op)? {
-                        StepExecOutcome::Paused { prompt_id, chooser } => {
-                            return Ok(FrameOutcome::Paused { prompt_id, chooser });
-                        }
-                        StepExecOutcome::GameOver { winner } => {
-                            pop_active_frame(state);
-                            return Ok(FrameOutcome::GameOver { winner });
-                        }
-                        StepExecOutcome::EnterSubframe => {}
-                        StepExecOutcome::Done | StepExecOutcome::Declined => {
-                            advance_active_pc(state);
-                        }
+                    if let Some(stopped) = do_and_go_on(state, &step)? {
+                        return Ok(stopped);
                     }
                 }
             }
@@ -761,27 +406,40 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
             .expect("frame checked")
             .steps_remaining[pc]
             .clone();
-        match execute_single_step_with_op(state, &step, false, dispatch_effect_op)? {
-            StepExecOutcome::Paused { prompt_id, chooser } => {
-                return Ok(FrameOutcome::Paused { prompt_id, chooser });
-            }
-            StepExecOutcome::GameOver { winner } => {
-                pop_active_frame(state);
-                return Ok(FrameOutcome::GameOver { winner });
-            }
-            StepExecOutcome::EnterSubframe => {}
-            StepExecOutcome::Done | StepExecOutcome::Declined => {
-                advance_active_pc(state);
-            }
+        if let Some(stopped) = do_and_go_on(state, &step)? {
+            return Ok(stopped);
         }
     }
 }
 
-/// Exhaustive 134-variant `EffectOp` dispatcher (ZERO `_ =>` wildcards!).
-pub(crate) fn dispatch_effect_op(
+/// Does this step and goes to the next one, unless it ends here for now.
+fn do_and_go_on(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<Option<FrameOutcome>, EngineError> {
+    match ask::run(state, |s| vm::do_step(s, step))? {
+        StepExecOutcome::Paused { prompt_id, chooser } => {
+            return Ok(Some(FrameOutcome::Paused { prompt_id, chooser }));
+        }
+        StepExecOutcome::GameOver { winner } => {
+            pop_active_frame(state);
+            return Ok(Some(FrameOutcome::GameOver { winner }));
+        }
+        StepExecOutcome::EnterSubframe => {}
+        StepExecOutcome::Done => {
+            finish_accepted_step(state, step);
+            advance_active_pc(state);
+        }
+        StepExecOutcome::Declined => {
+            record_step_acceptance(state, StepAcceptance::Declined);
+            advance_active_pc(state);
+        }
+    }
+    Ok(None)
+}
+
+/// What the step does. There is no `_ =>` here, so a new kind of effect can't be forgotten.
+fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let on_the_battlefield = matches!(
         step.op,
         EffectOp::Damage { .. }
@@ -846,72 +504,16 @@ pub(crate) fn dispatch_effect_op(
         } => zones_tokens::exec_destroy(state, step, *cant_be_regenerated, select),
         EffectOp::Exile {
             select,
-            duration,
-            until_source_leaves,
-            until_opponent_becomes_monarch,
-            exile_all_except_bottom,
-            face_down,
-            look_only,
-            exile_with_counters,
-        } => zones_tokens::exec_exile(
-            state,
-            step,
-            select,
-            *duration,
-            *until_source_leaves,
-            *until_opponent_becomes_monarch,
-            *exile_all_except_bottom,
-            *face_down,
-            *look_only,
-            *exile_with_counters,
-        ),
+            duration: _,
+            until_source_leaves: _,
+            until_opponent_becomes_monarch: _,
+            exile_all_except_bottom: _,
+            face_down: _,
+            look_only: _,
+            exile_with_counters: _,
+        } => zones_tokens::exec_exile(state, step, select),
         EffectOp::Bounce { select } => zones_tokens::exec_bounce(state, step, select),
-        EffectOp::Move {
-            from,
-            to,
-            select,
-            tapped,
-            under_your_control,
-            topmost_only,
-            may_shuffle,
-            position,
-            from_top,
-            library_choice_by,
-            random_order,
-            entered_transformed,
-            entered_flipped,
-            enters_tapped_and_attacking,
-            as_enchantment_only,
-            unearth,
-            with_counters,
-            attached_to,
-            condition,
-            choose_at_random_from_exiled_with_self: _,
-            leave_chosen_in_graveyard_rest_to_hand: _,
-            split_exiled_cost_cards_to_bottom_and_battlefield: _,
-        } => zones_tokens::exec_move(
-            state,
-            step,
-            *from,
-            *to,
-            select,
-            *tapped,
-            *under_your_control,
-            *topmost_only,
-            *may_shuffle,
-            *position,
-            *from_top,
-            *library_choice_by,
-            *random_order,
-            *entered_transformed,
-            *entered_flipped,
-            *enters_tapped_and_attacking,
-            *as_enchantment_only,
-            *unearth,
-            *with_counters,
-            attached_to.as_deref(),
-            condition.as_deref(),
-        ),
+        EffectOp::Move { select, .. } => zones_tokens::exec_move(state, step, select),
         EffectOp::Sacrifice { select } => zones_tokens::exec_sacrifice(state, step, select),
         EffectOp::Discard { select } => zones_tokens::exec_discard(state, step, select),
         EffectOp::DiscardHand {
@@ -923,8 +525,8 @@ pub(crate) fn dispatch_effect_op(
             partial_reveal,
             coercive_count,
             include_graveyard,
-            discard_all_matching_sacrificed_colors,
-            discard_all_with_chosen_name,
+            discard_all_matching_sacrificed_colors: _,
+            discard_all_with_chosen_name: _,
         } => zones_tokens::exec_reveal_and_discard(
             state,
             step,
@@ -932,8 +534,6 @@ pub(crate) fn dispatch_effect_op(
             partial_reveal.as_ref(),
             coercive_count.as_deref(),
             *include_graveyard,
-            *discard_all_matching_sacrificed_colors,
-            *discard_all_with_chosen_name,
         ),
         EffectOp::Mill => zones_tokens::exec_mill(state, step),
         EffectOp::PhaseOut {
@@ -1168,11 +768,11 @@ pub(crate) fn dispatch_effect_op(
             up_to,
             reveal_drawn,
         } => library_hand::exec_draw(state, step, *up_to, *reveal_drawn),
-        EffectOp::Scry => ask::run(state, |s| library_hand::scry(s, step)),
-        EffectOp::Surveil => ask::run(state, |s| library_hand::surveil(s, step)),
-        EffectOp::LookAndReorder { may_shuffle } => ask::run(state, |s| {
-            library_hand::look_and_reorder(s, step, *may_shuffle)
-        }),
+        EffectOp::Scry => library_hand::scry(state, step),
+        EffectOp::Surveil => library_hand::surveil(state, step),
+        EffectOp::LookAndReorder { may_shuffle } => {
+            library_hand::look_and_reorder(state, step, *may_shuffle)
+        }
         EffectOp::Search { spec, tapped } => library_hand::exec_search(state, step, spec, *tapped),
         EffectOp::Dig { spec, look_only } => library_hand::exec_dig(state, step, spec, *look_only),
         EffectOp::ExileUntil { spec } => library_hand::exec_exile_until(state, step, spec),
@@ -1266,7 +866,6 @@ pub(crate) fn dispatch_effect_op(
             *types,
             keep_count_per_player.as_deref(),
             *up_to,
-            None,
         ),
         EffectOp::DelayedTrigger {
             delayed,
@@ -1388,499 +987,20 @@ pub(crate) fn dispatch_effect_op(
         | EffectOp::Assimilate
         | EffectOp::Recruit
         | EffectOp::Heal
-        | EffectOp::SolveCase => match phase2::handle_phase2_op(state, &step.op)? {
-            phase2::Phase2Outcome::GuidedPaused { prompt_id, chooser } => {
-                Ok(StepExecOutcome::Paused { prompt_id, chooser })
-            }
-        },
+        | EffectOp::SolveCase => phase2::not_written_yet(state, &step.op),
     }
-}
-
-pub(crate) fn resume_selection_op(
-    state: &mut GameState,
-    step: &EffectStep,
-    selected: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    match &step.op {
-        EffectOp::Destroy {
-            cant_be_regenerated,
-            ..
-        } => zones_tokens::run_destroy_targets(state, step, selected, *cant_be_regenerated),
-        EffectOp::Exile {
-            face_down,
-            look_only,
-            ..
-        } => zones_tokens::run_exile_targets(state, step, selected, *face_down, *look_only),
-        EffectOp::Bounce { .. } => {
-            zones_tokens::resume_zone_move_batch(state, step, &selected, 0, OP_TAG_BOUNCE)
-        }
-        EffectOp::Move { .. } => zones_tokens::run_move_targets(state, step, selected),
-        EffectOp::Sacrifice { .. } => {
-            zones_tokens::resume_zone_move_batch(state, step, &selected, 0, OP_TAG_SACRIFICE)
-        }
-        EffectOp::Discard { .. } => zones_tokens::finish_discard_picked(state, step, selected),
-        EffectOp::PartitionKeepByTypes {
-            types,
-            keep_count_per_player,
-            up_to,
-            ..
-        } => stack_control::exec_partition_keep_by_types(
-            state,
-            step,
-            *types,
-            keep_count_per_player.as_deref(),
-            *up_to,
-            Some(selected),
-        ),
-        EffectOp::RevealAndDiscard { spec, .. } => {
-            zones_tokens::run_reveal_and_discard_picked(state, step, spec.as_ref(), &selected)
-        }
-        EffectOp::Proliferate => {
-            counters_mods::after_proliferate_perm_selection(state, ctrl, selected)
-        }
-        EffectOp::PutCounters {
-            counter,
-            multi_counters,
-            divided,
-            remove_instead_of_add,
-            copy_counters_from,
-            ..
-        } => counters_mods::run_put_counters_targets(
-            state,
-            step,
-            selected,
-            *counter,
-            multi_counters,
-            *divided,
-            *remove_instead_of_add,
-            copy_counters_from.as_deref(),
-        ),
-        EffectOp::Attach { .. } => counters_mods::run_attach_targets(state, step, selected),
-        EffectOp::TurnFace { face_up, .. } => {
-            counters_mods::run_turn_face_targets(state, step, selected, *face_up)
-        }
-        EffectOp::CopyPermanent { .. } => {
-            zones_tokens::run_copy_permanent_targets(state, step, selected)
-        }
-        EffectOp::GrantPlayFromExile { spec, .. } => {
-            stack_control::run_grant_play_from_exile_targets(state, step, selected, spec)
-        }
-        EffectOp::Tap { .. } => counters_mods::run_tap_targets(state, step, selected),
-        EffectOp::Untap { .. } => counters_mods::run_untap_targets(state, step, &selected, 0),
-        EffectOp::PhaseOut { .. } => zones_tokens::run_phase_out_targets(state, step, selected),
-        EffectOp::Populate => library_hand::run_populate_targets(state, step, selected),
-        EffectOp::Reveal { look_only, .. } => {
-            library_hand::run_reveal_targets(state, step, selected, *look_only)
-        }
-        _ => {
-            let acted: Vec<_> = selected.into_iter().map(|id| (id, None)).collect();
-            record_step_bindings(state, step.bind_as.as_deref(), &acted);
-            Ok(StepExecOutcome::Done)
-        }
-    }
-}
-
-pub(crate) fn resume_number_choice_op(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    purpose: NumberPausePurpose,
-    value: i32,
-) -> Result<StepExecOutcome, EngineError> {
-    match purpose {
-        NumberPausePurpose::UpToDraw => {
-            let reveal_drawn = matches!(
-                step.op,
-                EffectOp::Draw {
-                    reveal_drawn: true,
-                    ..
-                }
-            );
-            library_hand::resume_up_to_draw(state, step, chooser, value, reveal_drawn)
-        }
-        NumberPausePurpose::CounterSpellUnlessPays => {
-            if let EffectOp::CounterSpell {
-                replacement_zone,
-                unless_pays_generic,
-                ..
-            } = &step.op
-            {
-                stack_control::resume_counter_unless_pays(
-                    state,
-                    step,
-                    chooser,
-                    value,
-                    *replacement_zone,
-                    unless_pays_generic.as_deref(),
-                )
-            } else {
-                Ok(StepExecOutcome::Done)
-            }
-        }
-        NumberPausePurpose::GenericAmount | NumberPausePurpose::DivideDamage => {
-            did::note_number(state, What::Number, None, value);
-            Ok(StepExecOutcome::Done)
-        }
-    }
-}
-
-pub(crate) fn resume_mode_choice_op(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    purpose: ModePausePurpose,
-    options: &[String],
-    picked: &[u16],
-) -> Result<StepExecOutcome, EngineError> {
-    let idx = picked.first().copied().unwrap_or(0);
-    match purpose {
-        ModePausePurpose::PunisherChoice => {
-            if let EffectOp::PunisherChoice { spec } = &step.op {
-                return stack_control::resume_punisher_choice(state, spec, chooser, idx);
-            }
-        }
-        ModePausePurpose::DesignationChoice => {
-            if let EffectOp::ChooseDesignation { kind } = &step.op
-                && let Some(chosen) = options.get(usize::from(idx))
-            {
-                counters_mods::apply_designation_choice(state, *kind, chosen);
-            }
-        }
-        ModePausePurpose::OddOrEvenChoice => {
-            if let Some(src) = vm::vm_source(state)
-                && let Some(r) = state.rare_or_default(src)
-            {
-                r.chosen_odd_parity = Some(idx == 0);
-            }
-            let parity = if idx == 0 {
-                magic_ir::ParityFilter::Odd
-            } else {
-                magic_ir::ParityFilter::Even
-            };
-            let dur = match &step.op {
-                EffectOp::CombatRestriction { duration, .. } => {
-                    duration.unwrap_or(magic_ir::Duration::EndOfTurn)
-                }
-                _ => magic_ir::Duration::EndOfTurn,
-            };
-            counters_mods::register_odd_or_even_cant_block(state, step, parity, dur);
-        }
-        ModePausePurpose::GrantKeywordChoice => {
-            return counters_mods::resume_grant_keyword_choice(state, step, options, idx);
-        }
-        ModePausePurpose::Opponent => {
-            return stack_control::resume_opponent_choice(state, step, usize::from(idx));
-        }
-        ModePausePurpose::ProliferatePlayers => {
-            return counters_mods::resume_proliferate_players_choice(state, chooser, picked);
-        }
-        ModePausePurpose::ModalSuffixOrReflexive | ModePausePurpose::PartitionChoice => {}
-    }
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn resume_effect_replacement_op(
-    state: &mut GameState,
-    step: &EffectStep,
-    op_tag: u8,
-    rep_out: ReplacementOutcome,
-    batch_remaining: &[ObjectId],
-    batch_idx: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    match op_tag {
-        OP_TAG_DAMAGE => {
-            let cont = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .unwrap_or_default();
-            damage_life::apply_resolved_damage(state, &rep_out)?;
-            damage_life::apply_fight_excess_mana(state, cont.fight_excess_mana)?;
-            if cont.damage_do_excess
-                && let crate::state::ReplaceableEventKind::Damage {
-                    source,
-                    target: TargetRef::Object { id: oid },
-                    ..
-                } = rep_out.event
-                && let Some(excess) = state
-                    .resolution_vms()
-                    .last()
-                    .map(|v| vm::done(v).excess())
-                    .filter(|&e| e > 0)
-                && let Some(def_ctrl) = state.object(oid).map(|o| o.controller)
-            {
-                match crate::replace::resolve_damage(
-                    state,
-                    source,
-                    TargetRef::Player { id: def_ctrl },
-                    excess as u32,
-                    false,
-                    false,
-                )? {
-                    crate::replace::ReplacementResult::Paused { prompt_id, chooser } => {
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pending_continuation =
-                                Some(Box::new(crate::state::PendingStepContinuation {
-                                    remaining_damage: cont.remaining_damage,
-                                    damage_do_excess: cont.damage_do_excess,
-                                    fight_return_damage: cont.fight_return_damage,
-                                    ..Default::default()
-                                }));
-                        }
-                        vm::set_waiting_on_replacement(
-                            state,
-                            prompt_id,
-                            Vec::new(),
-                            0,
-                            OP_TAG_DAMAGE,
-                        );
-                        return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                    }
-                    crate::replace::ReplacementResult::Resolved(ex_out) => {
-                        damage_life::apply_resolved_damage(state, &ex_out)?;
-                    }
-                }
-            }
-            if !cont.remaining_damage.is_empty() || cont.fight_return_damage.is_some() {
-                return damage_life::run_damage_packets(
-                    state,
-                    cont.remaining_damage,
-                    cont.damage_do_excess,
-                    cont.fight_return_damage,
-                    None,
-                );
-            }
-        }
-        OP_TAG_GAIN_LIFE => {
-            let pid = match rep_out.event {
-                crate::state::ReplaceableEventKind::LifeGain { player, .. } => player,
-                _ => ctrl,
-            };
-            damage_life::apply_resolved_life_gain(state, pid, &rep_out);
-            let rem = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .map(|c| c.remaining_players)
-                .unwrap_or_default();
-            if !rem.is_empty() {
-                let set_life_total = matches!(
-                    step.op,
-                    EffectOp::GainLife {
-                        set_life_total: true
-                    }
-                );
-                let amt = vm::resolve_step_amount(state, step, 0);
-                return damage_life::run_gain_life_players(state, &rem, amt, set_life_total);
-            }
-        }
-        OP_TAG_DRAW => {
-            let reveal_drawn = matches!(
-                step.op,
-                EffectOp::Draw {
-                    reveal_drawn: true,
-                    ..
-                }
-            );
-            library_hand::apply_resolved_draw(state, step, &rep_out, reveal_drawn)?;
-            let rem = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .map(|c| c.remaining_players)
-                .unwrap_or_default();
-            if !rem.is_empty() {
-                let count = vm::resolve_step_amount(state, step, 1).max(0) as u32;
-                return library_hand::run_draw_players(state, step, &rem, count, reveal_drawn);
-            }
-        }
-        OP_TAG_PUT_COUNTERS => {
-            counters_mods::apply_resolved_put_counters(state, &rep_out, ctrl);
-            if !rep_out.mods.skipped
-                && let crate::state::ReplaceableEventKind::PutCounters { object, .. } =
-                    rep_out.event
-            {
-                vm::append_step_binding(state, step.bind_as.as_deref(), object, None);
-            }
-            if batch_idx + 1 < batch_remaining.len() {
-                match &step.op {
-                    EffectOp::PutCounters { counter, .. } => {
-                        let cid = counter
-                            .or_else(|| state.db().counter_id("+1/+1"))
-                            .unwrap_or(magic_ir::CounterId(0));
-                        let amt = vm::resolve_step_amount(state, step, 1).max(0) as u32;
-                        let src = vm::vm_source(state);
-                        for (off, &tid) in batch_remaining[batch_idx + 1..].iter().enumerate() {
-                            match crate::replace::resolve_put_counters(
-                                state,
-                                tid,
-                                cid,
-                                amt,
-                                Some(ctrl),
-                                src,
-                            )? {
-                                crate::replace::ReplacementResult::Paused {
-                                    prompt_id,
-                                    chooser,
-                                } => {
-                                    vm::set_waiting_on_replacement(
-                                        state,
-                                        prompt_id,
-                                        batch_remaining.to_vec(),
-                                        batch_idx + 1 + off,
-                                        OP_TAG_PUT_COUNTERS,
-                                    );
-                                    return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-                                }
-                                crate::replace::ReplacementResult::Resolved(out) => {
-                                    counters_mods::apply_resolved_put_counters(state, &out, ctrl);
-                                    if !out.mods.skipped {
-                                        vm::append_step_binding(
-                                            state,
-                                            step.bind_as.as_deref(),
-                                            tid,
-                                            None,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    EffectOp::Adapt => {
-                        return counters_mods::run_adapt_targets(
-                            state,
-                            step,
-                            batch_remaining,
-                            batch_idx + 1,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-        OP_TAG_PUT_PLAYER_COUNTERS => {
-            counters_mods::apply_resolved_put_player_counters(state, &rep_out);
-            let rem = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .map(|c| c.remaining_players)
-                .unwrap_or_default();
-            if !rem.is_empty()
-                && let EffectOp::PutPlayerCounters { counter, .. } = &step.op
-            {
-                let amt = vm::resolve_step_amount(state, step, 1).max(0) as u32;
-                return counters_mods::run_put_player_counters_players(state, &rem, *counter, amt);
-            }
-        }
-        OP_TAG_CREATE_TOKEN => {
-            zones_tokens::apply_resolved_create_token(state, step, &rep_out)?;
-        }
-        OP_TAG_UNTAP => {
-            counters_mods::apply_resolved_untap(state, &rep_out, ctrl);
-            if !rep_out.mods.skipped
-                && !matches!(step.op, EffectOp::GainControl { .. })
-                && let crate::state::ReplaceableEventKind::Untap { object } = rep_out.event
-            {
-                vm::append_step_binding(state, step.bind_as.as_deref(), object, None);
-            }
-            if batch_idx + 1 < batch_remaining.len() {
-                return counters_mods::run_untap_targets(
-                    state,
-                    step,
-                    batch_remaining,
-                    batch_idx + 1,
-                );
-            }
-        }
-        OP_TAG_PROLIFERATE => {
-            if !rep_out.mods.skipped
-                && let crate::state::ReplaceableEventKind::Proliferate { player, count, .. } =
-                    rep_out.event
-            {
-                return counters_mods::start_proliferate_selection(state, player, count);
-            }
-        }
-        OP_TAG_PROLIFERATE_COUNTER => {
-            counters_mods::apply_resolved_put_counters(state, &rep_out, ctrl);
-            let cont = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .unwrap_or_default();
-            let prolif_player = cont
-                .proliferate_chosen_players
-                .first()
-                .copied()
-                .unwrap_or(ctrl);
-            return counters_mods::run_proliferate_counter_queue(
-                state,
-                prolif_player,
-                &cont.proliferate_counter_queue,
-            );
-        }
-        OP_TAG_MONSTROUS => {
-            counters_mods::apply_resolved_put_counters(state, &rep_out, ctrl);
-            let amt = vm::resolve_step_amount(state, step, 1).max(0) as u32;
-            if let crate::state::ReplaceableEventKind::PutCounters { object, .. } = rep_out.event {
-                counters_mods::finish_monstrosity_target(state, object, ctrl, amt);
-            } else if let Some(&id) = batch_remaining.get(batch_idx) {
-                counters_mods::finish_monstrosity_target(state, id, ctrl, amt);
-            }
-            if batch_idx + 1 < batch_remaining.len() {
-                return counters_mods::run_monstrosity_targets(
-                    state,
-                    step,
-                    batch_remaining,
-                    batch_idx + 1,
-                );
-            }
-        }
-        OP_TAG_TAP_OR_UNTAP => {
-            counters_mods::apply_resolved_untap(state, &rep_out, ctrl);
-            if batch_idx + 1 < batch_remaining.len() {
-                return counters_mods::run_tap_or_untap_targets(
-                    state,
-                    step,
-                    batch_remaining,
-                    batch_idx + 1,
-                );
-            }
-        }
-        OP_TAG_PROLIFERATE_PLAYER_COUNTER => {
-            counters_mods::apply_resolved_put_player_counters(state, &rep_out);
-            let cont = state
-                .resolution_vms_mut()
-                .last_mut()
-                .and_then(|v| v.pending_continuation.take())
-                .unwrap_or_default();
-            let prolif_chooser = cont.remaining_players.first().copied().unwrap_or(ctrl);
-            return counters_mods::run_proliferate_player_counters_from(
-                state,
-                prolif_chooser,
-                *cont,
-                batch_idx + 1,
-            );
-        }
-        _ => {}
-    }
-    Ok(StepExecOutcome::Done)
-}
-
-#[allow(dead_code)]
-fn _keep_unused(_: fn(&mut GameState, &EffectStep), _: Zone) {
-    let _ = maybe_queue_reflexive_trigger;
-    let _ = vm_controller;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::action::DeckSpec;
+    use crate::action::{Action, ChoiceRequest};
+    use crate::ask::{Kind, open_question};
     use crate::config::GameConfig;
     use crate::id::StackItemId;
+    use crate::payment::Payment;
+    use crate::state::PendingPromptContext;
     use magic_ir::{
         Amount, CardDatabase, CardDef, CardDefId, CardLayout, CardTypeMask, Characteristics,
         ColorMask, Condition, FaceDef, IR_V2_VERSION, InternTables, IrV2Bundle, ManaCost,
@@ -3003,24 +2123,17 @@ mod tests {
             panic!("expected WaitingOnReplacement pause, got {out:?}");
         };
         assert_eq!(chooser, PlayerId(0));
-        assert!(matches!(
-            state
-                .resolution_vms()
-                .last()
-                .and_then(|v| v.pause_state.as_ref()),
-            Some(StepPauseState::WaitingOnReplacement { .. })
-        ));
+        assert!(state.pending_replacement().is_some());
 
         // Answer Yes -> pay 2 life (20 -> 18) -> enter untapped -> resume frame ->
         // ExecuteInstead runs GainLife(4) (18 -> 22) and Tap taps the moved shockland!
-        let rep_out = crate::replace::resume_and_finalize_replacement(
+        let out2 = resume_resolution_frame(
             &mut state,
             PlayerId(0),
             prompt_id,
             ChoiceAnswer::YesNo { value: true },
         )
         .unwrap();
-        let out2 = resume_after_replacement(&mut state, rep_out).unwrap();
         assert_eq!(out2, FrameOutcome::Completed);
         assert_eq!(state.player(PlayerId(0)).unwrap().life, 22);
         // Guardian survived because ExecuteInstead replaced its dying move!
@@ -4080,27 +3193,20 @@ mod tests {
         let FrameOutcome::Paused { prompt_id, .. } = out else {
             panic!("expected WaitingOnReplacement, got {out:?}");
         };
-        assert_eq!(
-            state.pending_replacement_resume(),
-            Some(crate::state::ReplacementResumeHook::ResolutionFrame)
-        );
+        assert!(state.pending_replacement().is_some());
 
         let snap_json = serde_json::to_string(&state.to_snapshot()).unwrap();
         let db_arc = Arc::new(state.db().clone());
         let mut restored =
             GameState::from_snapshot(db_arc, serde_json::from_str(&snap_json).unwrap());
-        assert_eq!(
-            restored.pending_replacement_resume(),
-            Some(crate::state::ReplacementResumeHook::ResolutionFrame)
-        );
-        let rep_out = crate::replace::resume_and_finalize_replacement(
+        assert!(restored.pending_replacement().is_some());
+        let out2 = resume_resolution_frame(
             &mut restored,
             PlayerId(0),
             prompt_id,
             ChoiceAnswer::YesNo { value: false },
         )
         .unwrap();
-        let out2 = resume_after_replacement(&mut restored, rep_out).unwrap();
         assert_eq!(out2, FrameOutcome::Completed);
         assert_eq!(restored.player(PlayerId(0)).unwrap().battlefield.len(), 1);
 
@@ -4320,14 +3426,13 @@ mod tests {
         let FrameOutcome::Paused { prompt_id, .. } = out else {
             panic!("expected WaitingOnReplacement, got {out:?}");
         };
-        let rep_out = crate::replace::resume_and_finalize_replacement(
+        let out2 = resume_resolution_frame(
             &mut state,
             PlayerId(0),
             prompt_id,
             ChoiceAnswer::YesNo { value: true },
         )
         .unwrap();
-        let out2 = resume_after_replacement(&mut state, rep_out).unwrap();
         assert_eq!(out2, FrameOutcome::Completed);
 
         // Reflexive gain life did NOT fire (life is 20 - 2 shock = 18, not 19!).
@@ -4456,11 +3561,8 @@ mod tests {
             other => panic!("expected DonePicking or ProliferatePlayers pause, got {other:?}"),
         };
         let res_done = if matches!(
-            state
-                .resolution_vms()
-                .last()
-                .and_then(|v| v.pause_state.as_ref()),
-            Some(StepPauseState::SelectionPick { .. })
+            open_question(&state).map(|q| &q.kind),
+            Some(Kind::Objects { .. })
         ) {
             resume_resolution_frame(
                 &mut state,
@@ -4619,10 +3721,9 @@ mod tests {
         let pay_all = |state: &mut GameState, cost: &[magic_ir::CostDef], x: u32| {
             let none = crate::state::NONE_OBJECT_ID;
             let payment = Payment::new(PlayerId(1), none, cost.to_vec(), Some(x));
-            match payment.go_on(state, After::Unless).unwrap() {
-                crate::payment::Outcome::Ready(p) => p.pay(state).is_ok(),
-                crate::payment::Outcome::Asks { .. } => false,
-            }
+            let mut payment = payment;
+            let asks = payment.next_question(state).unwrap().is_some();
+            !asks && payment.pay(state).is_ok()
         };
 
         // Case 1: Only {B} available -> can pay!
@@ -4707,41 +3808,17 @@ mod tests {
         let frame = crate::state::ResolutionFrame {
             stack_item: StackItemId(501),
             steps_remaining: vec![step.clone()],
-            pc: 0,
-            bindings: Vec::new(),
-            pending_prompt_id: None,
+            ..Default::default()
         };
         let vm_state = crate::state::ResolutionVmState {
-            paid_with: Vec::new(),
-            became: Vec::new(),
-            keeping: Default::default(),
             stack_item: StackItemId(501),
-            controller: PlayerId(0),
-            source: None,
-            source_lki: None,
-            x_value: 0,
             targets: vec![TargetRef::Stack {
                 id: StackItemId(500),
             }],
             targets_by_spec: vec![vec![TargetRef::Stack {
                 id: StackItemId(500),
             }]],
-            divisions: SmallVec::new(),
-            step_results: Vec::new(),
-            pause_state: None,
-            subframes: Vec::new(),
-            step_acted_ids: Vec::new(),
-            already_selected_controllers: SmallVec::new(),
-            each_loop_player: None,
-            chosen_opponent: None,
-            event_object: None,
-            event_lki: None,
-            event_player: None,
-            event_amount: None,
-            defending_player: None,
-            did: Vec::new(),
-            step: 0,
-            pending_continuation: None,
+            ..Default::default()
         };
         state.resolution_frames_mut().push(frame);
         state.resolution_vms_mut().push(vm_state);
@@ -5510,14 +4587,13 @@ mod tests {
         else {
             panic!("expected first BecomesUntapped replacement pause, got {out_u1:?}");
         };
-        let rep1 = crate::replace::resume_and_finalize_replacement(
+        let out_u2 = resume_resolution_frame(
             &mut state,
             c_rep1,
             p_rep1,
             ChoiceAnswer::PickReplacement { index: 0 },
         )
         .unwrap();
-        let out_u2 = resume_after_replacement(&mut state, rep1).unwrap();
         let FrameOutcome::Paused {
             prompt_id: p_rep2,
             chooser: c_rep2,
@@ -5526,15 +4602,14 @@ mod tests {
             panic!("expected second BecomesUntapped replacement pause, got {out_u2:?}");
         };
         assert_ne!(p_rep1, p_rep2);
-        let rep2 = crate::replace::resume_and_finalize_replacement(
-            &mut state,
-            c_rep2,
-            p_rep2,
-            ChoiceAnswer::PickReplacement { index: 0 },
-        )
-        .unwrap();
         assert_eq!(
-            resume_after_replacement(&mut state, rep2).unwrap(),
+            resume_resolution_frame(
+                &mut state,
+                c_rep2,
+                p_rep2,
+                ChoiceAnswer::PickReplacement { index: 0 },
+            )
+            .unwrap(),
             FrameOutcome::Completed
         );
         let untapped_ev_count = crate::events::peek_events(&state)
@@ -6991,7 +6066,18 @@ mod tests {
             ChoiceAnswer::PickObject { id: pick_b },
         )
         .unwrap();
-        assert_eq!(out3, FrameOutcome::Completed);
+        // Which ones is one question, in what order another.
+        let FrameOutcome::Paused { prompt_id, .. } = out3 else {
+            panic!("expected to be asked for the order, got {out3:?}");
+        };
+        let out4 = resume_resolution_frame(
+            &mut state,
+            PlayerId(0),
+            prompt_id,
+            ChoiceAnswer::OrderNext { id: pick_a },
+        )
+        .unwrap();
+        assert_eq!(out4, FrameOutcome::Completed);
 
         let p0 = state.player(PlayerId(0)).unwrap();
         assert_eq!(p0.hand.len(), 2);
@@ -7080,41 +6166,21 @@ mod tests {
         )
         .unwrap();
         let FrameOutcome::Paused { prompt_id, chooser } = out else {
-            panic!("expected ChooseObjects pause when hand len == amount == 2, got {out:?}");
+            panic!("expected to be asked for the order, got {out:?}");
         };
         assert_eq!(chooser, PlayerId(0));
-        match state.pending_prompt().map(|p| &p.request) {
-            Some(crate::action::ChoiceRequest::ChooseObjects {
-                min,
-                max,
-                candidates,
-                ..
-            }) => {
-                assert_eq!((*min, *max, candidates.len()), (2, 2, 2));
-            }
-            other => panic!("expected ChooseObjects(min=2, max=2), got {other:?}"),
-        }
+        assert!(matches!(
+            state.pending_prompt().map(|p| &p.request),
+            Some(ChoiceRequest::OrderObjects { objects, .. }) if objects.len() == 2
+        ));
 
         let pick_first = hand_ids[1];
         let pick_second = hand_ids[0];
-        let FrameOutcome::Paused {
-            prompt_id: prompt_id2,
-            ..
-        } = resume_resolution_frame(
-            &mut state,
-            PlayerId(0),
-            prompt_id,
-            ChoiceAnswer::PickObject { id: pick_first },
-        )
-        .unwrap()
-        else {
-            panic!("expected second pick pause");
-        };
         let out3 = resume_resolution_frame(
             &mut state,
             PlayerId(0),
-            prompt_id2,
-            ChoiceAnswer::PickObject { id: pick_second },
+            prompt_id,
+            ChoiceAnswer::OrderNext { id: pick_first },
         )
         .unwrap();
         assert_eq!(out3, FrameOutcome::Completed);
@@ -7316,7 +6382,7 @@ mod tests {
                     ],
                     destination_buckets: vec![],
                 }),
-                look_only: true,
+                look_only: false,
             })
         };
         let mut dig_step = make_partition_dig();
@@ -7587,7 +6653,7 @@ mod tests {
             other => panic!("expected ChooseObjects(min=0, max=1), got {other:?}"),
         }
 
-        // Pick first land -> immediately moves tapped to battlefield, opens prompt 2.
+        // The first land waits for the second: they're put where they go at once.
         let out2 = resume_resolution_frame(
             &mut state,
             PlayerId(0),
@@ -7603,20 +6669,7 @@ mod tests {
         };
         assert_eq!(
             state.player(PlayerId(0)).unwrap().battlefield.len(),
-            bf_before + 1
-        );
-        let bf_id = *state
-            .player(PlayerId(0))
-            .unwrap()
-            .battlefield
-            .last()
-            .unwrap();
-        assert!(
-            state
-                .object(bf_id)
-                .unwrap()
-                .flags
-                .contains(crate::state::ObjectFlags::TAPPED)
+            bf_before
         );
         match state.pending_prompt().map(|p| &p.request) {
             Some(ChoiceRequest::ChooseObjects {
@@ -7652,6 +6705,20 @@ mod tests {
         assert_eq!(
             restored.player(PlayerId(0)).unwrap().battlefield.len(),
             bf_before + 1
+        );
+
+        let bf_id = *restored
+            .player(PlayerId(0))
+            .unwrap()
+            .battlefield
+            .last()
+            .unwrap();
+        assert!(
+            restored
+                .object(bf_id)
+                .unwrap()
+                .flags
+                .contains(crate::state::ObjectFlags::TAPPED)
         );
 
         // Fail to find on prompt 1 -> skips prompt 2 and finishes immediately.
@@ -8260,7 +7327,7 @@ mod tests {
                 ],
                 destination_buckets: vec![],
             }),
-            look_only: true,
+            look_only: false,
         });
         dig_step.amount = Some(Box::new(Amount::Const { n: 3 }));
         dig_step.bind_as = Some("dug".into());
@@ -8316,14 +7383,7 @@ mod tests {
             panic!("expected WaitingOnReplacement pause, got {out3:?}");
         };
 
-        assert!(matches!(
-            state.resolution_vms().last().and_then(|v| v.pause_state.as_ref()),
-            Some(StepPauseState::WaitingOnReplacement {
-                batch_idx: 1,
-                op_tag,
-                ..
-            }) if *op_tag == super::vm::OP_TAG_DIG
-        ));
+        assert!(state.pending_replacement().is_some());
         assert_eq!(state.resolution_frames().last().unwrap().pc, 0);
         assert_eq!(state.player(PlayerId(0)).unwrap().life, 20);
         assert_eq!(
@@ -8362,16 +7422,15 @@ mod tests {
         assert_eq!(det_p0.object(top2).unwrap().card_def, top2_def);
 
         // Resume replacement -> moves top1 to Exile (playable_this_turn), moves top2 to bottom, advances to Step 1 (GainLife optional pause).
-        let rep_out = crate::replace::resume_and_finalize_replacement(
+        let FrameOutcome::Paused {
+            prompt_id: opt_pid, ..
+        } = resume_resolution_frame(
             &mut restored,
             PlayerId(0),
             rep_pid,
             ChoiceAnswer::PickReplacement { index: 0 },
         )
-        .unwrap();
-        let FrameOutcome::Paused {
-            prompt_id: opt_pid, ..
-        } = resume_after_replacement(&mut restored, rep_out).unwrap()
+        .unwrap()
         else {
             panic!("expected Step 1 optional pause");
         };
@@ -8469,14 +7528,13 @@ mod tests {
                     .is_some_and(|o| o.card_def == CardDefId(4))
             })
             .unwrap() as u16;
-        let brep_out = crate::replace::resume_and_finalize_replacement(
+        let out_b4 = resume_resolution_frame(
             &mut restored,
             PlayerId(0),
             brep,
             ChoiceAnswer::PickReplacement { index: gy_rep_idx },
         )
         .unwrap();
-        let out_b4 = resume_after_replacement(&mut restored, brep_out).unwrap();
         assert_eq!(out_b4, FrameOutcome::Completed);
         assert_eq!(restored.player(PlayerId(0)).unwrap().graveyard.len(), 1);
         let gy_id = restored.player(PlayerId(0)).unwrap().graveyard[0];
@@ -8647,14 +7705,7 @@ mod tests {
             panic!("expected WaitingOnReplacement on PickRest, got {out2:?}");
         };
 
-        assert!(matches!(
-            state.resolution_vms().last().and_then(|v| v.pause_state.as_ref()),
-            Some(StepPauseState::WaitingOnReplacement {
-                batch_idx: 1,
-                op_tag,
-                ..
-            }) if *op_tag == super::vm::OP_TAG_DIG
-        ));
+        assert!(state.pending_replacement().is_some());
         assert_eq!(
             state.player(PlayerId(0)).unwrap().hand.len(),
             hand_before + 1
@@ -8667,14 +7718,13 @@ mod tests {
             "shuffle_rest must NOT run while PickRest is paused on replacement"
         );
 
-        let rep_out = crate::replace::resume_and_finalize_replacement(
+        let out3 = resume_resolution_frame(
             &mut state,
             PlayerId(0),
             rep_pid,
             ChoiceAnswer::PickReplacement { index: 0 },
         )
         .unwrap();
-        let out3 = resume_after_replacement(&mut state, rep_out).unwrap();
         assert_eq!(out3, FrameOutcome::Completed);
         assert!(
             state.event_log()[ev_start..].iter().any(|ev| matches!(
@@ -8785,7 +7835,7 @@ mod tests {
             }
             other => panic!("expected ChooseNumber(1..=i32::MAX), got {other:?}"),
         }
-        let legal = active_legal_actions(&state, PlayerId(0));
+        let legal = ask::legal_actions(&state, PlayerId(0));
         assert!(
             legal.iter().any(|a| matches!(
                 a,
@@ -8804,12 +7854,8 @@ mod tests {
             ChoiceAnswer::PickNumber { value: i32::MAX },
         )
         .unwrap();
-        let FrameOutcome::Paused { prompt_id: p3, .. } = out3 else {
-            panic!("expected second MoveCountersSelectTarget pause, got {out3:?}");
-        };
-        let out4 = resume_resolution_frame(&mut state, PlayerId(0), p3, ChoiceAnswer::DonePicking)
-            .unwrap();
-        assert_eq!(out4, FrameOutcome::Completed);
+        // Nothing else could get any.
+        assert_eq!(out3, FrameOutcome::Completed);
         assert_eq!(
             state.counter_count(src_c, magic_ir::CounterId(0)),
             u32::MAX - (i32::MAX as u32)
@@ -8826,20 +7872,7 @@ mod tests {
             assert!(crate::choices::is_prompt_active(state));
             assert_eq!(state.pending_prompt(), Some(expected_pp));
             assert!(matches!(state.decision(), DecisionState::Prompt { .. }));
-            assert!(
-                state
-                    .resolution_vms()
-                    .last()
-                    .and_then(|v| v.pause_state.as_ref())
-                    .is_some()
-            );
-            assert_eq!(
-                state
-                    .resolution_frames()
-                    .last()
-                    .and_then(|f| f.pending_prompt_id),
-                Some(expected_pp.prompt_id)
-            );
+            assert!(open_question(state).is_some());
             assert!(!crate::choices::legal_choice_actions(state, expected_pp.chooser).is_empty());
         };
 
@@ -9699,25 +8732,13 @@ mod tests {
                     &mut state,
                     PlayerId(0),
                     rep_pid,
-                    ChoiceAnswer::YesNo { value: true },
+                    ChoiceAnswer::DonePicking,
                 )
                 .is_err()
             );
             assert!(state.pending_replacement().is_some());
-            assert!(matches!(
-                state
-                    .resolution_vms()
-                    .last()
-                    .and_then(|v| v.pause_state.as_ref()),
-                Some(StepPauseState::WaitingOnReplacement { .. })
-            ));
-            assert_eq!(
-                state
-                    .resolution_frames()
-                    .last()
-                    .and_then(|f| f.pending_prompt_id),
-                Some(rep_pid)
-            );
+            assert!(state.pending_replacement().is_some());
+            assert!(open_question(&state).is_some());
         }
     }
 }

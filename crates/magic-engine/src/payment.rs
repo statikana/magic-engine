@@ -1,6 +1,7 @@
 //! Paying a list of costs outside of casting: for a mana ability, for "you may sacrifice a creature.
 //! If you do ...", for "unless they discard a card". Everything there is to choose is asked first,
-//! one question after another. Then all of it is paid. Nothing is chosen for the player.
+//! one question after another. Then all of it is paid. Nothing is chosen for the player. An effect
+//! asks with `ask::pay`, everything else from here.
 
 use std::sync::Arc;
 
@@ -57,6 +58,67 @@ pub enum Question {
     },
 }
 
+impl Question {
+    pub(crate) fn request(&self, prompt_id: u32) -> ChoiceRequest {
+        match self {
+            Self::X { max } => ChoiceRequest::ChooseNumber {
+                prompt_id,
+                min: 0,
+                max: *max,
+            },
+            Self::Branch { options, .. } => ChoiceRequest::ChooseMode {
+                prompt_id,
+                option_count: options.len() as u16,
+                min: 1,
+                max: 1,
+            },
+            Self::Objects { min, max, .. } => ChoiceRequest::ChooseObjects {
+                prompt_id,
+                candidates: self.left(),
+                min: *min,
+                max: *max,
+            },
+        }
+    }
+
+    /// What can still be picked.
+    fn left(&self) -> Vec<ObjectId> {
+        let Self::Objects {
+            candidates, picked, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let left = candidates.iter().filter(|id| !picked.contains(id));
+        left.copied().collect()
+    }
+
+    pub(crate) fn answered_by(&self, said: &ChoiceAnswer) -> bool {
+        match (self, said) {
+            (Self::X { max }, ChoiceAnswer::PickNumber { value }) => (0..=*max).contains(value),
+            _ => self.answers().contains(said),
+        }
+    }
+
+    pub(crate) fn answers(&self) -> Vec<ChoiceAnswer> {
+        match self {
+            Self::X { max } => crate::ask::numbers(0, *max),
+            Self::Branch { options, .. } => (0..options.len() as u16)
+                .map(|index| ChoiceAnswer::PickMode { index })
+                .collect(),
+            Self::Objects {
+                min, picked, worth, ..
+            } => {
+                let left = self.left().into_iter();
+                let done = worth.is_none() && picked.len() >= usize::from(*min);
+                left.map(|id| ChoiceAnswer::PickObject { id })
+                    .chain(done.then_some(ChoiceAnswer::DonePicking))
+                    .collect()
+            }
+        }
+    }
+}
+
 /// What it was for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum After {
@@ -65,20 +127,8 @@ pub enum After {
         color: Option<magic_ir::ManaColor>,
         bundle: Option<usize>,
     },
-    /// The step that is resolving: what's optional in it, or its "unless".
-    Optional {
-        is_unless: bool,
-    },
-    Unless,
     TurnFaceUp,
     Plot,
-}
-
-impl After {
-    /// Whether something on the stack is waiting for it.
-    pub(crate) fn is_resolving(&self) -> bool {
-        matches!(self, After::Optional { .. } | After::Unless)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,6 +201,77 @@ impl Payment {
         crate::effects::vm::can_pay_cost_list_with(state, self.source, costs, x, &ctx)
     }
 
+    /// Takes an answer. The question again if there is more to say to it.
+    pub(crate) fn hear(
+        &mut self,
+        state: &GameState,
+        mut question: Question,
+        said: ChoiceAnswer,
+    ) -> Result<Option<Question>, EngineError> {
+        let wrong = || EngineError::IllegalAction("that doesn't answer what was asked".into());
+        match (&mut question, said) {
+            (Question::X { max }, ChoiceAnswer::PickNumber { value })
+                if (0..=*max).contains(&value) =>
+            {
+                self.x = Some(value as u32);
+            }
+            (
+                Question::Branch {
+                    cost_index: at,
+                    options,
+                },
+                ChoiceAnswer::PickMode { index },
+            ) => {
+                let which = usize::from(*options.get(usize::from(index)).ok_or_else(wrong)?);
+                let branch = match &self.costs[*at] {
+                    CostDef::Choice { options, .. } => options[which].clone(),
+                    CostDef::Optional { cost } if which == 0 => cost.clone(),
+                    _ => Vec::new(),
+                };
+                self.costs.splice(*at..=*at, branch);
+            }
+            (
+                Question::Objects {
+                    cost_index,
+                    candidates,
+                    min,
+                    max,
+                    picked,
+                    worth,
+                    ..
+                },
+                said,
+            ) => {
+                let done = match said {
+                    ChoiceAnswer::PickObject { id }
+                        if candidates.contains(&id) && !picked.contains(&id) =>
+                    {
+                        picked.push(id);
+                        let all = picked.len() == candidates.len();
+                        let ctx = EvalContext::for_source(self.payer, self.source);
+                        let value = |&id: &ObjectId| object_mana_value(state, id, &ctx);
+                        all || match *worth {
+                            Some(n) => picked.iter().map(value).sum::<u32>() >= n,
+                            None => picked.len() >= usize::from(*max),
+                        }
+                    }
+                    ChoiceAnswer::DonePicking
+                        if worth.is_none() && picked.len() >= usize::from(*min) =>
+                    {
+                        true
+                    }
+                    _ => return Err(wrong()),
+                };
+                if !done {
+                    return Ok(Some(question));
+                }
+                self.chosen.push((*cost_index, std::mem::take(picked)));
+            }
+            _ => return Err(wrong()),
+        }
+        Ok(None)
+    }
+
     /// Asks what's still open.
     pub(crate) fn go_on(
         mut self,
@@ -166,7 +287,10 @@ impl Payment {
         }
     }
 
-    fn next_question(&mut self, state: &GameState) -> Result<Option<Question>, EngineError> {
+    pub(crate) fn next_question(
+        &mut self,
+        state: &GameState,
+    ) -> Result<Option<Question>, EngineError> {
         for (cost_index, cost) in self.costs.iter().enumerate() {
             let branches: Vec<&[CostDef]> = match cost {
                 CostDef::Choice { options, forage } if !*forage => {
@@ -423,35 +547,7 @@ fn ask_and_return_to(
     (resume_decision, resume_priority_player): (DecisionState, PlayerId),
 ) -> (u32, PlayerId) {
     let prompt_id = state.allocate_prompt_id();
-    let request = match &question {
-        Question::X { max } => ChoiceRequest::ChooseNumber {
-            prompt_id,
-            min: 0,
-            max: *max,
-        },
-        Question::Branch { options, .. } => ChoiceRequest::ChooseMode {
-            prompt_id,
-            option_count: options.len() as u16,
-            min: 1,
-            max: 1,
-        },
-        Question::Objects {
-            candidates,
-            min,
-            max,
-            picked,
-            ..
-        } => ChoiceRequest::ChooseObjects {
-            prompt_id,
-            candidates: candidates
-                .iter()
-                .filter(|id| !picked.contains(id))
-                .copied()
-                .collect(),
-            min: *min,
-            max: *max,
-        },
-    };
+    let request = question.request(prompt_id);
     let chooser = payment.payer;
     state.set_pending_prompt(Some(PendingPromptContext {
         prompt_id,
@@ -477,7 +573,7 @@ pub(crate) fn answer(
     actor: PlayerId,
     prompt_id: u32,
     answer: ChoiceAnswer,
-) -> Result<(PaymentPrompt, Outcome), EngineError> {
+) -> Result<(After, Outcome), EngineError> {
     let wrong = || EngineError::IllegalAction("that doesn't answer what was asked".into());
     let pending = state.pending_prompt().ok_or_else(wrong)?;
     let PromptOwner::Payment(prompt) = &pending.owner else {
@@ -486,82 +582,16 @@ pub(crate) fn answer(
     if pending.prompt_id != prompt_id || pending.chooser != actor {
         return Err(wrong());
     }
-    let mut prompt = (**prompt).clone();
-    let back = (
-        prompt.resume_decision.clone(),
-        prompt.resume_priority_player,
-    );
-    match (&mut prompt.question, answer) {
-        (Question::X { max }, ChoiceAnswer::PickNumber { value })
-            if (0..=*max).contains(&value) =>
-        {
-            prompt.payment.x = Some(value as u32);
-        }
-        (
-            Question::Branch {
-                cost_index,
-                options,
-            },
-            ChoiceAnswer::PickMode { index },
-        ) => {
-            let which = usize::from(*options.get(usize::from(index)).ok_or_else(wrong)?);
-            let at = *cost_index;
-            let branch = match &prompt.payment.costs[at] {
-                CostDef::Choice { options, .. } => options[which].clone(),
-                CostDef::Optional { cost } if which == 0 => cost.clone(),
-                _ => Vec::new(),
-            };
-            prompt.payment.costs.splice(at..=at, branch);
-        }
-        (
-            Question::Objects {
-                cost_index,
-                candidates,
-                min,
-                max,
-                picked,
-                worth,
-                ..
-            },
-            answer,
-        ) => {
-            let done = match answer {
-                ChoiceAnswer::PickObject { id }
-                    if candidates.contains(&id) && !picked.contains(&id) =>
-                {
-                    picked.push(id);
-                    let all = picked.len() == candidates.len();
-                    match *worth {
-                        Some(n) => {
-                            let p = &prompt.payment;
-                            let ctx = EvalContext::for_source(p.payer, p.source);
-                            let value = |&id: &ObjectId| object_mana_value(state, id, &ctx);
-                            all || picked.iter().map(value).sum::<u32>() >= n
-                        }
-                        None => all || picked.len() >= usize::from(*max),
-                    }
-                }
-                ChoiceAnswer::DonePicking
-                    if worth.is_none() && picked.len() >= usize::from(*min) =>
-                {
-                    true
-                }
-                _ => return Err(wrong()),
-            };
-            if !done {
-                let again = prompt.clone();
-                let (prompt_id, chooser) =
-                    ask_and_return_to(state, again.payment, again.question, again.after, back);
-                return Ok((prompt, Outcome::Asks { prompt_id, chooser }));
-            }
-            let chosen = (*cost_index, std::mem::take(picked));
-            prompt.payment.chosen.push(chosen);
-        }
-        _ => return Err(wrong()),
+    let prompt = (**prompt).clone();
+    let back = (prompt.resume_decision, prompt.resume_priority_player);
+    let (mut payment, after) = (prompt.payment, prompt.after);
+    if let Some(question) = payment.hear(state, prompt.question, answer)? {
+        let (prompt_id, chooser) = ask_and_return_to(state, payment, question, after.clone(), back);
+        return Ok((after, Outcome::Asks { prompt_id, chooser }));
     }
     state.take_pending_prompt();
     state.set_decision(back.0);
     state.set_priority_player(back.1);
-    let outcome = prompt.payment.clone().go_on(state, prompt.after.clone())?;
-    Ok((prompt, outcome))
+    let outcome = payment.go_on(state, after.clone())?;
+    Ok((after, outcome))
 }

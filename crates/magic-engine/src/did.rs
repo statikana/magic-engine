@@ -39,6 +39,8 @@ pub enum What {
     DiscardedNothing,
     /// "If you don't put it onto the battlefield".
     LeftWhereItWas,
+    /// Their library.
+    Shuffled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +93,7 @@ impl Did {
                 | What::DiscardedHand
                 | What::DiscardedNothing
                 | What::LeftWhereItWas
+                | What::Shuffled
         )
     }
 }
