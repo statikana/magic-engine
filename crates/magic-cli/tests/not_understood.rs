@@ -94,6 +94,11 @@ fn what_points_at_nothing_is_said() {
         creature("Whenever you cast a spell that targets Test It, put a +1/+1 counter on it."),
         creature("When Test It enters, create X 1/1 white Spirit creature tokens."),
         artifact("{T}: Remove a counter from target creature."),
+        // Whoever that is then, and one of the cards that were milled.
+        artifact("{T}: Each player may sacrifice a creature. If they do, they gain 5 life."),
+        artifact(
+            "{T}: Choose target creature. Mill two cards, then put a +1/+1 counter on that creature.",
+        ),
         artifact(
             "{T}, Sacrifice Test It: Creatures that share a creature type with it get +1/+1 until end of turn.",
         ),
@@ -167,7 +172,7 @@ fn cast(t: &mut Table, pick: impl Fn(&[Action]) -> Option<Action>) {
 
 /// Without a count of its own, "this way" once was 0 whenever it wasn't about cards drawn or milled.
 #[test]
-fn this_way_counts_what_was_done_or_says_so() {
+fn this_way_counts_what_was_done() {
     let gain = "You gain 2 life for each";
     for (text, gained) in [
         (format!("Draw two cards. {gain} card drawn this way."), 4),
@@ -176,18 +181,19 @@ fn this_way_counts_what_was_done_or_says_so() {
             format!("Exile all creatures you control. {gain} creature exiled this way."),
             2,
         ),
+        (
+            format!("Sacrifice all creatures you control. {gain} creature sacrificed this way."),
+            2,
+        ),
+        (
+            format!("Tap all creatures you control. {gain} creature tapped this way."),
+            2,
+        ),
     ] {
         let mut t = with(&[sorcery(&text)], &["t_it"], &[]);
         t.main(3);
         cast(&mut t, |_| None);
         assert_eq!(life(&t, 0), 20 + gained, "{text}");
-    }
-    for text in [
-        format!("Sacrifice all creatures you control. {gain} creature sacrificed this way."),
-        format!("Tap up to two untapped creatures you control. {gain} creature tapped this way."),
-        "Sacrifice any number of creatures, then draw that many cards.".to_string(),
-    ] {
-        assert!(!automatic(sorcery(&text)), "{text}");
     }
 }
 

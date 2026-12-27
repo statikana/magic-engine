@@ -7,6 +7,7 @@ use magic_ir::{
 use smallvec::SmallVec;
 
 use crate::action::{ChoiceAnswer, ChoiceRequest, DecisionState};
+use crate::did::{self, What};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, resolve_player_ref};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_object_filter};
@@ -23,9 +24,9 @@ use crate::zones::{self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, 
 use super::counters_mods::apply_resolved_put_counters;
 use super::vm::{
     OP_TAG_DIG, OP_TAG_DRAW, OP_TAG_SEARCH, SelectionResult, StepExecOutcome, append_step_binding,
-    move_opts_for_zone, record_step_bindings, resolve_selection_mod, resolve_selector_objects,
-    resolve_selector_targets, resolve_step_actor, resolve_step_amount, resolve_target_players,
-    set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
+    move_opts_for_zone, note_revealed, record_step_bindings, resolve_selection_mod,
+    resolve_selector_objects, resolve_selector_targets, resolve_step_actor, resolve_step_amount,
+    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
 };
 use super::zones_tokens::apply_resolved_create_token;
 
@@ -97,9 +98,7 @@ pub(crate) fn apply_resolved_draw(
     reveal_drawn: bool,
 ) -> Result<(), EngineError> {
     if outcome.mods.skipped {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.not_drawn_cards_this_way = true;
-        }
+        did::note_number(state, What::Drew, None, 0);
         return Ok(());
     }
     let crate::state::ReplaceableEventKind::Draw {
@@ -199,12 +198,7 @@ pub(crate) fn apply_resolved_draw(
         }
     }
 
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_effect_amount = drawn as i32;
-        if drawn == 0 {
-            vm.step_way_stats.not_drawn_cards_this_way = true;
-        }
-    }
+    did::note_number(state, What::Drew, effective_player, drawn as i32);
     Ok(())
 }
 
@@ -216,9 +210,7 @@ pub(crate) fn run_draw_players(
     reveal_drawn: bool,
 ) -> Result<StepExecOutcome, EngineError> {
     if count == 0 {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.not_drawn_cards_this_way = true;
-        }
+        did::note_number(state, What::Drew, None, 0);
         return Ok(StepExecOutcome::Done);
     }
     let src = vm_source(state);
@@ -251,9 +243,7 @@ pub(crate) fn exec_draw(
     let players = resolve_target_players(state, step);
     let count = resolve_step_amount(state, step, 1).max(0) as u32;
     if count == 0 {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.not_drawn_cards_this_way = true;
-        }
+        did::note_number(state, What::Drew, None, 0);
         return Ok(StepExecOutcome::Done);
     }
 
@@ -306,9 +296,7 @@ pub(crate) fn resume_up_to_draw(
         .unwrap_or_default();
     let n = count.max(0) as u32;
     if n == 0 {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.not_drawn_cards_this_way = true;
-        }
+        did::note_number(state, What::Drew, None, 0);
         if !rem.is_empty() {
             let max_c = resolve_step_amount(state, step, 1).max(0) as u32;
             return run_draw_players(state, step, &rem, max_c, reveal_drawn);
@@ -1949,11 +1937,7 @@ pub(crate) fn run_reveal_targets(
             zones::reveal_to_all(state, id);
         }
     }
-    if !targets.is_empty()
-        && let Some(vm) = state.resolution_vms_mut().last_mut()
-    {
-        vm.step_way_stats.did_reveal_this_way = true;
-    }
+    note_revealed(state, &targets);
     let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)

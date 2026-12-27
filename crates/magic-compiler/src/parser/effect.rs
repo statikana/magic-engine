@@ -629,6 +629,14 @@ impl ParserScope for ParserState<'_> {
                 .is_some_and(|t| matches!(t.event, EventKind::Sacrificed))
     }
 
+    fn that_many(&self) -> Option<Amount> {
+        Some(resolve_that_many_amount(self))
+    }
+
+    fn those_of_the_event(&self) -> bool {
+        self.steps.is_empty() && self.trigger.is_some_and(|t| t.filter.one_or_more)
+    }
+
     fn has_mill_step(&self) -> bool {
         self.steps.iter().any(|s| matches!(s.op, EffectOp::Mill))
     }
@@ -4016,31 +4024,43 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             EffectOp::Discard { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DiscardedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Sacrifice { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::SacrificedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Destroy { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DestroyedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Exile { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::ExiledThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Mill => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::MilledThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Tap { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::TappedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Draw { .. } => {
@@ -4056,6 +4076,8 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                 }
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DrawnThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Bounce { .. }
@@ -4065,21 +4087,29 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::ReturnedToHandThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Damage { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DamageDealtThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::Reveal { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::RevealedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::PreventDamage { .. } => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DamagePrevented,
+                    whose: None,
+                    of: None,
                 };
             }
             EffectOp::GainLife { .. } | EffectOp::LoseLife => {
@@ -4123,16 +4153,22 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
             EventKind::Sacrificed => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::SacrificedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EventKind::Discard => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DiscardedThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EventKind::DrawCard => {
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DrawnThisWay,
+                    whose: None,
+                    of: None,
                 };
             }
             EventKind::DealsDamage
@@ -4153,21 +4189,16 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                 ) {
                     return Amount::CountedThisWay {
                         kind: CountedThisWayKind::ExiledThisWay,
+                        whose: None,
+                        of: None,
                     };
                 }
             }
             _ => {}
         }
     }
-    if state.has_sac_step_or_trigger() {
-        Amount::CountedThisWay {
-            kind: CountedThisWayKind::SacrificedThisWay,
-        }
-    } else {
-        Amount::CountedThisWay {
-            kind: CountedThisWayKind::ExiledThisWay,
-        }
-    }
+    // Whatever was done last, or paid for it.
+    Amount::LastEffectAmount
 }
 
 fn parse_token_copy_body(
@@ -4515,6 +4546,8 @@ fn parse_wave_amount_str(
     if low == "total mana value of those cards" && scope.has_mill_step() {
         return Some(Amount::CountedThisWay {
             kind: CountedThisWayKind::MilledTotalManaValue,
+            whose: None,
+            of: None,
         });
     }
     if (low == "total mana value of those cards"
@@ -5599,6 +5632,8 @@ fn parse_core_imperative_inner(
                 if is_tap_x {
                     state.defined_x = Some(Amount::CountedThisWay {
                         kind: CountedThisWayKind::TappedThisWay,
+                        whose: None,
+                        of: None,
                     });
                 }
                 return true;
@@ -9048,7 +9083,9 @@ fn parse_sacrifice_clause(
         if let Some(amt) = sac_for_each_amt {
             st.amount = Some(Box::new(amt));
         } else if !single_ref {
-            st.amount = Some(Box::new(Amount::Const { n: 1 }));
+            if !starts_with_word_ci(clean_sac, "all") {
+                st.amount = Some(Box::new(Amount::Const { n: 1 }));
+            }
             if st.bind_as.is_none() {
                 st.bind_as = Some(state.alloc_bind_name("sac"));
             }
@@ -16446,7 +16483,69 @@ fn parse_player_or_object_subject_clause(
     false
 }
 
+/// What a player does. "Each opponent creates a token" is done by each of them in turn: a step that
+/// doesn't say who does it would be yours.
 fn parse_player_predicate(
+    subj: Selector,
+    actor: Option<PlayerRef>,
+    pred: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let players = match &subj {
+        Selector::Player { filter } => match filter.relation {
+            PlayerRelation::EachPlayer => Some(LoopPlayersKind::EachPlayer),
+            PlayerRelation::EachOpponent => Some(LoopPlayersKind::EachOpponent),
+            _ => None,
+        },
+        _ => None,
+    };
+    let before = state.steps.len();
+    if !parse_what_a_player_does(subj, actor, pred, span, ctx, state) {
+        return false;
+    }
+    let nobodys = |st: &EffectStep| {
+        let loops = matches!(
+            st.op,
+            EffectOp::ForEachPlayerLoop { .. } | EffectOp::PunisherChoice { .. }
+        );
+        !loops && st.actor.is_none() && matches!(st.subject, Selector::None)
+    };
+    if let Some(players) = players
+        && state
+            .steps
+            .get(before..)
+            .is_some_and(|s| s.iter().any(nobodys))
+    {
+        let mut steps = state.steps.split_off(before);
+        for st in &mut steps {
+            if nobodys(st) {
+                st.actor = Some(PlayerRef::EachLoopPlayer);
+            }
+            // "If they do" counts the steps in here now.
+            if let Some(
+                StepGate::IfPrecedingAccepted { step_index }
+                | StepGate::IfPrecedingDeclined { step_index },
+            ) = &mut st.gate
+            {
+                *step_index = step_index.saturating_sub(before as u16);
+            }
+        }
+        let each = EffectOp::ForEachPlayerLoop {
+            players,
+            steps,
+            choose_random_opponent: false,
+            exclude_attacked_last_combat: false,
+            exclude_event_player: false,
+            choose_object_to_bind: None,
+        };
+        state.push_step(make_step(each, Selector::None, span), false);
+    }
+    true
+}
+
+fn parse_what_a_player_does(
     subj: Selector,
     actor: Option<PlayerRef>,
     pred: &str,
@@ -21788,6 +21887,8 @@ fn parse_wave10_11_sentence(
             if is_tap_x {
                 state.defined_x = Some(Amount::CountedThisWay {
                     kind: CountedThisWayKind::TappedThisWay,
+                    whose: None,
+                    of: None,
                 });
             }
             return true;
@@ -23915,7 +24016,9 @@ fn parse_extra_precon_ops(
                 st.subject = Selector::None;
                 st.actor = Some(PlayerRef::EachLoopPlayer);
                 st.amount = Some(Box::new(Amount::CountedThisWay {
-                    kind: CountedThisWayKind::DestroyedControlledByPlayerThisWay,
+                    kind: CountedThisWayKind::DestroyedThisWay,
+                    whose: Some(Box::new(PlayerRef::EachLoopPlayer)),
+                    of: None,
                 }));
             }
             state.push_step(
@@ -23961,6 +24064,8 @@ fn parse_extra_precon_ops(
                         st.bind_as = None;
                         st.amount = Some(Box::new(Amount::CountedThisWay {
                             kind: CountedThisWayKind::OpponentsDidThisWay,
+                            whose: None,
+                            of: None,
                         }));
                     }
                     EffectOp::CreateToken {
@@ -23977,6 +24082,8 @@ fn parse_extra_precon_ops(
                         } else {
                             st.amount = Some(Box::new(Amount::CountedThisWay {
                                 kind: CountedThisWayKind::OpponentsDidThisWay,
+                                whose: None,
+                                of: None,
                             }));
                         }
                         st.bind_as = None;
@@ -23984,6 +24091,8 @@ fn parse_extra_precon_ops(
                     EffectOp::Draw { .. } => {
                         st.amount = Some(Box::new(Amount::CountedThisWay {
                             kind: CountedThisWayKind::OpponentsDidThisWay,
+                            whose: None,
+                            of: None,
                         }));
                     }
                     _ => {}
@@ -24882,6 +24991,67 @@ fn normalize_punisher_cost_phrase(raw: &str) -> String {
     s
 }
 
+/// "For each creature destroyed this way, its controller creates a token", "each player loses life equal
+/// to the number of creatures they controlled that were destroyed this way": everybody for their own.
+fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
+    let its_controller = |p: &PlayerRef| matches!(p, PlayerRef::ControllerOf { of } if matches!(**of, Ref::Binding { .. }));
+    let each_of_them = PlayerRef::EachLoopPlayer;
+    let share = |mut step: EffectStep| {
+        let everybody = match &step.subject {
+            Selector::Player { filter } => match filter.relation {
+                PlayerRelation::EachPlayer => Some(LoopPlayersKind::EachPlayer),
+                PlayerRelation::EachOpponent => Some(LoopPlayersKind::EachOpponent),
+                _ => None,
+            },
+            _ => None,
+        };
+        let theirs = step.amount.as_ref().is_some_and(|a| {
+            let said = serde_json::to_string(a).unwrap_or_default();
+            said.contains("\"eachLoopPlayer\"")
+        });
+        let this_way = match step.amount.as_deref_mut() {
+            Some(Amount::CountedThisWay { whose, .. }) if whose.is_none() => Some(whose),
+            _ => None,
+        };
+        let who = step.actor.as_ref().is_some_and(its_controller);
+        let whom =
+            matches!(&step.subject, Selector::PlayerRef { player } if its_controller(player));
+        // Who gets a token is who makes it.
+        let makes = matches!(step.op, EffectOp::CreateToken { .. }) && step.actor.is_none();
+        let players = match everybody {
+            Some(players) if theirs || makes => players,
+            _ if this_way.is_some() && (who || whom) => LoopPlayersKind::EachPlayer,
+            _ => return step,
+        };
+        if let Some(whose) = this_way {
+            *whose = Some(Box::new(each_of_them.clone()));
+        }
+        if who || (makes && everybody.is_some()) {
+            step.actor = Some(each_of_them.clone());
+        }
+        if whom || everybody.is_some() {
+            step.subject = Selector::PlayerRef {
+                player: each_of_them.clone(),
+            };
+        }
+        // "If you do" is asked once, before anybody's turn.
+        let (span, gate) = (step.span, step.gate.take());
+        let each = EffectOp::ForEachPlayerLoop {
+            players,
+            steps: vec![step],
+            choose_random_opponent: false,
+            exclude_attacked_last_combat: false,
+            exclude_event_player: false,
+            choose_object_to_bind: None,
+        };
+        EffectStep {
+            gate,
+            ..make_step(each, Selector::None, span)
+        }
+    };
+    steps.into_iter().map(share).collect()
+}
+
 fn parse_clauses_into(
     text: &str,
     base_offset: u32,
@@ -25039,7 +25209,7 @@ fn parse_effects_inner_with_cond(
     }
 
     EffectParse {
-        steps: state.steps,
+        steps: shared_out(state.steps),
         targets: state.targets,
         modal: state.modal,
         unparsed: state.unparsed,
@@ -27654,7 +27824,7 @@ fn parse_spell_face_inner(
     }
 
     EffectParse {
-        steps: state.steps,
+        steps: shared_out(state.steps),
         targets: state.targets,
         modal: None,
         unparsed: state.unparsed,

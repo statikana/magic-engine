@@ -153,6 +153,7 @@ fn collect_viewer_prompt_pins(state: &GameState, viewer: PlayerId) -> Vec<Object
         if let Some(plan) = &cs.payment_plan {
             pins.extend_from_slice(&plan.revealed_cards);
             pins.extend_from_slice(&plan.discarded_cards);
+            pins.extend_from_slice(&plan.exiled_cards);
             pins.extend_from_slice(&plan.delve_exiled);
             pins.extend_from_slice(&plan.convoke_tapped);
             pins.extend_from_slice(&plan.improvise_tapped);

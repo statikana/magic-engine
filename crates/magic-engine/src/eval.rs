@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use magic_ir::{
     AbilityDef, Affected, Amount, AttachmentOwnerTarget, CardDatabase, CardDefId, CardLayout,
-    CardTypeMask, ColorMask, CompareOp, Condition, CountedThisWayKind, CounterId, CounterTarget,
-    Duration, GamePhase, KeywordId, Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip,
-    NamedAltCostKind, ObjectColorTarget, ObjectFilter, OpponentComparisonMetric,
-    OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerRef, PrintedPt, Ref,
-    RelativeControl, RoundMode, RuleMod, SacrificedStatKind, SpellsCastWho, SpellsLastTurnMode,
-    StatKind, StaticBody, SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
+    CardTypeMask, ColorMask, CompareOp, Condition, CounterId, CounterTarget, Duration, GamePhase,
+    KeywordId, Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind,
+    ObjectColorTarget, ObjectFilter, OpponentComparisonMetric, OpponentMetricKind,
+    PlayerCounterKind, PlayerCounterScope, PlayerRef, PrintedPt, Ref, RelativeControl, RoundMode,
+    RuleMod, SacrificedStatKind, SpellsCastWho, SpellsLastTurnMode, StatKind, StaticBody,
+    SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
 };
 use smallvec::SmallVec;
 
 use crate::action::TargetRef;
+use crate::did::{Done, What};
 use crate::events::TurnEventHistory;
 use crate::faces::{
     face_opts_for_game_object, for_each_active_ability_on_faces, is_non_creature_subtype,
@@ -25,8 +26,8 @@ use crate::filter::{
 use crate::id::{ObjectId, PlayerId};
 use crate::state::{
     AltCastKind, DirtyMask, EvaluatedObject, GameObject, GameState, LayerCache, LkiSnapshot,
-    ObjectFlags, PlayerState, ResolutionBinding, StackEntry, StackEntryKind, StepWayStats,
-    TOKEN_CARD_DEF_ID, evaluate_token_spec_base,
+    ObjectFlags, PlayerState, ResolutionBinding, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
+    evaluate_token_spec_base,
 };
 use crate::view::PowerToughness;
 
@@ -142,13 +143,8 @@ pub struct EvalContext<'a> {
     pub already_selected_controllers: &'a [PlayerId],
     pub revealed_cost_card: Option<CardDefId>,
     pub sacrificed_cost_lki: &'a [Arc<LkiSnapshot>],
-    pub last_effect_amount: i32,
-    pub last_excess_damage: i32,
-    pub last_counters_removed: i32,
-    pub last_roll_result: i32,
-    pub coin_heads_count: i32,
-    pub counters_removed_this_way: i32,
-    pub step_way_stats: Option<&'a StepWayStats>,
+    /// What it has done so far.
+    pub done: Done<'a>,
     pub board: BoardView<'a>,
     pub depth: u8,
     pub in_off_bf_grants: bool,
@@ -179,13 +175,7 @@ impl<'a> EvalContext<'a> {
             already_selected_controllers: &[],
             revealed_cost_card: None,
             sacrificed_cost_lki: &[],
-            last_effect_amount: 0,
-            last_excess_damage: 0,
-            last_counters_removed: 0,
-            last_roll_result: 0,
-            coin_heads_count: 0,
-            counters_removed_this_way: 0,
-            step_way_stats: None,
+            done: Done::default(),
             board: BoardView::Default,
             depth: 0,
             in_off_bf_grants: false,
@@ -2455,7 +2445,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                     .find(|b| b.name == *name && !b.expected)
                     .map_or(0, |b| b.objects.len().max(b.lki.len()) as i32)
             } else {
-                child_ctx.last_effect_amount
+                child_ctx.done.that_many()
             }
         }
         Amount::EventAmount => child_ctx.event_amount.unwrap_or_else(|| {
@@ -2674,7 +2664,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .map_or(0, |l| count_counters_slice(&l.counters, CounterTarget::Any))
         }
         Amount::CountersRemovedThisWay => {
-            child_ctx.counters_removed_this_way.max(child_ctx.last_counters_removed)
+            child_ctx.done.sum(What::RemovedCounters)
         }
         Amount::DistinctCounterKindsOn { of } => {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
@@ -2776,8 +2766,6 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         Amount::DistinctCardTypesInZone { zone, whose } => {
             count_distinct_card_types_in_zone(state, *zone, *whose, &child_ctx)
         }
-        Amount::LastRollResult => child_ctx.last_roll_result,
-        Amount::CoinHeadsCount => child_ctx.coin_heads_count,
         Amount::DevouredCount => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
             0
@@ -2861,8 +2849,8 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             count
         }
-        Amount::ExcessDamage => child_ctx.last_excess_damage,
-        Amount::LastEffectAmount => child_ctx.last_effect_amount,
+        Amount::ExcessDamage => child_ctx.done.excess(),
+        Amount::LastEffectAmount => child_ctx.done.that_many(),
         Amount::ColorsAmongPermanents { filter, player } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
             let pid = resolve_player_ref(state, player, &child_ctx)
@@ -3267,7 +3255,9 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::CostPaidCount { kind } => match kind {
             magic_ir::CostPaidCountKind::Sacrificed => child_ctx.cost_lki().len() as i32,
-            magic_ir::CostPaidCountKind::RemovedCounters => child_ctx.counters_removed_this_way,
+            magic_ir::CostPaidCountKind::RemovedCounters => {
+                child_ctx.done.sum(What::RemovedCounters)
+            }
             magic_ir::CostPaidCountKind::Exiled => {
                 if let Some(src) = child_ctx.source {
                     state
@@ -3631,24 +3621,34 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             seen.len() as i32
         }
-        Amount::CountedThisWay { kind } => {
+        Amount::CountedThisWay { kind, whose, of } => {
             child_ctx
                 .board
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
-            match kind {
-                CountedThisWayKind::ExiledThisWay | CountedThisWayKind::ExiledCardsThisWay => {
-                    child_ctx
-                        .step_way_stats
-                        .map_or(child_ctx.last_effect_amount, |s| s.exiled_count_this_way as i32)
-                }
-                _ => {
-                    if child_ctx.last_effect_amount != 0 {
-                        child_ctx.last_effect_amount
-                    } else {
-                        child_ctx.step_acted_ids.len() as i32
-                    }
-                }
+            let whose = whose.as_deref();
+            let whose = whose.and_then(|p| resolve_player_ref(state, p, &child_ctx));
+            let those: Vec<crate::did::Did>;
+            let mut done = child_ctx.done;
+            if whose.is_some() || of.is_some() {
+                let fits = |d: &&crate::did::Did| {
+                    let was = |f| {
+                        let was = d.was.as_deref();
+                        was.is_some_and(|w| {
+                            crate::filter::matches_lki_filter(state, w, f, &child_ctx)
+                        })
+                    };
+                    // Having done nothing is an answer as well.
+                    let none = d.which.is_none() && d.amount == 0;
+                    none || whose.is_none_or(|p| d.who == Some(p)) && of.as_deref().is_none_or(was)
+                };
+                those = done.all.iter().filter(fits).cloned().collect();
+                done.all = &those;
             }
+            let done = done.this_way(*kind, child_ctx.controller);
+            done.unwrap_or_else(|| {
+                crate::pointing::at_nothing("this way");
+                0
+            })
         }
         Amount::CreaturesDiedThisTurn { controller } => {
             child_ctx
@@ -3754,6 +3754,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 })
                 .max()
                 .unwrap_or(0)
+        }
+        Amount::LastRollResult | Amount::CoinHeadsCount => {
+            crate::pointing::at_nothing("a die or a coin");
+            0
         }
         Amount::RingBearerPower { .. } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
@@ -5826,102 +5830,61 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     && p.spells_cast_this_turn > p.noncreature_spells_cast_this_turn
             })
         }
-        Condition::DiedThisWay { .. } => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.died_this_way > 0)
-        }
-        Condition::NotPutOntoBattlefieldByThisAbility => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.not_put_onto_bf_by_this_ability)
-        }
+        Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
+            let was = d.was.as_ref();
+            d.to == Some(Zone::Graveyard) && was.is_some_and(|w| w.last_zone == Zone::Battlefield)
+        }),
+        Condition::NotPutOntoBattlefieldByThisAbility
+        | Condition::DidntPutOntoBattlefieldThisWay => child_ctx.done.any(What::LeftWhereItWas),
         Condition::PlayerDidntDiscardNonlandThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.player_didnt_discard_nonland_this_way)
+            let done = child_ctx.done;
+            let only_lands = done.one_is(What::Discarded, CardTypeMask::LAND)
+                && !done.one_isnt(What::Discarded, CardTypeMask::LAND);
+            done.any(What::DiscardedNothing) || only_lands
         }
-        Condition::PlayerDiscardedHandThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.player_discarded_hand_this_way)
-        }
+        Condition::PlayerDiscardedHandThisWay => child_ctx.done.any(What::DiscardedHand),
         Condition::DistinctCardTypesAmongSacrificedAtLeast { min } => {
-            child_ctx.step_way_stats.is_some_and(|s| {
-                s.distinct_sacrificed_types_mask.count_ones() >= u32::from(*min)
-            })
+            let was = child_ctx.done.of(What::Sacrificed);
+            let types = was.filter_map(|d| d.was.as_ref()).map(|w| w.types.bits());
+            types.fold(0, |a, b| a | b).count_ones() >= u32::from(*min)
         }
         Condition::CreatureCardMilledThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.creature_card_milled_this_way)
+            child_ctx.done.one_is(What::Milled, CardTypeMask::CREATURE)
         }
         Condition::LandCardMilledThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.land_card_milled_this_way)
+            child_ctx.done.one_is(What::Milled, CardTypeMask::LAND)
         }
-        Condition::ReturnedFilterToHandThisWay { .. } => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.returned_filter_to_hand_this_way)
+        Condition::ReturnedFilterToHandThisWay { filter } => {
+            child_ctx.done.all.iter().any(|d| {
+                let was = d.was.as_ref();
+                d.to == Some(Zone::Hand)
+                    && was.is_some_and(|w| {
+                        crate::filter::matches_lki_filter(state, w, filter, &child_ctx)
+                    })
+            })
         }
         Condition::DiscardedNonlandThisWay => {
-            // Or it was discarded to cast the spell.
-            let as_cost = child_ctx.stack_item.is_some_and(|s| {
-                let mut gone = s.choices.discarded_lki.iter();
-                gone.any(|c| !c.types.contains(CardTypeMask::LAND))
-            });
-            as_cost
-                || child_ctx
-                    .step_way_stats
-                    .is_some_and(|s| s.discarded_nonland_this_way)
+            child_ctx.done.one_isnt(What::Discarded, CardTypeMask::LAND)
         }
         Condition::DiscardedCreatureThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.discarded_creature_this_way)
+            child_ctx.done.one_is(What::Discarded, CardTypeMask::CREATURE)
         }
         Condition::DiscardedNoncreatureThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.discarded_noncreature_this_way)
+            child_ctx.done.one_isnt(What::Discarded, CardTypeMask::CREATURE)
         }
-        Condition::NotDrawnCardsThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.not_drawn_cards_this_way)
-        }
+        Condition::NotDrawnCardsThisWay => child_ctx.done.of(What::Drew).any(|d| d.amount == 0),
         Condition::ExiledCountAtLeast { min } => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.exiled_count_this_way >= u32::from(*min))
+            child_ctx.done.sum(What::Exiled) >= i32::from(*min)
         }
-        Condition::DidRevealThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.did_reveal_this_way)
-        }
+        Condition::DidRevealThisWay => child_ctx.done.any(What::Revealed),
         Condition::SacrificedNonlandThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.sacrificed_nonland_this_way)
+            child_ctx.done.one_isnt(What::Sacrificed, CardTypeMask::LAND)
         }
-        Condition::DidntPutOntoBattlefieldThisWay => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.didnt_put_onto_bf_this_way)
-        }
-        Condition::DidLastOptionalStep => {
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.did_last_optional_step)
-        }
+        Condition::DidLastOptionalStep => child_ctx.done.agreed(),
         Condition::SourceExiledThisWay => {
             child_ctx.board.record_read(DirtyMask::EXILE);
-            child_ctx
-                .step_way_stats
-                .is_some_and(|s| s.source_exiled_this_way)
+            let mut exiled = child_ctx.done.of(What::Exiled);
+            exiled.any(|d| d.which == child_ctx.source)
         }
 
         // Remaining Phase 2 / specialized conditions
@@ -6002,7 +5965,7 @@ fn source_has_flag(state: &GameState, ctx: &EvalContext<'_>, flag: ObjectFlags) 
 }
 
 #[inline]
-fn player_counter_value(p: &PlayerState, counter: PlayerCounterKind) -> i32 {
+pub(crate) fn player_counter_value(p: &PlayerState, counter: PlayerCounterKind) -> i32 {
     match counter {
         PlayerCounterKind::Poison => i32::from(p.poison),
         PlayerCounterKind::Experience => i32::from(p.experience),
@@ -8196,7 +8159,8 @@ mod tests {
 
     #[test]
     fn synth_post_m5a_hooks_eval_filter_and_history() {
-        use crate::state::{StackChoices, StackEntry, StackEntryKind, StepWayStats};
+        use crate::did::Did;
+        use crate::state::{StackChoices, StackEntry, StackEntryKind};
         use magic_ir::{Amount, Condition, FilterFlags, ObjectFilter};
 
         let mut tables = InternTables::default();
@@ -8280,15 +8244,17 @@ mod tests {
         };
 
         let cache = state.evaluate_board();
-        let stats = StepWayStats {
-            exiled_count_this_way: 3,
-            discarded_creature_this_way: true,
-            ..Default::default()
-        };
+        let any = crate::picture::remembered(&state, state.players()[0].hand[0]).unwrap();
+        let bear = Arc::new(LkiSnapshot {
+            types: CardTypeMask::CREATURE,
+            ..(*any).clone()
+        });
+        let mut did = vec![Did::card(What::Exiled, Arc::clone(&bear), None); 3];
+        did.push(Did::card(What::Discarded, bear, None));
         let mut ctx = EvalContext::for_source(PlayerId(0), stack_oid)
             .with_board(BoardView::Cached(cache))
             .with_stack_item(&entry);
-        ctx.step_way_stats = Some(&stats);
+        ctx.done.all = &did;
 
         let mut bargained_filter = ObjectFilter::default();
         bargained_filter.flags |= FilterFlags::BARGAINED_SPELL;

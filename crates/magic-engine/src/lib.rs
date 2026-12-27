@@ -13,6 +13,7 @@ pub mod commander;
 pub mod config;
 pub mod costs;
 pub mod determinize;
+pub mod did;
 pub mod effects;
 pub mod eval;
 pub mod events;

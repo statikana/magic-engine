@@ -4,6 +4,7 @@ use magic_ir::{
 };
 
 use crate::action::TargetRef;
+use crate::did::{self, Did, What};
 use crate::eval::evaluate_amount;
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_player_filter};
@@ -16,7 +17,7 @@ use crate::state::{
 use crate::zones;
 
 use super::vm::{
-    OP_TAG_DAMAGE, OP_TAG_GAIN_LIFE, StepExecOutcome, rare_turn_state_mut,
+    OP_TAG_DAMAGE, OP_TAG_GAIN_LIFE, StepExecOutcome, done, rare_turn_state_mut,
     resolve_selector_objects, resolve_selector_targets, resolve_step_amount,
     resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, vm_stack_item,
     with_vm_eval,
@@ -56,18 +57,33 @@ pub(crate) fn apply_resolved_life_gain(
             delta: amount as i32,
         },
     );
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_effect_amount = amount as i32;
+    did::note_number(state, What::GainedLife, player, amount as i32);
+}
+
+fn note_damage(state: &mut GameState, to: TargetRef, amount: i32) {
+    if state.resolution_vms().is_empty() {
+        return;
     }
+    let hit = match to {
+        TargetRef::Object { id } => crate::picture::remembered(state, id),
+        _ => None,
+    };
+    let who = match to {
+        TargetRef::Player { id } => Some(id),
+        _ => hit.as_ref().map(|h| h.controller),
+    };
+    let did = Did {
+        which: hit.as_ref().map(|h| h.object_id),
+        was: hit,
+        ..Did::number(What::Damage, who, amount)
+    };
+    did::note(state, did);
 }
 
 pub(crate) fn apply_resolved_damage(
     state: &mut GameState,
     outcome: &ReplacementOutcome,
 ) -> Result<(), EngineError> {
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_excess_damage = 0;
-    }
     let crate::state::ReplaceableEventKind::Damage {
         source,
         target,
@@ -316,9 +332,7 @@ fn apply_single_damage_packet(
                         (toughness - cur_marked).max(0) as u32
                     };
                     let excess = amount.saturating_sub(lethal) as i32;
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.last_excess_damage = excess;
-                    }
+                    did::note_number(state, What::Excess, None, excess);
                     if let Some(obj) = state.object_mut(oid) {
                         obj.damage_marked = obj.damage_marked.saturating_add(amount as i32);
                         if src_deathtouch {
@@ -375,9 +389,7 @@ fn apply_single_damage_packet(
     }
 
     if total_dealt > 0 {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.last_effect_amount = total_dealt as i32;
-        }
+        note_damage(state, target, total_dealt as i32);
         emit_event(
             state,
             AtomicEventKind::DamageDealt {
@@ -513,7 +525,7 @@ pub(crate) fn apply_fight_excess_mana(
         && let Some(ex) = state
             .resolution_vms()
             .last()
-            .map(|v| v.last_excess_damage)
+            .map(|v| done(v).excess())
             .filter(|&e| e > 0)
     {
         let ctrl = vm_controller(state);
@@ -564,7 +576,7 @@ pub(crate) fn run_damage_packets(
                     && let Some(excess) = state
                         .resolution_vms()
                         .last()
-                        .map(|v| v.last_excess_damage)
+                        .map(|v| done(v).excess())
                         .filter(|&e| e > 0)
                     && let Some(def_ctrl) = state.object(oid).map(|o| o.controller)
                 {
@@ -786,9 +798,7 @@ pub(crate) fn exec_lose_life(
                 delta: -(amt as i32),
             },
         );
-    }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_effect_amount = amt as i32;
+        did::note_number(state, What::LostLife, pid, amt as i32);
     }
     Ok(StepExecOutcome::Done)
 }

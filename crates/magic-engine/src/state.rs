@@ -4,8 +4,8 @@ use bitflags::bitflags;
 use magic_ir::{
     CardDatabase, CardDefId, CardTypeMask, ColorMask, CopyModificationSpec, CostDef, CounterId,
     DelayedTriggerPayload, EffectStep, GamePhase, KeywordId, ManaColor, ManaCost, ManaPip,
-    ManaRestrictionTag, ManaSpendingRestriction, RoundMode, SubtypeId, SupertypeMask, TokenSpec,
-    Zone,
+    ManaRestrictionTag, ManaSpendingRestriction, PlayerCounterKind, RoundMode, SubtypeId,
+    SupertypeMask, TokenSpec, Zone,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 use smallvec::SmallVec;
@@ -715,6 +715,8 @@ pub struct StackChoices {
     /// What was discarded for it. Apart, as "the sacrificed creature" isn't one of these.
     #[serde(with = "vec_arc_serde")]
     pub discarded_lki: Vec<Arc<LkiSnapshot>>,
+    /// What was paid for it, for "this way" (`did.rs`).
+    pub did: Vec<crate::did::Did>,
     /// What it knows to have moved, and what that is now: by paying for it, or by what set it up.
     pub became: Vec<(ObjectId, ObjectId)>,
     /// For an ability its source was given in quotes: its text, to find it by
@@ -753,6 +755,7 @@ impl Default for StackChoices {
             targets_chosen: false,
             cost_lki: Vec::new(),
             discarded_lki: Vec::new(),
+            did: Vec::new(),
             became: Vec::new(),
             given_ability: None,
         }
@@ -1002,7 +1005,7 @@ pub enum ReplaceableEventKind {
     },
     PutPlayerCounters {
         player: PlayerId,
-        counter: CounterId,
+        counter: PlayerCounterKind,
         count: u32,
         placer: Option<PlayerId>,
         source: Option<ObjectId>,
@@ -1315,6 +1318,7 @@ pub struct PendingCostPaymentPlan {
     pub revealed_cards: Vec<ObjectId>,
     pub revealed_card_defs: Vec<CardDefId>,
     pub discarded_cards: Vec<ObjectId>,
+    pub exiled_cards: Vec<ObjectId>,
     pub counters_removed: u32,
     pub phyrexian_pay_life: SmallVec<[bool; 4]>,
     pub cant_be_countered_from_mana: bool,
@@ -1883,28 +1887,6 @@ pub enum ControlFlowFrame {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepWayStats {
-    pub did_last_optional_step: bool,
-    pub died_this_way: u32,
-    pub creature_card_milled_this_way: bool,
-    pub land_card_milled_this_way: bool,
-    pub discarded_nonland_this_way: bool,
-    pub discarded_creature_this_way: bool,
-    pub discarded_noncreature_this_way: bool,
-    pub not_drawn_cards_this_way: bool,
-    pub did_reveal_this_way: bool,
-    pub sacrificed_nonland_this_way: bool,
-    pub didnt_put_onto_bf_this_way: bool,
-    pub source_exiled_this_way: bool,
-    pub player_didnt_discard_nonland_this_way: bool,
-    pub player_discarded_hand_this_way: bool,
-    pub exiled_count_this_way: u32,
-    pub distinct_sacrificed_types_mask: u16,
-    pub returned_filter_to_hand_this_way: bool,
-    pub not_put_onto_bf_by_this_ability: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DigMoveRole {
     PartitionHand,
@@ -1951,7 +1933,8 @@ pub struct ResolutionVmState {
     pub targets: Vec<TargetRef>,
     pub targets_by_spec: Vec<Vec<TargetRef>>,
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
-    pub step_results: Vec<StepAcceptance>,
+    /// Whether each step was done, for "if you do": how deep in loops, which step, and how it went.
+    pub step_results: Vec<(u8, u16, StepAcceptance)>,
     pub pause_state: Option<StepPauseState>,
     pub pending_continuation: Option<Box<PendingStepContinuation>>,
     pub subframes: Vec<ControlFlowFrame>,
@@ -1965,13 +1948,9 @@ pub struct ResolutionVmState {
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
     pub defending_player: Option<PlayerId>,
-    pub last_effect_amount: i32,
-    pub last_excess_damage: i32,
-    pub last_counters_removed: i32,
-    pub last_roll_result: i32,
-    pub coin_heads_count: i32,
-    pub counters_removed_this_way: i32,
-    pub step_way_stats: StepWayStats,
+    /// What it has done so far (`did.rs`), and which step it's at.
+    pub did: Vec<crate::did::Did>,
+    pub step: u16,
     /// What was sacrificed in the middle of it, or went to pay for something.
     #[serde(with = "vec_arc_serde")]
     pub paid_with: Vec<Arc<LkiSnapshot>>,
@@ -4444,6 +4423,7 @@ impl GameState {
                     .chain(plan.waterbend_tapped.iter())
                     .chain(plan.revealed_cards.iter())
                     .chain(plan.discarded_cards.iter())
+                    .chain(plan.exiled_cards.iter())
                 {
                     push_oid(&mut keep, id);
                 }
@@ -5441,6 +5421,7 @@ mod tests {
                 revealed_cards: vec![],
                 revealed_card_defs: vec![],
                 discarded_cards: vec![],
+                exiled_cards: vec![],
                 counters_removed: 0,
                 phyrexian_pay_life: SmallVec::new(),
                 cant_be_countered_from_mana: false,
@@ -5611,7 +5592,7 @@ mod tests {
             targets: vec![TargetRef::Player { id: PlayerId(1) }],
             targets_by_spec: vec![vec![TargetRef::Player { id: PlayerId(1) }]],
             divisions: SmallVec::new(),
-            step_results: vec![StepAcceptance::Accepted],
+            step_results: vec![(0, 0, StepAcceptance::Accepted)],
             pause_state: Some(StepPauseState::SelectionPick {
                 chooser: PlayerId(0),
                 candidates: vec![obj_id],
@@ -5630,13 +5611,8 @@ mod tests {
             event_player: None,
             event_amount: None,
             defending_player: Some(PlayerId(1)),
-            last_effect_amount: 2,
-            last_excess_damage: 1,
-            last_counters_removed: 0,
-            last_roll_result: 6,
-            coin_heads_count: 1,
-            counters_removed_this_way: 0,
-            step_way_stats: StepWayStats::default(),
+            did: vec![crate::did::Did::number(crate::did::What::Damage, None, 2)],
+            step: 1,
         });
 
         state
@@ -5883,6 +5859,7 @@ mod tests {
             .pending_triggers
             .push(crate::triggers::PendingTrigger {
                 became: Vec::new(),
+                did: Vec::new(),
                 order: 1,
                 mode: crate::triggers::TriggerMode::Stack,
                 source: src_id,

@@ -1609,13 +1609,8 @@ mod tests {
                 event_player: None,
                 event_amount: None,
                 defending_player: None,
-                last_effect_amount: 0,
-                last_excess_damage: 0,
-                last_counters_removed: 0,
-                last_roll_result: 0,
-                coin_heads_count: 0,
-                counters_removed_this_way: 0,
-                step_way_stats: Default::default(),
+                did: Vec::new(),
+                step: 0,
             });
 
         // batch_remaining[batch_idx..] = [d1, d2] visible to dig_player P0, NOT to P1; d0 (before batch_idx) not exposed via batch_remaining.

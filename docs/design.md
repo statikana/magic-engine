@@ -42,6 +42,7 @@ None of them sees a word that's recognized and then simplified, or a part that's
 
 - **Objects live in an arena.** An `ObjectId` is an index and a generation. Changing zones raises the generation (CR 400.7), so a spell aimed at a creature that left and came back finds nothing. The one exception is a permanent spell resolving (CR 400.7d). Phasing isn't a zone change.
 - **Who can still find a card that moved** is decided in `became.rs`: only the ability whose event, cost or own effect moved it, or that set up the one that's asking (CR 400.7e, f and j). What it was like before is a picture taken in `picture.rs` (CR 608.2h).
+- **What an ability has done so far** is one list, `did.rs`, with an entry for each card, each player and each amount, and what was paid for it first. "That many", "this way" and "if you do" are questions about that list.
 - **One way between zones:** `zones.rs` moves every object, the stack included. That's where last-known information is kept and counters, damage and attachments are reset. A resolving spell stays on the stack until it's done (CR 608.2n).
 - **Every change goes through a mutator** that marks what kind of thing changed (`DirtyMask`).
 - **Power and toughness are signed and unclamped** until damage is dealt, and `None` for what isn't a creature (CR 107.1b, 208.3).

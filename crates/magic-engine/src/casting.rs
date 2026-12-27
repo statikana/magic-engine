@@ -232,8 +232,11 @@ fn build_casting_target_info_cached<'a>(
                 info.event_object = meta.event_object;
                 info.event_lki = meta.event_lki.as_deref();
                 info.event_player = meta.event_player;
+                info.event_amount = meta.event_amount;
                 info.defending_player = meta.defending_player;
             }
+            let entry = state.stack_entries().iter().find(|e| e.id == stack_item);
+            info.done.all = entry.map_or(&[], |e| &e.choices.did);
             info
         }
     }
@@ -2060,6 +2063,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         revealed_cards: Vec::new(),
                         revealed_card_defs: Vec::new(),
                         discarded_cards: Vec::new(),
+                        exiled_cards: Vec::new(),
                         counters_removed: 0,
                         phyrexian_pay_life: SmallVec::new(),
                         cant_be_countered_from_mana: false,
@@ -2307,6 +2311,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
         .filter_map(|&id| crate::picture::remembered(state, id))
         .collect();
     let paid = cost_lki.iter().chain(&discarded_lki).map(|l| l.object_id);
+    let did = plan.map_or_else(Vec::new, |p| crate::did::by_paying(state, p));
     let became = crate::became::by_cost(state, paid.chain([cs.object]));
     let kicked_count = if cs.is_kicked {
         cs.kicked_indices.len().max(1) as u16
@@ -2359,6 +2364,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.cost_lki = cost_lki;
                 se.choices.discarded_lki = discarded_lki;
                 se.choices.became = became;
+                se.choices.did = did;
                 se.choices.optional_costs = cs.optional_costs.clone();
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
@@ -2497,6 +2503,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     cost_lki,
                     discarded_lki,
                     became,
+                    did,
                     ..Default::default()
                 },
                 targets: cs.targets.clone(),

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 /// Schema version for `magic-ir` v2 binary and JSON interchange artifacts.
-pub const IR_V2_VERSION: u32 = 5;
+pub const IR_V2_VERSION: u32 = 6;
 
 /// Dense identifier for a compiled [`crate::CardDef`] inside a [`crate::CardDatabase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -323,6 +323,19 @@ pub enum PlayerCounterKind {
     Energy,
     Rad,
     Ticket,
+}
+
+impl PlayerCounterKind {
+    /// As it's written on cards. A card file only has the counters by name that permanents get.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Poison => "poison",
+            Self::Experience => "experience",
+            Self::Energy => "energy",
+            Self::Rad => "rad",
+            Self::Ticket => "ticket",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -69,7 +69,7 @@ pub(crate) fn why(
         face,
         trigger: body.get("trigger"),
         cost: &body["cost"],
-        body: ["effect", "modal", "condition"].map(|k| &body[k]),
+        body: ["effect", "modal", "condition", "targets"].map(|k| &body[k]),
         extra_cost: &body["additional_costs"],
         text: body["text"].as_str(),
     };
@@ -85,8 +85,8 @@ struct Ability<'a> {
     face: Option<&'a FaceDef>,
     trigger: Option<&'a Value>,
     cost: &'a Value,
-    /// Effect, modes, condition.
-    body: [&'a Value; 3],
+    /// Effect, modes, condition, targets.
+    body: [&'a Value; 4],
     extra_cost: &'a Value,
     /// Not of a spell.
     text: Option<&'a str>,
@@ -144,6 +144,12 @@ impl Ability<'_> {
         {
             return Some("not yet: mana from somewhere else than the battlefield");
         }
+        if let AbilityDef::Activated(a) = self.kind
+            && a.is_mana
+            && uses(self.body[0], "countedThisWay")
+        {
+            return Some("not yet: as much mana as the ability itself has done something");
+        }
         if let Some(taken) = works_in::taken_from(self.kind) {
             let named = match taken.zone {
                 ZoneMask::GRAVEYARD => "graveyard",
@@ -156,20 +162,23 @@ impl Ability<'_> {
                 return Some("moves its own card from where it needn't be");
             }
         }
-        let [effect, modal, _] = self.body;
+        let [effect, modal, ..] = self.body;
         let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
         if !matches!(self.kind, AbilityDef::Spell(_)) && empty(effect) && empty(modal) {
             return Some("no effect");
         }
-        if any(effect, &asks_a_loop) || any(modal, &asks_a_loop) {
-            return Some("what a step inside a loop did");
+        if outside_a_loop(effect) || outside_a_loop(modal) {
+            return Some("\"they\", after everybody had their turn");
         }
         let speaks_of_x = |v: &Value| any(v, &|v| v == "x");
         if (speaks_of_x(effect) || speaks_of_x(modal)) && !self.has_x() {
             return Some("X, and nothing says what X is");
         }
         let first = effect.as_array().and_then(|a| a.first());
-        if self.trigger.is_some() && first.is_some_and(|s| uses(&s["amount"], "countedThisWay")) {
+        let counts = |v: &Value| uses(v, "countedThisWay") || uses(v, "lastEffectAmount");
+        let targets = || any(self.body[3], &|v| counts(&v["dynamic_count"]));
+        let first = first.is_some_and(|s| counts(&s["amount"]));
+        if self.trigger.is_some() && (first || targets()) {
             return Some("\"this way\", with nothing before it");
         }
         None
@@ -204,6 +213,16 @@ impl Ability<'_> {
             || self.brings(|b| b.x)
     }
 
+    /// Whether that's the name of cards that were milled or discarded.
+    fn is_a_card_gone(&self, name: &str) -> bool {
+        self.body.iter().any(|v| {
+            any(v, &|v| {
+                let (op, _) = variant(&v["op"]);
+                v["bind_as"] == name && (op == "mill" || op == "discard")
+            })
+        })
+    }
+
     fn step(&self, step: &Value) -> Option<&'static str> {
         let (op, how) = variant(&step["op"]);
         let subject = &step["subject"];
@@ -211,6 +230,11 @@ impl Ability<'_> {
         let about_itself = *subject == "selfObj";
         let events = self.events();
 
+        // "Mill four cards, then put a counter on that creature": not on one of those.
+        let named = subject["binding"]["name"].as_str();
+        if named.is_some_and(|n| self.is_a_card_gone(n)) && TO_A_PERMANENT.contains(&op) {
+            return Some("does to a card in a graveyard what only a permanent can have");
+        }
         if op == "putCounters" && how["copy_counters_from"] == *subject {
             return Some("puts its own counters on itself");
         }
@@ -334,22 +358,18 @@ fn steps<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
     }
 }
 
-/// "Each player may ... If they do": in a loop the engine doesn't know what the step before did.
-fn asks_a_loop(v: &Value) -> bool {
-    const LOOPS: [&str; 4] = [
-        "forEachPlayerLoop",
-        "conditionalSequence",
-        "repeatSequence",
-        "punisherChoice",
-    ];
-    let asks = |v: &Value| {
-        ["ifPrecedingAccepted", "ifPrecedingDeclined"]
-            .iter()
-            .any(|k| v["gate"].get(k).is_some())
-    };
-    LOOPS
-        .iter()
-        .any(|l| v.get(l).is_some_and(|l| any(l, &asks)))
+/// "Each player may ... If they do, they gain 5 life": who that is, only the loop knows.
+fn outside_a_loop(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s == "eachLoopPlayer",
+        Value::Array(a) => a.iter().any(outside_a_loop),
+        Value::Object(m) => {
+            let loops = ["forEachPlayerLoop", "punisherChoice"];
+            let mut inside = m.iter().filter(|(k, _)| !loops.contains(&k.as_str()));
+            inside.any(|(_, v)| outside_a_loop(v))
+        }
+        _ => false,
+    }
 }
 
 /// "Remove a counter of any kind" once meant a counter called "any". When all of them go it doesn't

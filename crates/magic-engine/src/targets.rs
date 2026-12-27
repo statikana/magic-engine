@@ -6,6 +6,7 @@ use magic_ir::{
 use smallvec::SmallVec;
 
 use crate::action::TargetRef;
+use crate::did::Done;
 use crate::eval::{
     BoardView, EvalContext, effective_controller_for_object, evaluate_amount, evaluate_condition,
     object_mana_value, object_types_subtypes,
@@ -38,6 +39,9 @@ pub struct TargetSourceInfo<'a> {
     pub event_object: Option<ObjectId>,
     pub event_lki: Option<&'a LkiSnapshot>,
     pub event_player: Option<PlayerId>,
+    pub event_amount: Option<i32>,
+    /// What was paid for it, or done by the ability it comes from.
+    pub done: Done<'a>,
     pub defending_player: Option<PlayerId>,
 }
 
@@ -51,6 +55,8 @@ impl<'a> TargetSourceInfo<'a> {
         ctx.event_object = self.event_object;
         ctx.event_lki = self.event_lki;
         ctx.event_player = self.event_player;
+        ctx.event_amount = self.event_amount;
+        ctx.done = self.done;
         ctx.defending_player = self.defending_player;
         ctx
     }
@@ -158,6 +164,8 @@ pub(crate) fn build_spell_target_source_info_cached<'a>(
         event_object: None,
         event_lki: None,
         event_player: None,
+        event_amount: None,
+        done: Done::default(),
         defending_player: None,
     }
 }
@@ -222,6 +230,8 @@ pub(crate) fn build_ability_target_source_info_cached<'a>(
         event_object: None,
         event_lki: None,
         event_player: None,
+        event_amount: None,
+        done: Done::default(),
         defending_player: None,
     }
 }
@@ -252,11 +262,13 @@ pub fn build_stack_entry_target_source_info<'a>(
                 .map_or(&[][..], |m| m.bindings.as_slice()),
         ),
     };
+    info.done.all = &entry.choices.did;
     // "Target artifact that player controls" is still about the player it was about (CR 608.2b).
     if let Some(meta) = state.stack_trigger_meta(entry.id) {
         info.event_object = meta.event_object;
         info.event_lki = meta.event_lki.as_deref();
         info.event_player = meta.event_player;
+        info.event_amount = meta.event_amount;
         info.defending_player = meta.defending_player;
     }
     info
@@ -2990,6 +3002,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
 
@@ -3076,6 +3090,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
         let spec = TargetSpec {
@@ -3229,6 +3245,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
         let mut spec = TargetSpec {
@@ -3443,6 +3461,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
         let ability_info = TargetSourceInfo {
@@ -4358,6 +4378,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
         assert!(!is_target_legal_for_spec(
@@ -4572,6 +4594,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: Some(PlayerId(1)),
         };
         let cache1v1 = state1v1.evaluate_board();
@@ -4814,6 +4838,8 @@ mod tests {
             event_object: None,
             event_lki: None,
             event_player: None,
+            event_amount: None,
+            done: Done::default(),
             defending_player: None,
         };
 

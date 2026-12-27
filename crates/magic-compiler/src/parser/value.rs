@@ -740,7 +740,7 @@ fn parse_amount_term(
     if cur.eat_words(&["for", "each"]) {
         let cp = ctx.interner.checkpoint();
         let tlen = scope.prior_targets_len();
-        if let Some((amt, used)) = parse_this_way_metric(&tokens[cur.pos()..]) {
+        if let Some((amt, used)) = parse_this_way_metric(&tokens[cur.pos()..], ctx, scope) {
             return Some((amt, cur.pos() + used));
         }
         ctx.interner.rollback(cp);
@@ -1587,7 +1587,7 @@ fn parse_the_number_of(
         return Some(res);
     }
 
-    if let Some(res) = parse_this_way_metric(tokens) {
+    if let Some(res) = parse_this_way_metric(tokens, ctx, scope) {
         return Some(res);
     }
 
@@ -1645,7 +1645,89 @@ fn parse_the_number_of(
     None
 }
 
-fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
+/// "Creature card exiled this way", "cards discarded this way": what was done, and to what kind of thing.
+fn parse_done_this_way(
+    tokens: &[Token<'_>],
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(CountedThisWayKind, Option<Box<ObjectFilter>>, usize)> {
+    use CountedThisWayKind as K;
+    const DONE: [(&[&str], CountedThisWayKind); 13] = [
+        (&["destroyed"], K::DestroyedThisWay),
+        (&["exiled"], K::ExiledThisWay),
+        (&["discarded"], K::DiscardedThisWay),
+        (&["drawn"], K::DrawnThisWay),
+        (&["sacrificed"], K::SacrificedThisWay),
+        (&["milled"], K::MilledThisWay),
+        (&["revealed"], K::RevealedThisWay),
+        (&["tapped"], K::TappedThisWay),
+        (
+            &["returned", "to", "your", "hand"],
+            K::ReturnedToHandThisWay,
+        ),
+        (
+            &["returned", "to", "its", "owner's", "hand"],
+            K::ReturnedToHandThisWay,
+        ),
+        (
+            &["returned", "to", "their", "owners'", "hands"],
+            K::ReturnedToHandThisWay,
+        ),
+        (&["dealt", "damage"], K::CreaturesDealtDamageThisWay),
+        (&["put", "into", "your", "graveyard"], K::MilledThisWay),
+    ];
+    let words = |at: usize, words: &[&str]| {
+        let here = tokens.get(at..at + words.len());
+        here.is_some_and(|t| t.iter().zip(words).all(|(t, w)| t.eq_ci(w)))
+    };
+    let (at, verb, kind) = (1..tokens.len().min(10)).find_map(|at| {
+        let done =
+            |(verb, _): &&(&[&str], K)| words(at, verb) && words(at + verb.len(), &["this", "way"]);
+        let (verb, kind) = DONE.iter().find(done)?;
+        Some((at, verb, *kind))
+    })?;
+    let end = at + verb.len() + 2;
+    let mut noun = &tokens[..at];
+    for that_was in [&["that", "was"], &["that", "were"]] {
+        if at > 2 && words(at - 2, that_was) {
+            noun = &tokens[..at - 2];
+        }
+    }
+    let any = [
+        "card",
+        "cards",
+        "permanent",
+        "permanents",
+        "spell",
+        "spells",
+    ];
+    if let [one] = noun
+        && any.iter().any(|w| one.eq_ci(w))
+    {
+        return Some((kind, None, end));
+    }
+    let options = FilterOpts {
+        allow_plural_and_disjunction: true,
+        ..Default::default()
+    };
+    let before = ctx.interner.checkpoint();
+    match parse_object_filter(noun, ctx, options, scope) {
+        Some((mut f, used)) if used == noun.len() => {
+            f.zones = ZoneMask::empty();
+            Some((kind, Some(Box::new(f)), end))
+        }
+        _ => {
+            ctx.interner.rollback(before);
+            None
+        }
+    }
+}
+
+fn parse_this_way_metric(
+    tokens: &[Token<'_>],
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(Amount, usize)> {
     let mut cur = TokenCursor::new(tokens);
     // "<counter> counter(s) removed this way" / "counters removed this way"
     if cur.eat_words(&["counters", "removed", "this", "way"])
@@ -1685,6 +1767,8 @@ fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         return Some((
             Amount::CountedThisWay {
                 kind: CountedThisWayKind::OpponentsDrewThisWay,
+                whose: None,
+                of: None,
             },
             cur.pos(),
         ));
@@ -1719,7 +1803,9 @@ fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
     ]) {
         return Some((
             Amount::CountedThisWay {
-                kind: CountedThisWayKind::DestroyedControlledByPlayerThisWay,
+                kind: CountedThisWayKind::DestroyedThisWay,
+                whose: Some(Box::new(PlayerRef::EachLoopPlayer)),
+                of: None,
             },
             cur.pos(),
         ));
@@ -1751,6 +1837,8 @@ fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         return Some((
             Amount::CountedThisWay {
                 kind: CountedThisWayKind::LandCardsPutIntoGraveyardThisWay,
+                whose: None,
+                of: None,
             },
             cur.pos(),
         ));
@@ -1761,6 +1849,8 @@ fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         return Some((
             Amount::CountedThisWay {
                 kind: CountedThisWayKind::NonlandRevealedThisWay,
+                whose: None,
+                of: None,
             },
             cur.pos(),
         ));
@@ -1771,60 +1861,18 @@ fn parse_this_way_metric(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         return Some((
             Amount::CountedThisWay {
                 kind: CountedThisWayKind::CreaturesDealtDamageThisWay,
+                whose: None,
+                of: None,
             },
             cur.pos(),
         ));
     }
-    if let Some(kind) = cur.try_parse(|c| {
-        let noun = c.bump()?.raw.to_ascii_lowercase();
-        let is_obj_noun = matches!(
-            noun.as_str(),
-            "card"
-                | "cards"
-                | "creature"
-                | "creatures"
-                | "permanent"
-                | "permanents"
-                | "artifact"
-                | "artifacts"
-                | "enchantment"
-                | "enchantments"
-                | "land"
-                | "lands"
-                | "planeswalker"
-                | "planeswalkers"
-                | "spell"
-                | "spells"
-        );
-        if !is_obj_noun {
-            return None;
+    if let Some((kind, of, used)) = parse_done_this_way(tokens, ctx, scope) {
+        if scope.those_of_the_event() {
+            return Some((Amount::EventAmount, used));
         }
-        if c.eat_words(&["destroyed", "this", "way"]) {
-            Some(CountedThisWayKind::DestroyedThisWay)
-        } else if c.eat_words(&["exiled", "this", "way"]) {
-            Some(CountedThisWayKind::ExiledThisWay)
-        } else if c.eat_words(&["discarded", "this", "way"]) {
-            Some(CountedThisWayKind::DiscardedThisWay)
-        } else if c.eat_words(&["drawn", "this", "way"]) {
-            Some(CountedThisWayKind::DrawnThisWay)
-        } else if c.eat_words(&["sacrificed", "this", "way"]) {
-            Some(CountedThisWayKind::SacrificedThisWay)
-        } else if c.eat_words(&["milled", "this", "way"]) {
-            Some(CountedThisWayKind::MilledThisWay)
-        } else if c.eat_words(&["revealed", "this", "way"]) {
-            Some(CountedThisWayKind::RevealedThisWay)
-        } else if c.eat_words(&["tapped", "this", "way"]) {
-            Some(CountedThisWayKind::TappedThisWay)
-        } else if c.eat_words(&["returned", "to", "your", "hand", "this", "way"])
-            || c.eat_words(&["returned", "to", "its", "owner's", "hand", "this", "way"])
-            || c.eat_words(&["returned", "to", "their", "owners'", "hands", "this", "way"])
-        {
-            Some(CountedThisWayKind::ReturnedToHandThisWay)
-        } else {
-            None
-        }
-    }) {
-        return Some((Amount::CountedThisWay { kind }, cur.pos()));
+        let whose = None;
+        return Some((Amount::CountedThisWay { kind, whose, of }, used));
     }
 
     if let Some(res) = cur.try_parse(|c| {

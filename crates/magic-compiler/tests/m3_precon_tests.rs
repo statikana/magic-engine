@@ -1073,7 +1073,8 @@ fn test_precon_batch_p4e_waves_1_to_4_parity() {
             && matches!(
                 s.amount.as_deref(),
                 Some(Amount::CountedThisWay {
-                    kind: magic_ir::CountedThisWayKind::MilledTotalManaValue
+                    kind: magic_ir::CountedThisWayKind::MilledTotalManaValue,
+                    ..
                 })
             )
     }));
@@ -1584,7 +1585,7 @@ fn test_m3_wave2c_batch1() {
         "Sorcery",
         "Tempting Offer — Draw a card and create a 1/1 white Rabbit creature token. Then each opponent may draw a card and create a 1/1 white Rabbit creature token. For each opponent who does, you draw a card and you create a 1/1 white Rabbit creature token.",
     );
-    says_it_isnt_understood(&tempt_bun);
+    compile_supported(&tempt_bun);
 
     let tempt_veng = synth_card(
         "w2c-tempt-veng",
@@ -1856,12 +1857,6 @@ fn test_m3_wave2c_batch2d_closing_precons() {
             "You may pay {3}{G} rather than pay this spell's mana cost.\nSearch your library for up to four basic land cards and reveal them. Put one of them onto the battlefield tapped under an opponent's control if the {3}{G} cost was paid. Put two of them onto the battlefield tapped under your control and the rest into your hand. Then shuffle.",
         ),
         (
-            "Selvala, Explorer Returned",
-            "{1}{G}{W}",
-            "Legendary Creature — Elf Scout",
-            "Parley — {T}: Each player reveals the top card of their library. For each nonland card revealed this way, add {G} and you gain 1 life. Then each player draws a card.",
-        ),
-        (
             "Desecrate Reality",
             "{7}",
             "Instant",
@@ -1979,7 +1974,8 @@ fn test_m3_wave2c_batch2d_closing_precons() {
     assert!(matches!(
         eum_tr.effect[2].amount.as_deref(),
         Some(Amount::CountedThisWay {
-            kind: magic_ir::CountedThisWayKind::LandCardsPutIntoGraveyardThisWay
+            kind: magic_ir::CountedThisWayKind::LandCardsPutIntoGraveyardThisWay,
+            ..
         })
     ));
 
