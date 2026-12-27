@@ -7,8 +7,10 @@ pub mod not_planned;
 pub mod overrides;
 pub mod parser;
 pub mod parts;
+mod points_at_nothing;
 mod quoted;
 pub mod support;
+pub mod unread_words;
 
 use magic_ir::{CardDef, DeckDef, IR_V2_VERSION, IrV2Bundle};
 
@@ -46,6 +48,43 @@ pub fn compile_card(card: &RawCardInput, interner: &mut Interner) -> Result<Card
     parser::compile_faces(card, &text_hash, interner)
 }
 
+/// What nobody read on these cards, those with harmless words too. For looking through.
+pub fn unread_words(
+    cards: &[RawCardInput],
+) -> Result<Vec<Vec<unread_words::Unread>>, CompileError> {
+    let mut interner = Interner::new();
+    let all = cards.iter().map(|c| compile_card(c, &mut interner));
+    let mut compiled = all.collect::<Result<Vec<_>, _>>()?;
+    quoted::compile_all(&mut compiled, &mut interner);
+    Ok(unread_words::find(cards, &compiled, &interner))
+}
+
+/// Every ability of these cards that points at something that can't be there: which card, why, and
+/// what the ability says. For looking through.
+pub fn points_at_nothing(
+    cards: &[RawCardInput],
+) -> Result<Vec<(&str, &'static str, String)>, CompileError> {
+    let mut interner = Interner::new();
+    let mut out = Vec::new();
+    for card in cards {
+        let mut said = Vec::new();
+        let def = parser::card::compile_faces_and_say(card, "", &mut interner, &mut said)?;
+        for text in def
+            .faces
+            .iter()
+            .flat_map(|f| &f.abilities)
+            .flat_map(quoted::given)
+        {
+            parser::card::compile_quoted_and_say(&text, &mut interner, &mut said);
+        }
+        out.extend(
+            said.into_iter()
+                .map(|(why, text)| (card.name.as_str(), why, text)),
+        );
+    }
+    Ok(out)
+}
+
 /// Compiles a slice of cards into a deterministic [`IrV2Bundle`] with lexicographically sorted
 /// `InternTables` and `(oracle_id, name)`-sorted `CardDef`s.
 pub fn compile_bundle(
@@ -59,6 +98,7 @@ pub fn compile_bundle(
     }
 
     let mut quoted = quoted::compile_all(&mut compiled, &mut interner);
+    unread_words::mark(cards, &mut compiled, &interner);
     for (raw, card) in cards.iter().zip(&mut compiled) {
         if !card.fully_supported {
             card.not_planned = not_planned::reason(raw).map(str::to_string);

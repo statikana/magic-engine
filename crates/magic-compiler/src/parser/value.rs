@@ -12,7 +12,7 @@ use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokeniz
 use crate::parser::ParseCtx;
 use crate::parser::filter::{
     CursorExt, FilterOpts, ParserScope, PronounSubject, parse_color_word, parse_mana_color_word,
-    parse_object_filter, singular_subtype,
+    parse_object_filter, parse_object_filter_exact, singular_subtype,
 };
 
 /// Parses an unsigned small number from digits or English number words (`zero`..`fifty`, `a`, `an`).
@@ -3217,33 +3217,44 @@ fn parse_leaf_condition(
         // Plain "you control [a|an] <filter>"
         let cp2 = ctx.interner.checkpoint();
         let _ = c.eat_ci("a") || c.eat_ci("an");
-        let Some((mut f, f_used)) = parse_object_filter(
-            c.remaining(),
-            ctx,
-            FilterOpts {
-                default_zone: ZoneMask::BATTLEFIELD,
-                allow_plural_and_disjunction: true,
-                ..Default::default()
-            },
-            scope,
-        ) else {
-            ctx.interner.rollback(cp2);
-            return None;
+        let options = || FilterOpts {
+            default_zone: ZoneMask::BATTLEFIELD,
+            allow_plural_and_disjunction: true,
+            ..Default::default()
         };
-        for _ in 0..f_used {
-            c.bump();
-        }
-        if f.controller.is_none() {
-            f.controller = Some(RelativeControl::You);
-        }
-        Some((
+        let one = |mut f: ObjectFilter| {
+            if f.controller.is_none() {
+                f.controller = Some(RelativeControl::You);
+            }
             Condition::Compare {
                 left: Box::new(Amount::Count { of: Box::new(f) }),
                 op: CompareOp::Ge,
                 right: Box::new(Amount::Const { n: 1 }),
-            },
-            c.pos(),
-        ))
+            }
+        };
+        let Some((f, f_used)) = parse_object_filter(c.remaining(), ctx, options(), scope) else {
+            ctx.interner.rollback(cp2);
+            return None;
+        };
+        // "an artifact and an enchantment": one of each, and not one of either.
+        let all = &c.remaining()[..f_used];
+        let second = all
+            .windows(2)
+            .position(|w| w[0].eq_ci("and") && (w[1].eq_ci("a") || w[1].eq_ci("an")));
+        if let Some(at) = second
+            && let Some(left) = parse_object_filter_exact(&all[..at], ctx, options())
+            && let Some(right) = parse_object_filter_exact(&all[at + 2..], ctx, options())
+        {
+            for _ in 0..f_used {
+                c.bump();
+            }
+            let of = vec![one(left), one(right)];
+            return Some((Condition::And { of }, c.pos()));
+        }
+        for _ in 0..f_used {
+            c.bump();
+        }
+        Some((one(f), c.pos()))
     }) {
         return Some((cond, used));
     }

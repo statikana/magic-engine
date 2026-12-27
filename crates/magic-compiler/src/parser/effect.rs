@@ -4257,144 +4257,24 @@ fn parse_token_copy_body(
         select.choice_count = Some(Box::new(Amount::Const { n: 1 }));
     }
 
-    let mut not_legendary = false;
     let mut copy_mod: Option<Box<CopyModificationSpec>> = None;
-    let mut except_pt = None;
     if let Some(ex) = except_part {
-        let mut cm = CopyModificationSpec::default();
-        let ex_low = ex.to_ascii_lowercase();
-        if ex_low.contains("isn't legendary") || ex_low.contains("aren't legendary") {
-            not_legendary = true;
-            cm.remove_supertypes |= SupertypeMask::LEGENDARY;
+        // The engine doesn't put counters on a token that is a copy.
+        match super::copy_except::parse_copy_except(ex, ctx) {
+            Some(cm)
+                if cm.additional_counters.is_none() && cm.conditional_type_counters.is_empty() =>
+            {
+                copy_mod = Some(Box::new(cm));
+            }
+            _ => return false,
         }
-        if ex_low.contains("it has haste") || ex_low.contains("they have haste") {
-            cm.add_keywords.push(ctx.interner.intern_keyword("Haste"));
-        }
-        if ex_low.contains("flying") {
-            cm.add_keywords.push(ctx.interner.intern_keyword("Flying"));
-        }
-        if ex_low.contains("at the beginning of the end step, sacrifice ~") {
-            cm.added_ability_texts
-                .push("At the beginning of the end step, sacrifice ~.".to_string());
-        }
-        if ex_low.contains("loses all other card types") {
-            let mut types = CardTypeMask::empty();
-            if ex_low.contains("artifact") {
-                types |= CardTypeMask::ARTIFACT;
-            }
-            if ex_low.contains("enchantment") {
-                types |= CardTypeMask::ENCHANTMENT;
-            }
-            if ex_low.contains("creature") {
-                types |= CardTypeMask::CREATURE;
-            }
-            if ex_low.contains("land") {
-                types |= CardTypeMask::LAND;
-            }
-            if ex_low.contains("planeswalker") {
-                types |= CardTypeMask::PLANESWALKER;
-            }
-            if !types.is_empty() {
-                cm.set_types = Some(types);
-            }
-        }
-        if ex_low.contains("half that creature's power") {
-            cm.halve_pt = Some(RoundMode::Up);
-        }
-        if ex_low.contains("it's ")
-            || ex_low.contains("they're ")
-            || ex_low.contains("token is ")
-            || ex_low.contains("tokens are ")
-        {
-            for raw_w in ex.split_whitespace() {
-                let w = raw_w.trim_matches(|c: char| matches!(c, ',' | '.' | ';'));
-                if let Some((ps, ts)) = w.split_once('/')
-                    && let (Ok(p), Ok(t)) = (ps.parse::<i32>(), ts.parse::<i32>())
-                {
-                    except_pt = Some((p, t));
-                    cm.power = Some(p);
-                    cm.toughness = Some(t);
-                    break;
-                }
-            }
-            if except_pt.is_some() {
-                let in_addition = ex_low.contains("in addition to");
-                let mut types = CardTypeMask::empty();
-                if ex_low.contains("creature") {
-                    types |= CardTypeMask::CREATURE;
-                }
-                if ex_low.contains("artifact") {
-                    types |= CardTypeMask::ARTIFACT;
-                }
-                if ex_low.contains("enchantment") {
-                    types |= CardTypeMask::ENCHANTMENT;
-                }
-                let mut colors = ColorMask::empty();
-                for (cname, mask) in [
-                    ("white", ColorMask::W),
-                    ("blue", ColorMask::U),
-                    ("black", ColorMask::B),
-                    ("red", ColorMask::R),
-                    ("green", ColorMask::G),
-                ] {
-                    if find_word_ci(&ex_low, cname).is_some() {
-                        colors |= mask;
-                    }
-                }
-                let mut subs: SmallVec<[magic_ir::SubtypeId; 2]> = SmallVec::new();
-                for raw_w in ex.split_whitespace() {
-                    let w = raw_w.trim_matches(|c: char| matches!(c, ',' | '.' | ';'));
-                    if w.len() >= 2
-                        && w.starts_with(|c: char| c.is_ascii_uppercase())
-                        && !matches!(
-                            w,
-                            "It's"
-                                | "They're"
-                                | "Except"
-                                | "In"
-                                | "White"
-                                | "Blue"
-                                | "Black"
-                                | "Red"
-                                | "Green"
-                                | "Artifact"
-                                | "Creature"
-                                | "Enchantment"
-                                | "Flying"
-                                | "Haste"
-                        )
-                    {
-                        let sing = if w.ends_with('s') && w.len() > 3 {
-                            &w[..w.len() - 1]
-                        } else {
-                            w
-                        };
-                        subs.push(ctx.interner.intern_subtype(sing));
-                    }
-                }
-                if in_addition {
-                    cm.add_types |= types;
-                    cm.add_colors |= colors;
-                    for s in subs {
-                        if !cm.add_subtypes.contains(&s) {
-                            cm.add_subtypes.push(s);
-                        }
-                    }
-                } else {
-                    if !types.is_empty() && cm.set_types.is_none() {
-                        cm.set_types = Some(types);
-                    }
-                    if !colors.is_empty() && cm.set_colors.is_none() {
-                        cm.set_colors = Some(colors);
-                    }
-                    if !subs.is_empty() && cm.set_subtypes.is_none() {
-                        cm.set_subtypes = Some(subs);
-                    }
-                }
-            }
-        }
-        copy_mod = Some(Box::new(cm));
     }
+    let not_legendary = copy_mod
+        .as_ref()
+        .is_some_and(|cm| cm.remove_supertypes.contains(SupertypeMask::LEGENDARY));
+    let except_pt = copy_mod
+        .as_ref()
+        .and_then(|cm| Some((cm.power?, cm.toughness?)));
 
     let mut st = make_step(
         EffectOp::CopyPermanent {
@@ -6721,9 +6601,9 @@ fn parse_discard_clause(
                 }
             }
         }
-        if starts_with_word_ci(body, "discard your hand")
-            || starts_with_word_ci(body, "discards their hand")
-            || starts_with_word_ci(body, "discard their hand")
+        if eq_ci(body, "discard your hand")
+            || eq_ci(body, "discards their hand")
+            || eq_ci(body, "discard their hand")
         {
             let mut st = make_step(
                 EffectOp::DiscardHand {
@@ -14936,45 +14816,19 @@ fn parse_object_predicate_tail(
         let (target_s, inner_copy_dur) = parse_duration_suffix(target_s_raw);
         let copy_dur = dur_opt.or(inner_copy_dur).or(Some(Duration::Permanent));
         if let Some(src_obj) = parse_object_selector(target_s, ZoneMask::BATTLEFIELD, ctx, state) {
-            let mut cm = CopyModificationSpec::default();
-            let mut has_mod = false;
-            if let Some(ex) = except_s {
-                let ex_low = ex.to_ascii_lowercase();
-                if ex_low.contains("name is ~") {
-                    cm.keep_self_name = true;
-                    has_mod = true;
-                }
-                if ex_low.contains("this ability") {
-                    cm.keep_this_ability = true;
-                    has_mod = true;
-                }
-                if ex_low.contains("legendary") {
-                    cm.add_supertypes |= SupertypeMask::LEGENDARY;
-                    has_mod = true;
-                }
-                for has_kw in ["it has ", "they have ", "has "] {
-                    if let Some(hp) = find_word_ci(ex, has_kw) {
-                        let mut kw_part = ex[hp + has_kw.len()..].trim();
-                        for tail_cut in [" and this ability", ", and this ability", " this ability"]
-                        {
-                            if let Some(p) = strip_suffix_word_ci(kw_part, tail_cut.trim()) {
-                                kw_part = p.trim_end_matches(',').trim();
-                            }
-                        }
-                        if let Some(kws) = parse_keyword_list_ids(kw_part, ctx) {
-                            cm.add_keywords.extend(kws);
-                            has_mod = true;
-                        }
-                        break;
-                    }
-                }
-            }
+            let copy_mod = match except_s {
+                Some(ex) => match super::copy_except::parse_copy_except(ex, ctx) {
+                    Some(cm) => Some(Box::new(cm)),
+                    None => return false,
+                },
+                None => None,
+            };
             state.push_step(
                 make_step(
                     EffectOp::BecomeCopy {
                         copy_source: Box::new(src_obj.into_selector()),
                         duration: copy_dur,
-                        copy_mod: if has_mod { Some(Box::new(cm)) } else { None },
+                        copy_mod,
                     },
                     subj,
                     span,
@@ -15296,6 +15150,16 @@ fn parse_object_predicate_tail(
                             .unwrap_or(after_and)
                             .trim();
                     }
+                }
+                if eq_ci(right, "power and toughness each equal to its mana value") {
+                    let amount = Amount::Stat {
+                        of: Ref::Affected,
+                        stat: StatKind::ManaValue,
+                        lki: false,
+                    };
+                    set_power_opt = Some(Box::new(amount.clone()));
+                    set_toughness_opt = Some(Box::new(amount));
+                    right = "";
                 }
                 if right.is_empty() {
                     (left, Vec::new(), SmallVec::new())
@@ -27385,7 +27249,11 @@ fn parse_modal_inner(
             suffix_effect: Vec::new(),
             conditional_choose_range: None,
             conditional_not_random: None,
-            different_player_targets_per_mode: false,
+            different_player_targets_per_mode: find_word_ci(
+                header,
+                "each mode must target a different player",
+            )
+            .is_some(),
         }),
         unparsed,
     }
@@ -27601,22 +27469,37 @@ fn parse_expanded_modal_inner(
         let cond_tail = &h_trim[if_pos + 2..];
         if let Some((c_part_raw, act_part)) = split_at_top_level_comma(cond_tail) {
             let c_part = strip_suffix_word_ci(c_part_raw.trim(), "as you cast this spell")
+                .or_else(|| strip_suffix_word_ci(c_part_raw.trim(), "as you cast ~"))
                 .or_else(|| strip_suffix_word_ci(c_part_raw.trim(), "as you activate this ability"))
                 .unwrap_or(c_part_raw.trim());
             let mut st = ParserState::new(context, trigger, quoted_compiler);
             if let Some(cond) = parse_condition_str(c_part, ctx, &mut st) {
                 let act_low = act_part.to_ascii_lowercase();
-                if act_low.contains("choose all")
-                    || act_low.contains("choose both")
-                    || act_low.contains("choose any number")
-                    || act_low.contains("choose one or more")
+                let all = u16::try_from(bullets.len()).ok()?;
+                let at_least = if act_low.contains("choose any number") {
+                    Some(0)
+                } else if act_low.contains("choose one or more")
+                    || act_low.contains("may choose both")
+                    || act_low.contains("may choose all")
                 {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(min) = at_least {
+                    cond_range = Some(ConditionalModalRange {
+                        condition: Box::new(cond),
+                        min,
+                        max: all,
+                    });
+                    matched_expanded = true;
+                } else if act_low.contains("choose all") || act_low.contains("choose both") {
                     cond_all = Some(Box::new(cond));
                     matched_expanded = true;
                 } else if act_low.contains("choose two") {
                     cond_range = Some(ConditionalModalRange {
                         condition: Box::new(cond),
-                        min: 2,
+                        min: if act_low.contains("may choose") { 1 } else { 2 },
                         max: 2,
                     });
                     matched_expanded = true;

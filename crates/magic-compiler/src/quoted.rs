@@ -179,22 +179,20 @@ fn spell_out(v: &mut Value, interner: &Interner, left_out: &mut bool) -> bool {
     match v {
         Value::Object(m) => {
             for (key, x) in m {
-                let into = match key.as_str() {
-                    "grant" => Some("granted_ability_texts"),
-                    "token" => Some("quoted_abilities"),
-                    "spellGrantKeyword" => None,
+                let (from, into) = match key.as_str() {
+                    "grant" => ("keywords", Some("granted_ability_texts")),
+                    "token" => ("keywords", Some("quoted_abilities")),
+                    "animate" => ("add_keywords", Some("granted_ability_texts")),
+                    "spellGrantKeyword" => ("keywords", None),
+                    // What a copy is "except": the engine only gives it plain keywords.
+                    "copy_mod" | "modifications" => ("add_keywords", None),
                     _ => {
                         added |= spell_out(x, interner, left_out);
                         continue;
                     }
                 };
                 let mut lines = Vec::new();
-                for id in x
-                    .get("keywords")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for id in x.get(from).and_then(Value::as_array).into_iter().flatten() {
                     match handed_id(id, interner) {
                         Handed::Known => {}
                         Handed::Says(more) => lines.extend(more),
@@ -278,6 +276,16 @@ fn said_by_static(ab: &AbilityDef, interner: &mut Interner) -> Vec<AbilityDef> {
             AbilityDef::Static(st)
         })
         .collect()
+}
+
+/// What an ability gives to something else, as text.
+pub(crate) fn given(ab: &AbilityDef) -> Vec<String> {
+    let mut found = Found::default();
+    if let Ok(v) = serde_json::to_value(ab) {
+        walk(&v, &mut found);
+    }
+    let emblems = found.emblems.into_iter().map(|e| e.join("\n"));
+    found.texts.into_iter().chain(emblems).collect()
 }
 
 #[derive(Default)]

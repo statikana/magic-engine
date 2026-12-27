@@ -50,6 +50,7 @@ use crate::parser::trigger::{
 };
 use crate::parser::value::{parse_condition, parse_small_number};
 use crate::parser::{AbilityContext, ParseCtx, QuotedAbilityCompiler, Wave4RewriteOpts};
+use crate::points_at_nothing;
 
 const SUPPORTED_MULTIFACE_LAYOUTS: [CardLayout; 8] = [
     CardLayout::Split,
@@ -159,7 +160,24 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
 
 /// An ability on its own, as something else would have it.
 pub(crate) fn compile_quoted(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
-    CardQuotedAbilityCompiler::default().compile_quoted_ability(text, "~", interner)
+    compile_quoted_and_say(text, interner, &mut Vec::new())
+}
+
+/// Also says what of it points at nothing.
+pub(crate) fn compile_quoted_and_say(
+    text: &str,
+    interner: &mut Interner,
+    said: &mut Vec<(&'static str, String)>,
+) -> Vec<AbilityDef> {
+    let mut all = CardQuotedAbilityCompiler::default().compile_quoted_ability(text, "~", interner);
+    for ab in &mut all {
+        if let Some(why) = points_at_nothing::why(ab, None, interner) {
+            said.push((why, text.to_string()));
+            let none = Span::default();
+            *ab = unsupported_ability(UnsupportedReason::Unparsed, text.into(), none, vec![none]);
+        }
+    }
+    all
 }
 
 #[inline]
@@ -989,6 +1007,16 @@ pub fn compile_faces(
     text_hash: &str,
     interner: &mut Interner,
 ) -> Result<CardDef, CompileError> {
+    compile_faces_and_say(card, text_hash, interner, &mut Vec::new())
+}
+
+/// Also says what of it points at nothing: why, and which ability.
+pub(crate) fn compile_faces_and_say(
+    card: &RawCardInput,
+    text_hash: &str,
+    interner: &mut Interner,
+    said: &mut Vec<(&'static str, String)>,
+) -> Result<CardDef, CompileError> {
     let layout = effective_layout(card);
     let candidate_faces = get_card_faces(card);
     let is_supported_multiface = SUPPORTED_MULTIFACE_LAYOUTS.contains(&layout);
@@ -1091,17 +1119,31 @@ pub fn compile_faces(
     for f in &mut faces {
         f.counts_which_mana = counts_which_mana(f);
     }
-    for ab in faces.iter_mut().flat_map(|f| f.abilities.iter_mut()) {
-        if aims_at_nothing(ab) {
+    for (i, f) in faces.iter_mut().enumerate() {
+        let mut abilities = std::mem::take(&mut f.abilities);
+        for ab in &mut abilities {
+            let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
+                continue;
+            };
             let (text, span) = match ab {
                 AbilityDef::Activated(a) => (a.text.clone(), a.span),
                 AbilityDef::Triggered(t) => (t.text.clone(), t.span),
                 AbilityDef::Spell(s) => (None, s.span),
+                AbilityDef::Static(s) => (None, s.span),
                 _ => continue,
             };
-            let text = text.unwrap_or_else(|| card.oracle_text.clone());
+            let text = text.unwrap_or_else(|| {
+                let raw = candidate_faces.get(i);
+                let all = raw.map_or(card.oracle_text.as_str(), |r| &r.oracle_text);
+                let legend = is_character_legend(&f.characteristics);
+                let all = normalize_face(&f.name, all, legend).text;
+                let part = all.get(span.start as usize..span.end as usize);
+                part.unwrap_or(&all).to_string()
+            });
+            said.push((why, text.clone()));
             *ab = unsupported_ability(UnsupportedReason::Unparsed, text, span, vec![span]);
         }
+        f.abilities = abilities;
     }
     let fully_supported = faces.iter().all(|f| {
         !f.abilities
@@ -1161,73 +1203,6 @@ fn counts_which_mana(face: &FaceDef) -> bool {
         }
     }
     serde_json::to_value(&face.abilities).is_ok_and(|v| walk(&v))
-}
-
-/// Whether an ability speaks of a target it never asks for. "You gain life equal to target
-/// creature's power" once compiled to gaining nothing.
-fn aims_at_nothing(ab: &AbilityDef) -> bool {
-    fn walk(v: &serde_json::Value, mut targets: u64) -> bool {
-        match v {
-            serde_json::Value::Object(m) => {
-                if let Some(serde_json::Value::Array(own)) = m.get("targets") {
-                    targets += own.len() as u64;
-                }
-                let index = m.get("target").and_then(|t| t.get("index")?.as_u64());
-                index.is_some_and(|i| i >= targets) || m.values().any(|x| walk(x, targets))
-            }
-            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, targets)),
-            _ => false,
-        }
-    }
-    let body = match ab {
-        AbilityDef::Spell(s) => serde_json::to_value(s),
-        AbilityDef::Activated(a) => serde_json::to_value(a),
-        AbilityDef::Triggered(t) => serde_json::to_value(t),
-        _ => return false,
-    };
-    let has_event = matches!(ab, AbilityDef::Triggered(_));
-    body.is_ok_and(|v| walk(&v, 0) || means_nobody(&v, has_event))
-}
-
-/// Whether it says "that player" or "those cards" and nothing before it says who or which: an
-/// event's player in a spell, which has no event, or a binding no step makes.
-fn means_nobody(ability: &serde_json::Value, has_event: bool) -> bool {
-    use serde_json::Value;
-    fn made(v: &Value, names: &mut Vec<String>) {
-        match v {
-            Value::Object(m) => {
-                if let Some(Value::String(name)) = m.get("bind_as") {
-                    names.push(name.clone());
-                }
-                m.values().for_each(|x| made(x, names));
-            }
-            Value::Array(a) => a.iter().for_each(|x| made(x, names)),
-            _ => {}
-        }
-    }
-    fn walk(v: &Value, has_event: bool, names: &[String]) -> bool {
-        const OF_AN_EVENT: [&str; 3] = ["eventPlayer", "eventObject", "eventAmount"];
-        match v {
-            // A trigger in it has an event of its own.
-            Value::Object(m) if m.contains_key("trigger") => false,
-            Value::Object(m) => {
-                let name = m.get("binding").and_then(|b| b["name"].as_str());
-                name.is_some_and(|n| !names.iter().any(|k| k == n))
-                    || (!has_event && m.keys().any(|k| OF_AN_EVENT.contains(&k.as_str())))
-                    || m.iter().any(|(k, x)| {
-                        // "When you do": what was done is its event.
-                        walk(x, has_event || k == "reflexive_trigger", names)
-                    })
-            }
-            Value::Array(a) => a.iter().any(|x| walk(x, has_event, names)),
-            Value::String(s) => !has_event && OF_AN_EVENT.contains(&s.as_str()),
-            _ => false,
-        }
-    }
-    let mut names = Vec::new();
-    made(ability, &mut names);
-    let parts = ["effect", "targets", "modal", "cost", "additional_costs"];
-    parts.iter().any(|p| walk(&ability[p], has_event, &names))
 }
 
 fn has_ci_word_pair(s: &str, w1: &str, w2: &str) -> bool {
