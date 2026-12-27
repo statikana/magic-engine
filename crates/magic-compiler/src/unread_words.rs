@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use magic_ir::{AbilityDef, CardDef, UnsupportedReason};
+use magic_ir::{AbilityDef, CardDef, Span, UnsupportedReason};
 use serde_json::Value;
 
 use crate::compile_card;
@@ -383,12 +383,21 @@ pub(crate) fn mark(raw: &[RawCardInput], cards: &mut [CardDef], interner: &Inter
                 continue;
             }
             let left_out = unsupported_ability(UnsupportedReason::Unparsed, text, span, vec![span]);
-            // A spell is played by hand then. Anything else does what it can, and says so.
-            let spell = def.abilities.iter_mut().find(
-                |a| matches!(a, AbilityDef::Spell(s) if s.span.start <= span.start && span.end <= s.span.end),
-            );
-            match spell {
-                Some(spell) => *spell = left_out,
+            // A spell is played by hand then, and so is a rule: half of it is often more than all of
+            // it. "Your graveyard" lost, and everything is exiled that goes anywhere. What is
+            // triggered or activated does what it can, and says so.
+            let within = |s: Span| span.start <= s.start && s.end <= span.end;
+            let by_hand = |a: &AbilityDef| match a {
+                AbilityDef::Spell(s) => s.span.start <= span.start && span.end <= s.span.end,
+                AbilityDef::Static(s) => !u.quoted && within(s.span),
+                AbilityDef::Replacement(r) => !u.quoted && within(r.span),
+                _ => false,
+            };
+            match def.abilities.iter().position(by_hand) {
+                Some(at) => {
+                    def.abilities[at] = left_out;
+                    def.abilities.retain(|a| !by_hand(a));
+                }
                 None => def.abilities.push(left_out),
             }
         }
