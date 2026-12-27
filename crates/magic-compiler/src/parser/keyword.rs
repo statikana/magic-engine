@@ -3240,7 +3240,6 @@ pub fn parse_keyword_line(
                 }
                 let tags = kicker_tags_for_entry(entry, &cp.defs);
                 parsed_entries.push(magic_ir::KickerCostOption {
-                    cost: ManaCost::parse(entry),
                     cost_defs: cp.defs,
                     tags,
                 });
@@ -3566,7 +3565,6 @@ pub fn parse_keyword_line(
             }
             if mode == CostParseMode::OptionalCost {
                 kd.kicker_costs = vec![magic_ir::KickerCostOption {
-                    cost: ManaCost::parse(&norm),
                     cost_defs: cp.defs,
                     tags: kicker_tags_for_entry(&norm, &kd.cost_defs),
                 }];

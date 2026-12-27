@@ -4971,8 +4971,12 @@ fn t1_f11_04_alternative_and_kicker_costs() {
             .types(CardTypeMask::INSTANT)
             .keyword_def(magic_ir::KeywordDef {
                 kicker_costs: vec![magic_ir::KickerCostOption {
-                    cost: magic_ir::ManaCost::parse("{R}"),
-                    cost_defs: vec![],
+                    cost_defs: vec![magic_ir::CostDef::Mana {
+                        cost: magic_ir::ManaCost::parse("{R}"),
+                        x_spend_colors: magic_ir::ColorMask::empty(),
+                        x_colored_only: false,
+                        x_max_one_per_color: false,
+                    }],
                     tags: vec![],
                 }],
                 ..magic_e2e::synth::empty_keyword_def(k_id)

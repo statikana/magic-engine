@@ -1585,3 +1585,69 @@ fn looking_is_not_revealing() {
     t.finish();
     assert_eq!(t.tokens(ME), 0);
 }
+
+/// "{3}, {T} or {B}, {T}": one of the two, whichever can be paid.
+#[test]
+fn one_price_or_the_other() {
+    let shard = card(
+        "t_shard",
+        "Test Shard",
+        "{0}",
+        "Artifact",
+        "{3}, {T} or {B}, {T}: You gain 1 life.",
+    );
+    let one = card("t_one", "Test Ritual", "{0}", "Sorcery", "Add {B}.");
+    for (mana, enough) in [(0, false), (1, true)] {
+        let mut hand = vec!["t_shard"];
+        hand.extend(vec!["t_one"; mana]);
+        let mut t = Table::new(&[bear(), shard.clone(), one.clone()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_shard", vec![]);
+        for _ in 0..mana {
+            t.play(ME, "t_one", vec![]);
+        }
+        let shard = t.on_table(ME, "t_shard").unwrap();
+        assert_eq!(!t.offered(ME, shard).is_empty(), enough);
+        if enough {
+            let life = t.life(ME);
+            t.activate(ME, shard, &[]);
+            t.finish();
+            assert_eq!((t.life(ME), t.tapped(shard)), (life + 1, true));
+        }
+    }
+}
+
+/// "If that player has more cards in hand than you": that one, not somebody else.
+#[test]
+fn the_chosen_opponent_has_more_cards() {
+    let text = "Choose an opponent. If that player has more cards in hand than you, draw cards equal to the difference.";
+    let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+    let mut t = Table::new(&[bear(), it], &[&["t_it"], &["t_bear"; 4]]);
+    t.main(1);
+    let theirs = t.hand(THEM);
+    t.play(ME, "t_it", vec![]);
+    t.finish();
+    assert_eq!(t.hand(ME), theirs);
+}
+
+/// "For each card you've discarded this turn": not what the others discarded.
+#[test]
+fn only_what_i_discarded() {
+    let all = card(
+        "t_all",
+        "Test All",
+        "{0}",
+        "Sorcery",
+        "Each player discards a card.",
+    );
+    let text = "You gain 1 life for each card you've discarded this turn.";
+    let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+    let mine = ["t_all", "t_it", "t_bear"];
+    let mut t = Table::new(&[bear(), all, it], &[&mine, &["t_bear"; 4]]);
+    t.main(1);
+    t.play(ME, "t_all", vec![]);
+    t.finish();
+    let life = t.life(ME);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!(t.life(ME), life + 1);
+}

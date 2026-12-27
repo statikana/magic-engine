@@ -687,9 +687,11 @@ fn enumerate_cast_options_with_perms_cached(
             if let Some(kk) =
                 find_keyword(face, db, "kicker").or_else(|| find_keyword(face, db, "multikicker"))
             {
-                for (ki, _kc) in kk.kicker_costs.iter().enumerate() {
-                    let mut kick_idx = SmallVec::new();
-                    kick_idx.push(ki as u16);
+                // CR 702.33b: "Kicker A and/or B" is either of them, or both.
+                let all: SmallVec<[u16; 2]> = (0..kk.kicker_costs.len() as u16).collect();
+                let each = all.iter().map(|&one| SmallVec::from_slice(&[one]));
+                let together = (all.len() > 1).then(|| all.clone());
+                for kick_idx in each.chain(together) {
                     push_opt(
                         &mut out,
                         CastOption {
@@ -3243,8 +3245,12 @@ mod tests {
                         n: None,
                         cost_defs: vec![],
                         kicker_costs: vec![magic_ir::KickerCostOption {
-                            cost: ManaCost::parse("{1}"),
-                            cost_defs: vec![],
+                            cost_defs: vec![magic_ir::CostDef::Mana {
+                                cost: ManaCost::parse("{1}"),
+                                x_spend_colors: magic_ir::ColorMask::empty(),
+                                x_colored_only: false,
+                                x_max_one_per_color: false,
+                            }],
                             tags: vec!["kicked".into()],
                         }],
                         equip_filter: None,

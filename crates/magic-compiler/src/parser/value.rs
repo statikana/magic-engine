@@ -1851,6 +1851,16 @@ fn parse_this_way_metric(
             cur.pos(),
         ));
     }
+    if cur.eat_words(&["time", "it", "was", "kicked"])
+        || cur.eat_words(&["time", "~", "was", "kicked"])
+        || cur.eat_words(&["time", "this", "spell", "was", "kicked"])
+    {
+        let times = Amount::KickedCount {
+            tag: None,
+            multiplier: None,
+        };
+        return Some((times, cur.pos()));
+    }
     if cur.eat_words(&["cards", "you've", "discarded", "this", "turn"])
         || cur.eat_words(&["card", "you've", "discarded", "this", "turn"])
     {

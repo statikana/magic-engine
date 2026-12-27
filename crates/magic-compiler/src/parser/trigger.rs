@@ -9687,7 +9687,7 @@ fn parse_trigger_condition_core(
         });
     }
     if low == "if ~ attacked this turn" {
-        return Some(Condition::BoastAttackedThisTurn);
+        return Some(Condition::SelfAttackedThisTurn);
     }
     if let Some(after_stat) = strip_prefix_word_ci(&low, "if ~'s power is")
         .map(|r| (StatKind::Power, r))
@@ -10720,7 +10720,7 @@ fn parse_trigger_condition_core(
         return Some(Condition::And {
             of: vec![
                 Condition::Not {
-                    of: Box::new(Condition::BoastAttackedThisTurn),
+                    of: Box::new(Condition::SelfAttackedThisTurn),
                 },
                 Condition::Not {
                     of: Box::new(Condition::SelfEnteredThisTurn),

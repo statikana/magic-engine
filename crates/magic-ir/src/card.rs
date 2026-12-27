@@ -98,7 +98,6 @@ pub enum GiftKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KickerCostOption {
-    pub cost: ManaCost,
     pub cost_defs: Vec<CostDef>,
     #[serde(default)]
     pub tags: Vec<String>,

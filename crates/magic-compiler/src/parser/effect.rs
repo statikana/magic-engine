@@ -4882,8 +4882,13 @@ fn parse_wave_condition_str(
     {
         Some(Condition::WonClashThisWay)
     } else if body.eq_ignore_ascii_case("that player has more cards in hand than you") {
-        Some(Condition::OpponentHasMoreCardsInHandThan {
-            who: scope.last_player_ref().unwrap_or(PlayerRef::You),
+        scope.last_player_ref().map(|other| Condition::Compare {
+            left: Box::new(Amount::HandSizeDifference {
+                target_player: Some(other),
+                cap: None,
+            }),
+            op: magic_ir::CompareOp::Ge,
+            right: Box::new(Amount::Const { n: 1 }),
         })
     } else if body.eq_ignore_ascii_case("you have fewer than seven cards in hand") {
         Some(Condition::PlayerHasFewerHandThan {

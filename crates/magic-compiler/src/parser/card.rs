@@ -4833,10 +4833,18 @@ fn activated_line_core_with_colon(
                 cost_keyword_name = Some(kw_name);
                 kw_id_override = Some(format!("{prefix_id}_{}", line.raw_index));
                 let param_str = inner_cost.to_string();
-                if kw_name == "power-up" {
-                    power_up_reduction = true;
-                    extra_restrictions.push(ActivationRestriction::OncePerGame);
-                }
+                power_up_reduction = kw_name == "power-up";
+                extra_restrictions.extend(match kw_name {
+                    // CR 702.142a, and that it attacked, below.
+                    "boast" => vec![ActivationRestriction::OnceEachTurn],
+                    // CR 702.57b.
+                    "forecast" => vec![
+                        ActivationRestriction::DuringYourUpkeep,
+                        ActivationRestriction::OnceEachTurn,
+                    ],
+                    // CR 702.177a.
+                    _ => vec![ActivationRestriction::OncePerGame],
+                });
                 prefix_abilities.push(AbilityDef::Keyword(KeywordAbility {
                     keyword: crate::parser::keyword::get_keyword_spec(kw_name)
                         .map(|_| KeywordDef {
@@ -4963,6 +4971,14 @@ fn activated_line_core_with_colon(
         extract_activation_restrictions(ctx, effect_text, effect_start, ctx.is_planeswalker);
     for r in extra_restrictions {
         push_unique_activation_restriction(&mut res.restrictions, r);
+    }
+    if cost_keyword_name == Some("boast") {
+        let attacked = std::iter::once(Condition::SelfAttackedThisTurn);
+        let mut all: Vec<_> = attacked.chain(res.activation_condition.take()).collect();
+        res.activation_condition = Some(match all.len() {
+            1 => all.remove(0),
+            _ => Condition::And { of: all },
+        });
     }
 
     if group.len() > 1 {
@@ -5092,10 +5108,8 @@ fn activated_line_core_with_colon(
         quoted_compiler,
     );
     ctx.paid_with = None;
-    let is_mana = !is_loyalty
-        && cost_keyword.is_none()
-        && effect.targets.is_empty()
-        && adds_mana(&effect.steps);
+    // CR 605.1a.
+    let is_mana = !is_loyalty && effect.targets.is_empty() && adds_mana(&effect.steps);
     let timing = if is_mana { Timing::Mana } else { res.timing };
     let activation_zones = res.explicit_zones.unwrap_or(ZoneMask::BATTLEFIELD);
 

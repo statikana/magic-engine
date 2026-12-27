@@ -240,6 +240,9 @@ pub fn parse_cost_list(input: &str, base_offset: u32, ctx: &mut ParseCtx<'_>) ->
     if trimmed.is_empty() {
         return CostParse::default();
     }
+    if let Some(both) = one_price_or_the_other(trimmed, ctx) {
+        return both;
+    }
     let lead_ws = input.len() - input.trim_start().len();
     let eff_offset = base_offset + lead_ws as u32;
     let tokens = tokenize(trimmed, 0);
@@ -250,6 +253,44 @@ pub fn parse_cost_list(input: &str, base_offset: u32, ctx: &mut ParseCtx<'_>) ->
         sp.end += eff_offset;
     }
     parsed
+}
+
+/// "{3}, {T} or {U}, {T}": two whole lists. What both end with is paid in any case.
+fn one_price_or_the_other(input: &str, ctx: &mut ParseCtx<'_>) -> Option<CostParse> {
+    let (one, other) = input.split_once(" or ")?;
+    if ![one, other].iter().all(|list| list.contains(", ")) {
+        return None;
+    }
+    let before = ctx.interner.checkpoint();
+    let mut options = Vec::new();
+    for list in [one, other] {
+        let read = parse_cost_list(list, 0, ctx);
+        if read.defs.len() < 2 || !read.unparsed.is_empty() {
+            ctx.interner.rollback(before);
+            return None;
+        }
+        options.push(read.defs);
+    }
+    let mut both = Vec::new();
+    while options[0].len() > 1 && options[1].len() > 1 && options[0].last() == options[1].last() {
+        both.insert(0, options[0].pop()?);
+        options[1].pop();
+    }
+    if both.is_empty() {
+        ctx.interner.rollback(before);
+        return None;
+    }
+    both.insert(
+        0,
+        CostDef::Choice {
+            options,
+            forage: false,
+        },
+    );
+    Some(CostParse {
+        defs: both,
+        ..Default::default()
+    })
 }
 
 pub fn parse_cost_tokens(
