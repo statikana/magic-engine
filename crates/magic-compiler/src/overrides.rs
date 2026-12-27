@@ -31,11 +31,10 @@ macro_rules! override_slot {
     };
 }
 
-/// All 37 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
-pub static OVERRIDES: [EmbeddedOverride; 37] = [
+/// All 36 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
+pub static OVERRIDES: [EmbeddedOverride; 36] = [
     override_slot!("0636b6c3-0662-420a-b30d-f0a14e7c512d", "db593f4b"), // Mirkwood Bats
     override_slot!("08becc07-28bc-4a2f-a6b0-28a2998d2f50", "b1259b19"), // Windfall
-    override_slot!("1313da2f-92bb-4862-9153-373972cc1520", "383f70b9"), // Descent into Avernus
     override_slot!("15d5b198-edbe-40f3-87e2-d72f7f0c58ab", "738e4f34"), // Dance of the Dead
     override_slot!("240e85d3-e495-4877-8609-4b4056c402f7", "77cd9f22"), // Victimize
     override_slot!("2962fe4c-bf48-454b-8a6b-0f8253352ae8", "bff68e7f"), // Spelunking

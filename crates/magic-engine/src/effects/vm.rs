@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 
 use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
 use crate::costs;
+use crate::did::{self, Did, Done, What};
 use crate::eval::{
     BoardView, EvalContext, evaluate_amount, evaluate_condition, resolve_player_ref,
 };
@@ -19,8 +20,8 @@ use crate::payment::{self, After, Payment};
 use crate::replace::ReplacementOutcome;
 use crate::state::{
     ControlFlowFrame, EngineError, GameState, LayerCache, LkiSnapshot, NONE_OBJECT_ID,
-    PendingPromptContext, PromptOwner, RareTurnState, ResolutionBinding, StepAcceptance,
-    StepPauseState, YesNoPausePurpose,
+    PendingPromptContext, PromptOwner, RareTurnState, ResolutionBinding, ResolutionVmState,
+    StepAcceptance, StepPauseState, YesNoPausePurpose,
 };
 use crate::triggers::{self, PendingReflexiveTrigger};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions, ZonePosition};
@@ -72,6 +73,14 @@ pub(crate) fn rare_turn_state_mut(state: &mut GameState) -> &mut RareTurnState {
     state.rare_turn_state_mut()
 }
 
+/// What this ability has done so far.
+pub(crate) fn done(vm: &ResolutionVmState) -> Done<'_> {
+    Done {
+        all: &vm.did,
+        step: vm.step,
+    }
+}
+
 /// Evaluates `f` with a freshly populated [`EvalContext`] backed by `BoardView::Cached(state.evaluate_board())`.
 pub(crate) fn with_vm_eval<R>(
     state: &GameState,
@@ -108,13 +117,7 @@ pub(crate) fn with_vm_eval<R>(
         ctx.event_player = v.event_player;
         ctx.event_amount = v.event_amount;
         ctx.defending_player = v.defending_player;
-        ctx.last_effect_amount = v.last_effect_amount;
-        ctx.last_excess_damage = v.last_excess_damage;
-        ctx.last_counters_removed = v.last_counters_removed;
-        ctx.last_roll_result = v.last_roll_result;
-        ctx.coin_heads_count = v.coin_heads_count;
-        ctx.counters_removed_this_way = v.counters_removed_this_way;
-        ctx.step_way_stats = Some(&v.step_way_stats);
+        ctx.done = done(v);
         ctx.sacrificed_cost_lki = &v.paid_with;
         if let Some(ControlFlowFrame::SubSteps {
             event_object,
@@ -218,18 +221,41 @@ pub(crate) fn record_step_acceptance(state: &mut GameState, acc: StepAcceptance)
     {
         note_not_put(state, &step);
     }
-    if let Some(vm) = state.resolution_vms_mut().last_mut()
-        && vm.subframes.is_empty()
+    note_result(state, acc);
+}
+
+/// How deep in loops it is, and at which step there.
+fn place(state: &GameState) -> Option<(u8, u16)> {
+    let vm = state.resolution_vms().last()?;
+    let step = match vm.subframes.last() {
+        Some(
+            ControlFlowFrame::ForEachPlayer { step_pc, .. }
+            | ControlFlowFrame::RepeatLoop { step_pc, .. }
+            | ControlFlowFrame::SubSteps { step_pc, .. },
+        ) => *step_pc,
+        None => state.resolution_frames().last()?.pc,
+    };
+    Some((vm.subframes.len() as u8, step as u16))
+}
+
+pub(crate) fn note_result(state: &mut GameState, acc: StepAcceptance) {
+    if let Some((deep, step)) = place(state)
+        && let Some(vm) = state.resolution_vms_mut().last_mut()
     {
-        vm.step_results.push(acc);
+        vm.step_results.push((deep, step, acc));
     }
 }
 
 pub(crate) fn evaluate_step_gate(state: &GameState, gate: &StepGate) -> bool {
     let vm = state.resolution_vms().last();
+    // In a loop it's the last time that step was there.
     let check_acc = |idx: u16, expected: StepAcceptance| -> bool {
-        vm.and_then(|v| v.step_results.get(usize::from(idx)))
-            .is_some_and(|&r| r == expected)
+        let Some((vm, (deep, _))) = vm.zip(place(state)) else {
+            return false;
+        };
+        let results = vm.step_results.iter().rev();
+        let mut there = results.filter(|r| (r.0, r.1) == (deep, idx));
+        there.next().is_some_and(|r| r.2 == expected)
     };
     match gate {
         StepGate::IfPrecedingAccepted { step_index } => {
@@ -665,9 +691,8 @@ fn note_not_put(state: &mut GameState, step: &EffectStep) {
             ..
         }
     );
-    if onto_battlefield && let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.step_way_stats.didnt_put_onto_bf_this_way = true;
-        vm.step_way_stats.not_put_onto_bf_by_this_ability = true;
+    if onto_battlefield {
+        did::note_number(state, What::LeftWhereItWas, None, 0);
     }
 }
 
@@ -747,6 +772,39 @@ pub(crate) fn append_step_binding(
     }
 }
 
+pub(crate) fn note_revealed(state: &mut GameState, cards: &[ObjectId]) {
+    for &id in cards {
+        if let Some(was) = crate::picture::remembered(state, id) {
+            did::note(state, Did::card(What::Revealed, was, None));
+        }
+    }
+}
+
+/// This step has put a card somewhere else.
+pub(crate) fn note_moved(state: &mut GameState, op_tag: u8, raw: &zones::MoveRawOutcome) {
+    let what = match op_tag {
+        OP_TAG_DESTROY => What::Destroyed,
+        OP_TAG_SACRIFICE => What::Sacrificed,
+        OP_TAG_DISCARD => What::Discarded,
+        OP_TAG_MILL => What::Milled,
+        OP_TAG_DRAW => What::Drew,
+        _ if raw.to_zone == Zone::Exile => What::Exiled,
+        _ => What::Moved,
+    };
+    let now = raw.new_id.unwrap_or(raw.old_id);
+    let was = raw.lki.clone();
+    // From the library nobody saw it go: then it's what it is now.
+    if let Some(was) = was.or_else(|| crate::picture::remembered(state, now)) {
+        let who = Some(was.controller);
+        let did = Did {
+            which: Some(raw.old_id),
+            who,
+            ..Did::card(what, was, Some(raw.to_zone))
+        };
+        did::note(state, did);
+    }
+}
+
 pub(crate) fn handle_zone_move_outcome(
     state: &mut GameState,
     mv: MoveObjectOutcome,
@@ -759,28 +817,12 @@ pub(crate) fn handle_zone_move_outcome(
         MoveObjectOutcome::Moved(raw) => {
             let final_id = raw.new_id.unwrap_or(raw.old_id);
             append_step_binding(state, bind_as, final_id, raw.lki.clone());
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                if raw.from_zone == Zone::Battlefield && raw.to_zone == Zone::Graveyard {
-                    vm.step_way_stats.died_this_way += 1;
-                }
-                if raw.to_zone == Zone::Exile {
-                    vm.step_way_stats.exiled_count_this_way += 1;
-                    if Some(raw.old_id) == vm.source {
-                        vm.step_way_stats.source_exiled_this_way = true;
-                    }
-                }
-                if raw.to_zone == Zone::Hand {
-                    vm.step_way_stats.returned_filter_to_hand_this_way = true;
-                }
-            }
+            note_moved(state, op_tag, &raw);
             Ok(StepExecOutcome::Done)
         }
         MoveObjectOutcome::Skipped { object, zone } => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut()
-                && zone != Zone::Battlefield
-            {
-                vm.step_way_stats.didnt_put_onto_bf_this_way = true;
-                vm.step_way_stats.not_put_onto_bf_by_this_ability = true;
+            if zone != Zone::Battlefield {
+                did::note_number(state, What::LeftWhereItWas, None, 0);
             }
             let _ = object;
             Ok(StepExecOutcome::Done)
@@ -850,19 +892,17 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
     let ok = match spec.event_filter {
         None => true,
         // What isn't optional has been done.
-        Some(ReflexiveEventFilter::WhenYouDo) => {
-            step.optional.is_none() || vm.step_way_stats.did_last_optional_step
+        Some(ReflexiveEventFilter::WhenYouDo) => step.optional.is_none() || done(&vm).agreed(),
+        Some(ReflexiveEventFilter::DiedThisWay) => vm.did.iter().any(|d| {
+            let was = d.was.as_ref();
+            d.to == Some(Zone::Graveyard) && was.is_some_and(|w| w.last_zone == Zone::Battlefield)
+        }),
+        Some(ReflexiveEventFilter::SacrificedThisWay) => done(&vm).any(What::Sacrificed),
+        Some(ReflexiveEventFilter::DiscardedThisWay) => done(&vm).any(What::Discarded),
+        Some(ReflexiveEventFilter::ExiledThisWay) => done(&vm).any(What::Exiled),
+        Some(ReflexiveEventFilter::RemovedCounterThisWay) => {
+            done(&vm).sum(What::RemovedCounters) > 0
         }
-        Some(ReflexiveEventFilter::DiedThisWay) => vm.step_way_stats.died_this_way > 0,
-        Some(ReflexiveEventFilter::SacrificedThisWay) => !vm.step_acted_ids.is_empty(),
-        Some(ReflexiveEventFilter::DiscardedThisWay) => {
-            vm.step_way_stats.discarded_nonland_this_way
-                || vm.step_way_stats.discarded_creature_this_way
-                || vm.step_way_stats.discarded_noncreature_this_way
-                || !vm.step_acted_ids.is_empty()
-        }
-        Some(ReflexiveEventFilter::ExiledThisWay) => vm.step_way_stats.exiled_count_this_way > 0,
-        Some(ReflexiveEventFilter::RemovedCounterThisWay) => vm.counters_removed_this_way > 0,
     };
     if !ok {
         return;
@@ -874,12 +914,14 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
         .or_else(|| crate::picture::remembered(state, source))
         .unwrap_or_else(|| Arc::new(crate::picture::nothing(source, vm.controller)));
     let paid_with = with_vm_eval(state, |ctx, _| ctx.cost_lki().to_vec());
+    let event_amount = vm.event_amount.or(done(&vm).last_number());
     let ev_obj = vm.step_acted_ids.first().copied().or(vm.event_object);
     let ev_lki = ev_obj.and_then(|id| crate::picture::remembered(state, id));
     triggers::queue_reflexive_trigger(
         state,
         PendingReflexiveTrigger {
             became: vm.became.clone(),
+            did: vm.did.clone(),
             id: 0,
             controller: vm.controller,
             source,
@@ -888,7 +930,7 @@ pub(crate) fn maybe_queue_reflexive_trigger(state: &mut GameState, step: &Effect
             event_object: ev_obj,
             event_lki: ev_lki.or(vm.event_lki),
             event_player: vm.event_player,
-            event_amount: vm.event_amount.or(Some(vm.last_effect_amount)),
+            event_amount,
             bindings: frame.bindings.clone(),
             x_value: vm.x_value,
             paid_with,
@@ -955,17 +997,38 @@ pub(crate) fn note_paid(state: &mut GameState, payment: Payment) -> Result<(), E
         .costs
         .iter()
         .any(|c| matches!(c, CostDef::RemoveCounters { .. }));
+    let mut did: Vec<Did> = Vec::new();
+    for (index, ids) in &payment.chosen {
+        if let Some(what) = payment.costs.get(*index).and_then(did::price) {
+            let was = ids
+                .iter()
+                .filter_map(|&id| crate::picture::remembered(state, id));
+            did.extend(was.map(|was| Did::card(what, was, None)));
+        }
+    }
     let paid = payment.pay(state)?;
+    if counters {
+        did.push(Did::number(What::RemovedCounters, None, paid.x as i32));
+    }
+    for d in did {
+        did::note(state, d);
+    }
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         vm.x_value = paid.x;
-        if counters {
-            vm.counters_removed_this_way += paid.x as i32;
-        }
         if !paid.gone.is_empty() {
             vm.paid_with = paid.gone;
         }
     }
     Ok(())
+}
+
+/// "You may": what whoever was asked said. In a loop it's asked of each player in turn.
+pub(crate) fn note_answer(state: &mut GameState, yes: bool) {
+    let asked = current_step_cloned(state).and_then(|s| s.optional);
+    let who = asked
+        .and_then(|o| with_vm_eval(state, |ctx, _| resolve_player_ref(state, &o.chooser, ctx)));
+    let what = if yes { What::Agreed } else { What::Declined };
+    did::note_number(state, what, who, 0);
 }
 
 /// What comes after "you may": the step, if they did.
@@ -975,10 +1038,9 @@ pub(crate) fn finish_optional(
     accepted: bool,
     dispatch_op: fn(&mut GameState, &EffectStep) -> Result<StepExecOutcome, EngineError>,
 ) -> Result<Option<StepExecOutcome>, EngineError> {
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.step_way_stats.did_last_optional_step = accepted;
-    }
+    note_answer(state, accepted);
     if !accepted {
+        did::note_nothing(state, &step.op);
         record_step_acceptance(state, StepAcceptance::Declined);
         advance_active_pc(state);
         return Ok(None);
@@ -1034,6 +1096,7 @@ pub(crate) fn finish_accepted_step(state: &mut GameState, step: &EffectStep) {
         let pc = state.resolution_frames().last().map_or(0, |f| f.pc);
         triggers::mark_do_this_once_taken(state, src, z, fi, pc);
     }
+    did::note_nothing(state, &step.op);
     record_step_acceptance(state, StepAcceptance::Accepted);
     maybe_queue_reflexive_trigger(state, step);
 }
@@ -1047,6 +1110,7 @@ pub(crate) fn execute_single_step_with_op(
     if !skip_optional_prompt && let Some(vm) = state.resolution_vms_mut().last_mut() {
         vm.step_acted_ids.clear();
         vm.pending_continuation = None;
+        vm.step = vm.step.saturating_add(1);
     }
 
     expect_binding(state, step);
@@ -1088,9 +1152,7 @@ pub(crate) fn execute_single_step_with_op(
         match opt.mode {
             OptionalMode::DoIfPaid => {
                 if !can_pay {
-                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                        vm.step_way_stats.did_last_optional_step = false;
-                    }
+                    did::note_number(state, What::Declined, chooser, 0);
                     record_step_acceptance(state, StepAcceptance::Declined);
                     return Ok(StepExecOutcome::Declined);
                 }

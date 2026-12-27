@@ -6096,6 +6096,9 @@ pub fn execute_non_mana_cost_step(
                         return Ok(CostStepOutcome::Paused { prompt_id, chooser });
                     }
                     MoveObjectOutcome::Moved(raw) => {
+                        if let Some(p) = plan.as_deref_mut() {
+                            p.exiled_cards.push(id);
+                        }
                         total_mv = total_mv.saturating_add(item_mv);
                         if let Some(new_id) = raw.new_id
                             && let Some(r) = state.rare_or_default(new_id)
@@ -7828,6 +7831,7 @@ mod tests {
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
             discarded_cards: Vec::new(),
+            exiled_cards: Vec::new(),
             counters_removed: 0,
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
@@ -7921,6 +7925,7 @@ mod tests {
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
             discarded_cards: Vec::new(),
+            exiled_cards: Vec::new(),
             counters_removed: 0,
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
@@ -8571,6 +8576,7 @@ mod tests {
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
             discarded_cards: Vec::new(),
+            exiled_cards: Vec::new(),
             counters_removed: 0,
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,
@@ -9834,6 +9840,7 @@ mod tests {
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
             discarded_cards: Vec::new(),
+            exiled_cards: Vec::new(),
             counters_removed: 0,
             phyrexian_pay_life: SmallVec::new(),
             cant_be_countered_from_mana: false,

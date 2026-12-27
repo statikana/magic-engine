@@ -248,8 +248,9 @@ pub struct PendingTrigger {
     /// "One or more": what else happens at the same time is counted in here.
     #[serde(default)]
     pub batch: Option<BatchTriggerKey>,
-    /// What the ability that set it up had moved.
+    /// What the ability that set it up had moved, and done.
     pub became: Vec<(ObjectId, ObjectId)>,
+    pub did: Vec<crate::did::Did>,
 }
 
 /// Expiration rule for delayed triggers (`CR 603.7`).
@@ -282,6 +283,7 @@ pub struct FirstEvent {
     pub amount: Option<i32>,
     /// What had moved by then, and what that is now.
     pub became: Vec<(ObjectId, ObjectId)>,
+    pub did: Vec<crate::did::Did>,
 }
 
 impl FirstEvent {
@@ -295,6 +297,7 @@ impl FirstEvent {
             player: crate::effects::vm::active_event_player(state),
             amount: vm.event_amount,
             became: vm.became.clone(),
+            did: vm.did.clone(),
         }
     }
 }
@@ -324,6 +327,7 @@ pub struct DelayedTriggerEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingReflexiveTrigger {
     pub became: Vec<(ObjectId, ObjectId)>,
+    pub did: Vec<crate::did::Did>,
     pub id: u32,
     pub controller: PlayerId,
     pub source: ObjectId,
@@ -4289,6 +4293,7 @@ fn record_pending_trigger(
     if alt.event != EventKind::PhaseBegin {
         first = FirstEvent {
             became: first.became,
+            did: first.did,
             ..FirstEvent::default()
         };
     }
@@ -4348,6 +4353,7 @@ fn record_pending_trigger(
             bindings: cand.bindings.clone(),
             batch,
             became: first.became.clone(),
+            did: first.did.clone(),
         });
     }
     true
@@ -4884,6 +4890,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
         let order = state.allocate_trigger_order();
         state.pending_triggers_mut().push(PendingTrigger {
             became: Vec::new(),
+            did: Vec::new(),
             order,
             mode: TriggerMode::Stack,
             source: cand.source_id,
@@ -4995,6 +5002,8 @@ fn has_legal_trigger_targets_and_modes(
     event_object: Option<ObjectId>,
     event_lki: Option<&LkiSnapshot>,
     event_player: Option<PlayerId>,
+    event_amount: Option<i32>,
+    did: &[crate::did::Did],
     defending_player: Option<PlayerId>,
 ) -> bool {
     if targets.is_empty() && modal.is_none() {
@@ -5014,6 +5023,8 @@ fn has_legal_trigger_targets_and_modes(
     info.event_object = event_object;
     info.event_lki = event_lki;
     info.event_player = event_player;
+    info.event_amount = event_amount;
+    info.done.all = did;
     info.defending_player = defending_player;
     let eval_ctx = EvalContext {
         controller,
@@ -5023,6 +5034,7 @@ fn has_legal_trigger_targets_and_modes(
         event_object,
         event_lki,
         event_player,
+        event_amount,
         defending_player,
         lki_override: Some(source_lki),
         board: BoardView::Cached(cache),
@@ -5143,6 +5155,8 @@ pub fn flush_triggers(state: &mut GameState) {
                         t.event_object,
                         t.event_lki.as_deref(),
                         t.event_player,
+                        t.event_amount,
+                        &t.did,
                         t.defending_player,
                     ) {
                         continue;
@@ -5200,6 +5214,8 @@ pub fn flush_triggers(state: &mut GameState) {
                         rt.event_object,
                         rt.event_lki.as_deref(),
                         rt.event_player,
+                        rt.event_amount,
+                        &rt.did,
                         None,
                     ) {
                         continue;
@@ -5250,6 +5266,7 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
         controller: t.controller,
         choices: StackChoices {
             became: t.became.clone(),
+            did: t.did.clone(),
             ..StackChoices::default()
         },
         targets: Vec::new(),
@@ -5299,6 +5316,7 @@ fn push_reflexive_trigger_to_stack(
         choices: StackChoices {
             cost_lki: rt.paid_with.clone(),
             became: rt.became.clone(),
+            did: rt.did.clone(),
             ..StackChoices::default()
         },
         targets: Vec::new(),
@@ -6417,6 +6435,7 @@ mod tests {
             &mut state,
             PendingReflexiveTrigger {
                 became: Vec::new(),
+                did: Vec::new(),
                 paid_with: Vec::new(),
                 id: 0,
                 controller: PlayerId(0),
@@ -9578,6 +9597,7 @@ mod tests {
                 .pending_reflexive_triggers_mut()
                 .push(PendingReflexiveTrigger {
                     became: Vec::new(),
+                    did: Vec::new(),
                     paid_with: Vec::new(),
                     id: 1,
                     controller: PlayerId(0),
@@ -9685,6 +9705,7 @@ mod tests {
 
         let make_pt = |order: u64, step: EffectStep| PendingTrigger {
             became: Vec::new(),
+            did: Vec::new(),
             order,
             mode: TriggerMode::Inline,
             source: src,
@@ -9846,6 +9867,7 @@ mod tests {
         let make_pt = |order: u64, step: EffectStep, lki: Arc<LkiSnapshot>, is_look_back: bool| {
             PendingTrigger {
                 became: Vec::new(),
+                did: Vec::new(),
                 order,
                 mode: TriggerMode::Inline,
                 source: src,

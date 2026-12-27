@@ -100,7 +100,6 @@ pub enum CountedThisWayKind {
     OpponentsDidntThisWay,
     NonlandRevealedThisWay,
     LandCardsPutIntoGraveyardThisWay,
-    DestroyedControlledByPlayerThisWay,
     CreaturesDealtDamageThisWay,
     DrawnThisWay,
     ReturnedToHandThisWay,
@@ -368,6 +367,12 @@ pub enum Amount {
     OpponentsWithLifeLessThanHalfStarting,
     CountedThisWay {
         kind: CountedThisWayKind,
+        /// Only those that were this player's: "for each creature destroyed this way, its controller ...".
+        #[serde(default)]
+        whose: Option<Box<PlayerRef>>,
+        /// Only those that were like this: "for each creature card exiled this way".
+        #[serde(default)]
+        of: Option<Box<ObjectFilter>>,
     },
     CreaturesDiedThisTurn {
         #[serde(default)]

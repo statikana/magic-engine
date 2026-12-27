@@ -451,6 +451,9 @@ const NAMESAKES: &[&str] = &[
     "ExileUntilSpec.actor",
     "MoveCounterSpec.one_or_more",
     "MoveCounterSpec.up_to",
+    // Players can have them, and they never do anything (CR 728).
+    "PlayerCounterKind::rad",
+    "PlayerCounterKind::ticket",
     "RedirectTargetsSpec.mode",
     "ZoneChangeMod.amount",
 ];
@@ -500,20 +503,6 @@ const FINE: &[(&str, &str)] = &[
         "spells are what it stops",
     ),
     ("PlayFromExileDuration::asLongAsExiled", "it never ends"),
-    // Without a way of their own these count what the last effect did. Only drawing, milling and
-    // damage leave that behind.
-    (
-        "CountedThisWayKind::drawnThisWay",
-        "what the last effect did",
-    ),
-    (
-        "CountedThisWayKind::milledThisWay",
-        "what the last effect did",
-    ),
-    (
-        "CountedThisWayKind::damageDealtThisWay",
-        "what the last effect did",
-    ),
 ];
 
 const LIST: &str = "src/unread.txt";
@@ -699,7 +688,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (5, 16365848504019085412);
+const LANGUAGE: (u32, u64) = (6, 2603188370960866102);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

@@ -12,6 +12,7 @@ use smallvec::SmallVec;
 
 use crate::action::{ChoiceAnswer, ChoiceRequest, DecisionState};
 use crate::costs;
+use crate::did::{Did, What};
 use crate::eval::{
     BoardView, EvalContext, evaluate_amount, evaluate_condition, resolve_player_ref,
 };
@@ -2355,7 +2356,8 @@ fn make_mana(
             eff_ctx.sacrificed_cost_lki = &paid.gone;
             eff_ctx.x_value = Some(paid.x);
             // "For each counter removed this way": there's no other X among these costs.
-            eff_ctx.counters_removed_this_way = paid.x as i32;
+            let removed = [Did::number(What::RemovedCounters, None, paid.x as i32)];
+            eff_ctx.done.all = &removed;
             if let Some(magic_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {

@@ -13,6 +13,7 @@ use magic_ir::{EffectOp, EffectStep, Zone};
 use smallvec::SmallVec;
 
 use crate::action::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, TargetRef};
+use crate::did::{self, What};
 use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::payment::{After, Payment};
@@ -20,7 +21,7 @@ use crate::replace::ReplacementOutcome;
 use crate::state::{
     ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ModePausePurpose,
     NumberPausePurpose, PendingPromptContext, PromptOwner, ResolutionBinding, ResolutionFrame,
-    ResolutionVmState, StepAcceptance, StepPauseState, StepWayStats, YesNoPausePurpose,
+    ResolutionVmState, StepAcceptance, StepPauseState, YesNoPausePurpose,
 };
 
 use self::vm::{
@@ -82,6 +83,9 @@ pub fn begin_resolution_frame(
         bindings: initial_bindings,
         pending_prompt_id: None,
     };
+    let did = crate::did::from_the_start(state, stack_item);
+    // It goes on from where the ability it comes from was.
+    let at = did.iter().map(|d| d.step).max().unwrap_or(0);
     let vm = ResolutionVmState {
         stack_item,
         controller,
@@ -103,13 +107,8 @@ pub fn begin_resolution_frame(
         event_player,
         event_amount,
         defending_player,
-        last_effect_amount: 0,
-        last_excess_damage: 0,
-        last_counters_removed: 0,
-        last_roll_result: 0,
-        coin_heads_count: 0,
-        counters_removed_this_way: 0,
-        step_way_stats: StepWayStats::default(),
+        did,
+        step: at,
         paid_with: Vec::new(),
         became: crate::became::from_the_start(state, stack_item),
         keeping: Default::default(),
@@ -154,6 +153,7 @@ pub(crate) fn do_at_once(
         state,
         crate::triggers::PendingReflexiveTrigger {
             became: Vec::new(),
+            did: Vec::new(),
             paid_with: Vec::new(),
             id: 0,
             controller,
@@ -216,13 +216,8 @@ pub fn begin_guided_resolution_frame(
         event_player: None,
         event_amount: None,
         defending_player: None,
-        last_effect_amount: 0,
-        last_excess_damage: 0,
-        last_counters_removed: 0,
-        last_roll_result: 0,
-        coin_heads_count: 0,
-        counters_removed_this_way: 0,
-        step_way_stats: StepWayStats::default(),
+        did: Vec::new(),
+        step: 0,
         paid_with: Vec::new(),
         became: Vec::new(),
         keeping: Default::default(),
@@ -396,9 +391,7 @@ pub fn abort_resolution_prompt_on_concede(
             if matches!(purpose, YesNoPausePurpose::OptionalSpec { is_unless: true })
                 && let Some(step) = current_step_cloned(state)
             {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.step_way_stats.did_last_optional_step = true;
-                }
+                vm::note_answer(state, true);
                 match dispatch_effect_op(state, &step)? {
                     StepExecOutcome::Done => {
                         finish_accepted_step(state, &step);
@@ -418,9 +411,7 @@ pub fn abort_resolution_prompt_on_concede(
                     }
                 }
             } else {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.step_way_stats.did_last_optional_step = false;
-                }
+                vm::note_answer(state, false);
                 record_step_acceptance(state, StepAcceptance::Declined);
                 advance_active_pc(state);
             }
@@ -632,6 +623,7 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
                             vm.each_loop_player = None;
                         }
                     }
+                    vm::note_result(state, StepAcceptance::Accepted);
                     advance_active_pc(state);
                 }
                 SubAction::NextPlayerOrPop {
@@ -656,6 +648,7 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
                             vm.subframes.pop();
                             vm.each_loop_player = None;
                         }
+                        vm::note_result(state, StepAcceptance::Accepted);
                         advance_active_pc(state);
                     }
                 }
@@ -675,6 +668,7 @@ fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineError> {
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
                         }
+                        vm::note_result(state, StepAcceptance::Accepted);
                         advance_active_pc(state);
                     }
                 }
@@ -1467,9 +1461,7 @@ pub(crate) fn resume_number_choice_op(
             }
         }
         NumberPausePurpose::GenericAmount | NumberPausePurpose::DivideDamage => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.last_effect_amount = value;
-            }
+            did::note_number(state, What::Number, None, value);
             Ok(StepExecOutcome::Done)
         }
     }
@@ -1557,7 +1549,7 @@ pub(crate) fn resume_effect_replacement_op(
                 && let Some(excess) = state
                     .resolution_vms()
                     .last()
-                    .map(|v| v.last_excess_damage)
+                    .map(|v| vm::done(v).excess())
                     .filter(|&e| e > 0)
                 && let Some(def_ctrl) = state.object(oid).map(|o| o.controller)
             {
@@ -4678,13 +4670,8 @@ mod tests {
             event_player: None,
             event_amount: None,
             defending_player: None,
-            last_effect_amount: 0,
-            last_excess_damage: 0,
-            last_counters_removed: 0,
-            last_roll_result: 0,
-            coin_heads_count: 0,
-            counters_removed_this_way: 0,
-            step_way_stats: Default::default(),
+            did: Vec::new(),
+            step: 0,
             pending_continuation: None,
         };
         state.resolution_frames_mut().push(frame);

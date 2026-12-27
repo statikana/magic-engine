@@ -117,6 +117,15 @@ pub trait ParserScope {
     fn has_sac_step_or_trigger(&self) -> bool {
         false
     }
+    /// "That many", by what came before.
+    fn that_many(&self) -> Option<magic_ir::Amount> {
+        None
+    }
+    /// "Whenever one or more cards are milled, ... for each card milled this way", and nothing was done
+    /// since: those of the event.
+    fn those_of_the_event(&self) -> bool {
+        false
+    }
     fn has_mill_step(&self) -> bool {
         false
     }
@@ -192,6 +201,12 @@ impl ParserScope for ScopeRef<'_> {
     }
     fn has_sac_step_or_trigger(&self) -> bool {
         self.0.has_sac_step_or_trigger()
+    }
+    fn that_many(&self) -> Option<magic_ir::Amount> {
+        self.0.that_many()
+    }
+    fn those_of_the_event(&self) -> bool {
+        self.0.those_of_the_event()
     }
     fn it_ref(&self) -> Option<magic_ir::Ref> {
         self.0.it_ref()
@@ -3728,17 +3743,7 @@ pub fn parse_target_spec(
             dynamic_up_to = true;
         } else if cur.eat_words(&["that", "many"]) {
             max = 99;
-            let dc = scope.defined_x().unwrap_or_else(|| {
-                if scope.has_sac_step_or_trigger() {
-                    magic_ir::Amount::CountedThisWay {
-                        kind: magic_ir::CountedThisWayKind::SacrificedThisWay,
-                    }
-                } else {
-                    magic_ir::Amount::CountedThisWay {
-                        kind: magic_ir::CountedThisWayKind::DiscardedThisWay,
-                    }
-                }
-            });
+            let dc = scope.defined_x().or_else(|| scope.that_many())?;
             dynamic_count = Some(Box::new(dc));
             dynamic_up_to = true;
         } else {

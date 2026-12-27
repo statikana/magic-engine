@@ -2,14 +2,16 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use magic_ir::{
-    CardTypeMask, CoerciveDiscardSpec, Condition, CopyModificationSpec, Duration, EffectStep,
-    LibraryChoiceBy, LibraryPosition, PartialRevealSpec, PerOpponentAttackMode, RoundMode,
-    SelectionMod, Selector, SpecialRevealTag, TokenSpec, Zone, ZoneMask,
+    CardTypeMask, CoerciveDiscardSpec, Condition, CopyModificationSpec, CountedThisWayKind,
+    Duration, EffectStep, LibraryChoiceBy, LibraryPosition, PartialRevealSpec,
+    PerOpponentAttackMode, RoundMode, SelectionMod, Selector, SpecialRevealTag, TokenSpec, Zone,
+    ZoneMask,
 };
 use smallvec::SmallVec;
 
 use crate::action::{AttackTarget, DecisionState, TargetRef};
-use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
+use crate::did::{self, What};
+use crate::eval::{EvalContext, evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event, tokens_entered};
 use crate::filter::{find_objects, matches_object_filter};
 use crate::id::{ObjectId, PlayerId};
@@ -27,10 +29,10 @@ use crate::zones::{
 use super::vm::{
     OP_TAG_BOUNCE, OP_TAG_CREATE_TOKEN, OP_TAG_DESTROY, OP_TAG_DISCARD, OP_TAG_EXILE, OP_TAG_MILL,
     OP_TAG_MOVE, OP_TAG_SACRIFICE, SelectionResult, StepExecOutcome, append_step_binding,
-    handle_zone_move_outcome, move_opts_for_zone, rare_turn_state_mut, record_step_bindings,
-    resolve_selection_mod, resolve_selection_mod_ex, resolve_selector_objects,
-    resolve_selector_targets, resolve_step_actor, resolve_step_amount, resolve_target_players,
-    set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
+    handle_zone_move_outcome, move_opts_for_zone, note_moved, note_revealed, rare_turn_state_mut,
+    record_step_bindings, resolve_selection_mod, resolve_selection_mod_ex,
+    resolve_selector_objects, resolve_selector_targets, resolve_step_actor, resolve_step_amount,
+    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
 };
 
 fn try_regenerate_permanent(state: &mut GameState, id: ObjectId) -> bool {
@@ -93,20 +95,6 @@ pub(crate) fn apply_post_zone_move_effects(
     let ctrl = vm_controller(state);
     let src = vm_source(state);
     let final_id = raw.new_id.unwrap_or(raw.old_id);
-    let pre_types = raw.lki.as_ref().map(|l| l.types).unwrap_or_else(|| {
-        if raw.ceased_to_exist {
-            return CardTypeMask::empty();
-        }
-        let cache = state.evaluate_board();
-        if let Some(ev) = cache.get(final_id) {
-            ev.types
-        } else if let Some(obj) = state.object(final_id) {
-            let ctx = EvalContext::new(obj.controller).with_board(BoardView::Cached(cache));
-            crate::eval::off_battlefield_characteristics(state, final_id, obj, obj.zone, &ctx).types
-        } else {
-            CardTypeMask::empty()
-        }
-    });
     let obj_ctrl = raw
         .lki
         .as_ref()
@@ -160,23 +148,9 @@ pub(crate) fn apply_post_zone_move_effects(
             );
             if let Some(vm) = state.resolution_vms_mut().last_mut() {
                 vm.paid_with.push(lki);
-                if !pre_types.contains(CardTypeMask::LAND) {
-                    vm.step_way_stats.sacrificed_nonland_this_way = true;
-                }
-                vm.step_way_stats.distinct_sacrificed_types_mask |= pre_types.bits();
             }
         }
         OP_TAG_DISCARD => {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                if !pre_types.contains(CardTypeMask::LAND) {
-                    vm.step_way_stats.discarded_nonland_this_way = true;
-                }
-                if pre_types.contains(CardTypeMask::CREATURE) {
-                    vm.step_way_stats.discarded_creature_this_way = true;
-                } else {
-                    vm.step_way_stats.discarded_noncreature_this_way = true;
-                }
-            }
             emit_event(
                 state,
                 AtomicEventKind::Discard {
@@ -518,9 +492,7 @@ pub(crate) fn run_exile_targets(
         for &id in &targets {
             zones::reveal_to_player(state, id, actor);
         }
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.did_reveal_this_way = true;
-        }
+        note_revealed(state, &targets);
         let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
         record_step_bindings(state, step.bind_as.as_deref(), &acted);
         return Ok(StepExecOutcome::Done);
@@ -531,10 +503,8 @@ pub(crate) fn run_exile_targets(
             let outcome =
                 zones::exile_face_down(state, id, crate::state::FaceDownSpec::default(), src)?;
             let final_id = outcome.new_id.unwrap_or(outcome.old_id);
+            note_moved(state, OP_TAG_EXILE, &outcome);
             append_step_binding(state, step.bind_as.as_deref(), final_id, outcome.lki);
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.step_way_stats.exiled_count_this_way += 1;
-            }
         }
         return Ok(StepExecOutcome::Done);
     }
@@ -779,9 +749,7 @@ pub(crate) fn run_discard_players(
             .map(|p| p.hand.clone())
             .unwrap_or_default();
         if hand.is_empty() {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.step_way_stats.player_didnt_discard_nonland_this_way = true;
-            }
+            did::note_number(state, What::DiscardedNothing, pid, 0);
             continue;
         }
         let mut eff_select = select.clone();
@@ -811,9 +779,7 @@ pub(crate) fn finish_discard_picked(
     picked: Vec<ObjectId>,
 ) -> Result<StepExecOutcome, EngineError> {
     if picked.is_empty() {
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.step_way_stats.player_didnt_discard_nonland_this_way = true;
-        }
+        did::note_number(state, What::DiscardedNothing, None, 0);
         return continue_discard_remaining(state, step);
     }
     match resume_zone_move_batch(state, step, &picked, 0, OP_TAG_DISCARD)? {
@@ -863,8 +829,8 @@ pub(crate) fn run_discard_hand_players(
             }
             if let Some(vm) = state.resolution_vms_mut().last_mut() {
                 vm.pending_continuation = None;
-                vm.step_way_stats.player_discarded_hand_this_way = true;
             }
+            did::note_number(state, What::DiscardedHand, pid, 0);
         }
         let draw_n = if draw_that_many {
             last_discarded as u32
@@ -915,9 +881,7 @@ pub(crate) fn continue_discard_remaining(
             draw_after,
         } => {
             if let Some(&cur_pid) = cont.proliferate_chosen_players.first() {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.step_way_stats.player_discarded_hand_this_way = true;
-                }
+                did::note_number(state, What::DiscardedHand, cur_pid, 0);
                 let draw_n = if *draw_that_many {
                     cont.proliferate_count
                 } else if let Some(amt) = draw_after.as_deref() {
@@ -973,28 +937,23 @@ pub(crate) fn exec_reveal_and_discard(
     }
 
     // Reveal hand (or partial subset).
-    match partial_reveal {
+    let shown: Vec<ObjectId> = match partial_reveal {
         Some(PartialRevealSpec::RandomOne) => {
             let idx = state.rng_mut().next_index(hand.len());
-            zones::reveal_to_all(state, hand[idx]);
+            vec![hand[idx]]
         }
         Some(PartialRevealSpec::Count { amount }) => {
             let n = with_vm_eval(state, |ctx, _| {
                 evaluate_amount(state, amount, ctx).max(0) as usize
             });
-            for &id in hand.iter().take(n) {
-                zones::reveal_to_all(state, id);
-            }
+            hand.iter().copied().take(n).collect()
         }
-        None => {
-            for &id in &hand {
-                zones::reveal_to_all(state, id);
-            }
-        }
+        None => hand.clone(),
+    };
+    for &id in &shown {
+        zones::reveal_to_all(state, id);
     }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.step_way_stats.did_reveal_this_way = true;
-    }
+    note_revealed(state, &shown);
 
     let Some(cs) = spec else {
         return Ok(StepExecOutcome::Done);
@@ -1060,39 +1019,13 @@ pub(crate) fn exec_mill(
     if amt == 0 {
         return Ok(StepExecOutcome::Done);
     }
-    let mut total_milled = 0i32;
     let mut to_mill = Vec::new();
     for pid in players {
         let Some(p) = state.player(pid) else {
             continue;
         };
         let n = amt.min(p.library.len());
-        for &id in p.library[p.library.len() - n..].iter().rev() {
-            to_mill.push(id);
-            total_milled += 1;
-        }
-    }
-    for &id in &to_mill {
-        let types = {
-            let cache = state.evaluate_board();
-            let obj = state.object(id);
-            obj.map_or(CardTypeMask::empty(), |o| {
-                let ctx = EvalContext::new(o.controller).with_board(BoardView::Cached(cache));
-                crate::eval::off_battlefield_characteristics(state, id, o, Zone::Library, &ctx)
-                    .types
-            })
-        };
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            if types.contains(CardTypeMask::CREATURE) {
-                vm.step_way_stats.creature_card_milled_this_way = true;
-            }
-            if types.contains(CardTypeMask::LAND) {
-                vm.step_way_stats.land_card_milled_this_way = true;
-            }
-        }
-    }
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_effect_amount = total_milled;
+        to_mill.extend(p.library[p.library.len() - n..].iter().rev());
     }
     resume_zone_move_batch(state, step, &to_mill, 0, OP_TAG_MILL)
 }
@@ -1224,12 +1157,19 @@ pub(crate) fn exec_create_token(
     dynamic_pt: Option<&(Box<magic_ir::Amount>, Box<magic_ir::Amount>)>,
     tapped_and_attacking: bool,
     per_opponent_tapped_attacking: Option<PerOpponentAttackMode>,
-    _multiply_by_opponents_did_this_way: bool,
+    multiply_by_opponents_did_this_way: bool,
     _benthic_anomaly_clone: bool,
 ) -> Result<StepExecOutcome, EngineError> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
-    let count = resolve_step_amount(state, step, 1).max(0) as u32;
+    let mut count = resolve_step_amount(state, step, 1).max(0) as u32;
+    if multiply_by_opponents_did_this_way {
+        let did = with_vm_eval(state, |ctx, _| {
+            ctx.done
+                .this_way(CountedThisWayKind::OpponentsDidThisWay, ctx.controller)
+        });
+        count = count.saturating_mul(did.unwrap_or(0).max(0) as u32);
+    }
     let mut eff_spec = token.cloned();
     if let (Some(spec), Some((p_amt, t_amt))) = (eff_spec.as_mut(), dynamic_pt) {
         let (p, t) = with_vm_eval(state, |ctx, _| {

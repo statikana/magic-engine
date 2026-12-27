@@ -4,10 +4,10 @@ use magic_ir::{
     AbilityDef, Affected, CardDefId, CardTypeMask, ColorMask, CopyModificationSpec, CounterId,
     DamageModMode, DamageModTarget, DamagePreventionSpec, DealtDamageExileScope, EtbChoiceSpec,
     EventDetail, EventKind, FilterFlags, GamePhase, KeywordId, ManaColor, ObjectFilter,
-    ObjectPredicate, PreventMode, PreventRedirectTo, PreventScope, ReplacementDef, ReplacementWith,
-    RoundMode, SourceKindFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter,
-    StaticDamageTarget, SubTypeChoiceScope, SubtypeId, SupertypeMask, TokenSpec, TriggerSubject,
-    Zone, ZoneMask,
+    ObjectPredicate, PlayerCounterKind, PreventMode, PreventRedirectTo, PreventScope,
+    ReplacementDef, ReplacementWith, RoundMode, SourceKindFilter, StaticBody, StaticDamageAmount,
+    StaticDamageSourceFilter, StaticDamageTarget, SubTypeChoiceScope, SubtypeId, SupertypeMask,
+    TokenSpec, TriggerSubject, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -226,7 +226,7 @@ pub(crate) fn resolve_put_counters_with_continuation(
 pub fn resolve_put_player_counters(
     state: &mut GameState,
     player: PlayerId,
-    counter: CounterId,
+    counter: PlayerCounterKind,
     count: u32,
     placer: Option<PlayerId>,
     source: Option<ObjectId>,
@@ -2157,7 +2157,7 @@ fn collect_ability_candidate(
                             },
                         ) => {
                             *applies_to_players
-                                && counter.is_none_or(|c| c == *ev_cid)
+                                && counter.is_none_or(|c| is_called(state, c, *ev_cid))
                                 && who_places.is_none_or(|rel| {
                                     placer.is_some_and(|p| matches_relative_control(p, rel, &ctx))
                                 })
@@ -3117,7 +3117,7 @@ fn matches_replacement_def(
             }
             if let Some(EventDetail::Counter { counter: req, .. }) = &def.replaces.filter.detail
                 && let Some(req_cid) = req
-                && *req_cid != *counter
+                && !is_called(state, *req_cid, *counter)
             {
                 return false;
             }
@@ -5853,17 +5853,24 @@ pub(crate) fn can_pre_block_battlefield_entry(
     true
 }
 
+fn is_called(state: &GameState, counter: CounterId, kind: PlayerCounterKind) -> bool {
+    let name = state.db().counter_name(counter);
+    name.is_some_and(|n| n.eq_ignore_ascii_case(kind.name()))
+}
+
 fn is_counter_placement_blocked(state: &GameState, event: &ReplaceableEventKind) -> bool {
     match event {
         ReplaceableEventKind::PutPlayerCounters {
             player, counter, ..
         } => state.evaluate_board().player(*player).is_some_and(|p| {
-            p.cant_get_any_counters || p.active_rule_mods.iter().any(|m| {
-                matches!(
-                    m.rule,
-                    magic_ir::RuleMod::PlayerCantGetCounters { counter: Some(cid) } if cid == *counter
-                )
-            })
+            p.cant_get_any_counters
+                || p.active_rule_mods.iter().any(|m| {
+                    matches!(
+                        m.rule,
+                        magic_ir::RuleMod::PlayerCantGetCounters { counter: Some(cid) }
+                            if is_called(state, cid, *counter)
+                    )
+                })
         }),
         ReplaceableEventKind::PutCounters {
             object, counter, ..
@@ -7958,10 +7965,15 @@ mod tests {
         // 3. PlayerCantGetCounters { counter: Some(poison) } blocks poison, allows energy.
         let mut s_pc = boot_2p(db.clone());
         put_on_battlefield(&mut s_pc, PlayerId(0), CardDefId(5));
-        let ReplacementResult::Resolved(poison_out) =
-            resolve_put_player_counters(&mut s_pc, PlayerId(0), CounterId(0), 2, None, None)
-                .unwrap()
-        else {
+        let ReplacementResult::Resolved(poison_out) = resolve_put_player_counters(
+            &mut s_pc,
+            PlayerId(0),
+            PlayerCounterKind::Poison,
+            2,
+            None,
+            None,
+        )
+        .unwrap() else {
             panic!("expected Resolved");
         };
         assert!(poison_out.mods.skipped);
@@ -7969,10 +7981,15 @@ mod tests {
             poison_out.event,
             ReplaceableEventKind::PutPlayerCounters { count: 0, .. }
         ));
-        let ReplacementResult::Resolved(energy_out) =
-            resolve_put_player_counters(&mut s_pc, PlayerId(0), CounterId(1), 2, None, None)
-                .unwrap()
-        else {
+        let ReplacementResult::Resolved(energy_out) = resolve_put_player_counters(
+            &mut s_pc,
+            PlayerId(0),
+            PlayerCounterKind::Energy,
+            2,
+            None,
+            None,
+        )
+        .unwrap() else {
             panic!("expected Resolved");
         };
         assert!(!energy_out.mods.skipped);
@@ -8628,7 +8645,7 @@ mod tests {
             &mut s5,
             &ReplaceableEventKind::PutPlayerCounters {
                 player: PlayerId(0),
-                counter: CounterId(1),
+                counter: PlayerCounterKind::Energy,
                 count: 1,
                 placer: None,
                 source: None,

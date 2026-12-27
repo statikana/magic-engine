@@ -1053,6 +1053,7 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::DistinctManaValuesInGraveyard { filter }
         | Amount::DistinctNamesControlled { filter }
         | Amount::ChosenPlayerZoneCount { filter, .. }
+        | Amount::CountedThisWay { of: filter, .. }
         | Amount::SpellsCastThisTurnCount { filter, .. } => {
             if let Some(f) = filter {
                 remap_object_filter_ids(f, remapper)?;

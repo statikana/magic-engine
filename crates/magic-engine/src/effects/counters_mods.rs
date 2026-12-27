@@ -9,6 +9,7 @@ use magic_ir::{
 use smallvec::SmallVec;
 
 use crate::action::{ChoiceRequest, DecisionState};
+use crate::did::{self, What};
 use crate::eval::evaluate_amount;
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces;
@@ -227,22 +228,18 @@ pub(crate) fn apply_resolved_put_player_counters(
     if count == 0 {
         return;
     }
-    let name = state
-        .db()
-        .counter_name(counter)
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
     if let Some(p) = state.player_mut(player) {
-        match name.as_str() {
-            "poison" => p.poison = p.poison.saturating_add(count as u16),
-            "experience" => p.experience = p.experience.saturating_add(count as u16),
-            "energy" => p.energy = p.energy.saturating_add(count as u16),
-            "rad" => p.rad = p.rad.saturating_add(count as u16),
-            _ => p.poison = p.poison.saturating_add(count as u16),
-        }
+        let have = match counter {
+            PlayerCounterKind::Poison => &mut p.poison,
+            PlayerCounterKind::Experience => &mut p.experience,
+            PlayerCounterKind::Energy => &mut p.energy,
+            PlayerCounterKind::Rad => &mut p.rad,
+            PlayerCounterKind::Ticket => return,
+        };
+        *have = have.saturating_add(count as u16);
     }
     state.mark_dirty(DirtyMask::PLAYER_STATE);
-    if name == "energy" {
+    if counter == PlayerCounterKind::Energy {
         emit_event(
             state,
             AtomicEventKind::EnergyGained {
@@ -524,10 +521,7 @@ pub(crate) fn exec_remove_counters(
         }
     }
 
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.last_counters_removed = total_removed as i32;
-        vm.counters_removed_this_way += total_removed as i32;
-    }
+    did::note_number(state, What::RemovedCounters, None, total_removed as i32);
 
     if if_unable_sacrifice_self
         && total_removed < amt
@@ -747,16 +741,8 @@ pub(crate) fn run_put_player_counters_players(
     }
     let src = vm_source(state);
     let ctrl = vm_controller(state);
-    let cname = match counter {
-        PlayerCounterKind::Poison => "poison",
-        PlayerCounterKind::Experience => "experience",
-        PlayerCounterKind::Energy => "energy",
-        PlayerCounterKind::Rad => "rad",
-        PlayerCounterKind::Ticket => "ticket",
-    };
-    let cid = state.db().counter_id(cname).unwrap_or(CounterId(0));
     for (idx, &pid) in players.iter().enumerate() {
-        match replace::resolve_put_player_counters(state, pid, cid, amt, Some(ctrl), src)? {
+        match replace::resolve_put_player_counters(state, pid, counter, amt, Some(ctrl), src)? {
             ReplacementResult::Paused { prompt_id, chooser } => {
                 if let Some(vm) = state.resolution_vms_mut().last_mut() {
                     vm.pending_continuation = Some(Box::new(PendingStepContinuation {
@@ -850,67 +836,42 @@ pub(crate) fn run_proliferate_player_counters_from(
             let p_idx = rem / 4;
             let kind_idx = rem % 4;
             let pid = cont.proliferate_chosen_players[p_idx];
-            let has_counter = state.player(pid).is_some_and(|p| match kind_idx {
-                0 => p.poison > 0,
-                1 => p.rad > 0,
-                2 => p.experience > 0,
-                _ => p.energy > 0,
-            });
+            let kind = [
+                PlayerCounterKind::Poison,
+                PlayerCounterKind::Rad,
+                PlayerCounterKind::Experience,
+                PlayerCounterKind::Energy,
+            ][kind_idx];
+            let player = state.player(pid);
+            let has_counter =
+                player.is_some_and(|p| crate::eval::player_counter_value(p, kind) > 0);
             if !has_counter {
                 continue;
             }
-            let cname = match kind_idx {
-                0 => "poison",
-                1 => "rad",
-                2 => "experience",
-                _ => "energy",
-            };
-            if let Some(cid) = state.db().counter_id(cname) {
-                match replace::resolve_put_player_counters(state, pid, cid, 1, Some(chooser), src)?
-                {
-                    ReplacementResult::Paused {
+            match replace::resolve_put_player_counters(state, pid, kind, 1, Some(chooser), src)? {
+                ReplacementResult::Paused {
+                    prompt_id,
+                    chooser: rep_chooser,
+                } => {
+                    cont.proliferate_count = count;
+                    cont.remaining_players = smallvec::smallvec![chooser];
+                    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                        vm.pending_continuation = Some(Box::new(cont));
+                    }
+                    set_waiting_on_replacement(
+                        state,
+                        prompt_id,
+                        Vec::new(),
+                        flat_idx,
+                        OP_TAG_PROLIFERATE_PLAYER_COUNTER,
+                    );
+                    return Ok(StepExecOutcome::Paused {
                         prompt_id,
                         chooser: rep_chooser,
-                    } => {
-                        cont.proliferate_count = count;
-                        cont.remaining_players = smallvec::smallvec![chooser];
-                        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                            vm.pending_continuation = Some(Box::new(cont));
-                        }
-                        set_waiting_on_replacement(
-                            state,
-                            prompt_id,
-                            Vec::new(),
-                            flat_idx,
-                            OP_TAG_PROLIFERATE_PLAYER_COUNTER,
-                        );
-                        return Ok(StepExecOutcome::Paused {
-                            prompt_id,
-                            chooser: rep_chooser,
-                        });
-                    }
-                    ReplacementResult::Resolved(out) => {
-                        apply_resolved_put_player_counters(state, &out);
-                    }
+                    });
                 }
-            } else {
-                if let Some(p) = state.player_mut(pid) {
-                    match kind_idx {
-                        0 => p.poison = p.poison.saturating_add(1),
-                        1 => p.rad = p.rad.saturating_add(1),
-                        2 => p.experience = p.experience.saturating_add(1),
-                        _ => p.energy = p.energy.saturating_add(1),
-                    }
-                }
-                state.mark_dirty(DirtyMask::PLAYER_STATE);
-                if kind_idx == 3 {
-                    emit_event(
-                        state,
-                        AtomicEventKind::EnergyGained {
-                            player: pid,
-                            amount: 1,
-                        },
-                    );
+                ReplacementResult::Resolved(out) => {
+                    apply_resolved_put_player_counters(state, &out);
                 }
             }
         }
@@ -1700,6 +1661,11 @@ pub(crate) fn run_tap_targets(
                 },
             );
             acted.push((id, None));
+        }
+    }
+    for (id, _) in &acted {
+        if let Some(was) = crate::picture::remembered(state, *id) {
+            did::note(state, did::Did::card(What::Tapped, was, None));
         }
     }
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
