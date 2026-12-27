@@ -62,6 +62,8 @@ None of them sees a word that's recognized and then simplified, or a part that's
 | Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | A resolving effect can stop for a choice and go on later (`effects/vm.rs`) |
 | Commander | `commander.rs` | Switched on by `GameConfig` |
 
+**An effect asks, and starts again with the answer** (`ask.rs`). In the middle of an effect, `ask::which(...)?` gives the answer if there is one. If not, the effect stops there and the player is asked. Once it's answered, the game goes back to how it was before that step of the effect, and the step runs again with the answers so far. So it reads from top to bottom and never keeps track of how far it got. This works because a step does the same thing every time it runs. Scry, surveil and looking at the top cards ask this way so far.
+
 Text-changing effects (layer 3, CR 612), taking another player's turn, ante and subgames aren't there.
 
 ## Moves

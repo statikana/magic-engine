@@ -1379,6 +1379,12 @@ impl MatchSession {
                 ),
                 _ => (PromptPurposeView::CostPayment, false),
             },
+            PromptOwner::Step => {
+                let question = crate::ask::open_question(&self.state)?;
+                let mut cards = question.cards().iter();
+                let public = cards.all(|&id| is_object_visible_to(&self.state, id, None));
+                (question.about.purpose(), public)
+            }
             PromptOwner::ResolutionFrame => {
                 match self
                     .state
@@ -1388,9 +1394,6 @@ impl MatchSession {
                 {
                     Some(StepPauseState::SearchPick { .. }) => {
                         (PromptPurposeView::SearchLibrary, false)
-                    }
-                    Some(StepPauseState::ReorderLibrary { .. }) => {
-                        (PromptPurposeView::ReorderLibrary, false)
                     }
                     Some(StepPauseState::DigPick { .. }) => (PromptPurposeView::DigPick, false),
                     Some(StepPauseState::GuidedResolution { .. }) => {

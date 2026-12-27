@@ -6,7 +6,8 @@ use magic_ir::{
 };
 use smallvec::SmallVec;
 
-use crate::action::{ChoiceAnswer, ChoiceRequest, DecisionState};
+use crate::action::{ChoiceRequest, DecisionState};
+use crate::ask::{self, About, Stop};
 use crate::did::{self, What};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, resolve_player_ref};
 use crate::events::{AtomicEventKind, emit_event};
@@ -17,7 +18,7 @@ use crate::replace::{self, ReplacementOutcome, ReplacementResult};
 use crate::state::{
     ControlFlowFrame, DigMoveRole, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
     ModePausePurpose, NumberPausePurpose, PendingPromptContext, PendingStepContinuation,
-    PlayableFromExileState, PromptOwner, ReorderMode, StepPauseState, YesNoPausePurpose,
+    PlayableFromExileState, PromptOwner, StepPauseState,
 };
 use crate::zones::{self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, ZonePosition};
 
@@ -334,383 +335,72 @@ pub(crate) fn resume_up_to_draw(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_reorder_yes_no(
-    state: &mut GameState,
-    player: PlayerId,
-    mode: ReorderMode,
-    remaining: Vec<ObjectId>,
-    top_order: Vec<ObjectId>,
-    bottom_or_gy: Vec<ObjectId>,
-    card: ObjectId,
-    may_shuffle: bool,
-) -> (u32, PlayerId) {
-    let prompt_id = state.allocate_prompt_id();
-    let label = match mode {
-        ReorderMode::Scry => "Put card on the bottom of your library?".to_string(),
-        ReorderMode::Surveil => "Put card into your graveyard?".to_string(),
-        ReorderMode::LookAndReorder => "Keep card on top?".to_string(),
-    };
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ReorderLibrary {
-            player,
-            mode,
-            remaining,
-            top_order,
-            bottom_or_gy,
-            deciding_card: Some(card),
-            may_shuffle,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::YesNo { prompt_id, label };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: player,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(player);
-    (prompt_id, player)
+/// The top `n` cards of a library, the top one first.
+fn top_cards(state: &GameState, player: PlayerId, n: usize) -> Vec<ObjectId> {
+    let library = state.player(player).map_or(&[][..], |p| &p.library);
+    library.iter().rev().take(n).copied().collect()
 }
 
-fn push_reorder_order_objects(
-    state: &mut GameState,
-    player: PlayerId,
-    mode: ReorderMode,
-    remaining: Vec<ObjectId>,
-    top_order: Vec<ObjectId>,
-    bottom_or_gy: Vec<ObjectId>,
-    may_shuffle: bool,
-) -> (u32, PlayerId) {
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ReorderLibrary {
-            player,
-            mode,
-            remaining: remaining.clone(),
-            top_order,
-            bottom_or_gy,
-            deciding_card: None,
-            may_shuffle,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::OrderObjects {
-        prompt_id,
-        objects: remaining,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: player,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(player);
-    (prompt_id, player)
+fn not_in(cards: &[ObjectId], gone: &[ObjectId]) -> Vec<ObjectId> {
+    let rest = cards.iter().filter(|id| !gone.contains(id));
+    rest.copied().collect()
 }
 
-pub(crate) fn exec_scry(
-    state: &mut GameState,
-    step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+/// CR 701.22a
+pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
     let player = resolve_step_actor(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as usize;
-    let cards: Vec<ObjectId> = state
-        .player(player)
-        .map(|p| {
-            let n = amt.min(p.library.len());
-            p.library[p.library.len() - n..]
-                .iter()
-                .copied()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
-    if cards.is_empty() {
-        emit_event(state, AtomicEventKind::Scry { player, amount: 0 });
-        return Ok(StepExecOutcome::Done);
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let cards = top_cards(state, player, n);
+    let below = ask::which(state, player, About::Scry, cards.clone(), 0, n)?;
+    let top = ask::order(state, player, About::OnTop, not_in(&cards, &below))?;
+    zones::rearrange_library(state, player, &cards, &top, &below)?;
+    let amount = cards.len() as u16;
+    emit_event(state, AtomicEventKind::Scry { player, amount });
+    Ok(())
+}
+
+/// CR 701.25a
+pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
+    let player = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let cards = top_cards(state, player, n);
+    let gone = ask::which(state, player, About::Surveil, cards.clone(), 0, n)?;
+    let top = ask::order(state, player, About::OnTop, not_in(&cards, &gone))?;
+    for &id in &gone {
+        let moved = zones::move_object(state, id, Zone::Graveyard, Default::default(), None)?;
+        ask::settled(state, moved)?;
     }
-    let first = cards[0];
-    let rest = cards[1..].to_vec();
-    let (prompt_id, chooser) = push_reorder_yes_no(
+    zones::rearrange_library(state, player, &top, &top, &[])?;
+    emit_event(
         state,
-        player,
-        ReorderMode::Scry,
-        rest,
-        Vec::new(),
-        Vec::new(),
-        first,
-        false,
+        AtomicEventKind::Surveil {
+            player,
+            count: cards.len() as u16,
+            graveyard_count: gone.len() as u16,
+        },
     );
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
+    Ok(())
 }
 
-pub(crate) fn exec_surveil(
-    state: &mut GameState,
-    step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let player = resolve_step_actor(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as usize;
-    let cards: Vec<ObjectId> = state
-        .player(player)
-        .map(|p| {
-            let n = amt.min(p.library.len());
-            p.library[p.library.len() - n..]
-                .iter()
-                .copied()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
-    if cards.is_empty() {
-        emit_event(
-            state,
-            AtomicEventKind::Surveil {
-                player,
-                count: 0,
-                graveyard_count: 0,
-            },
-        );
-        return Ok(StepExecOutcome::Done);
-    }
-    let first = cards[0];
-    let rest = cards[1..].to_vec();
-    let (prompt_id, chooser) = push_reorder_yes_no(
-        state,
-        player,
-        ReorderMode::Surveil,
-        rest,
-        Vec::new(),
-        Vec::new(),
-        first,
-        false,
-    );
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
-pub(crate) fn exec_look_and_reorder(
+/// "Look at the top three cards of your library, then put them back in any order."
+pub(crate) fn look_and_reorder(
     state: &mut GameState,
     step: &EffectStep,
     may_shuffle: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<(), Stop> {
     let player = resolve_step_actor(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as usize;
-    let cards: Vec<ObjectId> = state
-        .player(player)
-        .map(|p| {
-            let n = amt.min(p.library.len());
-            p.library[p.library.len() - n..]
-                .iter()
-                .copied()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let cards = top_cards(state, player, n);
     for &id in &cards {
         zones::reveal_to_player(state, id, player);
     }
-    if cards.len() >= 2 {
-        let (prompt_id, chooser) = push_reorder_order_objects(
-            state,
-            player,
-            ReorderMode::LookAndReorder,
-            cards,
-            Vec::new(),
-            Vec::new(),
-            may_shuffle,
-        );
-        return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+    let top = ask::order(state, player, About::OnTop, cards.clone())?;
+    zones::rearrange_library(state, player, &cards, &top, &[])?;
+    if may_shuffle && ask::yes(state, player, About::Shuffle)? {
+        zones::shuffle_library(state, player, 0)?;
+        emit_event(state, AtomicEventKind::LibraryShuffled { player });
     }
-    if may_shuffle {
-        let prompt_id = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::OptionalChoice {
-                chooser: player,
-                purpose: YesNoPausePurpose::MayShuffleAfterMoveOrLook,
-            });
-        }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::YesNo {
-            prompt_id,
-            label: "Shuffle your library?".into(),
-        };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser: player,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(player);
-        return Ok(StepExecOutcome::Paused {
-            prompt_id,
-            chooser: player,
-        });
-    }
-    Ok(StepExecOutcome::Done)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resume_reorder_library(
-    state: &mut GameState,
-    _step: &EffectStep,
-    player: PlayerId,
-    mode: ReorderMode,
-    mut remaining: Vec<ObjectId>,
-    mut top_order: Vec<ObjectId>,
-    mut bottom_or_gy: Vec<ObjectId>,
-    deciding_card: Option<ObjectId>,
-    may_shuffle: bool,
-    answer: ChoiceAnswer,
-) -> Result<StepExecOutcome, EngineError> {
-    if let Some(card) = deciding_card {
-        let ChoiceAnswer::YesNo { value } = answer else {
-            return Err(EngineError::IllegalAction(
-                "expected YesNo for Scry/Surveil card decision".into(),
-            ));
-        };
-        if value {
-            bottom_or_gy.push(card);
-        } else {
-            top_order.push(card);
-        }
-        if let Some(next_card) = (!remaining.is_empty()).then(|| remaining.remove(0)) {
-            let (prompt_id, chooser) = push_reorder_yes_no(
-                state,
-                player,
-                mode,
-                remaining,
-                top_order,
-                bottom_or_gy,
-                next_card,
-                may_shuffle,
-            );
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-        if top_order.len() >= 2 {
-            let (prompt_id, chooser) = push_reorder_order_objects(
-                state,
-                player,
-                mode,
-                top_order,
-                Vec::new(),
-                bottom_or_gy,
-                may_shuffle,
-            );
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-    } else {
-        let ChoiceAnswer::OrderNext { id } = answer else {
-            return Err(EngineError::IllegalAction(
-                "expected OrderNext for library reorder".into(),
-            ));
-        };
-        let Some(pos) = remaining.iter().position(|&x| x == id) else {
-            return Err(EngineError::IllegalAction(
-                "ordered card not in remaining set".into(),
-            ));
-        };
-        remaining.remove(pos);
-        top_order.push(id);
-        if remaining.len() >= 2 {
-            let (prompt_id, chooser) = push_reorder_order_objects(
-                state,
-                player,
-                mode,
-                remaining,
-                top_order,
-                bottom_or_gy,
-                may_shuffle,
-            );
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-        if let Some(last_id) = remaining.pop() {
-            top_order.push(last_id);
-        }
-    }
-
-    match mode {
-        ReorderMode::Scry => {
-            let all_cards: Vec<ObjectId> = top_order
-                .iter()
-                .chain(bottom_or_gy.iter())
-                .copied()
-                .collect();
-            let total = all_cards.len() as u16;
-            if !all_cards.is_empty() {
-                zones::rearrange_library(state, player, &all_cards, &top_order, &bottom_or_gy)?;
-            }
-            emit_event(
-                state,
-                AtomicEventKind::Scry {
-                    player,
-                    amount: total,
-                },
-            );
-        }
-        ReorderMode::Surveil => {
-            let gy_count = bottom_or_gy.len() as u16;
-            let total = (top_order.len() + bottom_or_gy.len()) as u16;
-            for gid in bottom_or_gy {
-                let _ = zones::move_object(state, gid, Zone::Graveyard, Default::default(), None)?;
-            }
-            if top_order.len() >= 2 {
-                zones::rearrange_library(state, player, &top_order, &top_order, &[])?;
-            }
-            emit_event(
-                state,
-                AtomicEventKind::Surveil {
-                    player,
-                    count: total,
-                    graveyard_count: gy_count,
-                },
-            );
-        }
-        ReorderMode::LookAndReorder => {
-            if top_order.len() >= 2 {
-                zones::rearrange_library(state, player, &top_order, &top_order, &[])?;
-            }
-            if may_shuffle {
-                let prompt_id = state.allocate_prompt_id();
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.pause_state = Some(StepPauseState::OptionalChoice {
-                        chooser: player,
-                        purpose: YesNoPausePurpose::MayShuffleAfterMoveOrLook,
-                    });
-                }
-                if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                    fr.pending_prompt_id = Some(prompt_id);
-                }
-                let req = ChoiceRequest::YesNo {
-                    prompt_id,
-                    label: "Shuffle your library?".into(),
-                };
-                state.set_pending_prompt(Some(PendingPromptContext {
-                    prompt_id,
-                    chooser: player,
-                    request: req.clone(),
-                    owner: PromptOwner::ResolutionFrame,
-                }));
-                state.set_decision(DecisionState::Prompt { request: req });
-                state.set_priority_player(player);
-                return Ok(StepExecOutcome::Paused {
-                    prompt_id,
-                    chooser: player,
-                });
-            }
-        }
-    }
-
-    Ok(StepExecOutcome::Done)
+    Ok(())
 }
 
 pub(crate) fn exec_search(

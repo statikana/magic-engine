@@ -335,6 +335,9 @@ pub(crate) fn is_in_active_viewer_prompt(
     id: ObjectId,
     viewer: PlayerId,
 ) -> bool {
+    if crate::ask::shows(state, viewer, id) {
+        return true;
+    }
     if let Some(pp) = state.pending_prompt()
         && pp.chooser == viewer
     {
@@ -391,21 +394,6 @@ pub(crate) fn is_in_active_viewer_prompt(
                 && (candidates.contains(&id)
                     || selected.contains(&id)
                     || moved_ids.contains(&id)) =>
-            {
-                return true;
-            }
-            StepPauseState::ReorderLibrary {
-                player,
-                remaining,
-                top_order,
-                bottom_or_gy,
-                deciding_card,
-                ..
-            } if *player == viewer
-                && (remaining.contains(&id)
-                    || top_order.contains(&id)
-                    || bottom_or_gy.contains(&id)
-                    || *deciding_card == Some(id)) =>
             {
                 return true;
             }

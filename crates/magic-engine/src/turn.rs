@@ -381,6 +381,7 @@ pub fn apply_concede(
     state: &mut GameState,
     player: PlayerId,
 ) -> Result<TurnAdvanceOutcome, EngineError> {
+    let a_step_asked = crate::ask::go_back(state);
     if let Some(p) = state.player_mut(player) {
         p.lost = true;
         p.has_kept_hand = true;
@@ -398,6 +399,7 @@ pub fn apply_concede(
         .collect();
     if alive.len() <= 1 {
         let winner = alive.first().copied();
+        state.set_asking(None);
         state.set_pending_prompt(None);
         state.set_pending_replacement(None);
         state.set_pending_replacement_resume(None);
@@ -412,6 +414,15 @@ pub fn apply_concede(
         state.combat_mut().pending_damage = None;
         state.set_decision(DecisionState::GameOver { winner });
         return Ok(TurnAdvanceOutcome::GameOver { winner });
+    }
+
+    if a_step_asked {
+        crate::ask::go_on(state);
+        let outcome = crate::effects::do_step_without(state, player)?;
+        if matches!(outcome, crate::effects::FrameOutcome::Completed) {
+            crate::stack::finish_or_resume_stack_resolution(state)?;
+        }
+        return Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued));
     }
 
     if state.casting().is_some_and(|c| c.caster == player) {
@@ -575,6 +586,7 @@ pub fn apply_concede(
                 | PromptOwner::Payment(_)
                 | PromptOwner::CostPayment(_)
                 | PromptOwner::Replacement
+                | PromptOwner::Step
                 | PromptOwner::TriggerOrder => {}
             }
         }

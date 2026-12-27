@@ -12,7 +12,6 @@ use crate::did::{self, Did, Done, What};
 use crate::eval::{
     BoardView, EvalContext, evaluate_amount, evaluate_condition, resolve_player_ref,
 };
-use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::mana;
@@ -1229,7 +1228,7 @@ fn validate_vm_pause_answer(
                 ));
             }
         }
-        StepPauseState::OptionalChoice { chooser, purpose } => {
+        StepPauseState::OptionalChoice { chooser, .. } => {
             if actor != *chooser {
                 return Err(EngineError::IllegalAction(
                     "optional choice actor mismatch".into(),
@@ -1238,14 +1237,6 @@ fn validate_vm_pause_answer(
             if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
                 return Err(EngineError::IllegalAction(
                     "expected YesNo for OptionalChoice".into(),
-                ));
-            }
-            if matches!(
-                purpose,
-                YesNoPausePurpose::ScryPutBottom | YesNoPausePurpose::SurveilPutGraveyard
-            ) {
-                return Err(EngineError::IllegalAction(
-                    "scry/surveil uses ReorderLibrary pause state".into(),
                 ));
             }
         }
@@ -1333,34 +1324,6 @@ fn validate_vm_pause_answer(
                             "expected PickObject or DonePicking for Search".into(),
                         ));
                     }
-                }
-            }
-        }
-        StepPauseState::ReorderLibrary {
-            player,
-            remaining,
-            deciding_card,
-            ..
-        } => {
-            if actor != *player {
-                return Err(EngineError::IllegalAction("reorder actor mismatch".into()));
-            }
-            if deciding_card.is_some() {
-                if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
-                    return Err(EngineError::IllegalAction(
-                        "expected YesNo for Scry/Surveil card decision".into(),
-                    ));
-                }
-            } else {
-                let ChoiceAnswer::OrderNext { id } = answer else {
-                    return Err(EngineError::IllegalAction(
-                        "expected OrderNext for library reorder".into(),
-                    ));
-                };
-                if !remaining.contains(id) {
-                    return Err(EngineError::IllegalAction(
-                        "ordered card not in remaining set".into(),
-                    ));
                 }
             }
         }
@@ -1595,17 +1558,6 @@ pub(crate) fn handle_vm_pause_answer(
                     }
                     finish_optional(state, &step, value != is_unless, dispatch_op)
                 }
-                YesNoPausePurpose::MayShuffleAfterMoveOrLook => {
-                    if value {
-                        zones::shuffle_library(state, chooser, 0)?;
-                        emit_event(state, AtomicEventKind::LibraryShuffled { player: chooser });
-                    }
-                    if let Some(step) = current_step_cloned(state) {
-                        finish_accepted_step(state, &step);
-                    }
-                    advance_active_pc(state);
-                    Ok(None)
-                }
                 YesNoPausePurpose::EndTurnActiveMay => {
                     if value {
                         return match crate::turn::end_the_turn_immediately(state, chooser)? {
@@ -1620,11 +1572,6 @@ pub(crate) fn handle_vm_pause_answer(
                     }
                     advance_active_pc(state);
                     Ok(None)
-                }
-                YesNoPausePurpose::ScryPutBottom | YesNoPausePurpose::SurveilPutGraveyard => {
-                    Err(EngineError::IllegalAction(
-                        "scry/surveil uses ReorderLibrary pause state".into(),
-                    ))
                 }
             }
         }
@@ -1850,41 +1797,6 @@ pub(crate) fn handle_vm_pause_answer(
                 shuffle_library,
                 reveal,
                 tapped,
-            )?;
-            match outcome {
-                StepExecOutcome::Done => {
-                    finish_accepted_step(state, &step);
-                    advance_active_pc(state);
-                    Ok(None)
-                }
-                other => Ok(Some(other)),
-            }
-        }
-        StepPauseState::ReorderLibrary {
-            player,
-            mode,
-            remaining,
-            top_order,
-            bottom_or_gy,
-            deciding_card,
-            may_shuffle,
-        } => {
-            if actor != player {
-                return Err(EngineError::IllegalAction("reorder actor mismatch".into()));
-            }
-            let step = current_step_cloned(state)
-                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
-            let outcome = super::library_hand::resume_reorder_library(
-                state,
-                &step,
-                player,
-                mode,
-                remaining,
-                top_order,
-                bottom_or_gy,
-                deciding_card,
-                may_shuffle,
-                answer,
             )?;
             match outcome {
                 StepExecOutcome::Done => {
