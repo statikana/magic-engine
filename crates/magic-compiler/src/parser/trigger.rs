@@ -3589,7 +3589,7 @@ fn object_event(
             return Some(def(
                 EventKind::BlocksOrBecomesBlocked,
                 with_attached_filter(EventFilterBuilder {
-                    host: Some(Box::new(host)),
+                    blocked_attacker_filter: Some(Box::new(host)),
                     ..Default::default()
                 }),
             ));
@@ -3603,7 +3603,7 @@ fn object_event(
             return Some(def(
                 EventKind::Blocks,
                 with_attached_filter(EventFilterBuilder {
-                    host: Some(Box::new(host)),
+                    blocked_attacker_filter: Some(Box::new(host)),
                     ..Default::default()
                 }),
             ));
@@ -3617,7 +3617,7 @@ fn object_event(
             return Some(def(
                 EventKind::BecomesBlocked,
                 with_attached_filter(EventFilterBuilder {
-                    host: Some(Box::new(host)),
+                    blocked_attacker_filter: Some(Box::new(host)),
                     ..Default::default()
                 }),
             ));
@@ -12069,25 +12069,21 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                     return Some("unsupported combat detail field");
                 }
                 if let Some(baf) = blocked_attacker_filter {
-                    if ev != EventKind::Blocks {
-                        return Some("unsupported blockedAttackerFilter");
-                    }
-                    if let Some(p) = object_filter_problem(baf) {
-                        return Some(p);
-                    }
-                }
-                if let Some(h) = host {
                     if !matches!(
                         ev,
                         EventKind::Blocks
                             | EventKind::BecomesBlocked
                             | EventKind::BlocksOrBecomesBlocked
                     ) {
-                        return Some("unsupported host");
+                        return Some("unsupported blockedAttackerFilter");
                     }
-                    if let Some(p) = object_filter_problem(h) {
+                    if let Some(p) = object_filter_problem(baf) {
                         return Some(p);
                     }
+                }
+                // The engine takes this for what the permanent itself is attached to.
+                if host.is_some() {
+                    return Some("unsupported host");
                 }
                 if let Some(caf) = co_attacker_filter {
                     if ev != EventKind::Attacks {

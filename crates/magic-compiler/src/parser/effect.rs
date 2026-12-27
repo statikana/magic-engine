@@ -4115,6 +4115,10 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
         return Amount::LkiCounterCount { counter: ct };
     }
     if let Some(trig) = state.trigger {
+        // "Whenever one or more ...": of those.
+        if trig.filter.one_or_more && state.steps.is_empty() {
+            return Amount::EventAmount;
+        }
         match trig.event {
             EventKind::Sacrificed => {
                 return Amount::CountedThisWay {

@@ -122,7 +122,8 @@ pub enum AtomicEventKind {
         player: PlayerId,
         object: ObjectId,
         dest_zone: Zone,
-        is_cycle: bool,
+        /// The X it was cycled for, or 0, if that's what it was discarded for.
+        cycled: Option<u32>,
         cause_controller: Option<PlayerId>,
     },
     TapStateChanged {
@@ -1439,6 +1440,33 @@ pub fn end_simultaneous_batch(state: &mut GameState) {
         crate::triggers::flush_triggers(state);
     } else {
         state.set_defer_flush(defer - 1);
+    }
+}
+
+/// These tokens have been created, all at once: they enter like anything else (CR 603.6a). What that
+/// triggers waits until whatever made them is done.
+pub(crate) fn tokens_entered(state: &mut GameState, player: PlayerId, tokens: &[ObjectId]) {
+    let outer = state.defer_flush();
+    state.set_defer_flush(outer.saturating_add(1));
+    for &object in tokens {
+        emit_event(state, AtomicEventKind::TokenCreated { player, object });
+        emit_event(
+            state,
+            AtomicEventKind::ZoneChange {
+                object,
+                new_id: Some(object),
+                from: None,
+                to: Zone::Battlefield,
+                from_player: None,
+                to_player: Some(player),
+                ceased_to_exist: false,
+                lki: None,
+            },
+        );
+    }
+    state.set_defer_flush(outer);
+    if outer == 0 {
+        state.batch_triggered_keys_mut().clear();
     }
 }
 

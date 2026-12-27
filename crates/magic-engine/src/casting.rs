@@ -2066,7 +2066,8 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         phyrexian_pay_life: SmallVec::new(),
                         cant_be_countered_from_mana: false,
                         mana_commander_bonus_counters: 0,
-                        cycling: is_cycling(state, &cs).then_some(cs.object),
+                        cycling: is_cycling(state, &cs)
+                            .then(|| (cs.object, cs.x_value.unwrap_or(0))),
                     };
                     cs.payment_plan = Some(Box::new(plan));
                 }

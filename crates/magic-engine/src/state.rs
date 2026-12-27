@@ -1317,7 +1317,14 @@ pub struct PendingCostPaymentPlan {
     pub cant_be_countered_from_mana: bool,
     pub mana_commander_bonus_counters: u32,
     /// The card whose cycling ability this pays for: discarding it is cycling it.
-    pub cycling: Option<ObjectId>,
+    /// And for which X.
+    pub cycling: Option<(ObjectId, u32)>,
+}
+
+impl PendingCostPaymentPlan {
+    pub(crate) fn cycled(&self, id: ObjectId) -> Option<u32> {
+        self.cycling.filter(|c| c.0 == id).map(|c| c.1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -5889,6 +5896,7 @@ mod tests {
                 is_look_back: false,
                 x_value: 0,
                 bindings: Vec::new(),
+                batch: None,
             });
         state.pending_prompt = Some(Box::new(PendingPromptContext {
             prompt_id: 77,

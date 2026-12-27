@@ -5110,7 +5110,7 @@ fn finalize_etb_discard_for_keywords(
                 player: chooser,
                 object: raw.new_id.unwrap_or(cid),
                 dest_zone: raw.to_zone,
-                is_cycle: false,
+                cycled: None,
                 cause_controller: Some(chooser),
             },
         );

@@ -2223,13 +2223,7 @@ pub(crate) fn exec_amass(
             legendary: false,
         };
         let tid = zones::create_token_raw(state, ctrl, spec, Default::default())?;
-        emit_event(
-            state,
-            AtomicEventKind::TokenCreated {
-                player: ctrl,
-                object: tid,
-            },
-        );
+        crate::events::tokens_entered(state, ctrl, &[tid]);
         tid
     };
     if n > 0
@@ -2284,13 +2278,7 @@ pub(crate) fn exec_incubate(
         legendary: false,
     };
     let tid = zones::create_token_raw(state, ctrl, spec, Default::default())?;
-    emit_event(
-        state,
-        AtomicEventKind::TokenCreated {
-            player: ctrl,
-            object: tid,
-        },
-    );
+    crate::events::tokens_entered(state, ctrl, &[tid]);
     if n > 0
         && let Some(cid) = state.db().counter_id("+1/+1")
         && let ReplacementResult::Resolved(out) =
@@ -2310,13 +2298,7 @@ pub(crate) fn run_populate_targets(
     let ctrl = resolve_step_actor(state, step);
     for id in picked {
         let tid = zones::create_token_copy_raw(state, ctrl, id, None, false)?;
-        emit_event(
-            state,
-            AtomicEventKind::TokenCreated {
-                player: ctrl,
-                object: tid,
-            },
-        );
+        crate::events::tokens_entered(state, ctrl, &[tid]);
         append_step_binding(state, step.bind_as.as_deref(), tid, None);
     }
     Ok(StepExecOutcome::Done)
