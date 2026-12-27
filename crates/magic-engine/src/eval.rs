@@ -5781,7 +5781,7 @@ fn eval_stat_ref(
     ctx: &EvalContext<'_>,
 ) -> i32 {
     // All of them together: "the total power of the sacrificed creatures".
-    if matches!(r, Ref::Sacrificed | Ref::Revealed) {
+    if matches!(r, Ref::Sacrificed | Ref::Revealed | Ref::LinkedExile) {
         let all = crate::things::things(state, r, ctx).into_iter();
         return all.filter_map(|t| t.stat(stat, state, ctx)).sum();
     }

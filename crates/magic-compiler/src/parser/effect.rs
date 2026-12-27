@@ -33,10 +33,11 @@ use crate::normalize::{
 };
 use crate::parser::cost::{is_supported_optional_cost, parse_mana_spending_restriction};
 use crate::parser::filter::{
-    FilterOpts, ParserScope, PronounSubject, parse_color_word, parse_divided_targets,
-    parse_object_filter, parse_object_phrase, parse_object_phrase_in, parse_player_filter,
-    parse_target_spec, singular_subtype,
+    FilterOpts, ParserScope, parse_color_word, parse_divided_targets, parse_object_filter,
+    parse_object_phrase, parse_object_phrase_in, parse_player_filter, parse_target_spec,
+    singular_subtype,
 };
+use crate::parser::it::{self, Mentions, Need, Word};
 use crate::parser::keyword::{GRANTABLE_KEYWORDS, is_known_keyword};
 use crate::parser::trigger::parse_trigger_header;
 use crate::parser::value::{
@@ -239,11 +240,10 @@ struct ParserMark {
     steps_len: usize,
     targets_len: usize,
     unparsed_len: usize,
-    last_object: Option<(Ref, usize)>,
+    mentions: Mentions,
     last_player: Option<Selector>,
     last_optional_step: Option<usize>,
     defined_x: Option<Amount>,
-    pronoun_subject: PronounSubject,
     is_each_loop: bool,
     pending_repeat: Option<Amount>,
     pending_dig: Option<usize>,
@@ -263,13 +263,15 @@ struct ParserState<'a> {
     unparsed: Vec<Span>,
     context: AbilityContext,
     trigger: Option<&'a TriggerDef>,
-    last_object: Option<(Ref, usize)>,
+    /// The types of the card it's on.
+    this: CardTypeMask,
+    mentions: Mentions,
+    /// A word was read that nothing fits.
     last_player: Option<Selector>,
     last_optional_step: Option<usize>,
     defined_x: Option<Amount>,
     trigger_had_counter: Option<CounterTarget>,
     trigger_has_exiled_with_self: bool,
-    pronoun_subject: PronounSubject,
     is_each_loop: bool,
     pending_repeat: Option<Amount>,
     pending_dig: Option<usize>,
@@ -294,32 +296,22 @@ impl<'a> ParserState<'a> {
     fn new(
         context: AbilityContext,
         trigger: Option<&'a TriggerDef>,
+        this: CardTypeMask,
         quoted_compiler: &'a dyn QuotedAbilityCompiler,
     ) -> Self {
-        let pronoun_subject = if let Some(t) = trigger {
-            if t.event == EventKind::Attached
-                || matches!(t.filter.object, Some(TriggerSubject::AttachedTo))
-            {
-                PronounSubject::AttachedTo
-            } else {
-                PronounSubject::SelfObj
-            }
-        } else {
-            PronounSubject::SelfObj
-        };
         Self {
             steps: Vec::new(),
             targets: Vec::new(),
             unparsed: Vec::new(),
             context,
             trigger,
-            last_object: None,
+            this,
+            mentions: Mentions::before(trigger, this),
             last_player: None,
             last_optional_step: None,
             defined_x: None,
             trigger_had_counter: None,
             trigger_has_exiled_with_self: false,
-            pronoun_subject,
             is_each_loop: false,
             pending_repeat: None,
             pending_dig: None,
@@ -346,11 +338,10 @@ impl<'a> ParserState<'a> {
             steps_len: self.steps.len(),
             targets_len: self.targets.len(),
             unparsed_len: self.unparsed.len(),
-            last_object: self.last_object.clone(),
+            mentions: self.mentions.clone(),
             last_player: self.last_player.clone(),
             last_optional_step: self.last_optional_step,
             defined_x: self.defined_x.clone(),
-            pronoun_subject: self.pronoun_subject,
             is_each_loop: self.is_each_loop,
             pending_repeat: self.pending_repeat.clone(),
             pending_dig: self.pending_dig,
@@ -369,11 +360,10 @@ impl<'a> ParserState<'a> {
         self.steps.truncate(mark.steps_len);
         self.targets.truncate(mark.targets_len);
         self.unparsed.truncate(mark.unparsed_len);
-        self.last_object = mark.last_object;
+        self.mentions = mark.mentions;
         self.last_player = mark.last_player;
         self.last_optional_step = mark.last_optional_step;
         self.defined_x = mark.defined_x;
-        self.pronoun_subject = mark.pronoun_subject;
         self.is_each_loop = mark.is_each_loop;
         self.pending_repeat = mark.pending_repeat;
         self.pending_dig = mark.pending_dig;
@@ -399,36 +389,167 @@ impl<'a> ParserState<'a> {
         format!("{prefix}_{id}")
     }
 
+    /// The text has spoken of this now, `None` for nothing.
+    fn set_last(&mut self, to: Option<(Ref, usize)>) {
+        if let Some((of, step)) = &to {
+            let is = self.what_is(of);
+            self.mentions.note(of.clone(), is, *step);
+        }
+    }
+
+    /// What's known of it by now: what the last step did that made it, or put it somewhere.
+    /// What the effect spoke of last, and from which step on.
+    fn last(&self) -> Option<(Ref, usize)> {
+        self.mentions.last()
+    }
+
+    fn what_is(&self, of: &Ref) -> it::Is {
+        let base = match of {
+            Ref::Target { index } => it::of_target(self.targets.get(usize::from(*index))),
+            _ => self.mentions.what_is(of),
+        };
+        let name = match of {
+            Ref::Binding { name } => Some(name),
+            _ => None,
+        };
+        let mut by = self.steps.iter().rev();
+        let made = |s: &&EffectStep| name.is_some() && s.bind_as.as_ref() == name;
+        let moved = |s: &&EffectStep| {
+            selector_ref(&s.subject).as_ref() == Some(of) && it::puts_somewhere(&s.op).is_some()
+        };
+        match by.find(|s| made(s) || moved(s)) {
+            Some(step) if made(&step) => {
+                it::after(step, |r| self.mentions.what_is(r), &self.targets)
+            }
+            Some(step) => it::after(step, |_| base, &self.targets),
+            None => base,
+        }
+    }
+
+    /// What's spoken of may have gone somewhere since.
+    fn now(&self) -> Mentions {
+        self.mentions.now(|of| self.what_is(of))
+    }
+
+    /// What "it" and the like mean here.
+    fn speak(&mut self, word: Word) -> Option<Ref> {
+        let of = self.now().meant(word, Need::Nothing, None)?;
+        self.mentions.read.push((word, of.clone()));
+        Some(of)
+    }
+
+    fn it(&mut self) -> Option<Ref> {
+        self.speak(Word::It)
+    }
+
+    /// "Its controller", "that creature's owner".
+    fn whose(&mut self, possessive: &str) -> Option<Ref> {
+        let first = possessive.split(|c: char| !c.is_ascii_alphabetic());
+        let mut words = first.filter(|w| !w.is_empty());
+        let word = match words.next()?.to_ascii_lowercase().as_str() {
+            "that" => Word::That(it::Noun::of(words.next()?)),
+            _ => Word::It,
+        };
+        self.now().meant(word, Need::Nothing, None)
+    }
+
+    /// "Enchanted creature deals 1 damage to its owner".
+    fn now_does(&mut self, who: &Selector) {
+        self.mentions.doer = selector_ref(who);
+        if let Some(of) = self.mentions.doer.clone().filter(|of| *of != Ref::SelfObj) {
+            let is = self.what_is(&of);
+            self.mentions.note(of, is, self.steps.len());
+        }
+    }
+
+    /// "~ deals 2 damage to target creature. It deals 4 damage instead": the same one again.
+    fn who_deals(&mut self) -> Option<Ref> {
+        let last = self.steps.last();
+        if let Some(EffectOp::Damage { source, .. }) = last.map(|s| &s.op) {
+            return source
+                .as_ref()
+                .map_or(Some(Ref::SelfObj), |s| selector_ref(s));
+        }
+        self.speak(Word::It)
+    }
+
+    /// Now it's known what is done to it.
+    fn look_again(&mut self, step: &mut EffectStep) {
+        self.mentions.doer = None;
+        let read = std::mem::take(&mut self.mentions.read);
+        let doer = match &step.op {
+            EffectOp::Damage { source, .. } => {
+                Some(source.as_ref().map_or(Selector::SelfObj, |s| (**s).clone()))
+            }
+            EffectOp::Fight { with, .. } => Some((**with).clone()),
+            _ => None,
+        };
+        let need = Need::of(&step.op);
+        for (word, of) in read {
+            if step.subject != ref_to_selector(&of) {
+                continue;
+            }
+            let doer = doer.as_ref().and_then(selector_ref);
+            // A name nobody gives: `points_at_nothing.rs` finds it.
+            let nothing = || Selector::Binding {
+                name: "nothing".to_string(),
+            };
+            let of = self.now().meant(word, need, doer.as_ref());
+            step.subject = of.map_or_else(nothing, |of| ref_to_selector(&of));
+            break;
+        }
+    }
+
     fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
         if let Some(rep) = self.pending_repeat.take() {
             step.amount = Some(Box::new(rep));
         }
+        self.look_again(&mut step);
+        // "Draw a card and reveal it. If it's a land card, ...".
+        let shown = matches!(
+            step.op,
+            EffectOp::Draw {
+                reveal_drawn: true,
+                ..
+            }
+        );
+        // "That player exiles a card from their hand. You may play that card".
+        let moves = it::puts_somewhere(&step.op).is_some()
+            && matches!(
+                step.subject,
+                Selector::All { .. } | Selector::LibraryTop { .. } | Selector::Target { .. }
+            );
+        let sets_it = sets_it || shown || moves;
+        if shown {
+            step.bind_as = Some(self.alloc_bind_name("drawn"));
+        }
         let idx = self.steps.len();
+        let mut said = None;
         if let Selector::Target { index } = step.subject {
             if sets_it {
                 if matches!(step.op, EffectOp::Damage { .. }) {
-                    self.last_object = Some((Ref::Target { index }, idx));
+                    said = Some((Ref::Target { index }, idx));
                 } else {
                     let bname = self.alloc_bind_name("b");
                     step.bind_as = Some(bname.clone());
-                    self.last_object = Some((Ref::Binding { name: bname }, idx));
+                    said = Some((Ref::Binding { name: bname }, idx));
                 }
             }
         } else if sets_it {
             if let Some(ref b) = step.bind_as {
-                self.last_object = Some((Ref::Binding { name: b.clone() }, idx));
+                said = Some((Ref::Binding { name: b.clone() }, idx));
             } else {
                 match &step.subject {
                     Selector::SelfObj => {
                         if matches!(step.op, EffectOp::Transform | EffectOp::Animate { .. }) {
                             let bname = self.alloc_bind_name("b");
                             step.bind_as = Some(bname.clone());
-                            self.last_object = Some((Ref::Binding { name: bname }, idx));
+                            said = Some((Ref::Binding { name: bname }, idx));
                         } else {
-                            self.last_object = Some((Ref::SelfObj, idx));
+                            said = Some((Ref::SelfObj, idx));
                         }
                     }
-                    Selector::EventObject => self.last_object = Some((Ref::EventObject, idx)),
+                    Selector::EventObject => said = Some((Ref::EventObject, idx)),
                     Selector::AttachedTo => {
                         if matches!(
                             step.op,
@@ -440,18 +561,18 @@ impl<'a> ParserState<'a> {
                         ) && self.trigger.is_some_and(|tr| {
                             matches!(tr.filter.object, Some(TriggerSubject::AttachedTo))
                         }) {
-                            self.last_object = Some((Ref::EventObject, idx));
+                            said = Some((Ref::EventObject, idx));
                         } else {
-                            self.last_object = Some((Ref::AttachedTo, idx));
+                            said = Some((Ref::AttachedTo, idx));
                         }
                     }
                     Selector::Binding { name } => {
-                        self.last_object = Some((Ref::Binding { name: name.clone() }, idx));
+                        said = Some((Ref::Binding { name: name.clone() }, idx));
                     }
                     Selector::All { .. } | Selector::LibraryTop { .. } => {
                         let bname = self.alloc_bind_name("b");
                         step.bind_as = Some(bname.clone());
-                        self.last_object = Some((Ref::Binding { name: bname }, idx));
+                        said = Some((Ref::Binding { name: bname }, idx));
                     }
                     _ => {}
                 }
@@ -477,7 +598,28 @@ impl<'a> ParserState<'a> {
         if step.optional.is_some() {
             self.last_optional_step = Some(idx);
         }
+        let also = match &step.op {
+            EffectOp::BecomeCopy { copy_source, .. } => selector_ref(copy_source),
+            EffectOp::Damage {
+                source: Some(s), ..
+            } => selector_ref(s),
+            // "Whenever you attack this turn, create two tokens. Sacrifice them ...": of each time,
+            // and nothing names those yet.
+            EffectOp::DelayedTrigger {
+                delayed: Some(d), ..
+            } if it::makes_something_each_time(d) => Some(Ref::Binding {
+                name: "nothing".to_string(),
+            }),
+            _ => None,
+        };
         self.steps.push(step);
+        if let Some(of) = also {
+            let is = self.what_is(&of);
+            self.mentions.note(of, is, self.steps.len());
+        }
+        if said.is_some() {
+            self.set_last(said);
+        }
     }
 
     fn compile_quoted(
@@ -525,11 +667,13 @@ impl<'a> ParserState<'a> {
         context: AbilityContext,
         ctx: &mut ParseCtx<'_>,
     ) -> EffectParse {
-        parse_effects_inner(
+        parse_effects_going_on(
             text,
             offset,
             context,
             self.trigger,
+            None,
+            Some(&self.mentions),
             ctx,
             self.quoted_compiler,
         )
@@ -559,68 +703,6 @@ impl ParserScope for ParserState<'_> {
             })
     }
 
-    fn trigger_is_ltb(&self) -> bool {
-        self.trigger.is_some_and(|t| {
-            matches!(
-                t.event,
-                EventKind::Sacrificed | EventKind::HauntedCreatureDies
-            ) || matches!(
-                t.filter.detail.as_ref(),
-                Some(EventDetail::ZoneChange { from, .. })
-                    if from.intersects(ZoneMask::BATTLEFIELD)
-            )
-        })
-    }
-
-    fn trigger_targets_self(&self) -> bool {
-        self.trigger.is_some_and(|t| {
-            matches!(
-                t.filter.object,
-                Some(TriggerSubject::SelfObj) | Some(TriggerSubject::AttachedTo)
-            )
-        })
-    }
-
-    fn trigger_matches_that_noun(&self, noun: &str) -> bool {
-        let Some(t) = self.trigger else {
-            return false;
-        };
-        if self.trigger_targets_self() {
-            return false;
-        }
-        let n_low = noun.to_ascii_lowercase();
-        if n_low == "spell" {
-            return matches!(t.event, EventKind::Cast);
-        }
-        match &t.filter.object {
-            Some(TriggerSubject::Filter { filter }) => match n_low.as_str() {
-                "land" => {
-                    filter.types_any.contains(CardTypeMask::LAND)
-                        || filter.types_all.contains(CardTypeMask::LAND)
-                }
-                "creature" => {
-                    filter.types_any.contains(CardTypeMask::CREATURE)
-                        || filter.types_all.contains(CardTypeMask::CREATURE)
-                }
-                "artifact" => {
-                    filter.types_any.contains(CardTypeMask::ARTIFACT)
-                        || filter.types_all.contains(CardTypeMask::ARTIFACT)
-                }
-                "enchantment" => {
-                    filter.types_any.contains(CardTypeMask::ENCHANTMENT)
-                        || filter.types_all.contains(CardTypeMask::ENCHANTMENT)
-                }
-                "planeswalker" => {
-                    filter.types_any.contains(CardTypeMask::PLANESWALKER)
-                        || filter.types_all.contains(CardTypeMask::PLANESWALKER)
-                }
-                "card" => true,
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
     fn has_sac_step_or_trigger(&self) -> bool {
         self.steps
             .iter()
@@ -642,26 +724,8 @@ impl ParserScope for ParserState<'_> {
         self.steps.iter().any(|s| matches!(s.op, EffectOp::Mill))
     }
 
-    fn it_ref(&self) -> Option<Ref> {
-        self.last_object.as_ref().map(|(r, _)| r.clone())
-    }
-
-    fn has_a_spell_as_target(&self) -> bool {
-        let on_the_stack = |t: &TargetSpec| t.filter.zones.contains(ZoneMask::STACK);
-        self.targets.iter().any(on_the_stack)
-    }
-
-    fn has_reveal_drawn(&self) -> bool {
-        self.last_object.is_none()
-            && self.steps.last().is_some_and(|s| {
-                matches!(
-                    s.op,
-                    EffectOp::Draw {
-                        reveal_drawn: true,
-                        ..
-                    }
-                )
-            })
+    fn meant(&self, word: Word, need: Need) -> Option<Ref> {
+        self.now().meant(word, need, None)
     }
 
     fn last_player_ref(&self) -> Option<PlayerRef> {
@@ -670,17 +734,6 @@ impl ParserScope for ParserState<'_> {
 
     fn defined_x(&self) -> Option<Amount> {
         self.defined_x.clone()
-    }
-
-    fn default_pronoun_subject(&self) -> PronounSubject {
-        self.pronoun_subject
-    }
-
-    fn has_non_self_pronoun_target(&self) -> bool {
-        matches!(
-            self.last_object,
-            Some((Ref::Target { .. } | Ref::Binding { .. }, _))
-        )
     }
 
     fn is_each_loop_player(&self) -> bool {
@@ -705,24 +758,6 @@ impl ParserScope for ParserState<'_> {
 
     fn record_last_player(&mut self, p: PlayerRef) {
         self.last_player = Some(Selector::PlayerRef { player: p });
-    }
-
-    fn record_last_target(&mut self, r: Ref) {
-        let idx = self.steps.len();
-        self.last_object = Some((r, idx));
-    }
-
-    fn ensure_last_step_bound(&mut self) -> Option<Ref> {
-        if let Some((r, step_idx)) = self.last_object.clone() {
-            if let Ref::Binding { ref name } = r
-                && let Some(st) = self.steps.get_mut(step_idx)
-                && st.bind_as.is_none()
-            {
-                st.bind_as = Some(name.clone());
-            }
-            return Some(r);
-        }
-        None
     }
 
     fn difference_is_player_counter(
@@ -805,6 +840,17 @@ fn at_least_on_it(counter: magic_ir::CounterId, n: i32) -> Condition {
         op: magic_ir::CompareOp::Ge,
         right: Box::new(Amount::Const { n }),
     }
+}
+
+fn selector_ref(sel: &Selector) -> Option<Ref> {
+    Some(match sel {
+        Selector::SelfObj => Ref::SelfObj,
+        Selector::Target { index } => Ref::Target { index: *index },
+        Selector::Binding { name } => Ref::Binding { name: name.clone() },
+        Selector::EventObject => Ref::EventObject,
+        Selector::AttachedTo => Ref::AttachedTo,
+        _ => return None,
+    })
 }
 
 fn ref_to_selector(r: &Ref) -> Selector {
@@ -2098,6 +2144,20 @@ enum ParsedObj {
     Binding(String),
 }
 
+impl From<Ref> for ParsedObj {
+    fn from(of: Ref) -> Self {
+        match of {
+            Ref::AttachedTo => ParsedObj::AttachedTo,
+            Ref::EventObject => ParsedObj::EventObject,
+            Ref::Target { index } => ParsedObj::Target(index),
+            Ref::Binding { name } => ParsedObj::Binding(name),
+            Ref::SelfObj => ParsedObj::SelfObj,
+            // Not yet: "Sacrifice a creature: Return that card ...".
+            _ => ParsedObj::Binding("nothing".to_string()),
+        }
+    }
+}
+
 impl ParsedObj {
     fn into_selector(self) -> Selector {
         match self {
@@ -2152,56 +2212,16 @@ fn parse_object_selector(
     {
         return Some(ParsedObj::AttachedTo);
     }
-    if eq_ci(t, "it")
-        || eq_ci(t, "them")
-        || eq_ci(t, "they")
-        || (eq_ci(t, "each of them") && state.last_object.is_some())
-    {
-        if let Some((r, _)) = &state.last_object {
-            return match r {
-                Ref::SelfObj => Some(ParsedObj::SelfObj),
-                Ref::AttachedTo => Some(ParsedObj::AttachedTo),
-                Ref::EventObject => Some(ParsedObj::EventObject),
-                Ref::Target { index } => Some(ParsedObj::Target(*index)),
-                Ref::Binding { name } => Some(ParsedObj::Binding(name.clone())),
-                _ => Some(ParsedObj::SelfObj),
-            };
+    if eq_ci(t, "it") || eq_ci(t, "them") || eq_ci(t, "they") || eq_ci(t, "each of them") {
+        let word = if eq_ci(t, "it") { Word::It } else { Word::They };
+        if word == Word::They && state.trigger_has_exiled_with_self && state.steps.is_empty() {
+            return Some(ParsedObj::All(ObjectFilter {
+                zones: ZoneMask::EXILE,
+                extra: vec![ObjectPredicate::ExiledWithSelf],
+                ..Default::default()
+            }));
         }
-        return match state.pronoun_subject {
-            PronounSubject::AttachedTo => {
-                if state.in_trigger_context() && state.trigger_is_ltb() {
-                    Some(ParsedObj::EventObject)
-                } else {
-                    Some(ParsedObj::AttachedTo)
-                }
-            }
-            PronounSubject::SelfObj => {
-                let cast_targets_self = state.trigger.is_some_and(|tr| {
-                    matches!(tr.event, EventKind::Cast)
-                        && matches!(
-                            &tr.filter.object,
-                            Some(TriggerSubject::Filter { filter })
-                                if filter.extra.iter().any(|p| matches!(
-                                    p,
-                                    ObjectPredicate::TargetsFilter { .. }
-                                        | ObjectPredicate::SingleTargetFilter { .. }
-                                ))
-                        )
-                });
-                if state.in_trigger_context()
-                    && !matches!(
-                        state.trigger.map(|tr| tr.event),
-                        Some(EventKind::StateTriggered)
-                    )
-                    && !cast_targets_self
-                    && (!state.trigger_targets_self() || state.trigger_is_ltb())
-                {
-                    Some(ParsedObj::EventObject)
-                } else {
-                    Some(ParsedObj::SelfObj)
-                }
-            }
-        };
+        return state.speak(word).map(ParsedObj::from);
     }
     if eq_ci(t, "the exiled card") || eq_ci(t, "the exiled cards") {
         if let Some(b) = state.parent_exile_bindings.last() {
@@ -2218,8 +2238,8 @@ fn parse_object_selector(
         }
     }
     if eq_ci(t, "the token") || eq_ci(t, "the tokens") {
-        if let Some((r, step_idx)) = &state.last_object
-            && state.steps.get(*step_idx).is_some_and(|s| {
+        if let Some((r, step_idx)) = state.last()
+            && state.steps.get(step_idx).is_some_and(|s| {
                 matches!(
                     s.op,
                     EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
@@ -2230,7 +2250,7 @@ fn parse_object_selector(
                 Ref::SelfObj => Some(ParsedObj::SelfObj),
                 Ref::AttachedTo => Some(ParsedObj::AttachedTo),
                 Ref::EventObject => Some(ParsedObj::EventObject),
-                Ref::Target { index } => Some(ParsedObj::Target(*index)),
+                Ref::Target { index } => Some(ParsedObj::Target(index)),
                 Ref::Binding { name } => Some(ParsedObj::Binding(name.clone())),
                 _ => Some(ParsedObj::EventObject),
             };
@@ -2255,7 +2275,7 @@ fn parse_object_selector(
         || eq_ci(t, "the chosen permanent")
         || eq_ci(t, "the chosen permanents")
     {
-        if let Some((Ref::Binding { name }, _)) = &state.last_object {
+        if let Some((Ref::Binding { name }, _)) = state.last() {
             return Some(ParsedObj::Binding(name.clone()));
         }
         if let Some(b) = state.steps.iter().rev().find_map(|s| {
@@ -2304,64 +2324,16 @@ fn parse_object_selector(
                 ..Default::default()
             }));
         }
-        if let Some((r, step_idx)) = &state.last_object {
-            if matches!(r, Ref::SelfObj)
-                && let Some(tidx) = state.steps.iter().rev().find_map(|s| {
-                    if let EffectOp::BecomeCopy { copy_source, .. } = &s.op
-                        && let Selector::Target { index } = **copy_source
-                    {
-                        Some(index)
-                    } else {
-                        None
-                    }
-                })
-            {
-                return Some(ParsedObj::Target(tidx));
-            }
-            let noun_sing = noun_raw.trim_end_matches('s');
-            if (matches!(r, Ref::SelfObj | Ref::AttachedTo)
-                || (matches!(r, Ref::Binding { .. })
-                    && !eq_ci(noun_sing, "card")
-                    && state.steps.get(*step_idx).is_some_and(|s| {
-                        matches!(
-                            s.op,
-                            EffectOp::Discard { .. } | EffectOp::Draw { .. } | EffectOp::Mill
-                        )
-                    })))
-                && state.in_trigger_context()
-                && state.trigger_matches_that_noun(noun_sing)
-            {
-                return Some(ParsedObj::EventObject);
-            }
-            return match r {
-                Ref::SelfObj => Some(ParsedObj::SelfObj),
-                Ref::AttachedTo => Some(ParsedObj::AttachedTo),
-                Ref::EventObject => Some(ParsedObj::EventObject),
-                Ref::Target { index } => Some(ParsedObj::Target(*index)),
-                Ref::Binding { name } => Some(ParsedObj::Binding(name.clone())),
-                _ => Some(ParsedObj::EventObject),
-            };
-        }
-        if state.in_trigger_context() {
-            return Some(ParsedObj::EventObject);
-        }
-    } else if eq_ci(t, "each of them") {
-        if let Some((r, _)) = &state.last_object {
-            return match r {
-                Ref::SelfObj => Some(ParsedObj::SelfObj),
-                Ref::AttachedTo => Some(ParsedObj::AttachedTo),
-                Ref::EventObject => Some(ParsedObj::EventObject),
-                Ref::Target { index } => Some(ParsedObj::Target(*index)),
-                Ref::Binding { name } => Some(ParsedObj::Binding(name.clone())),
-                _ => Some(ParsedObj::EventObject),
-            };
-        }
-        if state.in_trigger_context() {
-            return Some(ParsedObj::EventObject);
-        }
+        let noun = it::Noun::of(noun_raw);
+        let word = if starts_with_word_ci(that_subj, "that") {
+            Word::That(noun)
+        } else {
+            Word::Those(noun)
+        };
+        return state.speak(word).map(ParsedObj::from);
     }
     if strip_suffix_word_ci(t, "chosen this way").is_some()
-        && let Some((Ref::Binding { name }, _)) = &state.last_object
+        && let Some((Ref::Binding { name }, _)) = state.last()
         && name == "chosen_by_loop"
     {
         return Some(ParsedObj::Binding(name.clone()));
@@ -2576,7 +2548,7 @@ fn parse_player_selector(
                 player: PlayerRef::Target { index: idx as u16 },
             });
         }
-        if let Some((r @ (Ref::Target { .. } | Ref::Binding { .. }), _)) = &state.last_object
+        if let Some((r @ (Ref::Target { .. } | Ref::Binding { .. }), _)) = state.last()
             && (!state.in_trigger_context()
                 || state
                     .trigger
@@ -2604,11 +2576,9 @@ fn parse_player_selector(
         || eq_ci(t, "that card's controller")
         || eq_ci(t, "that spell's controller")
     {
-        if let Some((r, _)) = &state.last_object {
+        if let Some(r) = state.whose(t) {
             let sel = Selector::PlayerRef {
-                player: PlayerRef::ControllerOf {
-                    of: Box::new(r.clone()),
-                },
+                player: PlayerRef::ControllerOf { of: Box::new(r) },
             };
             state.set_last_player_from_selector(&sel);
             return Some(sel);
@@ -2652,7 +2622,7 @@ fn parse_player_selector(
         };
         if let Some(ParsedObj::Target(idx)) = parse_object_selector(obj_s, dz, ctx, state) {
             let tref = Ref::Target { index: idx };
-            state.last_object = Some((tref.clone(), state.steps.len()));
+            state.set_last(Some((tref.clone(), state.steps.len())));
             let sel = Selector::PlayerRef {
                 player: PlayerRef::ControllerOf { of: Box::new(tref) },
             };
@@ -2666,11 +2636,9 @@ fn parse_player_selector(
         || eq_ci(t, "that permanent's owner")
         || eq_ci(t, "that card's owner")
     {
-        if let Some((r, _)) = &state.last_object {
+        if let Some(r) = state.whose(t) {
             let sel = Selector::PlayerRef {
-                player: PlayerRef::OwnerOf {
-                    of: Box::new(r.clone()),
-                },
+                player: PlayerRef::OwnerOf { of: Box::new(r) },
             };
             state.set_last_player_from_selector(&sel);
             return Some(sel);
@@ -2692,11 +2660,10 @@ fn parse_player_selector(
         state.set_last_player_from_selector(&sel);
         return Some(sel);
     }
-    if eq_ci(t, "the exiled card's owner") && state.in_trigger_context() && state.it_ref().is_none()
-    {
+    if eq_ci(t, "the exiled card's owner") {
         let sel = Selector::PlayerRef {
             player: PlayerRef::OwnerOf {
-                of: Box::new(Ref::LinkedExile),
+                of: Box::new(it::exiled_card(state)),
             },
         };
         state.set_last_player_from_selector(&sel);
@@ -2820,10 +2787,29 @@ fn parse_any_recipient_selector(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> Option<Selector> {
+    // Damage is dealt to something on the battlefield, or to a player.
+    let pronoun = [("it", Word::It), ("them", Word::They)];
+    let t = trim_trailing_period(phrase);
+    if let Some((_, word)) = pronoun.iter().find(|(w, _)| eq_ci(t, w)) {
+        let doer = state.mentions.doer.clone();
+        let of = state.mentions.meant(*word, Need::Permanent, doer.as_ref());
+        if let Some(of) = of {
+            return Some(ref_to_selector(&of));
+        }
+        return match word {
+            Word::They => parse_player_selector("they", ctx, state),
+            _ => None,
+        };
+    }
+
     if let Some(p) = parse_player_selector(phrase, ctx, state) {
         return Some(p);
     }
-    parse_object_selector(phrase, ZoneMask::BATTLEFIELD, ctx, state).map(ParsedObj::into_selector)
+    let of = parse_object_selector(phrase, ZoneMask::BATTLEFIELD, ctx, state)?;
+    // "To another creature you control": one, and nobody is asked which yet.
+    let one = ["a", "an", "another"];
+    let one = one.iter().any(|w| starts_with_word_ci(phrase.trim(), w));
+    (!one || !matches!(of, ParsedObj::All(_))).then(|| of.into_selector())
 }
 
 // ============================================================================
@@ -3679,7 +3665,7 @@ fn parse_token_creation_clause(
     // 0. Role token: "create a <Kind> Role token"
     if let Some(role) = parse_role_token_kind(t) {
         let mut st = make_step(EffectOp::CreateRoleToken { role }, you_sel(), span);
-        if let Some(r) = state.it_ref() {
+        if let Some(r) = state.it() {
             st.subject = ref_to_selector(&r);
         }
         state.push_step(st, false);
@@ -4512,13 +4498,7 @@ fn parse_wave_amount_str(
         "its mana value" | "their mana value" => Some(magic_ir::StatKind::ManaValue),
         _ => None,
     } {
-        let of = scope.it_ref().unwrap_or_else(|| {
-            if scope.in_trigger_context() && !scope.has_prior_step() {
-                Ref::EventObject
-            } else {
-                Ref::SelfObj
-            }
-        });
+        let of = it::meant(scope, Word::It);
         let lki = !matches!(of, Ref::SelfObj) || scope.has_sac_step_or_trigger();
         return Some(Amount::Stat { of, stat, lki });
     }
@@ -4540,9 +4520,7 @@ fn parse_wave_amount_str(
             if let Some((of, used)) = crate::parser::value::parse_ref(&rtoks, scope)
                 && used == rtoks.len()
             {
-                let lki = scope.has_sac_step_or_trigger()
-                    || (!matches!(of, Ref::SelfObj)
-                        && (scope.it_ref().is_some() || scope.in_trigger_context()));
+                let lki = scope.has_sac_step_or_trigger() || (!matches!(of, Ref::SelfObj));
                 return Some(Amount::Stat { of, stat, lki });
             }
         }
@@ -4568,9 +4546,7 @@ fn parse_wave_amount_str(
             if let Some((of, used)) = crate::parser::value::parse_ref(&rtoks, scope)
                 && used == rtoks.len()
             {
-                let lki = scope.has_sac_step_or_trigger()
-                    || (!matches!(of, Ref::SelfObj)
-                        && (scope.it_ref().is_some() || scope.in_trigger_context()));
+                let lki = scope.has_sac_step_or_trigger() || (!matches!(of, Ref::SelfObj));
                 return Some(Amount::Stat { of, stat, lki });
             }
         }
@@ -4586,7 +4562,7 @@ fn parse_wave_amount_str(
         || low == "the total mana value of those cards"
         || low == "their total mana value")
         && !scope.has_mill_step()
-        && let Some(Ref::Target { index }) = scope.it_ref()
+        && let Some(Ref::Target { index }) = scope.meant(Word::Those(it::Noun::Card), Need::Nothing)
     {
         return Some(Amount::TotalManaValueOfTargetSpec { index });
     }
@@ -4598,7 +4574,7 @@ fn parse_wave_amount_str(
         return Some(Amount::OpponentCount);
     }
     if low == "number of counters on it" || low == "number of counters on ~" {
-        let of_ref = scope.it_ref().unwrap_or(Ref::SelfObj);
+        let of_ref = it::meant(scope, Word::It);
         return Some(Amount::CountersOn {
             counter: CounterTarget::Any,
             of: of_ref,
@@ -4680,13 +4656,7 @@ fn parse_wave_amount_str(
                     .map(|name| CounterTarget::Specific(ctx.interner.intern_counter(&name)))
             };
             let of_ref = if eq_ci(obj_raw, "it") {
-                Some(scope.it_ref().unwrap_or_else(|| {
-                    if scope.in_trigger_context() && !scope.has_prior_step() {
-                        Ref::EventObject
-                    } else {
-                        Ref::SelfObj
-                    }
-                }))
+                Some(it::meant(scope, Word::It))
             } else if eq_ci(obj_raw, "~")
                 || eq_ci(obj_raw, "this creature")
                 || eq_ci(obj_raw, "this artifact")
@@ -4717,19 +4687,7 @@ fn parse_wave_amount_str(
             {
                 Some(Ref::AttachedTo)
             } else if eq_ci(right, "it") {
-                Some(
-                    if scope.it_ref() == Some(Ref::AttachedTo)
-                        || (scope.it_ref().is_none()
-                            && matches!(
-                                scope.default_pronoun_subject(),
-                                PronounSubject::AttachedTo
-                            ))
-                    {
-                        Ref::AttachedTo
-                    } else {
-                        Ref::SelfObj
-                    },
-                )
+                Some(it::meant(scope, Word::It))
             } else {
                 None
             };
@@ -4946,8 +4904,7 @@ fn parse_wave_condition_str(
         if let Some((of_ref, after)) = strip_prefix_word_ci(body, "~ has power ")
             .map(|r| (Ref::SelfObj, r))
             .or_else(|| {
-                strip_prefix_word_ci(body, "it has power ")
-                    .map(|r| (scope.it_ref().unwrap_or(Ref::SelfObj), r))
+                strip_prefix_word_ci(body, "it has power ").map(|r| (it::meant(scope, Word::It), r))
             })
             && let Some(num_s) = strip_suffix_word_ci(after, "or greater")
             && let Some(n) = parse_small_number(num_s)
@@ -4966,7 +4923,7 @@ fn parse_wave_condition_str(
             .map(|r| (Ref::SelfObj, r))
             .or_else(|| {
                 strip_prefix_word_ci(body, "it has toughness ")
-                    .map(|r| (scope.it_ref().unwrap_or(Ref::SelfObj), r))
+                    .map(|r| (it::meant(scope, Word::It), r))
             })
             && let Some(num_s) = strip_suffix_word_ci(after, "or greater")
             && let Some(n) = parse_small_number(num_s)
@@ -4985,11 +4942,7 @@ fn parse_wave_condition_str(
             || body.eq_ignore_ascii_case("that creature has greater power than this creature")
             || body.eq_ignore_ascii_case("it has greater power than ~")
         {
-            let lhs_ref = scope.it_ref().unwrap_or(Ref::Target { index: 0 });
-            let rhs_ref = match scope.default_pronoun_subject() {
-                PronounSubject::AttachedTo => Ref::AttachedTo,
-                PronounSubject::SelfObj => Ref::SelfObj,
-            };
+            let lhs_ref = it::meant(scope, Word::It);
             return Some(Condition::Compare {
                 left: Box::new(Amount::Stat {
                     of: lhs_ref,
@@ -4998,7 +4951,7 @@ fn parse_wave_condition_str(
                 }),
                 op: magic_ir::CompareOp::Gt,
                 right: Box::new(Amount::Stat {
-                    of: rhs_ref,
+                    of: Ref::SelfObj,
                     stat: magic_ir::StatKind::Power,
                     lki: false,
                 }),
@@ -5102,16 +5055,9 @@ fn parse_wave_condition_str(
             .or_else(|| strip_prefix_word_ci(body, "you control ").map(|r| (false, r)))
         {
             let obj_toks = tokenize(obj_s.trim(), 0);
-            if let Some((mut r, used)) = crate::parser::value::parse_ref(&obj_toks, scope)
+            if let Some((r, used)) = crate::parser::value::parse_ref(&obj_toks, scope)
                 && used == obj_toks.len()
             {
-                if obj_s.trim().eq_ignore_ascii_case("it")
-                    && matches!(r, Ref::SelfObj)
-                    && scope.it_ref().is_none()
-                    && scope.in_trigger_context()
-                {
-                    r = Ref::EventObject;
-                }
                 let inner = Condition::MatchesFilter {
                     target: Some(r),
                     filter: Box::new(ObjectFilter {
@@ -5168,7 +5114,7 @@ fn parse_wave_condition_str(
             || body.eq_ignore_ascii_case("that permanent is legendary")
         {
             return Some(Condition::MatchesFilter {
-                target: Some(scope.it_ref().unwrap_or(Ref::EventObject)),
+                target: Some(it::meant(scope, Word::It)),
                 filter: Box::new(ObjectFilter {
                     supertypes_any: SupertypeMask::LEGENDARY,
                     ..Default::default()
@@ -5182,7 +5128,7 @@ fn parse_wave_condition_str(
             || body.eq_ignore_ascii_case("that creature is attacking")
         {
             return Some(Condition::MatchesFilter {
-                target: Some(scope.it_ref().unwrap_or(Ref::EventObject)),
+                target: Some(it::meant(scope, Word::It)),
                 filter: Box::new(ObjectFilter {
                     flags: FilterFlags::ATTACKING,
                     ..Default::default()
@@ -5213,7 +5159,7 @@ fn parse_wave_condition_str(
             {
                 f.zones = ZoneMask::empty();
                 return Some(Condition::MatchesFilter {
-                    target: Some(scope.it_ref().unwrap_or(Ref::EventObject)),
+                    target: Some(it::meant(scope, Word::It)),
                     filter: Box::new(f),
                     any: false,
                 });
@@ -5342,9 +5288,8 @@ fn parse_core_imperative(
             && !state.has_prior_step()
             && !contains_word_ci(left, "target")
             && !contains_word_ci(left, "choose ");
-        let needs_deferred =
-            (uses_obj_pronoun && state.last_object.is_none() && !trigger_owns_pronoun)
-                || (uses_player_pronoun && state.last_player.is_none());
+        let needs_deferred = (uses_obj_pronoun && state.last().is_none() && !trigger_owns_pronoun)
+            || (uses_player_pronoun && state.last_player.is_none());
         if !needs_deferred && let Some(x_amt) = parse_amount_str(x_expr, ctx, state) {
             let prev_x = state.defined_x.clone();
             state.defined_x = Some(x_amt.clone());
@@ -5425,12 +5370,10 @@ fn parse_core_imperative(
             && !starts_with_word_ci(cond_part, "you do")
             && !starts_with_word_ci(cond_part, "you don't")
         {
-            let prev_last_obj = state.last_object.clone();
             let before = state.steps.len();
             let mark2 = state.mark(ctx);
             if parse_core_imperative_inner(eff_part, span, ctx, state) && state.steps.len() > before
             {
-                let after_last_obj = state.last_object.clone();
                 let gate_it_ref = match &state.steps[before].subject {
                     Selector::Target { index } => Some((Ref::Target { index: *index }, before)),
                     Selector::Binding { name } => {
@@ -5439,11 +5382,10 @@ fn parse_core_imperative(
                     Selector::SelfObj => Some((Ref::SelfObj, before)),
                     Selector::EventObject => Some((Ref::EventObject, before)),
                     Selector::AttachedTo => Some((Ref::AttachedTo, before)),
-                    _ => prev_last_obj,
+                    _ => None,
                 };
-                state.last_object = gate_it_ref;
+                state.set_last(gate_it_ref);
                 let cond_opt = parse_condition_str(cond_part, ctx, state);
-                state.last_object = after_last_obj;
                 if let Some(mut cond) = cond_opt {
                     if contains_ascii_ci(cond_part.as_bytes(), b"the exiled card")
                         && let Condition::Compare { left, .. } = &mut cond
@@ -5488,12 +5430,10 @@ fn parse_core_imperative(
             && !starts_with_word_ci(cond_part, "any opponent")
             && !starts_with_word_ci(cond_part, "you pay")
         {
-            let prev_last_obj = state.last_object.clone();
             let before = state.steps.len();
             let mark2 = state.mark(ctx);
             if parse_core_imperative_inner(eff_part, span, ctx, state) && state.steps.len() > before
             {
-                let after_last_obj = state.last_object.clone();
                 let gate_it_ref = match &state.steps[before].subject {
                     Selector::Target { index } => Some((Ref::Target { index: *index }, before)),
                     Selector::Binding { name } => {
@@ -5502,11 +5442,10 @@ fn parse_core_imperative(
                     Selector::SelfObj => Some((Ref::SelfObj, before)),
                     Selector::EventObject => Some((Ref::EventObject, before)),
                     Selector::AttachedTo => Some((Ref::AttachedTo, before)),
-                    _ => prev_last_obj,
+                    _ => None,
                 };
-                state.last_object = gate_it_ref;
+                state.set_last(gate_it_ref);
                 let cond_opt = parse_condition_str(cond_part, ctx, state);
-                state.last_object = after_last_obj;
                 if let Some(cond) = cond_opt {
                     let neg = Condition::Not { of: Box::new(cond) };
                     for st in &mut state.steps[before..] {
@@ -5659,7 +5598,7 @@ fn parse_core_imperative_inner(
                 state.push_step(st, false);
                 state.last_optional_step = Some(idx);
                 if is_exile_from {
-                    state.last_object = Some((Ref::EventObject, idx));
+                    state.set_last(Some((Ref::EventObject, idx)));
                 }
                 if is_tap_x {
                     state.defined_x = Some(Amount::CountedThisWay {
@@ -6108,7 +6047,7 @@ fn parse_core_imperative_inner(
             {
                 let subj = if eq_ci(t, "exert it") || eq_ci(t, "exert it as it attacks") {
                     state
-                        .it_ref()
+                        .it()
                         .map(|r| ref_to_selector(&r))
                         .unwrap_or(Selector::SelfObj)
                 } else {
@@ -7185,12 +7124,12 @@ fn parse_exile_clause(
                     ),
                     false,
                 );
-                state.last_object = Some((
+                state.set_last(Some((
                     Ref::Binding {
                         name: "exiled".to_string(),
                     },
                     state.steps.len().saturating_sub(1),
-                ));
+                )));
                 return true;
             }
             let player = if eq_ci(owner_s, "your library") {
@@ -7673,12 +7612,12 @@ fn parse_exile_clause(
                         ),
                         false,
                     );
-                    state.last_object = Some((
+                    state.set_last(Some((
                         Ref::Binding {
                             name: "exiled".to_string(),
                         },
                         state.steps.len().saturating_sub(1),
-                    ));
+                    )));
                     return true;
                 }
                 match psel {
@@ -7752,7 +7691,7 @@ fn parse_exile_clause(
             Some(state.single_player_ref().unwrap_or(PlayerRef::EventPlayer)),
         )
     } else if let Some(b) = strip_suffix_word_ci(dur_body, "from its owner's graveyard") {
-        let r = state.it_ref().unwrap_or(Ref::EventObject);
+        let r = state.it().unwrap_or(Ref::EventObject);
         (
             b,
             ZoneMask::GRAVEYARD,
@@ -9061,7 +9000,7 @@ fn parse_sacrifice_clause(
         .or_else(|| strip_suffix_word_ci(clean_sac_lhs, "of your choice"))
         .unwrap_or(clean_sac_lhs);
     if eq_ci(clean_sac, "one of them")
-        && state.last_object.is_none()
+        && state.last().is_none()
         && let Some(tr) = state.trigger
         && let Some(TriggerSubject::Filter { filter }) = &tr.filter.object
     {
@@ -9284,7 +9223,7 @@ fn parse_tap_untap_clause(
     }
     state.push_step(st, true);
     if freeze {
-        let f_sel = state.it_ref().map(|r| ref_to_selector(&r)).unwrap_or(sel);
+        let f_sel = state.it().map(|r| ref_to_selector(&r)).unwrap_or(sel);
         state.push_step(
             make_step(EffectOp::FreezeUntap { duration: None }, f_sel, span),
             false,
@@ -9469,7 +9408,7 @@ fn parse_put_clause(
                     Selector::EventObject
                 } else {
                     state
-                        .it_ref()
+                        .it()
                         .map(|r| ref_to_selector(&r))
                         .unwrap_or(Selector::SelfObj)
                 };
@@ -9706,8 +9645,12 @@ fn parse_put_clause(
                 (parse_opt(opt1_raw, ctx), parse_opt(opt2_raw, ctx))
             {
                 let mut build_mode = |amt: Amount, cid: CounterId| -> Option<ModalMode> {
-                    let mut mstate =
-                        ParserState::new(state.context, state.trigger, state.quoted_compiler);
+                    let mut mstate = ParserState::new(
+                        state.context,
+                        state.trigger,
+                        state.this,
+                        state.quoted_compiler,
+                    );
                     let obj =
                         parse_object_selector(target_raw, ZoneMask::BATTLEFIELD, ctx, &mut mstate)?;
                     let mut st = make_step(
@@ -10584,7 +10527,7 @@ fn parse_put_clause(
                 || eq_ci(src_raw, "them")
                 || eq_ci(src_raw, "those cards")
             {
-                state.it_ref().map(|r| ref_to_selector(&r))
+                state.it().map(|r| ref_to_selector(&r))
             } else {
                 parse_object_selector(src_raw, ZoneMask::GRAVEYARD, ctx, state)
                     .map(ParsedObj::into_selector)
@@ -11496,7 +11439,7 @@ fn parse_prevent_damage_clause(
                     false,
                 );
                 if let Some(index) = target_idx {
-                    state.last_object = Some((Ref::Target { index }, state.steps.len() - 1));
+                    state.set_last(Some((Ref::Target { index }, state.steps.len() - 1)));
                 }
                 return true;
             }
@@ -11988,7 +11931,7 @@ fn parse_exchange_clause(
             );
             st.bind_as = Some(bname.clone());
             state.push_step(st, false);
-            state.last_object = Some((Ref::Binding { name: bname }, idx));
+            state.set_last(Some((Ref::Binding { name: bname }, idx)));
             return true;
         }
     }
@@ -12205,7 +12148,7 @@ fn parse_reveal_clause(
         || eq_ci(t, "reveal that card")
         || eq_ci(t, "reveal them")
         || eq_ci(t, "reveal those cards"))
-        && let Some(r) = state.it_ref()
+        && let Some(r) = state.it()
     {
         let mut st = make_step(
             EffectOp::Reveal {
@@ -13109,7 +13052,7 @@ fn parse_choose_clause(
             }));
             let idx = state.add_target(sp);
             let step_idx = state.steps.len();
-            state.last_object = Some((Ref::Target { index: idx }, step_idx));
+            state.set_last(Some((Ref::Target { index: idx }, step_idx)));
             return true;
         }
         ctx.interner.rollback(cp);
@@ -13133,7 +13076,7 @@ fn parse_choose_clause(
         }));
         let idx = (state.targets.len() - 1) as u16;
         let step_idx = state.steps.len();
-        state.last_object = Some((Ref::Target { index: idx }, step_idx));
+        state.set_last(Some((Ref::Target { index: idx }, step_idx)));
         return true;
     }
     if let Some(rest) = strip_prefix_word_ci(t, "choose")
@@ -13149,7 +13092,7 @@ fn parse_choose_clause(
         };
         if let Some(ParsedObj::Target(idx)) = parse_object_selector(rest, dz, ctx, state) {
             let step_idx = state.steps.len();
-            state.last_object = Some((Ref::Target { index: idx }, step_idx));
+            state.set_last(Some((Ref::Target { index: idx }, step_idx)));
             return true;
         }
     }
@@ -13295,7 +13238,7 @@ fn parse_copy_imperative(
             false,
         );
         if let Some(idx) = target_idx {
-            state.last_object = Some((Ref::Target { index: idx }, step_idx));
+            state.set_last(Some((Ref::Target { index: idx }, step_idx)));
         }
         return true;
     }
@@ -13397,18 +13340,11 @@ fn parse_damage_or_object_predicate(
                            ctx: &mut ParseCtx<'_>,
                            state: &mut ParserState<'_>|
          -> Option<Selector> {
-            if eq_ci(src_raw, "~") || eq_ci(src_raw, "it") {
-                if eq_ci(src_raw, "it") {
-                    Some(state.it_ref().map(|r| ref_to_selector(&r)).unwrap_or({
-                        if state.in_trigger_context() {
-                            Selector::EventObject
-                        } else {
-                            Selector::SelfObj
-                        }
-                    }))
-                } else {
-                    Some(Selector::SelfObj)
-                }
+            if eq_ci(src_raw, "it") {
+                return state.who_deals().map(|r| ref_to_selector(&r));
+            }
+            if eq_ci(src_raw, "~") {
+                Some(Selector::SelfObj)
             } else {
                 parse_object_selector(src_raw, ZoneMask::BATTLEFIELD, ctx, state)
                     .map(ParsedObj::into_selector)
@@ -13480,18 +13416,20 @@ fn parse_damage_or_object_predicate(
         if let Some(after_eq) = strip_prefix_word_ci(after_deals, "damage equal to")
             && let Some(src_sel) = resolve_src(src_raw, ctx, state)
         {
+            state.now_does(&src_sel);
             handled_eq = true;
-            let prev_last = state.last_object.clone();
             match &src_sel {
                 Selector::Target { index } => {
-                    state.last_object = Some((Ref::Target { index: *index }, state.steps.len()));
+                    state.set_last(Some((Ref::Target { index: *index }, state.steps.len())));
                 }
-                Selector::EventObject if state.last_object.is_none() => {
-                    state.last_object = Some((Ref::EventObject, state.steps.len()));
+                Selector::EventObject if state.last().is_none() => {
+                    state.set_last(Some((Ref::EventObject, state.steps.len())));
                 }
                 Selector::Binding { name } => {
-                    state.last_object =
-                        Some((Ref::Binding { name: name.clone() }, state.steps.len()));
+                    state.set_last(Some((
+                        Ref::Binding { name: name.clone() },
+                        state.steps.len(),
+                    )));
                 }
                 _ => {}
             }
@@ -13532,7 +13470,6 @@ fn parse_damage_or_object_predicate(
                 }
                 state.rollback(mark_try, ctx);
             }
-            state.last_object = prev_last;
             if let Some((amt, recip_sel, or_pw)) = matched {
                 let src_ref = match &src_sel {
                     Selector::Target { index } => Some(Ref::Target { index: *index }),
@@ -13565,7 +13502,7 @@ fn parse_damage_or_object_predicate(
                 if recip_allows_player && let Some(sref) = src_ref {
                     let step_idx = state.steps.len();
                     state.push_step(st, false);
-                    state.last_object = Some((sref, step_idx));
+                    state.set_last(Some((sref, step_idx)));
                 } else {
                     state.push_step(st, true);
                 }
@@ -13577,10 +13514,10 @@ fn parse_damage_or_object_predicate(
             && let Some(eq_pos) = find_word_ci(after_to, " equal to ")
             && let Some(src_sel) = resolve_src(src_raw, ctx, state)
         {
+            state.now_does(&src_sel);
             handled_eq = true;
             let recip_s = after_to[..eq_pos].trim();
             let amt_s = after_to[eq_pos + " equal to ".len()..].trim();
-            let prev_last = state.last_object.clone();
             let loop_kind = if eq_ci(recip_s, "each player") {
                 Some(LoopPlayersKind::EachPlayer)
             } else if eq_ci(recip_s, "each opponent") {
@@ -13600,7 +13537,6 @@ fn parse_damage_or_object_predicate(
                 let parsed_amt = parse_amount_str(amt_s, ctx, state);
                 state.is_each_loop = prev_loop;
                 if let Some(amt) = parsed_amt {
-                    state.last_object = prev_last;
                     let mut inner = make_step(
                         EffectOp::Damage {
                             source: if matches!(src_sel, Selector::SelfObj) {
@@ -13643,7 +13579,6 @@ fn parse_damage_or_object_predicate(
             } else if let Some(recip_sel) = parse_any_recipient_selector(recip_s, ctx, state)
                 && let Some(amt) = parse_amount_str(amt_s, ctx, state)
             {
-                state.last_object = prev_last;
                 let mut st = make_step(
                     EffectOp::Damage {
                         source: if matches!(src_sel, Selector::SelfObj) {
@@ -13667,7 +13602,6 @@ fn parse_damage_or_object_predicate(
                 state.push_step(st, true);
                 return true;
             }
-            state.last_object = prev_last;
         }
         if handled_eq {
             state.rollback(mark_dmg, ctx);
@@ -13678,6 +13612,7 @@ fn parse_damage_or_object_predicate(
             if let Some(src_sel) = resolve_src(src_raw, ctx, state)
                 && let Some(amt) = parse_amount_str(amt_raw, ctx, state)
             {
+                state.now_does(&src_sel);
                 // Check divided damage: "divided as you choose among <target_spec>"
                 if let Some(after_div) = strip_prefix_word_ci(rest, "divided as you choose among") {
                     let toks = tokenize(after_div, 0);
@@ -13913,7 +13848,7 @@ fn parse_damage_or_object_predicate(
                         );
                         return true;
                     } else if eq_ci(recip_clean, "that creature or planeswalker") {
-                        let Some(sel) = state.it_ref().map(|r| ref_to_selector(&r)) else {
+                        let Some(sel) = state.it().map(|r| ref_to_selector(&r)) else {
                             state.rollback(mark_dmg, ctx);
                             return false;
                         };
@@ -15657,11 +15592,15 @@ fn parse_player_or_object_subject_clause(
             {
                 let pred_s = clean_who[toks[used].span.start as usize..].trim();
                 let initial_targets_len = state.targets.len();
-                let mut sub_state =
-                    ParserState::new(state.context, state.trigger, state.quoted_compiler);
+                let mut sub_state = ParserState::new(
+                    state.context,
+                    state.trigger,
+                    state.this,
+                    state.quoted_compiler,
+                );
                 sub_state.is_each_loop = true;
                 sub_state.targets = state.targets.clone();
-                sub_state.last_object = state.last_object.clone();
+                sub_state.mentions = state.mentions.clone();
                 sub_state.last_player = Some(Selector::PlayerRef {
                     player: PlayerRef::EachLoopPlayer,
                 });
@@ -15735,11 +15674,15 @@ fn parse_player_or_object_subject_clause(
         {
             let mark = state.mark(ctx);
             let initial_targets_len = state.targets.len();
-            let mut sub_state =
-                ParserState::new(state.context, state.trigger, state.quoted_compiler);
+            let mut sub_state = ParserState::new(
+                state.context,
+                state.trigger,
+                state.this,
+                state.quoted_compiler,
+            );
             sub_state.is_each_loop = true;
             sub_state.targets = state.targets.clone();
-            sub_state.last_object = state.last_object.clone();
+            sub_state.mentions = state.mentions.clone();
             sub_state.last_player = Some(Selector::PlayerRef {
                 player: PlayerRef::EachLoopPlayer,
             });
@@ -15823,11 +15766,15 @@ fn parse_player_or_object_subject_clause(
         {
             let mark = state.mark(ctx);
             let initial_targets_len = state.targets.len();
-            let mut sub_state =
-                ParserState::new(state.context, state.trigger, state.quoted_compiler);
+            let mut sub_state = ParserState::new(
+                state.context,
+                state.trigger,
+                state.this,
+                state.quoted_compiler,
+            );
             sub_state.is_each_loop = true;
             sub_state.targets = state.targets.clone();
-            sub_state.last_object = state.last_object.clone();
+            sub_state.mentions = state.mentions.clone();
             sub_state.last_player = Some(Selector::PlayerRef {
                 player: PlayerRef::EachLoopPlayer,
             });
@@ -15913,11 +15860,15 @@ fn parse_player_or_object_subject_clause(
         {
             let mark = state.mark(ctx);
             let initial_targets_len = state.targets.len();
-            let mut sub_state =
-                ParserState::new(state.context, state.trigger, state.quoted_compiler);
+            let mut sub_state = ParserState::new(
+                state.context,
+                state.trigger,
+                state.this,
+                state.quoted_compiler,
+            );
             sub_state.is_each_loop = true;
             sub_state.targets = state.targets.clone();
-            sub_state.last_object = state.last_object.clone();
+            sub_state.mentions = state.mentions.clone();
             sub_state.last_player = Some(Selector::PlayerRef {
                 player: PlayerRef::EachLoopPlayer,
             });
@@ -16027,11 +15978,15 @@ fn parse_player_or_object_subject_clause(
         {
             let mark = state.mark(ctx);
             let initial_targets_len = state.targets.len();
-            let mut sub_state =
-                ParserState::new(state.context, state.trigger, state.quoted_compiler);
+            let mut sub_state = ParserState::new(
+                state.context,
+                state.trigger,
+                state.this,
+                state.quoted_compiler,
+            );
             sub_state.is_each_loop = true;
             sub_state.targets = state.targets.clone();
-            sub_state.last_object = state.last_object.clone();
+            sub_state.mentions = state.mentions.clone();
             sub_state.last_player = Some(Selector::PlayerRef {
                 player: PlayerRef::EachLoopPlayer,
             });
@@ -16108,10 +16063,15 @@ fn parse_player_or_object_subject_clause(
         };
         let mark = state.mark(ctx);
         let initial_targets_len = state.targets.len();
-        let mut sub_state = ParserState::new(state.context, state.trigger, state.quoted_compiler);
+        let mut sub_state = ParserState::new(
+            state.context,
+            state.trigger,
+            state.this,
+            state.quoted_compiler,
+        );
         sub_state.is_each_loop = true;
         sub_state.targets = state.targets.clone();
-        sub_state.last_object = state.last_object.clone();
+        sub_state.mentions = state.mentions.clone();
         sub_state.last_player = Some(Selector::PlayerRef {
             player: PlayerRef::EachLoopPlayer,
         });
@@ -16622,7 +16582,7 @@ fn parse_what_a_player_does(
     if eq_ci(pred, "exert ~") || eq_ci(pred, "exert it") {
         let tgt = if eq_ci(pred, "exert it") {
             state
-                .it_ref()
+                .it()
                 .map(|r| ref_to_selector(&r))
                 .unwrap_or(Selector::SelfObj)
         } else {
@@ -16697,14 +16657,14 @@ fn parse_what_a_player_does(
     {
         let (obj_s, dur) = parse_duration_suffix(after_same);
         let obj_clean = obj_s.trim();
-        let name_ref = if let Some((r, _)) = &state.last_object
-            && (eq_ci(obj_clean, "it")
-                || eq_ci(obj_clean, "that creature")
-                || eq_ci(obj_clean, "that permanent")
-                || eq_ci(obj_clean, "that card")
-                || eq_ci(obj_clean, "that spell"))
+        let name_ref = if (eq_ci(obj_clean, "it")
+            || eq_ci(obj_clean, "that creature")
+            || eq_ci(obj_clean, "that permanent")
+            || eq_ci(obj_clean, "that card")
+            || eq_ci(obj_clean, "that spell"))
+            && let Some(r) = state.whose(obj_clean)
         {
-            r.clone()
+            r
         } else {
             Ref::SelfObj
         };
@@ -17490,15 +17450,14 @@ fn parse_prefixed_or_conditional_clause(
     {
         let before = state.steps.len();
         let before_t = state.targets.len();
-        let saved_obj = state.last_object.clone();
         let saved_x = state.defined_x.clone();
         let mark = state.mark(ctx);
-        state.last_object = Some((
+        state.set_last(Some((
             Ref::Binding {
                 name: "revealed".to_string(),
             },
             before,
-        ));
+        )));
         let ok = if let Some((left, x_expr)) = split_where_x_is(body.trim())
             && let Some(x_amt) = parse_amount_str(x_expr, ctx, state)
         {
@@ -17522,7 +17481,6 @@ fn parse_prefixed_or_conditional_clause(
             }
             return true;
         }
-        state.last_object = saved_obj;
         state.rollback(mark, ctx);
     }
 
@@ -17750,11 +17708,15 @@ fn parse_prefixed_or_conditional_clause(
         )) = loop_spec
         {
             let initial_targets_len = state.targets.len();
-            let mut sub_state =
-                ParserState::new(state.context, state.trigger, state.quoted_compiler);
+            let mut sub_state = ParserState::new(
+                state.context,
+                state.trigger,
+                state.this,
+                state.quoted_compiler,
+            );
             sub_state.is_each_loop = true;
             sub_state.targets = state.targets.clone();
-            sub_state.last_object = state.last_object.clone();
+            sub_state.mentions = state.mentions.clone();
             sub_state.last_player = Some(Selector::PlayerRef {
                 player: PlayerRef::EachLoopPlayer,
             });
@@ -17817,12 +17779,12 @@ fn parse_prefixed_or_conditional_clause(
                     );
                     st.bind_as = Some("chosen_by_loop".to_string());
                     let idx = state.steps.len();
-                    state.last_object = Some((
+                    state.set_last(Some((
                         Ref::Binding {
                             name: "chosen_by_loop".to_string(),
                         },
                         idx,
-                    ));
+                    )));
                     state.steps.push(st);
                     return true;
                 }
@@ -17892,8 +17854,7 @@ fn parse_prefixed_or_conditional_clause(
                             }
                             sp.max = 99;
                             let idx = state.add_target(sp);
-                            state.last_object =
-                                Some((Ref::Target { index: idx }, state.steps.len()));
+                            state.set_last(Some((Ref::Target { index: idx }, state.steps.len())));
                             return true;
                         } else {
                             false
@@ -17984,9 +17945,9 @@ fn parse_prefixed_or_conditional_clause(
     if eq_ci(
         t,
         "for each of them, exile the top card of your library, then ~ deals damage equal to that card's mana value to that permanent or player",
-    ) && let Some((Ref::Target { index }, _)) = &state.last_object
+    ) && let Some((Ref::Target { index }, _)) = state.last()
     {
-        let idx = *index;
+        let idx = index;
         state.push_step(
             make_step(
                 EffectOp::Damage {
@@ -18005,7 +17966,7 @@ fn parse_prefixed_or_conditional_clause(
             ),
             false,
         );
-        state.last_object = Some((Ref::Target { index: idx }, state.steps.len() - 1));
+        state.set_last(Some((Ref::Target { index: idx }, state.steps.len() - 1)));
         return true;
     }
 
@@ -18050,7 +18011,7 @@ fn parse_prefixed_or_conditional_clause(
     if starts_with_word_ci(t, "for each")
         && let Some((hdr, body)) = split_at_top_level_comma(t)
         && let Some(fe_filter_str) = strip_prefix_word_ci(hdr.trim(), "for each")
-        && state.last_object.is_none()
+        && state.last().is_none()
         && (contains_word_ci(body, "that ")
             || contains_word_ci(body, "it")
             || contains_word_ci(body, "them"))
@@ -18075,7 +18036,7 @@ fn parse_prefixed_or_conditional_clause(
             }
             let before = state.steps.len();
             let mark = state.mark(ctx);
-            state.last_object = Some((Ref::EventObject, 0));
+            state.set_last(Some((Ref::EventObject, 0)));
             if parse_clauses_into(body.trim(), span.start, ctx, state)
                 && state.steps.len() == before + 1
                 && matches!(state.steps[before].subject, Selector::EventObject)
@@ -18084,9 +18045,9 @@ fn parse_prefixed_or_conditional_clause(
                     filter: Box::new(fe_filter),
                 };
                 if let Some(ref b) = state.steps[before].bind_as {
-                    state.last_object = Some((Ref::Binding { name: b.clone() }, before));
+                    state.set_last(Some((Ref::Binding { name: b.clone() }, before)));
                 } else {
-                    state.last_object = None;
+                    state.set_last(None);
                 }
                 return true;
             }
@@ -18162,7 +18123,7 @@ fn parse_prefixed_or_conditional_clause(
         {
             let bname = state.alloc_bind_name("b");
             state.steps[opt_idx].bind_as = Some(bname.clone());
-            state.last_object = Some((Ref::Binding { name: bname }, opt_idx));
+            state.set_last(Some((Ref::Binding { name: bname }, opt_idx)));
         }
         let dies_bind_name = if is_dies_way {
             state.steps[opt_idx].bind_as.clone()
@@ -18219,11 +18180,11 @@ fn parse_prefixed_or_conditional_clause(
     {
         let before = state.steps.len();
         let mark = state.mark(ctx);
-        if let Some((Ref::Binding { .. }, idx)) = &state.last_object
-            && *idx >= state.prev_sentence_step_start
+        if let Some((Ref::Binding { .. }, idx)) = state.last()
+            && idx >= state.prev_sentence_step_start
             && let Some(then0) = state.steps.get(state.prev_sentence_step_start)
         {
-            state.last_object = match &then0.subject {
+            state.set_last(match &then0.subject {
                 Selector::Target { index } => Some((
                     Ref::Target { index: *index },
                     state.prev_sentence_step_start,
@@ -18236,7 +18197,7 @@ fn parse_prefixed_or_conditional_clause(
                     state.prev_sentence_step_start,
                 )),
                 _ => None,
-            };
+            });
         }
         if parse_clauses_into(after, span.start, ctx, state) && state.steps.len() > before {
             let else_steps = state.steps.split_off(before);
@@ -18304,17 +18265,15 @@ fn parse_prefixed_or_conditional_clause(
                 state.steps[opt_idx].gate,
                 Some(StepGate::Condition { .. } | StepGate::Combined { .. })
             );
-        let saved_last_obj = state.last_object.clone();
         if (use_cond_gate
-            || matches!(&state.last_object, Some((Ref::Binding { .. }, idx)) if *idx == opt_idx))
+            || matches!(state.last(), Some((Ref::Binding { .. }, idx)) if idx == opt_idx))
             && let Selector::Binding { ref name } = state.steps[opt_idx].subject
         {
-            state.last_object = Some((Ref::Binding { name: name.clone() }, opt_idx));
+            state.set_last(Some((Ref::Binding { name: name.clone() }, opt_idx)));
         }
         let before = state.steps.len();
         let ok = parse_clauses_into(after, span.start, ctx, state) && state.steps.len() > before;
         if !ok {
-            state.last_object = saved_last_obj;
         } else {
             for st in &mut state.steps[before..] {
                 st.gate = Some(if use_cond_gate {
@@ -18348,7 +18307,7 @@ fn parse_prefixed_or_conditional_clause(
         && let Some((cond_part, body_part)) = split_at_top_level_comma(t)
     {
         let targets_before_cond = state.targets.len();
-        let saved_last_obj_if = state.last_object.clone();
+        let spoken_of = state.mentions.clone();
         let mark = state.mark(ctx);
         if let Some(mut cond) = parse_condition_str(cond_part, ctx, state) {
             let before = state.steps.len();
@@ -18433,7 +18392,7 @@ fn parse_prefixed_or_conditional_clause(
                         ..
                     }
                 ) {
-                    state.last_object = saved_last_obj_if;
+                    state.mentions = spoken_of;
                 }
                 return true;
             }
@@ -18545,9 +18504,10 @@ fn attach_reflexive_trigger(
     let mut sub_state = ParserState::new(
         AbilityContext::Triggered,
         state.trigger,
+        state.this,
         state.quoted_compiler,
     );
-    sub_state.last_object = state.last_object.clone();
+    sub_state.mentions = state.mentions.clone();
     sub_state.last_player = state.last_player.clone();
     sub_state.defined_x = state
         .defined_x
@@ -18661,7 +18621,7 @@ fn parse_delayed_trigger_sentence(
             {
                 let bname = state.alloc_bind_name("b");
                 state.steps[prev_len - 1].bind_as = Some(bname.clone());
-                state.last_object = Some((Ref::Binding { name: bname }, prev_len - 1));
+                state.set_last(Some((Ref::Binding { name: bname }, prev_len - 1)));
             }
             if let Some(mut amt) = parse_amount_str(expr_s, ctx, state) {
                 if let Amount::Stat { ref mut lki, .. } = amt
@@ -18775,7 +18735,7 @@ fn parse_delayed_trigger_sentence(
         matched_hdr = Some(hdr);
         let body_off = (trig_text.len() - body.len()) as u32;
         (tr, body.trim(), trig_base + body_off)
-    } else if state.it_ref().is_some()
+    } else if state.last().is_some()
         && let Some((hdr, body)) = split_at_top_level_comma(trig_text)
         && let Some((kw, after_that)) = strip_prefix_word_ci(hdr, "when that")
             .map(|r| ("when", r))
@@ -18811,6 +18771,7 @@ fn parse_delayed_trigger_sentence(
     let mut sub_state = ParserState::new(
         AbilityContext::Triggered,
         sub_trigger,
+        state.this,
         state.quoted_compiler,
     );
     sub_state.delayed_depth = state.delayed_depth + 1;
@@ -18821,11 +18782,10 @@ fn parse_delayed_trigger_sentence(
             || contains_word_ci(h, "them")
             || contains_word_ci(h, "those")
     });
-    sub_state.last_object = if matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it {
-        Some((Ref::EventObject, 0))
-    } else {
-        state.last_object.clone()
-    };
+    sub_state.mentions.go_on_from(&state.mentions);
+    if matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it {
+        sub_state.set_last(Some((Ref::EventObject, 0)));
+    }
     sub_state.last_player = state.last_player.clone();
     sub_state.defined_x = state.defined_x.clone();
     sub_state.bind_counter = state.bind_counter;
@@ -18845,7 +18805,7 @@ fn parse_delayed_trigger_sentence(
         let tapped = contains_word_ci(eff_text, "tapped");
         let under_your = contains_word_ci(eff_text, "under your control");
         let subj = state
-            .it_ref()
+            .it()
             .map(|r| ref_to_selector(&r))
             .unwrap_or(Selector::Target { index: 0 });
         sub_state.push_step(
@@ -18907,7 +18867,7 @@ fn parse_delayed_trigger_sentence(
     });
     let subj = if is_inline
         && hdr_uses_it
-        && let Some(r) = state.it_ref()
+        && let Some(r) = state.it()
     {
         ref_to_selector(&r)
     } else {
@@ -19471,12 +19431,12 @@ fn try_complete_pending_dig(
         }
         if let Some(st) = state.steps.get_mut(idx) {
             if apply_dig_spec(st, &spec) {
-                state.last_object = Some((
+                state.set_last(Some((
                     Ref::Binding {
                         name: "exiled".to_string(),
                     },
                     idx,
-                ));
+                )));
             }
             return true;
         }
@@ -20403,15 +20363,13 @@ fn parse_wave10_11_sentence(
                         if !cost_parse.defs.is_empty() && cost_parse.unparsed.is_empty() {
                             (cost_parse.defs, Vec::new(), Vec::new())
                         } else {
-                            let saved_obj = state.last_object.clone();
                             let saved_pl = state.last_player.clone();
                             if def_sub
                                 .targets
                                 .first()
                                 .is_some_and(|sp| matches!(sp.kind, magic_ir::TargetKind::Object))
                             {
-                                state.last_object =
-                                    Some((Ref::Target { index: 0 }, state.steps.len()));
+                                state.set_last(Some((Ref::Target { index: 0 }, state.steps.len())));
                             }
                             if !matches!(unless_who, PlayerRef::You | PlayerRef::EventPlayer) {
                                 state.last_player = Some(Selector::PlayerRef {
@@ -20420,7 +20378,6 @@ fn parse_wave10_11_sentence(
                             }
                             let mut eff_sub =
                                 state.parse_sub_effects(&norm_cost, span.start, state.context, ctx);
-                            state.last_object = saved_obj;
                             state.last_player = saved_pl;
                             if eff_sub.unparsed.is_empty() && !eff_sub.steps.is_empty() {
                                 let first_is_obj = def_sub.targets.first().is_some_and(|sp| {
@@ -20656,12 +20613,12 @@ fn parse_wave10_11_sentence(
             } else {
                 let idx = state.steps.len();
                 state.push_step(st, false);
-                state.last_object = Some((
+                state.set_last(Some((
                     Ref::Binding {
                         name: "exiled".to_string(),
                     },
                     idx,
-                ));
+                )));
             }
             return true;
         }
@@ -20864,9 +20821,9 @@ fn parse_wave10_11_sentence(
             || contains_ascii_ci(main_t.as_bytes(), b"the copy")
             || is_exiled_with_self
             || (contains_ascii_ci(main_t.as_bytes(), b"them")
-                && (state.it_ref().is_some() || has_prev_exile_bind))
+                && (state.last().is_some() || has_prev_exile_bind))
             || ((contains_word_ci(main_t, "play it") || contains_word_ci(main_t, "cast it"))
-                && (state.it_ref().is_some() || has_prev_exile_bind))
+                && (state.last().is_some() || has_prev_exile_bind))
         {
             let prev_exile_bind = state.steps.last().and_then(|s| {
                 if matches!(s.op, EffectOp::Exile { .. }) {
@@ -20956,7 +20913,7 @@ fn parse_wave10_11_sentence(
                 }
             } else {
                 state
-                    .it_ref()
+                    .it()
                     .map(|r| ref_to_selector(&r))
                     .unwrap_or_else(|| Selector::Binding {
                         name: "exiled".to_string(),
@@ -21617,7 +21574,7 @@ fn parse_wave10_11_sentence(
         if let Some(obj) = parse_object_selector(tgt_part, ZoneMask::STACK, ctx, state) {
             let track = matches!(obj, ParsedObj::Target(_));
             if let ParsedObj::Target(idx) = &obj {
-                state.last_object = Some((Ref::Target { index: *idx }, state.steps.len()));
+                state.set_last(Some((Ref::Target { index: *idx }, state.steps.len())));
             }
             let sel = obj.into_selector();
             let mut st = make_step(
@@ -21657,7 +21614,7 @@ fn parse_wave10_11_sentence(
         if let Some(obj) = parse_object_selector(tgt_part, ZoneMask::STACK, ctx, state) {
             let track = matches!(obj, ParsedObj::Target(_));
             if let ParsedObj::Target(idx) = &obj {
-                state.last_object = Some((Ref::Target { index: *idx }, state.steps.len()));
+                state.set_last(Some((Ref::Target { index: *idx }, state.steps.len())));
             }
             let sel = obj.into_selector();
             let mut st = make_step(
@@ -21765,7 +21722,7 @@ fn parse_wave10_11_sentence(
                     (
                         r,
                         PlayerRef::ControllerOf {
-                            of: Box::new(state.it_ref().unwrap_or(Ref::EventObject)),
+                            of: Box::new(state.it().unwrap_or(Ref::EventObject)),
                         },
                     )
                 })
@@ -21942,7 +21899,7 @@ fn parse_wave10_11_sentence(
             state.push_step(st, false);
             state.last_optional_step = Some(idx);
             if is_exile_from {
-                state.last_object = Some((Ref::EventObject, idx));
+                state.set_last(Some((Ref::EventObject, idx)));
             }
             if is_tap_x {
                 state.defined_x = Some(Amount::CountedThisWay {
@@ -22263,10 +22220,8 @@ fn parse_extra_precon_ops(
         }
     }
     if eq_ci(t, "flip ~") || eq_ci(t, "flip it") {
-        let subj = state
-            .it_ref()
-            .map(|r| ref_to_selector(&r))
-            .unwrap_or(Selector::SelfObj);
+        let it = eq_ci(t, "flip it").then(|| state.it()).flatten();
+        let subj = it.map_or(Selector::SelfObj, |r| ref_to_selector(&r));
         state.push_step(make_step(EffectOp::Flip, subj, span), false);
         return true;
     }
@@ -22277,7 +22232,7 @@ fn parse_extra_precon_ops(
     {
         let subj = if eq_ci(t, "prepare it") || eq_ci(t, "it becomes prepared") {
             state
-                .it_ref()
+                .it()
                 .map(|r| ref_to_selector(&r))
                 .unwrap_or(Selector::SelfObj)
         } else {
@@ -22308,7 +22263,7 @@ fn parse_extra_precon_ops(
     {
         let subj = if starts_with_word_ci(t, "it") || eq_ci(t, "unprepare it") {
             state
-                .it_ref()
+                .it()
                 .map(|r| ref_to_selector(&r))
                 .unwrap_or(Selector::SelfObj)
         } else {
@@ -22340,7 +22295,7 @@ fn parse_extra_precon_ops(
             let subj = if eq_ci(subj_s, "~") || eq_ci(subj_s, "it") {
                 Some(if eq_ci(subj_s, "it") {
                     state
-                        .it_ref()
+                        .it()
                         .map(|r| ref_to_selector(&r))
                         .unwrap_or(Selector::SelfObj)
                 } else {
@@ -22573,7 +22528,7 @@ fn parse_extra_precon_ops(
         || eq_ci(t, "if that creature would die this turn, exile it instead")
     {
         let subj = state
-            .it_ref()
+            .it()
             .map(|r| ref_to_selector(&r))
             .unwrap_or(Selector::EventObject);
         state.push_step(
@@ -24517,7 +24472,7 @@ fn parse_batch3_effect_ops(
     }
     if eq_ci(t, "if it doesn't have suspend, it gains suspend") {
         let subj = state
-            .it_ref()
+            .it()
             .map(|r| ref_to_selector(&r))
             .unwrap_or(Selector::EventObject);
         let mut op = make_empty_grant(Duration::Permanent);
@@ -25248,7 +25203,40 @@ fn parse_effects_inner_with_cond(
     ctx: &mut ParseCtx<'_>,
     quoted_compiler: &dyn QuotedAbilityCompiler,
 ) -> EffectParse {
-    let mut state = ParserState::new(context, trigger, quoted_compiler);
+    parse_effects_going_on(
+        text,
+        offset,
+        context,
+        trigger,
+        trigger_cond,
+        None,
+        ctx,
+        quoted_compiler,
+    )
+}
+
+/// `spoken_of`: what the ability has spoken of before this part of it.
+#[allow(clippy::too_many_arguments)]
+fn parse_effects_going_on(
+    text: &str,
+    offset: u32,
+    context: AbilityContext,
+    trigger: Option<&TriggerDef>,
+    trigger_cond: Option<&Condition>,
+    spoken_of: Option<&Mentions>,
+    ctx: &mut ParseCtx<'_>,
+    quoted_compiler: &dyn QuotedAbilityCompiler,
+) -> EffectParse {
+    let mut state = ParserState::new(context, trigger, ctx.characteristics.types, quoted_compiler);
+    if let Some(paid) = &ctx.paid_with {
+        state.mentions.was_paid_with(paid.clone());
+    }
+    if let Some(cond) = trigger_cond {
+        state.mentions.spoken_of_in(cond);
+    }
+    if let Some(before) = spoken_of {
+        state.mentions.go_on_from(before);
+    }
     state.trigger_had_counter = match trigger_cond {
         Some(Condition::Compare { left, .. }) => match &**left {
             Amount::CountersOn {
@@ -25922,7 +25910,7 @@ fn parse_sentences_into(
                     "you may cast the copy without paying its mana cost",
                 )
                 && let Some(cond) = parse_condition_str(cond_s.trim(), ctx, state)
-                && let Some((Ref::Binding { name: bname }, _)) = &state.last_object
+                && let Some((Ref::Binding { name: bname }, _)) = state.last()
             {
                 let mut st = make_step(
                     EffectOp::CastFree {
@@ -26908,10 +26896,14 @@ fn parse_sentences_into(
                     end_idx += 1;
                 }
                 let initial_targets_len = state.targets.len();
-                let mut sub_state =
-                    ParserState::new(state.context, state.trigger, state.quoted_compiler);
+                let mut sub_state = ParserState::new(
+                    state.context,
+                    state.trigger,
+                    state.this,
+                    state.quoted_compiler,
+                );
                 sub_state.targets = state.targets.clone();
-                sub_state.last_object = state.last_object.clone();
+                sub_state.mentions = state.mentions.clone();
                 sub_state.last_player = state.last_player.clone();
                 sub_state.defined_x = state.defined_x.clone();
                 sub_state.bind_counter = state.bind_counter;
@@ -27000,8 +26992,7 @@ fn parse_sentences_into(
                 if is_player {
                     state.last_player = Some(Selector::Target { index: idx });
                 } else {
-                    state.last_object =
-                        Some((Ref::Target { index: idx }, sent.span.start as usize));
+                    state.set_last(Some((Ref::Target { index: idx }, sent.span.start as usize)));
                 }
                 sent_idx += 1;
                 continue;
@@ -27147,7 +27138,6 @@ fn parse_sentences_into(
                 );
             let is_single_search = prev_s_end == prev_s_start + 1
                 && matches!(state.steps[prev_s_start].op, EffectOp::Search { .. });
-            let saved_last_obj = state.last_object.clone();
             if (is_single_copy_or_token
                 || matches!(state.steps[prev_s_start].op, EffectOp::Move { .. }))
                 && matches!(
@@ -27156,7 +27146,7 @@ fn parse_sentences_into(
                 )
                 && let Selector::Target { index } = state.steps[prev_s_start].subject
             {
-                state.last_object = Some((Ref::Target { index }, prev_s_start));
+                state.set_last(Some((Ref::Target { index }, prev_s_start)));
             }
             if let Some(cond) = parse_condition_str(cond_part, ctx, state) {
                 let prev_t_start = state.prev_sentence_target_start;
@@ -27195,7 +27185,6 @@ fn parse_sentences_into(
                             else_amt,
                         }));
                         state.rollback(mark_inst, ctx);
-                        state.last_object = saved_last_obj;
                         sent_idx += 1;
                         continue;
                     }
@@ -27227,12 +27216,12 @@ fn parse_sentences_into(
                             && state.steps[prev_s_end].bind_as.is_some()
                         {
                             state.steps[prev_s_end].bind_as = Some(b0.clone());
-                            state.last_object = Some((Ref::Binding { name: b0 }, prev_s_start));
+                            state.set_last(Some((Ref::Binding { name: b0 }, prev_s_start)));
                         } else if let Some(b1) = state.steps[prev_s_end].bind_as.clone()
                             && state.steps[prev_s_start].bind_as.is_none()
                         {
                             state.steps[prev_s_start].bind_as = Some(b1.clone());
-                            state.last_object = Some((Ref::Binding { name: b1 }, prev_s_end));
+                            state.set_last(Some((Ref::Binding { name: b1 }, prev_s_end)));
                         }
                     }
                     let mut neg_cond = Condition::Not {
@@ -27273,7 +27262,6 @@ fn parse_sentences_into(
                 }
                 state.rollback(mark_inst, ctx);
             }
-            state.last_object = saved_last_obj;
         }
 
         if try_complete_pending_dig(s_text, ctx, state) {
@@ -27285,35 +27273,32 @@ fn parse_sentences_into(
             && let Some(rt) = last_step.reflexive_trigger.as_mut()
             && !rt.effect.is_empty()
             && (!rt.targets.is_empty() || rt.effect.iter().any(|s| s.bind_as.is_some()))
-            && (starts_with_word_ci(s_text, "it ")
-                || starts_with_word_ci(s_text, "it's ")
-                || starts_with_word_ci(s_text, "they ")
-                || starts_with_word_ci(s_text, "that creature ")
-                || starts_with_word_ci(s_text, "that permanent ")
-                || starts_with_word_ci(s_text, "that artifact "))
+            && it::speaks_back(s_text)
             && !contains_word_ci(s_text, "this ")
         {
             let mut sub_state = ParserState::new(
                 AbilityContext::Triggered,
                 state.trigger,
+                state.this,
                 state.quoted_compiler,
             );
             sub_state.targets = rt.targets.clone();
             sub_state.steps = rt.effect.clone();
+            sub_state.mentions.go_on_from(&state.mentions);
             sub_state.bind_counter = state.bind_counter;
             sub_state.defined_x = state.defined_x.clone();
             if let Some(bind) = rt.effect.iter().rev().find_map(|s| s.bind_as.as_ref()) {
-                sub_state.last_object = Some((
+                sub_state.set_last(Some((
                     Ref::Binding { name: bind.clone() },
                     sent.span.start as usize,
-                ));
+                )));
             } else if !rt.targets.is_empty() {
-                sub_state.last_object = Some((
+                sub_state.set_last(Some((
                     Ref::Target {
                         index: (rt.targets.len() - 1) as u16,
                     },
                     sent.span.start as usize,
-                ));
+                )));
             }
             let rt_mark = sub_state.mark(ctx);
             let parsed_rt = parse_core_imperative(s_text, sent.span, ctx, &mut sub_state) || {
@@ -27745,7 +27730,8 @@ fn parse_expanded_modal_inner(
                 .or_else(|| strip_suffix_word_ci(c_part_raw.trim(), "as you cast ~"))
                 .or_else(|| strip_suffix_word_ci(c_part_raw.trim(), "as you activate this ability"))
                 .unwrap_or(c_part_raw.trim());
-            let mut st = ParserState::new(context, trigger, quoted_compiler);
+            let mut st =
+                ParserState::new(context, trigger, ctx.characteristics.types, quoted_compiler);
             if let Some(cond) = parse_condition_str(c_part, ctx, &mut st) {
                 let act_low = act_part.to_ascii_lowercase();
                 let all = u16::try_from(bullets.len()).ok()?;
@@ -27899,7 +27885,12 @@ fn parse_spell_face_inner(
     }
 
     // Standard non-modal spell: parse each line in sequence sharing ParserState so "that creature" / "if you do" work across lines!
-    let mut state = ParserState::new(AbilityContext::Spell, None, quoted_compiler);
+    let mut state = ParserState::new(
+        AbilityContext::Spell,
+        None,
+        ctx.characteristics.types,
+        quoted_compiler,
+    );
     let mut all_sentences = Vec::new();
     for line in lines {
         let trimmed = line.body.trim();

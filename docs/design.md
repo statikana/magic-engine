@@ -26,6 +26,8 @@ What a card gives to something else (a token's "Sacrifice this token: Add {C}", 
 
 **Where an ability works** (CR 113.6) is decided once the ability is read, in `works_in.rs`: from what it says, from what can only be paid or happen somewhere else, and from where it moves its own card. The parser doesn't have to think of it.
 
+**What "it" means** is decided in one place too, `parser/it.rs`. Everything the text speaks of goes on a list, with what it is and where it is by then: what the event is about, what the condition names, what the cost was paid with, targets, tokens, cards that were moved. "It", "that creature" and "them" are the last thing on it that the word fits and that this can be done to. If nothing fits, the card isn't automatic. `names.rs` keeps the names steps give to what they did something to.
+
 **A card says when it isn't understood.** Whatever is missing counts as nothing or as 0 in a game, without a word, so three checks look for it. A card one of them finds something on isn't automatic: a spell or a rule that was only half read is left to the players, and what's triggered or activated does what it can.
 
 - **Every word is read** (`unread_words.rs`). Each word is swapped for a nonsense one and the card is compiled again. If it still comes out the same, nobody read that word. Words that only say again what the rest says are in `harmless.txt`, each group with its reason. `magic-cli unread-words` lists the others.

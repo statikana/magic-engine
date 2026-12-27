@@ -11,9 +11,10 @@ use crate::intern::normalize_counter_name;
 use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokenize};
 use crate::parser::ParseCtx;
 use crate::parser::filter::{
-    CursorExt, FilterOpts, ParserScope, PronounSubject, parse_color_word, parse_mana_color_word,
+    CursorExt, FilterOpts, ParserScope, parse_color_word, parse_mana_color_word,
     parse_object_filter, parse_object_filter_exact, singular_subtype,
 };
+use crate::parser::it::{self, Need, Noun, Word};
 
 /// Parses an unsigned small number from digits or English number words (`zero`..`fifty`, `a`, `an`).
 pub fn parse_small_number(raw: &str) -> Option<i32> {
@@ -112,62 +113,29 @@ pub fn parse_ref(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Ref, 
         cur.bump();
         return Some((Ref::AttachedTo, cur.pos()));
     }
-    if cur.eat_words(&["the", "exiled", "card"])
-        && scope.in_trigger_context()
-        && !scope.trigger_event_is_exile()
-        && scope.it_ref().is_none()
-    {
-        return Some((Ref::LinkedExile, cur.pos()));
+    if cur.eat_words(&["the", "exiled", "card"]) {
+        return Some((it::exiled_card(scope), cur.pos()));
     }
     if cur.eat_ci("it") || cur.eat_ci("them") || cur.eat_ci("they") {
-        let r = scope
-            .it_ref()
-            .unwrap_or(match scope.default_pronoun_subject() {
-                PronounSubject::AttachedTo => Ref::AttachedTo,
-                PronounSubject::SelfObj => Ref::SelfObj,
-            });
+        let r = it::meant(scope, Word::It);
         return Some((r, cur.pos()));
     }
-    if let Some(it) = scope.it_ref()
-        && cur
-            .try_parse(|c| {
-                if c.eat_ci("the")
-                    && let Some(noun) = c.peek()
-                    && is_self_noun(noun.raw)
-                {
-                    c.bump();
-                    Some(it.clone())
-                } else {
-                    None
-                }
-            })
-            .is_some()
-    {
-        return Some((it, cur.pos()));
+    // "The creature", "the token": what was spoken of.
+    if let Some(called) = cur.try_parse(|c| {
+        c.eat_ci("the").then_some(())?;
+        let noun = c.bump()?;
+        is_self_noun(noun.raw).then(|| Noun::of(noun.raw))
+    }) {
+        let of = scope.meant(Word::The(called), Need::Nothing)?;
+        return Some((of, cur.pos()));
     }
     if (cur.eat_ci("that") || cur.eat_ci("those"))
         && let Some(noun) = cur.peek()
         && is_self_noun(noun.raw)
     {
         cur.bump();
-        // "Whenever a player casts a creature spell, destroy all Reflections. ... that spell's mana
-        // value": none of those is a spell.
-        let the_one_cast = noun.eq_ci("spell") && !scope.has_a_spell_as_target();
-        let it_opt = scope.it_ref().filter(|r| {
-            let another = matches!(r, Ref::SelfObj | Ref::AttachedTo)
-                || (the_one_cast && matches!(r, Ref::Binding { .. }));
-            !(another && scope.in_trigger_context() && scope.trigger_matches_that_noun(noun.raw))
-        });
-        let r = it_opt.unwrap_or_else(|| {
-            if scope.in_trigger_context()
-                && (!scope.trigger_targets_self() || noun.eq_ci("spell") || noun.eq_ci("ability"))
-            {
-                Ref::EventObject
-            } else {
-                Ref::SelfObj
-            }
-        });
-        return Some((r, cur.pos()));
+        let of = scope.meant(Word::That(Noun::of(noun.raw)), Need::Nothing)?;
+        return Some((of, cur.pos()));
     }
     if cur.eat_ci("target") {
         // Basic fallback for "target creature" when referencing target 0
@@ -192,16 +160,7 @@ pub(crate) fn parse_compared_with(
             c.bump();
         })
     }
-    let it = || {
-        let of_the_event = || match (scope.in_trigger_context(), scope.trigger_targets_self()) {
-            (true, false) => Some(Ref::EventObject),
-            (true, true) => Some(Ref::SelfObj),
-            _ => None,
-        };
-        let attached = scope.default_pronoun_subject() == PronounSubject::AttachedTo;
-        let it = scope.it_ref().or(attached.then_some(Ref::AttachedTo));
-        it.or_else(of_the_event)
-    };
+    let it = |word| scope.meant(word, Need::Nothing);
     let paid = |c: &mut TokenCursor<'_>, how: &str| {
         c.try_parse(|c| {
             let _ = c.eat_ci("the");
@@ -229,20 +188,18 @@ pub(crate) fn parse_compared_with(
         c.eat_ci("exiled").then_some(())?;
         noun(c)
     }) {
-        return Some(if scope.has_prior_step() {
-            it()?
-        } else {
-            Ref::LinkedExile
-        });
+        return Some(it::exiled_card(scope));
     }
     if cur.eat_ci("it") || cur.eat_ci("them") {
-        return it();
+        return it(Word::It);
     }
-    if let Some(()) = cur.try_parse(|c| {
+    if let Some(called) = cur.try_parse(|c| {
         (c.eat_ci("that") || c.eat_ci("those")).then_some(())?;
-        noun(c)
+        let called = Noun::of(c.peek()?.raw);
+        noun(c)?;
+        Some(called)
     }) {
-        return it();
+        return it(Word::That(called));
     }
     if cur.peek().is_some_and(|t| t.eq_ci("target")) {
         return None;
@@ -337,11 +294,11 @@ pub fn parse_player_ref(
         ));
     }
     if cur.eat_words(&["its", "controller"]) {
-        let base = scope.it_ref().unwrap_or(Ref::SelfObj);
+        let base = it::meant(scope, Word::It);
         return Some((PlayerRef::ControllerOf { of: Box::new(base) }, cur.pos()));
     }
     if cur.eat_words(&["its", "owner"]) {
-        let base = scope.it_ref().unwrap_or(Ref::SelfObj);
+        let base = it::meant(scope, Word::It);
         return Some((PlayerRef::OwnerOf { of: Box::new(base) }, cur.pos()));
     }
     if let Some((r, used)) = parse_ref(tokens, scope) {
@@ -1024,8 +981,11 @@ fn parse_amount_term(
     // "<ref>'s (power|toughness|mana value)" and "its/their (power|toughness|mana value)"
     let poss_ref = if let Some(t0) = tokens.first()
         && (t0.eq_ci("its") || t0.eq_ci("their"))
-        && let Some(r) = scope.it_ref()
-    {
+        && let Some(r) = {
+            let power = tokens.get(1).is_some_and(|t| !t.eq_ci("mana"));
+            let need = if power { Need::Power } else { Need::Nothing };
+            scope.meant(Word::It, need)
+        } {
         Some((r, 1))
     } else if let Some((r, used_ref)) = parse_ref(tokens, scope)
         && let Some(t_next) = tokens.get(used_ref)
@@ -1062,9 +1022,7 @@ fn parse_amount_term(
             None
         };
         if let Some(stat) = stat {
-            let lki = scope.has_sac_step_or_trigger()
-                || (!matches!(r, Ref::SelfObj)
-                    && (scope.it_ref().is_some() || scope.in_trigger_context()));
+            let lki = scope.has_sac_step_or_trigger() || (!matches!(r, Ref::SelfObj));
             return Some((Amount::Stat { of: r, stat, lki }, after_poss + c2.pos()));
         }
     }
@@ -2454,9 +2412,28 @@ fn parse_leaf_condition(
     }
 
     // 2. Self / Object Cast Mode & State
-    if cur.eat_words(&["it", "was", "kicked"])
-        || cur.eat_words(&["~", "was", "kicked"])
-        || cur.eat_words(&["this", "spell", "was", "kicked"])
+    // "Counter target spell if it was kicked": that one.
+    if cur.eat_words(&["it", "was", "kicked"]) {
+        let other = scope
+            .meant(Word::It, Need::Spell)
+            .filter(|of| !matches!(of, Ref::SelfObj | Ref::EventObject));
+        let cond = match other {
+            Some(of) => Condition::MatchesFilter {
+                target: Some(of),
+                filter: Box::new(ObjectFilter {
+                    flags: magic_ir::FilterFlags::KICKED_SPELL,
+                    ..Default::default()
+                }),
+                any: false,
+            },
+            None => Condition::Kicked {
+                tag: None,
+                min_count: None,
+            },
+        };
+        return Some((cond, cur.pos()));
+    }
+    if cur.eat_words(&["~", "was", "kicked"]) || cur.eat_words(&["this", "spell", "was", "kicked"])
     {
         return Some((
             Condition::Kicked {
@@ -2778,12 +2755,7 @@ fn parse_leaf_condition(
             return None;
         }
         let target_ref = if is_pronoun {
-            scope
-                .it_ref()
-                .unwrap_or(match scope.default_pronoun_subject() {
-                    PronounSubject::AttachedTo => Ref::AttachedTo,
-                    PronounSubject::SelfObj => Ref::SelfObj,
-                })
+            it::meant(scope, Word::It)
         } else {
             Ref::SelfObj
         };
@@ -2807,23 +2779,18 @@ fn parse_leaf_condition(
         let mut neg = false;
         let of = if c.eat_ci("it's") {
             neg = c.eat_ci("not");
-            Ref::SelfObj
-        } else if c
-            .peek()
-            .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-            || c.eat_ci("it")
-        {
-            if c.peek()
-                .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-            {
-                c.bump();
-            }
+            it::meant(scope, Word::It)
+        } else if let Some(of) = c.try_parse(|c| match c.bump()? {
+            t if matches!(t.kind, TokenKind::SelfRef) => Some(Ref::SelfObj),
+            t if t.eq_ci("it") => Some(it::meant(scope, Word::It)),
+            _ => None,
+        }) {
             if c.eat_ci("isn't") || c.eat_words(&["is", "not"]) {
                 neg = true;
             } else if !c.eat_ci("is") {
                 return None;
             }
-            Ref::SelfObj
+            of
         } else if c.eat_ci("this") && c.peek().is_some_and(|t| is_self_noun(t.raw)) {
             c.bump();
             if c.eat_ci("isn't") || c.eat_words(&["is", "not"]) {
@@ -2919,19 +2886,9 @@ fn parse_leaf_condition(
     if let Some((cond, used)) = cur.try_parse(|c| {
         let mut neg = false;
         let mut target_override: Option<Ref> = None;
-        let mut explicit_none_target = false;
         if c.eat_ci("it's") {
             neg = c.eat_ci("not");
-            if let Some(it) = scope.it_ref() {
-                target_override = Some(it);
-            } else if scope.has_reveal_drawn() {
-                explicit_none_target = true;
-            } else {
-                target_override = Some(match scope.default_pronoun_subject() {
-                    PronounSubject::AttachedTo => Ref::AttachedTo,
-                    PronounSubject::SelfObj => Ref::SelfObj,
-                });
-            }
+            target_override = Some(it::meant(scope, Word::It));
         } else if c
             .peek()
             .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
@@ -2947,16 +2904,7 @@ fn parse_leaf_condition(
                 return None;
             }
         } else if c.eat_ci("it") {
-            if let Some(it) = scope.it_ref() {
-                target_override = Some(it);
-            } else if scope.has_reveal_drawn() {
-                explicit_none_target = true;
-            } else {
-                target_override = Some(match scope.default_pronoun_subject() {
-                    PronounSubject::AttachedTo => Ref::AttachedTo,
-                    PronounSubject::SelfObj => Ref::SelfObj,
-                });
-            }
+            target_override = Some(it::meant(scope, Word::It));
             if c.eat_ci("isn't")
                 || c.eat_ci("wasn't")
                 || c.eat_words(&["is", "not"])
@@ -2979,22 +2927,8 @@ fn parse_leaf_condition(
             }
         } else if c.eat_ci("that") && c.peek().is_some_and(|t| is_self_noun(t.raw)) {
             let noun_raw = c.peek().map(|t| t.raw).unwrap_or("");
-            let noun_is_spell = noun_raw.eq_ignore_ascii_case("spell");
-            let trig_noun_match = scope.trigger_matches_that_noun(noun_raw);
             c.bump();
-            target_override = Some(if trig_noun_match {
-                Ref::EventObject
-            } else {
-                scope.it_ref().unwrap_or_else(|| {
-                    if scope.in_trigger_context()
-                        && (!scope.trigger_targets_self() || noun_is_spell)
-                    {
-                        Ref::EventObject
-                    } else {
-                        Ref::SelfObj
-                    }
-                })
-            });
+            target_override = Some(scope.meant(Word::That(Noun::of(noun_raw)), Need::Nothing)?);
             if c.eat_ci("isn't")
                 || c.eat_ci("wasn't")
                 || c.eat_words(&["is", "not"])
@@ -3039,11 +2973,7 @@ fn parse_leaf_condition(
             c.bump();
         }
         let base = Condition::MatchesFilter {
-            target: if explicit_none_target {
-                None
-            } else {
-                Some(target_override.unwrap_or(Ref::SelfObj))
-            },
+            target: Some(target_override.unwrap_or(Ref::SelfObj)),
             filter: Box::new(f),
             any: false,
         };
@@ -3481,7 +3411,7 @@ fn parse_leaf_condition(
                 Condition::Compare {
                     left: Box::new(Amount::CountersOn {
                         counter: CounterTarget::Any,
-                        of: scope.it_ref().unwrap_or(Ref::SelfObj),
+                        of: it::meant(scope, Word::It),
                     }),
                     op: cmp_op,
                     right: cmp_val,

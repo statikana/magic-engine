@@ -435,7 +435,7 @@ fn means_nobody(ability: &Value, has_event: bool) -> bool {
         const OF_AN_EVENT: [&str; 3] = ["eventPlayer", "eventObject", "eventAmount"];
         match v {
             // A trigger in it has an event of its own.
-            Value::Object(m) if m.contains_key("trigger") => false,
+            Value::Object(m) if m.contains_key("trigger") && !has_event => walk(v, true, names),
             Value::Object(m) => {
                 let name = m.get("binding").and_then(|b| b["name"].as_str());
                 name.is_some_and(|n| !names.iter().any(|k| k == n))
