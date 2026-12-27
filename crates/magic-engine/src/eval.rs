@@ -290,6 +290,53 @@ impl<'a> EvalContext<'a> {
     }
 }
 
+impl EvalContext<'_> {
+    /// What this Aura or Equipment is on, or was on when it left (CR 608.2h).
+    pub fn host(&self, state: &GameState) -> Option<ObjectId> {
+        let source = self.source?;
+        match state.object(source) {
+            Some(o) => o.attached_to,
+            None => self.gone(state, source)?.attached_to,
+        }
+    }
+
+    /// How an object last was, once it's somewhere else and so another object (CR 400.7).
+    fn gone<'s>(&'s self, state: &'s GameState, id: ObjectId) -> Option<&'s LkiSnapshot> {
+        if state.object(id).is_some() {
+            return None;
+        }
+        let known = [self.source_lki(), self.event_lki];
+        known
+            .into_iter()
+            .flatten()
+            .find(|l| l.object_id == id)
+            .or_else(|| state.lki(id))
+    }
+
+    /// The counters on it. A card that just left has none any more: what counts is what it had.
+    pub(crate) fn counters_on<'s>(
+        &'s self,
+        state: &'s GameState,
+        of: &Ref,
+    ) -> &'s [(CounterId, u32)] {
+        let left = self.event_lki.filter(|l| {
+            matches!(of, Ref::EventObject)
+                && l.last_zone == Zone::Battlefield
+                && self.event_object != Some(l.object_id)
+        });
+        if let Some(l) = left {
+            return &l.counters;
+        }
+        let Some(id) = resolve_ref(state, of, self) else {
+            return &[];
+        };
+        match self.gone(state, id) {
+            Some(l) => &l.counters,
+            None => state.counters(id),
+        }
+    }
+}
+
 /// Off-battlefield effective characteristics including `CR 604.3` CDAs,
 /// `StaticBody::OffBattlefieldCharacteristics`, and `RuleMod::AllOffBattlefieldAndSpellsColorless`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -469,7 +516,7 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
             .event_object
             .or_else(|| ctx.event_lki.map(|l| l.object_id)),
         Ref::Affected => ctx.affected,
-        Ref::AttachedTo => ctx.source.and_then(|s| state.object(s)?.attached_to),
+        Ref::AttachedTo => ctx.host(state),
         Ref::LinkedExile => {
             let src = ctx.source?;
             for p in state.players() {
@@ -625,6 +672,7 @@ fn snapshot_from_live_object(
             lost_all_abilities: ev.lost_all_abilities,
             has_all_creature_types: ev.has_all_creature_types,
             attached_ids,
+            attached_to: obj.attached_to,
             chosen_color: rare.and_then(|r| r.chosen_color),
             chosen_subtype: rare.and_then(|r| r.chosen_subtype),
             chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
@@ -657,6 +705,7 @@ fn snapshot_from_live_object(
         lost_all_abilities: false,
         has_all_creature_types: chars.has_all_creature_types,
         attached_ids: SmallVec::new(),
+        attached_to: None,
         chosen_color: rare.and_then(|r| r.chosen_color),
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
@@ -2667,15 +2716,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::CountersOn { counter, of } => {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
-            if let Some(id) = resolve_ref(state, of, &child_ctx)
-                && state.object(id).is_some()
-            {
-                return count_counters_slice(state.counters(id), *counter);
-            }
-            if let Some(lki) = resolve_ref_lki(state, of, true, &child_ctx) {
-                return count_counters_slice(&lki.counters, *counter);
-            }
-            0
+            count_counters_slice(child_ctx.counters_on(state, of), *counter)
         }
         Amount::LkiCounterCount { counter } => {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
@@ -2694,17 +2735,8 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::DistinctCounterKindsOn { of } => {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
-            if let Some(id) = resolve_ref(state, of, &child_ctx)
-                && state.object(id).is_some()
-            {
-                return state
-                    .counters(id)
-                    .iter()
-                    .filter(|(_, c)| *c > 0)
-                    .count() as i32;
-            }
-            resolve_ref_lki(state, of, true, &child_ctx)
-                .map_or(0, |l| l.counters.iter().filter(|(_, c)| *c > 0).count() as i32)
+            let on = child_ctx.counters_on(state, of);
+            on.iter().filter(|(_, c)| *c > 0).count() as i32
         }
         Amount::TotalCountersAmong { filter } => {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
@@ -2830,7 +2862,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let host_id = match target {
                 AttachmentOwnerTarget::SelfObj => child_ctx.source,
                 AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.source.and_then(|s| state.object(s)?.attached_to)
+                    child_ctx.host(state)
                 }
             };
             let Some(host_id) = host_id else {
@@ -3972,7 +4004,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let target_id = match of {
                 AttachmentOwnerTarget::SelfObj => child_ctx.source,
                 AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.source.and_then(|s| state.object(s)?.attached_to)
+                    child_ctx.host(state)
                 }
             };
             let Some(id) = target_id else {
@@ -4036,7 +4068,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::AttachedPermanentMatches { colors, untapped } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
-            let Some(host_id) = child_ctx.source.and_then(|s| state.object(s)?.attached_to) else {
+            let Some(host_id) = child_ctx.host(state) else {
                 return false;
             };
             let Some(host) = state.object(host_id) else {
@@ -4674,7 +4706,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let id = match of {
                 AttachmentOwnerTarget::SelfObj => child_ctx.source,
                 AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.source.and_then(|s| state.object(s)?.attached_to)
+                    child_ctx.host(state)
                 }
             };
             let Some(id) = id else {
@@ -4745,7 +4777,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             })
         }
         Condition::EnchantedCreaturePowerAtLeast { min } => {
-            let Some(host) = child_ctx.source.and_then(|s| state.object(s)?.attached_to) else {
+            let Some(host) = child_ctx.host(state) else {
                 return false;
             };
             object_pt(state, host, &child_ctx).is_some_and(|pt| pt.power >= *min)
@@ -6111,7 +6143,9 @@ pub(crate) fn object_colors_in_ctx(
     ctx: &EvalContext<'_>,
 ) -> ColorMask {
     let Some(obj) = state.object(id) else {
-        return ColorMask::empty();
+        return ctx
+            .gone(state, id)
+            .map_or_else(ColorMask::empty, |l| l.colors);
     };
     if obj.is_face_down() && obj.zone != Zone::Battlefield {
         return ColorMask::empty();
@@ -6132,7 +6166,9 @@ pub(crate) fn object_types_subtypes(
     ctx: &EvalContext<'_>,
 ) -> (CardTypeMask, SmallVec<[SubtypeId; 4]>, bool) {
     let Some(obj) = state.object(id) else {
-        return (CardTypeMask::empty(), SmallVec::new(), false);
+        return ctx.gone(state, id).map_or_else(Default::default, |l| {
+            (l.types, l.subtypes.clone(), l.has_all_creature_types)
+        });
     };
     let eff_zone = ctx.zone_override.unwrap_or(obj.zone);
     if eff_zone == Zone::Battlefield
@@ -6147,7 +6183,9 @@ pub(crate) fn object_types_subtypes(
 
 fn supertypes_in_ctx(state: &GameState, id: ObjectId, ctx: &EvalContext<'_>) -> SupertypeMask {
     let Some(obj) = state.object(id) else {
-        return SupertypeMask::empty();
+        return ctx
+            .gone(state, id)
+            .map_or_else(SupertypeMask::empty, |l| l.supertypes);
     };
     let eff_zone = ctx.zone_override.unwrap_or(obj.zone);
     if eff_zone == Zone::Battlefield
@@ -6161,7 +6199,9 @@ fn supertypes_in_ctx(state: &GameState, id: ObjectId, ctx: &EvalContext<'_>) -> 
 
 pub(crate) fn object_name_in_ctx(state: &GameState, id: ObjectId, ctx: &EvalContext<'_>) -> String {
     let Some(obj) = state.object(id) else {
-        return String::new();
+        return ctx
+            .gone(state, id)
+            .map_or_else(String::new, |l| l.name.clone());
     };
     if obj.is_face_down() {
         return String::new();
@@ -7756,6 +7796,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::from_slice(&[eq]),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

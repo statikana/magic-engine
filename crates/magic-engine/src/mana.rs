@@ -4686,6 +4686,7 @@ fn _build_lki_fallback(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
         lost_all_abilities: false,
         has_all_creature_types: false,
         attached_ids: SmallVec::new(),
+        attached_to: None,
         chosen_color: state.rare(id).and_then(|r| r.chosen_color),
         chosen_subtype: state.rare(id).and_then(|r| r.chosen_subtype),
         chosen_card_name: state.rare(id).and_then(|r| r.chosen_card_name.clone()),

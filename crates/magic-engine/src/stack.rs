@@ -1227,6 +1227,7 @@ fn build_stack_entry_lki(state: &GameState, entry: &StackEntry) -> LkiSnapshot {
                 lost_all_abilities: false,
                 has_all_creature_types: false,
                 attached_ids: SmallVec::new(),
+                attached_to: None,
                 chosen_color: None,
                 chosen_subtype: None,
                 chosen_card_name: None,

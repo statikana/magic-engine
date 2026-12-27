@@ -2171,12 +2171,10 @@ fn matches_object_predicate(
             match host {
                 AttachedHostRef::SelfObj => ctx.source.is_some() && obj.attached_to == ctx.source,
                 AttachedHostRef::AttachedTo => {
-                    let src_host = ctx.source.and_then(|s| state.object(s)?.attached_to);
+                    let src_host = ctx.host(state);
                     src_host.is_some() && obj.attached_to == src_host
                 }
-                AttachedHostRef::HostOfSelf => {
-                    ctx.source.and_then(|s| state.object(s)?.attached_to) == Some(id)
-                }
+                AttachedHostRef::HostOfSelf => ctx.host(state) == Some(id),
                 AttachedHostRef::ReanimatedBySelf => {
                     ctx.source.is_some()
                         && state
@@ -2632,7 +2630,7 @@ fn matches_stack_target_predicate(
             })
         }
         ObjectPredicate::TargetsAttached => {
-            let Some(host) = ctx.source.and_then(|s| state.object(s)?.attached_to) else {
+            let Some(host) = ctx.host(state) else {
                 return false;
             };
             se.targets
@@ -3429,6 +3427,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3626,6 +3625,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3658,6 +3658,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3803,6 +3804,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

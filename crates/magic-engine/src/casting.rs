@@ -2600,6 +2600,7 @@ pub(crate) fn build_source_lki_snapshot(state: &GameState, id: ObjectId) -> Arc<
         lost_all_abilities: ev.is_some_and(|e| e.lost_all_abilities),
         has_all_creature_types: ev.is_some_and(|e| e.has_all_creature_types),
         attached_ids: SmallVec::new(),
+        attached_to: obj.and_then(|o| o.attached_to),
         chosen_color: rare.and_then(|r| r.chosen_color),
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),

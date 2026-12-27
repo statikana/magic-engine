@@ -672,6 +672,9 @@ pub struct LkiSnapshot {
     pub lost_all_abilities: bool,
     pub has_all_creature_types: bool,
     pub attached_ids: SmallVec<[ObjectId; 2]>,
+    /// What it was on.
+    #[serde(default)]
+    pub attached_to: Option<ObjectId>,
     pub chosen_color: Option<ColorMask>,
     pub chosen_subtype: Option<SubtypeId>,
     pub chosen_card_name: Option<String>,
@@ -5193,6 +5196,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -5669,6 +5673,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

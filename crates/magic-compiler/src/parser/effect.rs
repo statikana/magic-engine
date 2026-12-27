@@ -8526,8 +8526,11 @@ fn parse_return_clause(
                     || starts_with_word_ci(clean_subj, "an")
                     || starts_with_word_ci(clean_subj, "one"));
             let sel = obj.into_selector();
+            let exiled_with = matches!(&sel, Selector::All { filter }
+                if filter.extra.contains(&ObjectPredicate::ExiledWithSelf));
             let from_exile = from_zone.is_none()
-                && (matches!(&sel, Selector::Binding { name } if state.steps.iter().rev().any(|s| {
+                && (exiled_with
+                    || matches!(&sel, Selector::Binding { name } if state.steps.iter().rev().any(|s| {
                     s.bind_as.as_deref() == Some(name.as_str())
                         && matches!(s.op, EffectOp::Exile { .. })
                 }) || state.parent_exile_bindings.iter().any(|b| b == name))

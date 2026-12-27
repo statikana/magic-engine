@@ -291,7 +291,17 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
         return Vec::new();
     };
     match subject {
-        Selector::SelfObj => vm.source.into_iter().collect(),
+        // "When this creature dies, return it": the card it became (CR 400.7).
+        Selector::SelfObj => vm
+            .source
+            .map(|s| match &vm.event_lki {
+                Some(l) if l.object_id == s && state.object(s).is_none() => {
+                    vm.event_object.unwrap_or(s)
+                }
+                _ => s,
+            })
+            .into_iter()
+            .collect(),
         Selector::Binding { name } => frame
             .bindings
             .iter()
@@ -322,9 +332,7 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
         }
         Selector::All { filter } => with_vm_eval(state, |ctx, _| find_objects(state, filter, ctx)),
         Selector::EventObject => active_event_object(state).into_iter().collect(),
-        Selector::AttachedTo => vm
-            .source
-            .and_then(|s| state.object(s)?.attached_to)
+        Selector::AttachedTo => with_vm_eval(state, |ctx, _| ctx.host(state))
             .into_iter()
             .collect(),
         Selector::LibraryTop { player } => {
@@ -341,6 +349,18 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
                 .collect()
         }
         Selector::Player { .. } | Selector::PlayerRef { .. } | Selector::None => Vec::new(),
+    }
+}
+
+/// The one object it names, if it names one.
+pub(crate) fn one_object(subject: &Selector) -> Option<magic_ir::Ref> {
+    match subject {
+        Selector::SelfObj => Some(magic_ir::Ref::SelfObj),
+        Selector::EventObject => Some(magic_ir::Ref::EventObject),
+        Selector::AttachedTo => Some(magic_ir::Ref::AttachedTo),
+        Selector::Target { index } => Some(magic_ir::Ref::Target { index: *index }),
+        Selector::Binding { name } => Some(magic_ir::Ref::Binding { name: name.clone() }),
+        _ => None,
     }
 }
 
@@ -681,6 +701,7 @@ pub(crate) fn snapshot_for_binding(state: &GameState, id: ObjectId) -> Option<Ar
         lost_all_abilities: lost_all,
         has_all_creature_types: all_ct,
         attached_ids,
+        attached_to: obj.attached_to,
         chosen_color: rare.and_then(|r| r.chosen_color),
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
@@ -992,6 +1013,7 @@ pub(crate) fn empty_lki(object_id: ObjectId, controller: PlayerId) -> LkiSnapsho
         lost_all_abilities: false,
         has_all_creature_types: false,
         attached_ids: SmallVec::new(),
+        attached_to: None,
         chosen_color: None,
         chosen_subtype: None,
         chosen_card_name: None,

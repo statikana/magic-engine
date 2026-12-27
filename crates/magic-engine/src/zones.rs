@@ -2026,6 +2026,7 @@ fn capture_lki_snapshot(
         lost_all_abilities: lki_eval.is_some_and(|e| e.lost_all_abilities),
         has_all_creature_types: lki_eval.is_some_and(|e| e.has_all_creature_types),
         attached_ids,
+        attached_to: obj.attached_to,
         chosen_color: rare.and_then(|r| r.chosen_color),
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),

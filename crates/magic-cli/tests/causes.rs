@@ -1432,3 +1432,144 @@ fn it_is_the_enchanted_creature() {
     let board = t.drv.session.state().evaluate_board();
     assert!(board.get(flyer).unwrap().keywords.is_empty());
 }
+
+/// It's cast, and dies. More cards of the test are in hand.
+fn it_dies(size: &str, text: &str, more: &[RawCardInput], hand: &[&str]) -> Table {
+    let mut cards = vec![creature("t_it", "Test It", size, text), kill()];
+    cards.extend(more.iter().cloned());
+    let mut mine = vec!["t_it", "t_kill"];
+    mine.extend(hand);
+    let mut t = with_bears("You gain 1 life.", &cards, &mine);
+    respond(&mut t, "t_it");
+    answer_all(&mut t, &[], 0);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.cast(ME, "t_kill", vec![object(it)]);
+    answer_all(&mut t, &["t_bear"], 0);
+    t
+}
+
+/// CR 608.2h: what left is as it last was, with its counters and its power.
+#[test]
+fn what_left_still_counts_as_it_was() {
+    let enters = "This creature enters with two +1/+1 counters on it.\n";
+    let bear = |t: &Table| t.size(t.on_table(ME, "t_bear").unwrap());
+    let text = "When this creature dies, put its counters on target creature you control.";
+    let t = it_dies("1", &format!("{enters}{text}"), &[], &[]);
+    assert_eq!(bear(&t), (4, 4));
+    let squirrels = "When this creature dies, create a 1/1 green Squirrel creature token for each +1/+1 counter on it.";
+    let that_many = "When this creature dies, create X 1/1 green Squirrel creature tokens, where X is the number of +1/+1 counters on it.";
+    for text in [squirrels, that_many] {
+        let t = it_dies("1", &format!("{enters}{text}"), &[], &[]);
+        assert_eq!(t.tokens(ME), 2, "{text}");
+    }
+    let text = "When this creature enters, if it isn't a token, create two tokens that are copies of it.\nWhen this creature dies, put a number of +1/+1 counters equal to its power on each creature you control named Test It.";
+    let t = it_dies("3", text, &[], &[]);
+    let state = t.drv.session.state();
+    let on_table = &state.player(ME).unwrap().battlefield;
+    let copies = on_table
+        .iter()
+        .filter(|&&o| state.object(o).unwrap().is_token());
+    let sizes: Vec<_> = copies.map(|&o| t.size(o)).collect();
+    assert_eq!(sizes, [(6, 6), (6, 6)]);
+}
+
+/// CR 400.7: "this card" after "when it dies" is the card in the graveyard.
+#[test]
+fn what_died_can_still_be_moved() {
+    let hand = "When Test It dies, return this card to your hand.";
+    let t = it_dies("1", hand, &[], &[]);
+    assert!(t.in_graveyard(ME, "t_it").is_none());
+    t.in_hand(ME, "t_it");
+    let library = "When Test It is put into your graveyard from the battlefield, you may shuffle Test It into your library.";
+    let t = it_dies("1", library, &[], &[]);
+    assert!(t.in_graveyard(ME, "t_it").is_none());
+}
+
+/// ... but an ability that was used while it lived doesn't reach into the graveyard for it.
+#[test]
+fn what_died_in_response_stays_dead() {
+    let it = creature(
+        "t_it",
+        "Test It",
+        "1",
+        "{0}: Return this creature to its owner's hand.",
+    );
+    let mut t = with_bears("You gain 1 life.", &[it, kill()], &["t_it", "t_kill"]);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    activate(&mut t, it, None);
+    t.cast(ME, "t_kill", vec![object(it)]);
+    t.settle();
+    assert!(t.in_graveyard(ME, "t_it").is_some());
+}
+
+/// Uses the one ability it has, and leaves it on the stack.
+fn activate(t: &mut Table, of: ObjectId, at: Option<ObjectId>) {
+    let who = t.drv.session.current_actor().unwrap();
+    let legal = t.drv.session.legal_actions(who);
+    let begin = legal
+        .into_iter()
+        .find(|a| matches!(a, Action::BeginActivate { object, .. } if *object == of));
+    t.drv.step(who, begin.expect("it can be used")).unwrap();
+    if let Some(at) = at
+        && !matches!(t.drv.decision(), DecisionState::Priority)
+    {
+        let target = object(at);
+        t.drv.step(who, Action::SelectTarget { target }).unwrap();
+    }
+}
+
+/// CR 608.2h: "enchanted creature" is what it was on, also when the Aura itself was the price.
+#[test]
+fn a_gone_aura_knows_what_it_was_on() {
+    let bounce = "Return enchanted creature to its owner's hand.";
+    for price in [
+        "Sacrifice this Aura",
+        "Return this Aura to its owner's hand",
+    ] {
+        let cards = [aura("t_aura", "creature", &format!("{price}: {bounce}"))];
+        let mut t = with_bears("You gain 1 life.", &cards, &["t_aura"]);
+        let theirs = t.on_table(THEM, "t_bear").unwrap();
+        t.play(ME, "t_aura", vec![object(theirs)]);
+        let it = t.on_table(ME, "t_aura").unwrap();
+        activate(&mut t, it, None);
+        t.settle();
+        assert!(t.on_table(THEM, "t_bear").is_none(), "{price}");
+        assert!(t.on_table(ME, "t_bear").is_some(), "{price}");
+    }
+    let text = "When this Equipment is put into a graveyard from the battlefield, exile equipped creature.\nEquip {0}";
+    let sword = card("t_sword", "Test Sword", "{0}", "Artifact — Equipment", text);
+    let mut t = with_bears("Destroy target artifact.", &[sword], &["t_sword"]);
+    t.play(ME, "t_sword", vec![]);
+    let (it, bear) = (
+        t.on_table(ME, "t_sword").unwrap(),
+        t.on_table(ME, "t_bear").unwrap(),
+    );
+    activate(&mut t, it, Some(bear));
+    t.settle();
+    t.play(ME, "t_spell", vec![object(it)]);
+    assert!(t.on_table(ME, "t_bear").is_none());
+}
+
+/// "All cards exiled with it" are in exile, whatever ended it.
+#[test]
+fn what_it_exiled_comes_back() {
+    let exile = "{T}: Exile target creature you control.";
+    let gone = "When Test Vault is put into a graveyard from the battlefield, return all cards exiled with it to the battlefield under their owners' control.";
+    let vault = card(
+        "t_vault",
+        "Test Vault",
+        "{0}",
+        "Artifact",
+        &format!("{exile}\n{gone}"),
+    );
+    let mut t = with_bears("Destroy target artifact.", &[vault], &["t_vault"]);
+    t.play(ME, "t_vault", vec![]);
+    let it = t.on_table(ME, "t_vault").unwrap();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    activate(&mut t, it, Some(bear));
+    t.settle();
+    assert!(t.on_table(ME, "t_bear").is_none());
+    t.play(ME, "t_spell", vec![object(it)]);
+    assert!(t.on_table(ME, "t_bear").is_some());
+}

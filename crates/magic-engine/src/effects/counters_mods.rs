@@ -26,9 +26,10 @@ use super::vm::{
     OP_TAG_MONSTROUS, OP_TAG_PROLIFERATE, OP_TAG_PROLIFERATE_COUNTER,
     OP_TAG_PROLIFERATE_PLAYER_COUNTER, OP_TAG_PUT_COUNTERS, OP_TAG_PUT_PLAYER_COUNTERS,
     OP_TAG_TAP_OR_UNTAP, OP_TAG_UNTAP, SelectionResult, StepExecOutcome,
-    allocate_continuous_effect_id, append_step_binding, rare_turn_state_mut, record_step_bindings,
-    resolve_selection_mod, resolve_selector_objects, resolve_step_actor, resolve_step_amount,
-    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
+    allocate_continuous_effect_id, append_step_binding, one_object, rare_turn_state_mut,
+    record_step_bindings, resolve_selection_mod, resolve_selector_objects, resolve_step_actor,
+    resolve_step_amount, resolve_target_players, set_waiting_on_replacement, vm_controller,
+    vm_source, with_vm_eval,
 };
 
 #[inline]
@@ -295,9 +296,9 @@ pub(crate) fn run_put_counters_targets(
     }
 
     if let Some(from_sel) = copy_counters_from
-        && let Some(donor) = resolve_selector_objects(state, from_sel).into_iter().next()
+        && let Some(donor) = one_object(from_sel)
     {
-        let donor_counters = state.counters(donor).to_vec();
+        let donor_counters = with_vm_eval(state, |ctx, _| ctx.counters_on(state, &donor).to_vec());
         for &tid in &targets {
             for &(cid, cnt) in &donor_counters {
                 if let ReplacementResult::Resolved(out) =
