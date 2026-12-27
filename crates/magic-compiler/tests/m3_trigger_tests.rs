@@ -895,10 +895,8 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
         "Whenever you cycle ~ or cycle another card while ~ is on the battlefield, you may exile target creature.",
     );
     assert_eq!(drift_trig.event, EventKind::Cycle);
-    assert_eq!(drift_trig.from_zones, Some(ZoneMask::ALL));
     assert_eq!(drift_trig.or.len(), 1);
     assert_eq!(drift_trig.or[0].event, EventKind::Cycle);
-    assert_eq!(drift_trig.or[0].from_zones, None);
     assert_eq!(
         drift_cond,
         Some(Condition::SelfInZone {
@@ -919,27 +917,11 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
 }
 
 #[test]
-fn test_from_zones_inference_and_event_detail_sparsity() {
-    // Graveyard inference propagates to `or` branches with `from_zones: None`
-    let (gy_trig, gy_cond, _) = must_trigger(
+fn test_graveyard_above_and_event_detail_sparsity() {
+    let (_, gy_cond, _) = must_trigger(
         "At the beginning of your upkeep, if ~ is in your graveyard with three or more creature cards above it, you may put ~ onto the battlefield.",
     );
-    assert_eq!(gy_trig.from_zones, Some(ZoneMask::GRAVEYARD));
     assert!(matches!(gy_cond, Some(Condition::GraveyardAbove { .. })));
-
-    // Exile inference from IsSuspended
-    let (susp_trig, _, _) = must_trigger(
-        "At the beginning of your upkeep, if ~ is suspended, remove a time counter from it.",
-    );
-    assert_eq!(susp_trig.from_zones, Some(ZoneMask::EXILE));
-
-    // Self milled -> Graveyard
-    let (mill_trig, _, _) = must_trigger("When ~ is milled, draw a card.");
-    assert_eq!(mill_trig.from_zones, Some(ZoneMask::GRAVEYARD));
-
-    // Haunt -> Exile
-    let (haunt_trig, _, _) = must_trigger("When the creature ~ haunts dies, draw a card.");
-    assert_eq!(haunt_trig.from_zones, Some(ZoneMask::EXILE));
 
     // EventDetail sparsity invariant (matching export-ir-v2.ts)
     let (atk_trig, _, _) = must_trigger("When ~ attacks, draw a card.");

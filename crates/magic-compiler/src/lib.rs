@@ -11,6 +11,7 @@ mod points_at_nothing;
 mod quoted;
 pub mod support;
 pub mod unread_words;
+mod works_in;
 
 use magic_ir::{CardDef, DeckDef, IR_V2_VERSION, IrV2Bundle};
 

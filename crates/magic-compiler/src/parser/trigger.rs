@@ -2988,14 +2988,13 @@ fn object_event(
         }
         "becomes plotted" => {
             if matches!(subject.object, TriggerSubject::SelfObj) {
-                let mut t = make_trigger(
+                let t = make_trigger(
                     EventKind::Plot,
                     EventFilterBuilder {
                         object: Some(TriggerSubject::SelfObj),
                         ..Default::default()
                     },
                 );
-                t.from_zones = Some(ZoneMask::EXILE);
                 return Some(t);
             }
             return None;
@@ -3270,8 +3269,7 @@ fn object_event(
                     b.during_turn = Some(DuringTurnKind::Your);
                 }
                 if matches!(subject.object, TriggerSubject::SelfObj) {
-                    let mut t = make_trigger(EventKind::ZoneChange, b);
-                    t.from_zones = Some(ZoneMask::GRAVEYARD);
+                    let t = make_trigger(EventKind::ZoneChange, b);
                     return Some(t);
                 }
                 if let TriggerSubject::Filter { filter } = &subject.object {
@@ -3353,7 +3351,7 @@ fn object_event(
                     if whose_owner == Some(RelativeControl::Opponent) {
                         return None;
                     }
-                    let mut t = def(
+                    let t = def(
                         EventKind::ZoneChange,
                         EventFilterBuilder {
                             from: ZoneMask::LIBRARY,
@@ -3361,7 +3359,6 @@ fn object_event(
                             ..Default::default()
                         },
                     );
-                    t.from_zones = Some(ZoneMask::GRAVEYARD);
                     return Some(t);
                 }
                 if let TriggerSubject::Filter { filter } = &subject.object {
@@ -3890,14 +3887,13 @@ fn object_events(
                 | "enters the battlefield or the creature ~ haunts dies"
         )
     {
-        let mut haunt = make_trigger(
+        let haunt = make_trigger(
             EventKind::HauntedCreatureDies,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
                 ..Default::default()
             },
         );
-        haunt.from_zones = Some(ZoneMask::EXILE);
         let mut main = make_trigger(
             EventKind::ZoneChange,
             EventFilterBuilder {
@@ -4271,7 +4267,7 @@ fn player_event(
     let rel = player.relation;
 
     if rel == PlayerRelation::You && rest == "cycle ~" {
-        let mut t = make_trigger(
+        let t = make_trigger(
             EventKind::Cycle,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
@@ -4279,11 +4275,10 @@ fn player_event(
                 ..Default::default()
             },
         );
-        t.from_zones = Some(ZoneMask::ALL);
         return Some(t);
     }
     if rel == PlayerRelation::You && rest_low == "cast or cycle ~" {
-        let mut cyc = make_trigger(
+        let cyc = make_trigger(
             EventKind::Cycle,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
@@ -4291,7 +4286,6 @@ fn player_event(
                 ..Default::default()
             },
         );
-        cyc.from_zones = Some(ZoneMask::ALL);
         let mut cast = make_trigger(
             EventKind::Cast,
             EventFilterBuilder {
@@ -4304,7 +4298,7 @@ fn player_event(
         return Some(cast);
     }
     if rest == "discard ~" || rest == "discards ~" {
-        let mut t = make_trigger(
+        let t = make_trigger(
             EventKind::Discard,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
@@ -4312,7 +4306,6 @@ fn player_event(
                 ..Default::default()
             },
         );
-        t.from_zones = Some(ZoneMask::ALL);
         return Some(t);
     }
     if let Some(target) = rest
@@ -7139,14 +7132,13 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         ));
     }
     if body_low == "the creature ~ haunts dies" {
-        let mut t = make_trigger(
+        let t = make_trigger(
             EventKind::HauntedCreatureDies,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
                 ..Default::default()
             },
         );
-        t.from_zones = Some(ZoneMask::EXILE);
         return Some(t);
     }
 
@@ -7155,7 +7147,7 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         "a spell or ability an opponent controls causes you to discard",
     ) {
         if tgt_raw == "~" {
-            let mut t = make_trigger(
+            let t = make_trigger(
                 EventKind::Discard,
                 EventFilterBuilder {
                     object: Some(TriggerSubject::SelfObj),
@@ -7166,7 +7158,6 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
                     ..Default::default()
                 },
             );
-            t.from_zones = Some(ZoneMask::ALL);
             return Some(t);
         }
         let cp = ctx.interner.checkpoint();
@@ -7545,7 +7536,7 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
     }
 
     if body_low == "~ is milled" {
-        let mut t = make_trigger(
+        let t = make_trigger(
             EventKind::ZoneChange,
             EventFilterBuilder {
                 object: Some(TriggerSubject::SelfObj),
@@ -7554,7 +7545,6 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
                 ..Default::default()
             },
         );
-        t.from_zones = Some(ZoneMask::GRAVEYARD);
         return Some(t);
     }
 
@@ -10893,39 +10883,6 @@ fn trigger_head_with_inline_while(
     None
 }
 
-fn condition_implies_suspended_exile(cond: Option<&Condition>) -> bool {
-    match cond {
-        None => false,
-        Some(Condition::IsSuspended) => true,
-        Some(Condition::And { of }) => of
-            .iter()
-            .any(|c| condition_implies_suspended_exile(Some(c))),
-        _ => false,
-    }
-}
-
-fn condition_implies_exile(cond: Option<&Condition>) -> bool {
-    match cond {
-        None => false,
-        Some(Condition::SelfInZone { zone: Zone::Exile }) => true,
-        Some(c) if condition_implies_suspended_exile(Some(c)) => true,
-        Some(Condition::And { of }) => of.iter().any(|c| condition_implies_exile(Some(c))),
-        _ => false,
-    }
-}
-
-fn condition_implies_graveyard(cond: Option<&Condition>) -> bool {
-    match cond {
-        None => false,
-        Some(Condition::GraveyardAbove { .. }) => true,
-        Some(Condition::SelfInZone {
-            zone: Zone::Graveyard,
-        }) => true,
-        Some(Condition::And { of }) => of.iter().any(|c| condition_implies_graveyard(Some(c))),
-        _ => false,
-    }
-}
-
 fn candidate_sentence_commas(body: &str) -> Vec<usize> {
     let mut commas = Vec::new();
     let mut in_quotes = false;
@@ -11078,24 +11035,6 @@ pub fn parse_trigger_header(
             condition = None;
         }
         effect_start = ce + 1;
-    }
-
-    if let Some(ref mut trig) = trigger {
-        if condition_implies_graveyard(condition.as_ref()) {
-            trig.from_zones = Some(ZoneMask::GRAVEYARD);
-            for alt in &mut trig.or {
-                if alt.from_zones.is_none() {
-                    alt.from_zones = Some(ZoneMask::GRAVEYARD);
-                }
-            }
-        } else if condition_implies_exile(condition.as_ref()) && trig.from_zones.is_none() {
-            trig.from_zones = Some(ZoneMask::EXILE);
-            for alt in &mut trig.or {
-                if alt.from_zones.is_none() {
-                    alt.from_zones = Some(ZoneMask::EXILE);
-                }
-            }
-        }
     }
 
     let after = &body[effect_start..];
