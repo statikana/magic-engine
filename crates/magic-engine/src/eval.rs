@@ -2,13 +2,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Affected, Amount, AttachmentOwnerTarget, CardDatabase, CardDefId, CardLayout,
-    CardTypeMask, ColorMask, CompareOp, Condition, CounterId, CounterTarget, Duration, GamePhase,
-    KeywordId, Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind,
-    ObjectColorTarget, ObjectFilter, OpponentComparisonMetric, OpponentMetricKind,
-    PlayerCounterKind, PlayerCounterScope, PlayerRef, PrintedPt, Ref, RelativeControl, RoundMode,
-    RuleMod, SacrificedStatKind, SpellsCastWho, SpellsLastTurnMode, StatKind, StaticBody,
-    SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
+    AbilityDef, Affected, Amount, CardDatabase, CardLayout, CardTypeMask, ColorMask, CompareOp,
+    Condition, CounterId, CounterTarget, Duration, GamePhase, KeywordId, Layer, LayerMod,
+    LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind, ObjectFilter,
+    OpponentComparisonMetric, OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerRef,
+    PrintedPt, Ref, RelativeControl, RoundMode, RuleMod, SpellsCastWho, SpellsLastTurnMode,
+    StatKind, StaticBody, SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
 };
 use smallvec::SmallVec;
 
@@ -20,8 +19,7 @@ use crate::faces::{
     resolve_object_faces,
 };
 use crate::filter::{
-    find_objects, matches_lki_filter, matches_object_filter, matches_player_filter,
-    matches_relative_control,
+    find_objects, matches_object_filter, matches_player_filter, matches_relative_control,
 };
 use crate::id::{ObjectId, PlayerId};
 use crate::state::{
@@ -29,6 +27,7 @@ use crate::state::{
     ObjectFlags, PlayerState, ResolutionBinding, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
     evaluate_token_spec_base,
 };
+use crate::things::Thing;
 use crate::view::PowerToughness;
 
 /// Hard recursion ceiling for nested filter / amount / CDA evaluation.
@@ -141,7 +140,6 @@ pub struct EvalContext<'a> {
     pub zone_override: Option<Zone>,
     pub step_acted_ids: &'a [ObjectId],
     pub already_selected_controllers: &'a [PlayerId],
-    pub revealed_cost_card: Option<CardDefId>,
     pub sacrificed_cost_lki: &'a [Arc<LkiSnapshot>],
     /// What it has done so far.
     pub done: Done<'a>,
@@ -173,7 +171,6 @@ impl<'a> EvalContext<'a> {
             zone_override: None,
             step_acted_ids: &[],
             already_selected_controllers: &[],
-            revealed_cost_card: None,
             sacrificed_cost_lki: &[],
             done: Done::default(),
             board: BoardView::Default,
@@ -291,7 +288,11 @@ impl EvalContext<'_> {
     }
 
     /// How an object last was, once it's somewhere else and so another object (CR 400.7).
-    fn gone<'s>(&'s self, state: &'s GameState, id: ObjectId) -> Option<&'s LkiSnapshot> {
+    pub(crate) fn gone<'s>(
+        &'s self,
+        state: &'s GameState,
+        id: ObjectId,
+    ) -> Option<&'s LkiSnapshot> {
         if state.object(id).is_some() {
             return None;
         }
@@ -519,6 +520,8 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
             }
             None
         }
+        Ref::Sacrificed => ctx.cost_lki().first().map(|l| l.object_id),
+        Ref::Revealed => ctx.done.of(What::Revealed).find_map(|d| d.which),
     }
 }
 
@@ -598,6 +601,11 @@ pub fn resolve_ref_lki(
             }
             _ => None,
         },
+        Ref::Sacrificed => ctx.cost_lki().first().map(|l| (**l).clone()),
+        Ref::Revealed => {
+            let mut shown = ctx.done.of(What::Revealed);
+            shown.find_map(|d| d.was.as_deref().cloned())
+        }
         Ref::Affected | Ref::AttachedTo | Ref::LinkedExile => {
             let id = resolve_ref(state, r, ctx)?;
             if prefer_lki && let Some(snap) = state.lki(id) {
@@ -652,6 +660,11 @@ pub fn resolve_player_ref(
     match p {
         PlayerRef::You => Some(ctx.controller),
         PlayerRef::ControllerOf { of } => {
+            if let Ref::Target { index } = &**of
+                && let Some(TargetRef::Player { id }) = ctx.target_at(*index)
+            {
+                return Some(id);
+            }
             if let Ref::Target { index } = &**of
                 && let Some(TargetRef::Stack { id }) = ctx.target_at(*index)
             {
@@ -744,18 +757,6 @@ pub fn resolve_player_ref(
                 }
             }
             Some(ctx.controller)
-        }
-        PlayerRef::ControllerOrControllerOfPlaneswalker { target_index } => {
-            match ctx.target_at(*target_index) {
-                Some(TargetRef::Player { id }) => Some(id),
-                Some(TargetRef::Object { id }) => effective_controller_for_object(state, id, ctx),
-                Some(TargetRef::Stack { id }) => state
-                    .stack_entries()
-                    .iter()
-                    .find(|s| s.id == id)
-                    .map(|s| s.controller),
-                None => None,
-            }
         }
     }
 }
@@ -2651,18 +2652,6 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             child_ctx.board.record_read(DirtyMask::COUNTERS);
             count_counters_slice(child_ctx.counters_on(state, of), *counter)
         }
-        Amount::LkiCounterCount { counter } => {
-            child_ctx.board.record_read(DirtyMask::COUNTERS);
-            let snap = child_ctx
-                .event_lki
-                .or_else(|| child_ctx.source_lki());
-            snap.map_or(0, |l| count_counters_slice(&l.counters, *counter))
-        }
-        Amount::LkiTotalCounters { of } => {
-            child_ctx.board.record_read(DirtyMask::COUNTERS);
-            resolve_ref_lki(state, of, true, &child_ctx)
-                .map_or(0, |l| count_counters_slice(&l.counters, CounterTarget::Any))
-        }
         Amount::CountersRemovedThisWay => {
             child_ctx.done.sum(What::RemovedCounters)
         }
@@ -2790,12 +2779,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::AttachmentsOn { target, filter } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
-            let host_id = match target {
-                AttachmentOwnerTarget::SelfObj => child_ctx.source,
-                AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.host(state)
-                }
-            };
+            let host_id = resolve_ref(state, target, &child_ctx);
             let Some(host_id) = host_id else {
                 return 0;
             };
@@ -2978,12 +2962,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::TargetsBeyondFirst => child_ctx.effective_targets().len().saturating_sub(1) as i32,
         Amount::ColorsOfObject { of } => {
-            let target_ref = match of {
-                ObjectColorTarget::SelfObj => Ref::SelfObj,
-                ObjectColorTarget::AttachedTo => Ref::AttachedTo,
-                ObjectColorTarget::Affected => Ref::Affected,
-            };
-            let Some(id) = resolve_ref(state, &target_ref, &child_ctx) else {
+            let Some(id) = resolve_ref(state, of, &child_ctx) else {
                 return 0;
             };
             (object_colors_in_ctx(state, id, &child_ctx) & ColorMask::ALL_COLORS).color_count()
@@ -3271,42 +3250,6 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 }
             }
         },
-        Amount::SacrificedCostStat { stat } => child_ctx
-            .cost_lki()
-            .iter()
-            .map(|lki| match stat {
-                SacrificedStatKind::Power => lki.pt.map_or(0, |p| p.power),
-                SacrificedStatKind::Toughness => lki.pt.map_or(0, |p| p.toughness),
-                SacrificedStatKind::ManaValue => lki.mana_value as i32,
-                SacrificedStatKind::ColorsCount => {
-                    (lki.colors & ColorMask::ALL_COLORS).color_count() as i32
-                }
-            })
-            .sum(),
-        Amount::RevealedCostStat { stat } => {
-            let Some(cid) = child_ctx.revealed_cost_card else {
-                return 0;
-            };
-            let Some(card) = state.db().get(cid) else {
-                return 0;
-            };
-            let Some(front) = card.faces.first() else {
-                return 0;
-            };
-            match stat {
-                StatKind::ManaValue => front.characteristics.mana_cost.mana_value() as i32,
-                StatKind::Power => match front.characteristics.pt {
-                    Some(magic_ir::PrintedPt::Fixed { power, .. }) => power,
-                    Some(magic_ir::PrintedPt::Cda { power, .. }) => power.unwrap_or(0),
-                    None => 0,
-                },
-                StatKind::Toughness => match front.characteristics.pt {
-                    Some(magic_ir::PrintedPt::Fixed { toughness, .. }) => toughness,
-                    Some(magic_ir::PrintedPt::Cda { toughness, .. }) => toughness.unwrap_or(0),
-                    None => 0,
-                },
-            }
-        }
         Amount::ChosenPlayerZoneCount { zone, filter } => {
             child_ctx
                 .board
@@ -3900,11 +3843,14 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             if *any {
                 !find_objects(state, filter, &child_ctx).is_empty()
             } else {
-                let id = target
-                    .as_ref()
-                    .and_then(|r| resolve_ref(state, r, &child_ctx))
-                    .or(child_ctx.source);
-                id.is_some_and(|oid| matches_object_filter(state, oid, filter, &child_ctx))
+                let of = target.as_ref().unwrap_or(&Ref::SelfObj);
+                let mut all = crate::things::things(state, of, &child_ctx).into_iter();
+                all.any(|t| match t {
+                    Thing::Now(id) => matches_object_filter(state, id, filter, &child_ctx),
+                    Thing::Was(l) => {
+                        crate::filter::matches_lki_filter(state, l, filter, &child_ctx)
+                    }
+                })
             }
         }
         Condition::ControlsFilter { filter } => {
@@ -3948,12 +3894,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             enchanted,
             filter,
         } => {
-            let target_id = match of {
-                AttachmentOwnerTarget::SelfObj => child_ctx.source,
-                AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.host(state)
-                }
-            };
+            let target_id = resolve_ref(state, of, &child_ctx);
             let Some(id) = target_id else {
                 return false;
             };
@@ -4010,36 +3951,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 && !matches_object_filter(state, id, f, &child_ctx)
             {
                 return false;
-            }
-            true
-        }
-        Condition::AttachedPermanentMatches { colors, untapped } => {
-            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
-            let Some(host_id) = child_ctx.host(state) else {
-                return false;
-            };
-            let Some(host) = state.object(host_id) else {
-                return false;
-            };
-            if host.zone != Zone::Battlefield || host.is_phased_out() {
-                return false;
-            }
-            if *untapped == Some(true) {
-                child_ctx.board.record_read(DirtyMask::TAPPED);
-                if host.flags.contains(ObjectFlags::TAPPED) {
-                    return false;
-                }
-            } else if *untapped == Some(false) {
-                child_ctx.board.record_read(DirtyMask::TAPPED);
-                if !host.flags.contains(ObjectFlags::TAPPED) {
-                    return false;
-                }
-            }
-            if !colors.is_empty() {
-                let host_colors = object_colors_in_ctx(state, host_id, &child_ctx);
-                if (host_colors & *colors & ColorMask::ALL_COLORS).is_empty() {
-                    return false;
-                }
             }
             true
         }
@@ -4128,37 +4039,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 }
             }
             false
-        }
-        Condition::LkiHasNoCounter { counter } => {
-            child_ctx.board.record_read(DirtyMask::COUNTERS);
-            let count = child_ctx
-                .event_lki
-                .or_else(|| child_ctx.source_lki())
-                .map_or_else(
-                    || {
-                        child_ctx
-                            .source
-                            .map_or(0, |id| state.counter_count(id, *counter))
-                    },
-                    |l| {
-                        l.counters
-                            .iter()
-                            .find(|(cid, _)| cid == counter)
-                            .map_or(0, |(_, c)| *c)
-                    },
-                );
-            count == 0
-        }
-        Condition::HadCounterOnIt { counter } => {
-            child_ctx.board.record_read(DirtyMask::COUNTERS);
-            let snap = child_ctx.event_lki.or_else(|| child_ctx.source_lki());
-            if let Some(lki) = snap {
-                count_counters_slice(&lki.counters, *counter) > 0
-            } else {
-                child_ctx
-                    .source
-                    .is_some_and(|id| count_counters_slice(state.counters(id), *counter) > 0)
-            }
         }
         Condition::LkiToughnessLessThan { max } => {
             let snap = child_ctx.event_lki.or_else(|| child_ctx.source_lki());
@@ -4508,15 +4388,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             };
             effective_controller_for_object(state, src, &child_ctx) != Some(obj.owner)
         }
-        Condition::EventObjectMatchedLki { filter } => {
-            let Some(lki) = child_ctx.event_lki else {
-                if let Some(ev_id) = child_ctx.event_object {
-                    return matches_object_filter(state, ev_id, filter, &child_ctx);
-                }
-                return false;
-            };
-            crate::filter::matches_lki_filter(state, lki, filter, &child_ctx)
-        }
         Condition::MostCommonColorAmongPermanents { color, allow_tie } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
             let mut counts = [0u32; 5]; // W, U, B, R, G
@@ -4651,12 +4522,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::IsAttackingAlone { of } => {
             child_ctx.board.record_read(DirtyMask::COMBAT);
-            let id = match of {
-                AttachmentOwnerTarget::SelfObj => child_ctx.source,
-                AttachmentOwnerTarget::AttachedTo => {
-                    child_ctx.host(state)
-                }
-            };
+            let id = resolve_ref(state, of, &child_ctx);
             let Some(id) = id else {
                 return false;
             };
@@ -4914,12 +4780,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .get(usize::from(child_ctx.controller.0))
                 .is_some_and(|p| p.lands_played_this_turn > 0)
         }
-        Condition::SourceHasCounter { counter, min } => {
-            child_ctx.board.record_read(DirtyMask::COUNTERS);
-            child_ctx.source.is_some_and(|src| {
-                state.counter_count(src, *counter) >= u32::from(min.unwrap_or(1))
-            })
-        }
         Condition::PlayerHasFewerHandThan { target_player, max } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             let pid = target_player
@@ -4967,59 +4827,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     .rare(id)
                     .is_some_and(|r| r.cast_from_zone == Some(Zone::Graveyard))
             }),
-        Condition::EventObjectPowerOrToughnessGreaterThanSelf => {
-            let Some(src) = child_ctx.source else {
-                return false;
-            };
-            let Some(self_pt) = object_pt(state, src, &child_ctx) else {
-                return false;
-            };
-            let ev_pt = child_ctx
-                .event_object
-                .and_then(|id| object_pt(state, id, &child_ctx))
-                .or_else(|| child_ctx.event_lki.and_then(|l| l.pt));
-            ev_pt.is_some_and(|pt| pt.power > self_pt.power || pt.toughness > self_pt.toughness)
-        }
-        Condition::EventObjectWasNotSubtype { subtype } => {
-            if let Some(ev_id) = child_ctx.event_object
-                && let Some(obj) = state.object(ev_id)
-            {
-                let eff_zone = child_ctx.zone_override.unwrap_or(obj.zone);
-                if eff_zone == Zone::Battlefield
-                    && !matches!(child_ctx.board, BoardView::BaseOnly)
-                    && let Some(ev) = child_ctx.board.resolve_eval(state, ev_id)
-                {
-                    let has_sub = ev.subtypes.contains(subtype)
-                        || (ev.has_all_creature_types
-                            && ev
-                                .types
-                                .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                            && !state
-                                .db()
-                                .subtype_name(*subtype)
-                                .is_some_and(is_non_creature_subtype));
-                    return !has_sub;
-                }
-                let chars = off_battlefield_characteristics(state, ev_id, obj, eff_zone, &child_ctx);
-                return !chars.has_subtype(state.db(), *subtype);
-            }
-            if let Some(lki) = child_ctx.event_lki {
-                let has_sub = lki.subtypes.contains(subtype)
-                    || (lki.has_all_creature_types
-                        && lki
-                            .types
-                            .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                        && !state
-                            .db()
-                            .subtype_name(*subtype)
-                            .is_some_and(is_non_creature_subtype));
-                return !has_sub;
-            }
-            false
-        }
-        Condition::EventSpellMatchesFilter { filter } => child_ctx
-            .event_object
-            .is_some_and(|id| matches_object_filter(state, id, filter, &child_ctx)),
         Condition::EventPlayerControlsMoreThanYou { filter } => {
             let Some(ep) = child_ctx.event_player else {
                 return false;
@@ -5084,25 +4891,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 })
                 .max();
             max_pow.is_none_or(|m| ev_pow >= m)
-        }
-        Condition::EventSharesCardTypeWithLinkedExile => {
-            let Some(src) = child_ctx.source else {
-                return false;
-            };
-            let ev_types = child_ctx
-                .event_object
-                .map(|id| object_types_subtypes(state, id, &child_ctx).0)
-                .or_else(|| child_ctx.event_lki.map(|l| l.types))
-                .unwrap_or(CardTypeMask::empty());
-            if ev_types.is_empty() {
-                return false;
-            }
-            state.players().iter().any(|p| {
-                p.exile.iter().any(|&ex| {
-                    state.rare(ex).is_some_and(|r| r.exiled_by == Some(src))
-                        && !(object_types_subtypes(state, ex, &child_ctx).0 & ev_types).is_empty()
-                })
-            })
         }
         Condition::EventSpellWasKicked => child_ctx
             .event_object
@@ -5327,21 +5115,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 })
                 .count();
             count >= usize::from(*min)
-        }
-        Condition::EventObjectMatchesOrSubtype { filter } => {
-            if let Some(ev_id) = child_ctx.event_object
-                && state.object(ev_id).is_some()
-            {
-                let ev_ctx = EvalContext {
-                    zone_override: None,
-                    ..child_ctx
-                };
-                return matches_object_filter(state, ev_id, filter, &ev_ctx);
-            }
-            if let Some(lki) = child_ctx.event_lki {
-                return matches_lki_filter(state, lki, filter, &child_ctx);
-            }
-            false
         }
         Condition::AnyAttackedPlayerWithMostLife => {
             child_ctx
@@ -5798,13 +5571,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx
                 .board
                 .record_read(DirtyMask::COMBAT | DirtyMask::TURN_HISTORY);
-            let target_id = match of {
-                AttachmentOwnerTarget::SelfObj => child_ctx.source,
-                AttachmentOwnerTarget::AttachedTo => child_ctx
-                    .source
-                    .and_then(|s| state.object(s))
-                    .and_then(|o| o.attached_to),
-            };
+            let target_id = resolve_ref(state, of, &child_ctx);
             target_id.is_some_and(|id| {
                 state
                     .object(id)
@@ -6013,6 +5780,11 @@ fn eval_stat_ref(
     prefer_lki: bool,
     ctx: &EvalContext<'_>,
 ) -> i32 {
+    // All of them together: "the total power of the sacrificed creatures".
+    if matches!(r, Ref::Sacrificed | Ref::Revealed) {
+        let all = crate::things::things(state, r, ctx).into_iter();
+        return all.filter_map(|t| t.stat(stat, state, ctx)).sum();
+    }
     // CR 608.2h: how it is now while it's there, and how it last was once it's gone.
     if let Some(id) = resolve_ref(state, r, ctx)
         && state
@@ -6367,6 +6139,7 @@ mod tests {
     use crate::config::GameConfig;
     use crate::state::{CopiableState, CopyExceptions, StackChoices, StackEntry};
     use crate::zones::{MoveRawOptions, move_object_raw};
+    use magic_ir::CardDefId;
     use magic_ir::{
         CardDef, CardLayout, Characteristics, CounterId, FaceDef, IR_V2_VERSION, InternTables,
         IrV2Bundle, KeywordAbility, KeywordDef, PrintedPt, Span, StaticAbility, StaticDef,
@@ -7719,15 +7492,17 @@ mod tests {
             }
         ));
 
-        // EventObjectMatchesOrSubtype (live + LKI)
+        // It's an Elf, or was one
         let elf_filter = ObjectFilter {
             subtypes_any: smallvec::smallvec![SubtypeId(0)],
             ..Default::default()
         };
         assert!(evaluate_condition(
             &state,
-            &Condition::EventObjectMatchesOrSubtype {
+            &Condition::MatchesFilter {
+                target: Some(Ref::EventObject),
                 filter: Box::new(elf_filter.clone()),
+                any: false,
             },
             &EvalContext {
                 event_object: Some(a2),
@@ -7736,8 +7511,10 @@ mod tests {
         ));
         assert!(evaluate_condition(
             &state,
-            &Condition::EventObjectMatchesOrSubtype {
+            &Condition::MatchesFilter {
+                target: Some(Ref::EventObject),
                 filter: Box::new(elf_filter),
+                any: false,
             },
             &EvalContext {
                 event_lki: Some(&ev_lki),

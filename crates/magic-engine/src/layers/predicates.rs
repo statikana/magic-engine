@@ -1087,42 +1087,23 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::ControllerRef { .. }
         | ObjectPredicate::OwnerRef { .. }
         | ObjectPredicate::ControllerAndNotOwner { .. }
-        | ObjectPredicate::SameOwnerAsSource
-        | ObjectPredicate::ControllerOfTarget { .. }
-        | ObjectPredicate::ControllerOfEventObject
         | ObjectPredicate::DifferentControllers
         | ObjectPredicate::HasKeywords { .. }
         | ObjectPredicate::LacksKeywords { .. }
         | ObjectPredicate::CreatedWithSelf
         | ObjectPredicate::AttachedToRef { .. }
         | ObjectPredicate::HasAnotherAuraAttached
-        | ObjectPredicate::SameNameAsSource
-        | ObjectPredicate::NotSameNameAsSource
-        | ObjectPredicate::SameNameAsAffected
         | ObjectPredicate::SameNameAsNontokenPermanent
-        | ObjectPredicate::SameNameAsTarget { .. }
         | ObjectPredicate::SharesTypeWithCommander
-        | ObjectPredicate::SharesColorWithSelf
-        | ObjectPredicate::SharesColorWithSpell
-        | ObjectPredicate::SharesCreatureTypeWithSelf
-        | ObjectPredicate::SharesCardTypeWithBinding { .. }
-        | ObjectPredicate::SharesSubtypeWithSacrificed
-        | ObjectPredicate::TargetsSelf
-        | ObjectPredicate::TargetsAttached
+        | ObjectPredicate::Targets { .. }
         | ObjectPredicate::TargetsPlayer { .. }
         | ObjectPredicate::WithSingleTarget
         | ObjectPredicate::SingleTargetPlayer { .. }
         | ObjectPredicate::CastFromZones { .. }
-        | ObjectPredicate::ManaValueEqualsSourcePower
-        | ObjectPredicate::ManaValueLteEventObject
-        | ObjectPredicate::ManaValueLtRevealedCostCard
         | ObjectPredicate::ManaValueLteEventAmount
         | ObjectPredicate::PowerGreaterThanBase
         | ObjectPredicate::PowerEqualsToughness
         | ObjectPredicate::ToughnessGreaterThanPower
-        | ObjectPredicate::PowerLessThanSource
-        | ObjectPredicate::PowerLtSelf
-        | ObjectPredicate::PowerLteRevealedCostCard
         | ObjectPredicate::GreatestStatAmongControlled { .. }
         | ObjectPredicate::LeastStatAmongControlled { .. }
         | ObjectPredicate::GreatestPowerAmongAll => DirtyMask::TOPOLOGY,
@@ -1140,10 +1121,16 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
 
         ObjectPredicate::ExiledWithSelf
         | ObjectPredicate::ExiledByAnyPlayer
-        | ObjectPredicate::AssimilatedWithSelf
-        | ObjectPredicate::SharesCardTypeWithExiled => DirtyMask::EXILE,
+        | ObjectPredicate::AssimilatedWithSelf => DirtyMask::EXILE,
 
-        ObjectPredicate::SameNameAsLinkedExile => DirtyMask::EXILE | DirtyMask::DESIGNATIONS,
+        ObjectPredicate::SameNameAs { of }
+        | ObjectPredicate::NotSameNameAs { of }
+        | ObjectPredicate::SharesWith { of, .. } => match of {
+            magic_ir::Ref::LinkedExile => {
+                DirtyMask::TOPOLOGY | DirtyMask::EXILE | DirtyMask::DESIGNATIONS
+            }
+            _ => DirtyMask::TOPOLOGY,
+        },
 
         ObjectPredicate::ControlledByEnchantedPlayer
         | ObjectPredicate::ControlledByChosenPlayer
@@ -1207,9 +1194,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TargetPower
         | Amount::TargetsTotalManaValue
         | Amount::TotalManaValueOfTargetSpec { .. }
-        | Amount::CostPaidCount { .. }
-        | Amount::SacrificedCostStat { .. }
-        | Amount::RevealedCostStat { .. } => DirtyMask::empty(),
+        | Amount::CostPaidCount { .. } => DirtyMask::empty(),
 
         Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
             dirty_mask_for_amount(of)
@@ -1315,8 +1300,6 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         Amount::KickedCount { .. } => DirtyMask::TOPOLOGY,
 
         Amount::CountersOn { .. }
-        | Amount::LkiCounterCount { .. }
-        | Amount::LkiTotalCounters { .. }
         | Amount::CountersRemovedThisWay
         | Amount::DistinctCounterKindsOn { .. }
         | Amount::CountersAmongPlayersAndPermanents { .. }
@@ -1452,8 +1435,12 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::EventPlayerHandCount { .. } => DirtyMask::PLAYER_STATE,
 
-        Condition::MatchesFilter { filter, .. }
-        | Condition::ControlsFilter { filter }
+        // What it's attached to can change.
+        Condition::MatchesFilter { filter, .. } => {
+            dirty_mask_for_filter(filter) | DirtyMask::TOPOLOGY | DirtyMask::PLAYER_STATE
+        }
+
+        Condition::ControlsFilter { filter }
         | Condition::PlayerControlsFilter { filter, .. }
         | Condition::OpponentControlsAtLeastNMore { filter, .. }
         | Condition::NoMatchingCardsInHand { filter }
@@ -1479,8 +1466,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
                     .as_deref()
                     .map_or(DirtyMask::empty(), dirty_mask_for_filter)
         }
-
-        Condition::AttachedPermanentMatches { .. } => DirtyMask::TOPOLOGY | DirtyMask::TAPPED,
 
         Condition::EvolveCompare | Condition::EnchantedCreaturePowerAtLeast { .. } => {
             DirtyMask::TOPOLOGY | DirtyMask::COUNTERS
@@ -1641,10 +1626,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
             DirtyMask::TURN_HISTORY | DirtyMask::PLAYER_STATE
         }
 
-        Condition::LkiHasNoCounter { .. }
-        | Condition::HadCounterOnIt { .. }
-        | Condition::SourceHasCounter { .. } => DirtyMask::COUNTERS,
-
         Condition::CountersAmongFilterAtLeast { filter, .. } => {
             DirtyMask::COUNTERS | dirty_mask_for_filter(filter)
         }
@@ -1681,8 +1662,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::EventSpellManaSpentLessThanMv
         | Condition::EventEnteredOrCastFromZone { .. }
         | Condition::EventEnteredOrCastFromGraveyardAny
-        | Condition::EventObjectPowerOrToughnessGreaterThanSelf
-        | Condition::EventObjectWasNotSubtype { .. }
         | Condition::EventWasAttachedEnchantedOrEquipped
         | Condition::EventCrewCountEquals { .. }
         | Condition::EventDamageDealtBySubtype { .. }
@@ -1690,14 +1669,10 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::EventAttackingPlayerWithMostLife
         | Condition::EventAttackerHasAnotherUnattackedOpponent
         | Condition::EventMinAttackersToYouOrPlaneswalkers { .. }
-        | Condition::EventSharesCardTypeWithLinkedExile
         | Condition::EventObjectGreatestPowerAmongAll => DirtyMask::empty(),
 
-        Condition::EventObjectMatchedLki { filter }
-        | Condition::EventPlayerControlsMoreThanYou { filter }
+        Condition::EventPlayerControlsMoreThanYou { filter }
         | Condition::EventPlayerControlsMoreThanEachOther { filter }
-        | Condition::EventSpellMatchesFilter { filter }
-        | Condition::EventObjectMatchesOrSubtype { filter }
         | Condition::ReturnedFilterToHandThisWay { filter } => dirty_mask_for_filter(filter),
     }
 }

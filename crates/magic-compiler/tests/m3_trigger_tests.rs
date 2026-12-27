@@ -8,11 +8,11 @@ use magic_compiler::parser::trigger::{
 };
 use magic_compiler::{Interner, RawFaceInput, build_characteristics, replace_self_references};
 use magic_ir::{
-    Amount, AttachmentOwnerTarget, AttackedTargetFilter, CardTypeMask, ColorMask, CompareOp,
-    Condition, CounterTarget, DuringTurnKind, EventDetail, EventKind, FilterFlags, GamePhase,
-    ManaColor, NamedAltCostKind, ObjectFilter, ObjectPredicate, OpponentComparisonMetric,
-    OpponentMetricKind, PlayerRef, RelativeControl, SpellDelayedDuration, SpellsLastTurnMode,
-    TriggerDef, TriggerScope, TriggerSubject, Zone, ZoneMask,
+    Amount, AttackedTargetFilter, CardTypeMask, ColorMask, CompareOp, Condition, CounterTarget,
+    DuringTurnKind, EventDetail, EventKind, FilterFlags, GamePhase, ManaColor, NamedAltCostKind,
+    ObjectFilter, ObjectPredicate, OpponentComparisonMetric, OpponentMetricKind, PlayerRef,
+    RelativeControl, SpellDelayedDuration, SpellsLastTurnMode, TriggerDef, TriggerScope,
+    TriggerSubject, Zone, ZoneMask,
 };
 
 fn make_ctx<'a>(name: &'a str, interner: &'a mut Interner, text: &'a str) -> ParseCtx<'a> {
@@ -53,6 +53,17 @@ fn must_trigger(body: &str) -> (TriggerDef, Option<Condition>, u32) {
         "unexpected runtime_trigger_problem for: {body}"
     );
     (trig, parsed.condition, parsed.effect_start)
+}
+
+fn it_had_counters(counter: CounterTarget) -> Condition {
+    Condition::Compare {
+        left: Box::new(Amount::CountersOn {
+            counter,
+            of: magic_ir::Ref::EventObject,
+        }),
+        op: CompareOp::Ge,
+        right: Box::new(Amount::Const { n: 1 }),
+    }
 }
 
 #[test]
@@ -708,15 +719,13 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
         ),
         (
             "if it had a +1/+1 counter on it",
-            Condition::HadCounterOnIt {
-                counter: CounterTarget::Specific(ctx.interner.intern_counter("+1/+1")),
-            },
+            it_had_counters(CounterTarget::Specific(
+                ctx.interner.intern_counter("+1/+1"),
+            )),
         ),
         (
             "if it had a counter on it",
-            Condition::HadCounterOnIt {
-                counter: CounterTarget::Any,
-            },
+            it_had_counters(CounterTarget::Any),
         ),
         ("if it's your main phase", Condition::IsYourMainPhase),
         (
@@ -812,7 +821,13 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
         Condition::EventDamageDealtBySubtype { .. }
     ));
     let lki_elf = parse_trigger_condition("if it was an Elf", true, &mut ctx).unwrap();
-    assert!(matches!(lki_elf, Condition::EventObjectMatchedLki { .. }));
+    assert!(matches!(
+        lki_elf,
+        Condition::MatchesFilter {
+            target: Some(magic_ir::Ref::EventObject),
+            ..
+        }
+    ));
     let gy_above = parse_trigger_condition(
         "if ~ is in your graveyard with three or more creature cards above it",
         true,
@@ -879,7 +894,7 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
     assert_eq!(
         azula_cond,
         Some(Condition::ObjectState {
-            of: AttachmentOwnerTarget::SelfObj,
+            of: magic_ir::Ref::SelfObj,
             tapped: None,
             attacking: Some(true),
             blocking: None,
@@ -1078,7 +1093,9 @@ fn test_parse_trigger_object_phrase_invariants() {
         false,
     )
     .unwrap();
-    assert!(f4.extra.contains(&ObjectPredicate::SameNameAsLinkedExile));
+    assert!(f4.extra.contains(&ObjectPredicate::SameNameAs {
+        of: magic_ir::Ref::LinkedExile
+    }));
 
     let f5 = parse_trigger_object_phrase("creature that's both white and blue", &mut ctx, false)
         .unwrap();
@@ -1348,12 +1365,7 @@ fn test_iter2_cluster02_triggers_and_hunters_insight() {
         &mut ctx,
     )
     .expect("Resourceful Defense header");
-    assert_eq!(
-        res_def.condition,
-        Some(Condition::HadCounterOnIt {
-            counter: CounterTarget::Any
-        })
-    );
+    assert_eq!(res_def.condition, Some(it_had_counters(CounterTarget::Any)));
 
     // 5. #161 Hunter's Insight: "Whenever that creature deals combat damage to a player or planeswalker this turn, ..."
     let hunters = parse_trigger_header(

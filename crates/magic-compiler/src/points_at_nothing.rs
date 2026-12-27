@@ -3,7 +3,7 @@
 //! or as 0, without a word. So such a card isn't automatic.
 
 use magic_ir::{AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags, ZoneMask};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::intern::Interner;
 use crate::works_in;
@@ -167,6 +167,11 @@ impl Ability<'_> {
         if !matches!(self.kind, AbilityDef::Spell(_)) && empty(effect) && empty(modal) {
             return Some("no effect");
         }
+        let with_its_types =
+            |v: &Value| v["sharesWith"] == json!({"what": "creatureType", "of": "selfObj"});
+        if self.is_not_a_creature() && self.body.iter().any(|v| any(v, &with_its_types)) {
+            return Some("the creature types of what isn't a creature");
+        }
         if outside_a_loop(effect) || outside_a_loop(modal) {
             return Some("\"they\", after everybody had their turn");
         }
@@ -248,9 +253,6 @@ impl Ability<'_> {
         };
         if op == "move" && how["to"] == "battlefield" && token(&subject["all"]) {
             return Some("puts a token onto the battlefield that isn't made");
-        }
-        if uses(step, "sharesCreatureTypeWithSelf") && self.is_not_a_creature() {
-            return Some("the creature types of what isn't a creature");
         }
         let becomes = |k: &str| how[k].as_u64().unwrap_or(0) & creature() != 0;
         if op == "animate"
@@ -394,6 +396,17 @@ fn aims_at_nothing(v: &Value, mut targets: u64) -> bool {
         Value::Object(m) => {
             if let Some(Value::Array(own)) = m.get("targets") {
                 targets += own.len() as u64;
+            }
+            // What a target is compared with was chosen before it.
+            let itself = m
+                .get("targets")
+                .and_then(Value::as_array)
+                .is_some_and(|own| {
+                    let before = targets - own.len() as u64;
+                    (before..).zip(own).any(|(i, t)| aims_at_nothing(t, i))
+                });
+            if itself {
+                return true;
             }
             let index = m.get("target").and_then(|t| t.get("index")?.as_u64());
             index.is_some_and(|i| i >= targets) || m.values().any(|x| aims_at_nothing(x, targets))

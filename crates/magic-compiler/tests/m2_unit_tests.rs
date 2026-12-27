@@ -1131,7 +1131,9 @@ fn test_m2_r2_cost_parsing_regressions() {
     } = &cp_g.defs[0]
     {
         assert!(filter.flags.contains(FilterFlags::OTHER));
-        assert!(filter.extra.contains(&ObjectPredicate::SameNameAsSource));
+        assert!(filter.extra.contains(&ObjectPredicate::SameNameAs {
+            of: magic_ir::Ref::SelfObj
+        }));
     } else {
         panic!("expected Grandeur Discard filter");
     }
@@ -1671,11 +1673,12 @@ fn test_m2_r3_filter_value_rollback_and_separator_regressions() {
         let toks = tokenize("spell that targets ~", 0);
         let (f, used) = parse_object_filter(&toks, &mut ctx, opts, &NullScope).unwrap();
         assert_eq!(used, toks.len());
-        assert!(
-            f.extra
-                .iter()
-                .any(|p| matches!(p, ObjectPredicate::TargetsSelf))
-        );
+        assert!(f.extra.iter().any(|p| matches!(
+            p,
+            ObjectPredicate::Targets {
+                of: magic_ir::Ref::SelfObj
+            }
+        )));
 
         let toks_neg = tokenize("spell that targets foozzle", 0);
         let (f_neg, used_neg) = parse_object_filter(&toks_neg, &mut ctx, opts, &NullScope).unwrap();
@@ -1813,7 +1816,13 @@ fn test_m2_r3_filter_value_rollback_and_separator_regressions() {
                 let mut ctx_sub = make_ctx("Test", &ch, "", &mut i_sub);
                 let toks = tokenize(phrase, 0);
                 assert!(
-                    parse_object_filter_exact(&toks, &mut ctx_sub, FilterOpts::default()).is_none(),
+                    parse_object_filter_exact(
+                        &toks,
+                        &mut ctx_sub,
+                        FilterOpts::default(),
+                        &magic_compiler::parser::filter::NullScope
+                    )
+                    .is_none(),
                     "expected parse_object_filter_exact to reject `{phrase}`"
                 );
                 assert!(
@@ -1835,8 +1844,13 @@ fn test_m2_r3_filter_value_rollback_and_separator_regressions() {
                 let mut i_sub = Interner::new();
                 let mut ctx_sub = make_ctx("Test", &ch, "", &mut i_sub);
                 let toks = tokenize(phrase, 0);
-                let f = parse_object_filter_exact(&toks, &mut ctx_sub, FilterOpts::default())
-                    .expect("expected valid `with` keyword list to parse");
+                let f = parse_object_filter_exact(
+                    &toks,
+                    &mut ctx_sub,
+                    FilterOpts::default(),
+                    &magic_compiler::parser::filter::NullScope,
+                )
+                .expect("expected valid `with` keyword list to parse");
                 assert!(matches!(
                     &f.extra[0],
                     ObjectPredicate::HasKeywords { keywords } if keywords.len() == expected_kws.len()
@@ -1871,8 +1885,13 @@ fn test_m2_r3_filter_value_rollback_and_separator_regressions() {
                 let mut i_sub = Interner::new();
                 let mut ctx_sub = make_ctx("Test", &ch, "", &mut i_sub);
                 let toks = tokenize(phrase, 0);
-                let f = parse_object_filter_exact(&toks, &mut ctx_sub, FilterOpts::default())
-                    .unwrap_or_else(|| panic!("expected valid `without` list `{phrase}` to parse"));
+                let f = parse_object_filter_exact(
+                    &toks,
+                    &mut ctx_sub,
+                    FilterOpts::default(),
+                    &magic_compiler::parser::filter::NullScope,
+                )
+                .unwrap_or_else(|| panic!("expected valid `without` list `{phrase}` to parse"));
                 assert!(matches!(
                     &f.extra[0],
                     ObjectPredicate::LacksKeywords { keywords } if keywords.len() == expected_kws.len()
@@ -2649,7 +2668,7 @@ fn test_m2_r4_named_top_level_disjunction_and_comma_names() {
             f_self.extra.as_slice(),
             [ObjectPredicate::AnyOf { filters }]
             if filters.len() == 2
-                && filters[0].extra == vec![ObjectPredicate::SameNameAsSource]
+                && filters[0].extra == vec![ObjectPredicate::SameNameAs { of: magic_ir::Ref::SelfObj }]
                 && filters[1].types_any == magic_ir::CardTypeMask::ARTIFACT
         ));
 
@@ -2692,7 +2711,13 @@ fn test_m2_r4_named_top_level_disjunction_and_comma_names() {
         for bad in ["creatures named", "creatures named or artifacts"] {
             let toks = tokenize(bad, 0);
             assert!(
-                parse_object_filter_exact(&toks, &mut ctx, disj_opts).is_none(),
+                parse_object_filter_exact(
+                    &toks,
+                    &mut ctx,
+                    disj_opts,
+                    &magic_compiler::parser::filter::NullScope
+                )
+                .is_none(),
                 "expected exact rejection for {bad}"
             );
             assert!(ctx.interner.tables().subtypes.is_empty());
@@ -2971,7 +2996,15 @@ fn test_m2_r5_collect_name_tokens_comma_and_stopword_regressions() {
             f_draw.extra,
             vec![ObjectPredicate::Named { name: "Foo".into() }]
         );
-        assert!(parse_object_filter_exact(&toks_draw, &mut ctx_draw, disj_opts).is_none());
+        assert!(
+            parse_object_filter_exact(
+                &toks_draw,
+                &mut ctx_draw,
+                disj_opts,
+                &magic_compiler::parser::filter::NullScope
+            )
+            .is_none()
+        );
         assert!(i_draw.tables().subtypes.is_empty());
     }
 
@@ -3000,7 +3033,13 @@ fn test_m2_r5_collect_name_tokens_comma_and_stopword_regressions() {
             "dangling comma/connector leaked into Named for `{phrase}`"
         );
         assert!(
-            parse_object_filter_exact(&toks, &mut ctx, disj_opts).is_none(),
+            parse_object_filter_exact(
+                &toks,
+                &mut ctx,
+                disj_opts,
+                &magic_compiler::parser::filter::NullScope
+            )
+            .is_none(),
             "expected parse_object_filter_exact to reject `{phrase}`"
         );
         assert!(ctx.interner.tables().subtypes.is_empty());
@@ -3188,7 +3227,7 @@ fn test_m2_r5_challenge_sacrifice_named_another_and_poison_u16() {
             CostDef::Sacrifice {
                 target: CostObjectTarget::Filter { filter },
                 ..
-            } if filter.extra == vec![ObjectPredicate::SameNameAsSource]
+            } if filter.extra == vec![ObjectPredicate::SameNameAs { of: magic_ir::Ref::SelfObj }]
         ));
         assert!(ctx.interner.tables().subtypes.is_empty());
 

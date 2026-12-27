@@ -7,18 +7,18 @@ use smallvec::{SmallVec, smallvec};
 
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, ActivationRestriction, Affected, Amount,
-    AttachmentOwnerTarget, CardTypeMask, ColorMask, CombatRuleSpec, CompareOp, Condition, CostDef,
-    CostDelta, CostDeltaMode, CounterId, CounterTarget, CrewSaddleScope, DamageModMode,
-    DamageModTarget, DamageScaleSpec, DrawScaleSpec, EffectOp, EffectStep, EtbChoiceSpec,
-    EtbCopySpec, EventDetail, EventFilter, EventKind, EventPattern, FilterFlags, KeywordDef,
-    KeywordId, Layer, LayerMod, LifeCompareWho, LifeGainScaleSpec, LoyaltySign, ManaCost,
-    ManaSourceKind, MultiplierTarget, ObjectFilter, ObjectPredicate, OptionalMode, OptionalSpec,
-    PhantomCounterRemoval, PlayerFilter, PlayerRef, PlayerRelation, ProtectionAttachmentExemption,
-    Ref, RelativeControl, ReplacementDef, ReplacementWith, RestrictionKind, RuleMod, SelectionMod,
-    Selector, Span, SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind,
-    StaticBody, StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented,
-    SubTypeChoiceScope, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec,
-    TriggerDef, TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
+    CardTypeMask, ColorMask, CombatRuleSpec, CompareOp, Condition, CostDef, CostDelta,
+    CostDeltaMode, CounterId, CounterTarget, CrewSaddleScope, DamageModMode, DamageModTarget,
+    DamageScaleSpec, DrawScaleSpec, EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail,
+    EventFilter, EventKind, EventPattern, FilterFlags, KeywordDef, KeywordId, Layer, LayerMod,
+    LifeCompareWho, LifeGainScaleSpec, LoyaltySign, ManaCost, ManaSourceKind, MultiplierTarget,
+    ObjectFilter, ObjectPredicate, OptionalMode, OptionalSpec, PhantomCounterRemoval, PlayerFilter,
+    PlayerRef, PlayerRelation, ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef,
+    ReplacementWith, RestrictionKind, RuleMod, SelectionMod, Selector, Span,
+    SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody,
+    StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented, SubTypeChoiceScope,
+    SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec, TriggerDef,
+    TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
 };
 
 use crate::lexer::tokenize;
@@ -30,8 +30,8 @@ use crate::parser::cost::{
 use crate::parser::effect::{parse_effects, parse_static_extra_token, statically_interpretable};
 use crate::parser::filter::{
     FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, PronounSubject, is_known_card_type_word,
-    is_known_supertype_word, parse_color_word, parse_object_phrase, parse_target_spec,
-    singular_subtype,
+    is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
+    parse_target_spec, singular_subtype,
 };
 use crate::parser::keyword::{get_keyword_spec, is_known_keyword, make_empty_kw_def};
 use crate::parser::trigger::{
@@ -920,9 +920,6 @@ fn parse_object_with_qualifiers(
     let mut extra_chosen_type = false;
     let mut extra_chosen_color = false;
     let mut extra_chosen_name = false;
-    let mut extra_same_name_affected = false;
-    let mut extra_same_name_source = false;
-    let mut extra_not_same_name_source = false;
     let mut extra_owner: Option<RelativeControl> = None;
     let mut extra_controller: Option<RelativeControl> = None;
 
@@ -994,38 +991,6 @@ fn parse_object_with_qualifiers(
             t = rest.trim_end();
             continue;
         }
-        if let Some(rest) = strip_suffix_ci(t, " that share a creature type with it") {
-            t = rest.trim_end();
-            continue;
-        }
-        if let Some(rest) = strip_suffix_ci(t, " with the same name as that creature")
-            .or_else(|| strip_suffix_ci(t, " with the same name as that permanent"))
-            .or_else(|| strip_suffix_ci(t, " with the same name as that card"))
-            .or_else(|| strip_suffix_ci(t, " with the same name as it"))
-        {
-            extra_same_name_affected = true;
-            t = rest.trim_end();
-            continue;
-        }
-        if let Some(rest) = strip_suffix_ci(t, " with the same name as ~")
-            .or_else(|| strip_suffix_ci(t, " with the same name as this creature"))
-            .or_else(|| strip_suffix_ci(t, " with the same name as this permanent"))
-            .or_else(|| strip_suffix_ci(t, " with the same name as this artifact"))
-        {
-            extra_same_name_source = true;
-            t = rest.trim_end();
-            continue;
-        }
-        if let Some(rest) = strip_suffix_ci(t, " that don't have the same name as ~")
-            .or_else(|| strip_suffix_ci(t, " that don't have the same name as this creature"))
-            .or_else(|| strip_suffix_ci(t, " that don't have the same name as this permanent"))
-            .or_else(|| strip_suffix_ci(t, " that doesn't have the same name as ~"))
-            .or_else(|| strip_suffix_ci(t, " that doesn't have the same name as this creature"))
-        {
-            extra_not_same_name_source = true;
-            t = rest.trim_end();
-            continue;
-        }
         break;
     }
 
@@ -1050,19 +1015,10 @@ fn parse_object_with_qualifiers(
         if extra_chosen_name {
             f.extra.push(ObjectPredicate::OfChosenName);
         }
-        if extra_same_name_affected {
-            f.extra.push(ObjectPredicate::SameNameAsAffected);
-        }
-        if extra_same_name_source {
-            f.extra.push(ObjectPredicate::SameNameAsSource);
-        }
-        if extra_not_same_name_source {
-            f.extra.push(ObjectPredicate::NotSameNameAsSource);
-        }
         return Some(f);
     }
 
-    let mut f = match parse_object_phrase(t, ctx, opts) {
+    let mut f = match parse_object_phrase_in(t, ctx, opts, &StaticScope) {
         Some(parsed) => parsed,
         None => {
             ctx.interner.rollback(cp);
@@ -1087,15 +1043,6 @@ fn parse_object_with_qualifiers(
     }
     if extra_chosen_name && !f.extra.contains(&ObjectPredicate::OfChosenName) {
         f.extra.push(ObjectPredicate::OfChosenName);
-    }
-    if extra_same_name_affected && !f.extra.contains(&ObjectPredicate::SameNameAsAffected) {
-        f.extra.push(ObjectPredicate::SameNameAsAffected);
-    }
-    if extra_same_name_source && !f.extra.contains(&ObjectPredicate::SameNameAsSource) {
-        f.extra.push(ObjectPredicate::SameNameAsSource);
-    }
-    if extra_not_same_name_source && !f.extra.contains(&ObjectPredicate::NotSameNameAsSource) {
-        f.extra.push(ObjectPredicate::NotSameNameAsSource);
     }
     if let Some(o) = extra_owner {
         f.owner = Some(o);
@@ -1324,17 +1271,11 @@ fn parse_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
     if let Some(rest) = strip_prefix_ci(t, "the number of ") {
         let rest_trim = rest.trim();
         for (suf, target) in [
-            (" attached to it", AttachmentOwnerTarget::AttachedTo),
-            (
-                " attached to equipped creature",
-                AttachmentOwnerTarget::AttachedTo,
-            ),
-            (
-                " attached to enchanted creature",
-                AttachmentOwnerTarget::AttachedTo,
-            ),
-            (" attached to ~", AttachmentOwnerTarget::SelfObj),
-            (" attached to this creature", AttachmentOwnerTarget::SelfObj),
+            (" attached to it", magic_ir::Ref::AttachedTo),
+            (" attached to equipped creature", magic_ir::Ref::AttachedTo),
+            (" attached to enchanted creature", magic_ir::Ref::AttachedTo),
+            (" attached to ~", magic_ir::Ref::SelfObj),
+            (" attached to this creature", magic_ir::Ref::SelfObj),
         ] {
             if let Some(obj_s) = strip_suffix_ci(rest_trim, suf) {
                 let obj_clean = obj_s.trim();
@@ -1432,31 +1373,19 @@ fn parse_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
                 }),
             });
         }
-        let (same_name_exile, clean_rest) = if let Some(p) =
-            strip_suffix_ci(rest.trim(), " with the same name as the exiled card")
-                .or_else(|| strip_suffix_ci(rest.trim(), " with the same name as that exiled card"))
-        {
-            (true, p.trim())
-        } else {
-            (false, rest)
-        };
         let f_opts = FilterOpts {
-            strip_trailing_card: contains_ci(clean_rest, "graveyard")
-                || contains_ci(clean_rest, "exile"),
+            strip_trailing_card: contains_ci(rest, "graveyard") || contains_ci(rest, "exile"),
             ..FilterOpts::default()
         };
-        if let Some(mut f) = parse_object_with_qualifiers(clean_rest, ctx, f_opts) {
+        if let Some(mut f) = parse_object_with_qualifiers(rest, ctx, f_opts) {
             if f.zones.is_empty() {
-                if contains_ci(clean_rest, "graveyard") {
+                if contains_ci(rest, "graveyard") {
                     f.zones = ZoneMask::GRAVEYARD;
-                } else if contains_ci(clean_rest, "exile") {
+                } else if contains_ci(rest, "exile") {
                     f.zones = ZoneMask::EXILE;
                 } else {
                     f.zones = ZoneMask::BATTLEFIELD;
                 }
-            }
-            if same_name_exile {
-                f.extra.push(ObjectPredicate::SameNameAsLinkedExile);
             }
             return Some(Amount::Count { of: Box::new(f) });
         }
@@ -1587,7 +1516,7 @@ fn try_parse_wave9_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condit
         if let Some(mut f) = parse_object_with_qualifiers(clean_r, ctx, FilterOpts::default()) {
             f.zones = ZoneMask::empty();
             return Some(Condition::ObjectState {
-                of: magic_ir::AttachmentOwnerTarget::AttachedTo,
+                of: magic_ir::Ref::AttachedTo,
                 tapped: None,
                 attacking: None,
                 blocking: None,
@@ -1609,7 +1538,7 @@ fn try_parse_wave9_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condit
         if let Some(mut f) = parse_object_with_qualifiers(clean_r, ctx, FilterOpts::default()) {
             f.zones = ZoneMask::empty();
             return Some(Condition::ObjectState {
-                of: magic_ir::AttachmentOwnerTarget::AttachedTo,
+                of: magic_ir::Ref::AttachedTo,
                 tapped: None,
                 attacking: None,
                 blocking: None,
@@ -1843,6 +1772,15 @@ fn try_parse_wave9_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condit
         });
     }
     None
+}
+
+/// In what a static ability says of things, "it" is each of them.
+struct StaticScope;
+
+impl ParserScope for StaticScope {
+    fn it_ref(&self) -> Option<magic_ir::Ref> {
+        Some(magic_ir::Ref::Affected)
+    }
 }
 
 struct AttachedStaticScope;
@@ -10488,9 +10426,8 @@ fn starts_with_it(s: &str) -> bool {
 
 fn condition_refers_to_attached_permanent(c: &Condition) -> bool {
     match c {
-        Condition::AttachedPermanentMatches { .. } => true,
         Condition::ObjectState {
-            of: magic_ir::AttachmentOwnerTarget::AttachedTo,
+            of: magic_ir::Ref::AttachedTo,
             ..
         }
         | Condition::MatchesFilter {

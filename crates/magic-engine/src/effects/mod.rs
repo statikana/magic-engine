@@ -4726,14 +4726,15 @@ mod tests {
         tables.counters.push("-1/-1".into()); // 1
 
         // Creature 0: dies due to CR 704.8 annihilation (2 +1/+1 vs 4 -1/-1 -> 0/0),
-        // trigger reads pre-annihilation +1/+1 counter count via Amount::LkiCounterCount.
+        // trigger reads pre-annihilation +1/+1 counter count of what died.
         let mut gain_step = make_step(EffectOp::GainLife {
             set_life_total: false,
         });
         gain_step.subject = Selector::PlayerRef {
             player: PlayerRef::You,
         };
-        gain_step.amount = Some(Box::new(Amount::LkiCounterCount {
+        gain_step.amount = Some(Box::new(Amount::CountersOn {
+            of: magic_ir::Ref::EventObject,
             counter: magic_ir::CounterTarget::Specific(magic_ir::CounterId(0)),
         }));
         let reactor = synth_card_def(

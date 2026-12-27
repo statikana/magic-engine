@@ -1521,8 +1521,7 @@ fn filter_may_depend_on_prior(filter: &ObjectFilter) -> bool {
 
 fn player_ref_may_depend_on_prior(pr: &magic_ir::PlayerRef) -> bool {
     match pr {
-        magic_ir::PlayerRef::Target { .. }
-        | magic_ir::PlayerRef::ControllerOrControllerOfPlaneswalker { .. } => true,
+        magic_ir::PlayerRef::Target { .. } => true,
         magic_ir::PlayerRef::ControllerOf { of } | magic_ir::PlayerRef::OwnerOf { of } => {
             matches!(of.as_ref(), magic_ir::Ref::Target { .. })
         }
@@ -1538,10 +1537,12 @@ fn player_ref_may_depend_on_prior(pr: &magic_ir::PlayerRef) -> bool {
 
 fn predicate_may_depend_on_prior(pred: &ObjectPredicate) -> bool {
     match pred {
-        ObjectPredicate::ControllerOfTarget { .. }
-        | ObjectPredicate::SameNameAsTarget { .. }
-        | ObjectPredicate::PowerOrToughness { .. }
-        | ObjectPredicate::BasePowerOrToughness { .. } => true,
+        ObjectPredicate::SameNameAs { of }
+        | ObjectPredicate::NotSameNameAs { of }
+        | ObjectPredicate::SharesWith { of, .. } => matches!(of, magic_ir::Ref::Target { .. }),
+        ObjectPredicate::PowerOrToughness { .. } | ObjectPredicate::BasePowerOrToughness { .. } => {
+            true
+        }
         ObjectPredicate::ControllerRef { player } | ObjectPredicate::OwnerRef { player } => {
             player_ref_may_depend_on_prior(player)
         }

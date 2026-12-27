@@ -2170,17 +2170,18 @@ fn test_m3_r4_roldie_for_each_and_sacrifice_controller_ref() {
     );
     nicol.loyalty = Some("5".to_string());
     let (nicol_def, _) = compile_supported(&nicol);
+    let theirs = PlayerRef::ControllerOf {
+        of: Box::new(magic_ir::Ref::Target { index: 0 }),
+    };
     assert!(matches!(
         &nicol_def.faces[0].abilities[2],
         AbilityDef::Activated(a) if a.effect.iter().any(|st| matches!(
             (&st.op, &st.subject, &st.actor),
-            (
-                EffectOp::Sacrifice { .. },
-                Selector::All { filter },
-                Some(PlayerRef::ControllerOrControllerOfPlaneswalker { target_index: 0 }),
-            ) if filter.extra.contains(&magic_ir::ObjectPredicate::ControllerRef {
-                player: PlayerRef::ControllerOrControllerOfPlaneswalker { target_index: 0 },
-            })
+            (EffectOp::Sacrifice { .. }, Selector::All { filter }, Some(who))
+                if *who == theirs
+                    && filter.extra.contains(&magic_ir::ObjectPredicate::ControllerRef {
+                        player: theirs.clone(),
+                    })
         ))
     ));
 
@@ -2317,10 +2318,10 @@ fn test_m3_r4_silent_drop_guards_and_option_a_mana_cost() {
 fn what_points_at_nothing_isnt_automatic() {
     for (name, cost, type_line, text) in [
         (
-            "Descendants' Fury",
+            "Test Kinship",
             "{3}{R}",
             "Enchantment",
-            "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.",
+            "{1}: Untap target creature that shares a creature type with Test Kinship.",
         ),
         (
             "Communal Brewing",

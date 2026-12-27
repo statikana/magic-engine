@@ -1,10 +1,10 @@
 use magic_ir::{
-    Amount, AttachmentOwnerTarget, CardTypeMask, ColorMask, Compare, CompareOp, Condition,
-    CostPaidCountKind, CountedThisWayKind, CounterTarget, LifeCompareWho, ManaColor,
-    ManaSourceKind, NamedAltCostKind, ObjectColorTarget, ObjectFilter, OpponentComparisonMetric,
-    OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerFilter, PlayerRef,
-    PlayerRelation, Ref, RelativeControl, RoundMode, SacrificedStatKind, SpellsCastWho,
-    SpellsLastTurnMode, StatKind, TargetKind, TargetSpec, Zone, ZoneMask, ZoneScopeWhose,
+    Amount, CardTypeMask, ColorMask, Compare, CompareOp, Condition, CostPaidCountKind,
+    CountedThisWayKind, CounterTarget, LifeCompareWho, ManaColor, ManaSourceKind, NamedAltCostKind,
+    ObjectFilter, OpponentComparisonMetric, OpponentMetricKind, PlayerCounterKind,
+    PlayerCounterScope, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl, RoundMode,
+    SpellsCastWho, SpellsLastTurnMode, StatKind, TargetKind, TargetSpec, Zone, ZoneMask,
+    ZoneScopeWhose,
 };
 
 use crate::intern::normalize_counter_name;
@@ -150,10 +150,13 @@ pub fn parse_ref(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Ref, 
         && is_self_noun(noun.raw)
     {
         cur.bump();
+        // "Whenever a player casts a creature spell, destroy all Reflections. ... that spell's mana
+        // value": none of those is a spell.
+        let the_one_cast = noun.eq_ci("spell") && !scope.has_a_spell_as_target();
         let it_opt = scope.it_ref().filter(|r| {
-            !(matches!(r, Ref::SelfObj | Ref::AttachedTo)
-                && scope.in_trigger_context()
-                && scope.trigger_matches_that_noun(noun.raw))
+            let another = matches!(r, Ref::SelfObj | Ref::AttachedTo)
+                || (the_one_cast && matches!(r, Ref::Binding { .. }));
+            !(another && scope.in_trigger_context() && scope.trigger_matches_that_noun(noun.raw))
         });
         let r = it_opt.unwrap_or_else(|| {
             if scope.in_trigger_context()
@@ -176,6 +179,79 @@ pub fn parse_ref(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Ref, 
         }
     }
     None
+}
+
+/// What something is compared with: "that shares a color with *it*", "with the same name as *that
+/// creature*". `None` when nothing says which thing that is.
+pub(crate) fn parse_compared_with(
+    cur: &mut TokenCursor<'_>,
+    scope: &dyn ParserScope,
+) -> Option<Ref> {
+    fn noun(c: &mut TokenCursor<'_>) -> Option<()> {
+        is_self_noun(c.peek()?.raw).then(|| {
+            c.bump();
+        })
+    }
+    let it = || {
+        let of_the_event = || match (scope.in_trigger_context(), scope.trigger_targets_self()) {
+            (true, false) => Some(Ref::EventObject),
+            (true, true) => Some(Ref::SelfObj),
+            _ => None,
+        };
+        let attached = scope.default_pronoun_subject() == PronounSubject::AttachedTo;
+        let it = scope.it_ref().or(attached.then_some(Ref::AttachedTo));
+        it.or_else(of_the_event)
+    };
+    let paid = |c: &mut TokenCursor<'_>, how: &str| {
+        c.try_parse(|c| {
+            let _ = c.eat_ci("the");
+            c.eat_ci(how).then_some(())?;
+            noun(c)
+        })
+    };
+    if paid(cur, "sacrificed").is_some() {
+        return Some(Ref::Sacrificed);
+    }
+    if paid(cur, "revealed").is_some() {
+        return Some(Ref::Revealed);
+    }
+    let exiled_with_it = cur.try_parse(|c| {
+        (c.eat_ci("the") || c.eat_ci("a") || c.eat_ci("an")).then_some(())?;
+        noun(c)?;
+        c.eat_words(&["exiled", "with"]).then_some(())?;
+        matches!(c.bump()?.kind, TokenKind::SelfRef).then_some(())
+    });
+    if exiled_with_it.is_some() {
+        return Some(Ref::LinkedExile);
+    }
+    if let Some(()) = cur.try_parse(|c| {
+        (c.eat_ci("the") || c.eat_ci("that")).then_some(())?;
+        c.eat_ci("exiled").then_some(())?;
+        noun(c)
+    }) {
+        return Some(if scope.has_prior_step() {
+            it()?
+        } else {
+            Ref::LinkedExile
+        });
+    }
+    if cur.eat_ci("it") || cur.eat_ci("them") {
+        return it();
+    }
+    if let Some(()) = cur.try_parse(|c| {
+        (c.eat_ci("that") || c.eat_ci("those")).then_some(())?;
+        noun(c)
+    }) {
+        return it();
+    }
+    if cur.peek().is_some_and(|t| t.eq_ci("target")) {
+        return None;
+    }
+    let (of, used) = parse_ref(cur.remaining(), scope)?;
+    (0..used).for_each(|_| {
+        cur.bump();
+    });
+    Some(of)
 }
 
 pub(crate) fn is_self_noun(w: &str) -> bool {
@@ -254,7 +330,9 @@ pub fn parse_player_ref(
         "controller",
     ]) {
         return Some((
-            PlayerRef::ControllerOrControllerOfPlaneswalker { target_index: 0 },
+            PlayerRef::ControllerOf {
+                of: Box::new(Ref::Target { index: 0 }),
+            },
             cur.pos(),
         ));
     }
@@ -753,11 +831,16 @@ fn parse_amount_term(
         return None;
     }
 
-    // "the sacrificed (creature|permanent|...)'s (power|toughness|mana value)"
+    // "the (sacrificed|revealed) (creature|permanent|...)'s (power|toughness|mana value)"
     if let Some((amt, sac_used)) = cur.try_parse(|c| {
-        if !c.eat_words(&["the", "sacrificed"]) && !c.eat_ci("sacrificed") {
+        let _ = c.eat_ci("the");
+        let of = if c.eat_ci("sacrificed") {
+            Ref::Sacrificed
+        } else if c.eat_ci("revealed") {
+            Ref::Revealed
+        } else {
             return None;
-        }
+        };
         let noun = c.peek()?.raw;
         let is_sac_noun = noun.eq_ignore_ascii_case("creature's")
             || noun.eq_ignore_ascii_case("permanent's")
@@ -785,15 +868,22 @@ fn parse_amount_term(
             }
         }
         let stat = if c.eat_ci("power") {
-            magic_ir::SacrificedStatKind::Power
+            StatKind::Power
         } else if c.eat_ci("toughness") {
-            magic_ir::SacrificedStatKind::Toughness
+            StatKind::Toughness
         } else if c.eat_words(&["mana", "value"]) || c.eat_words(&["converted", "mana", "cost"]) {
-            magic_ir::SacrificedStatKind::ManaValue
+            StatKind::ManaValue
         } else {
             return None;
         };
-        Some((Amount::SacrificedCostStat { stat }, c.pos()))
+        Some((
+            Amount::Stat {
+                of,
+                stat,
+                lki: true,
+            },
+            c.pos(),
+        ))
     }) {
         return Some((amt, sac_used));
     }
@@ -1573,13 +1663,6 @@ fn parse_the_number_of(
         }
         Some((ct, r))
     }) {
-        if scope.in_trigger_context()
-            && !scope.has_prior_step()
-            && ((r == Ref::EventObject && !scope.trigger_targets_self())
-                || (r == Ref::SelfObj && scope.trigger_is_ltb()))
-        {
-            return Some((Amount::LkiCounterCount { counter: ct }, cur.pos()));
-        }
         return Some((Amount::CountersOn { counter: ct, of: r }, cur.pos()));
     }
 
@@ -2032,7 +2115,7 @@ fn try_parse_compound_condition(
     None
 }
 
-fn parse_object_state_word_cond(of: AttachmentOwnerTarget, word: &str) -> Option<Condition> {
+fn parse_object_state_word_cond(of: Ref, word: &str) -> Option<Condition> {
     if word.eq_ignore_ascii_case("tapped") {
         Some(Condition::ObjectState {
             of,
@@ -2106,7 +2189,7 @@ fn parse_object_state_word_cond(of: AttachmentOwnerTarget, word: &str) -> Option
             filter: None,
         })
     } else if word.eq_ignore_ascii_case("monstrous") {
-        if of == AttachmentOwnerTarget::SelfObj {
+        if of == Ref::SelfObj {
             Some(Condition::Monstrous)
         } else {
             Some(Condition::ObjectState {
@@ -2122,7 +2205,7 @@ fn parse_object_state_word_cond(of: AttachmentOwnerTarget, word: &str) -> Option
             })
         }
     } else if word.eq_ignore_ascii_case("saddled") {
-        if of == AttachmentOwnerTarget::SelfObj {
+        if of == Ref::SelfObj {
             Some(Condition::Saddled)
         } else {
             Some(Condition::ObjectState {
@@ -2719,12 +2802,12 @@ fn parse_leaf_condition(
         return Some((cond, used));
     }
     // ObjectState: "~ is enchanted", "~ is equipped", "enchanted creature is tapped",
-    // and AttachedPermanentMatches ("enchanted creature is white and untapped")
+    // "enchanted creature is white and untapped"
     if let Some((cond, used)) = cur.try_parse(|c| {
         let mut neg = false;
         let of = if c.eat_ci("it's") {
             neg = c.eat_ci("not");
-            AttachmentOwnerTarget::SelfObj
+            Ref::SelfObj
         } else if c
             .peek()
             .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
@@ -2740,7 +2823,7 @@ fn parse_leaf_condition(
             } else if !c.eat_ci("is") {
                 return None;
             }
-            AttachmentOwnerTarget::SelfObj
+            Ref::SelfObj
         } else if c.eat_ci("this") && c.peek().is_some_and(|t| is_self_noun(t.raw)) {
             c.bump();
             if c.eat_ci("isn't") || c.eat_words(&["is", "not"]) {
@@ -2748,7 +2831,7 @@ fn parse_leaf_condition(
             } else if !c.eat_ci("is") {
                 return None;
             }
-            AttachmentOwnerTarget::SelfObj
+            Ref::SelfObj
         } else if (c.eat_ci("enchanted") || c.eat_ci("equipped"))
             && c.peek().is_some_and(|t| is_self_noun(t.raw))
         {
@@ -2758,13 +2841,13 @@ fn parse_leaf_condition(
             } else if !c.eat_ci("is") {
                 return None;
             }
-            AttachmentOwnerTarget::AttachedTo
+            Ref::AttachedTo
         } else {
             return None;
         };
 
         if !neg
-            && of == AttachmentOwnerTarget::AttachedTo
+            && of == Ref::AttachedTo
             && let Some(col_tok) = c.peek()
             && let Some(colors) = parse_color_word(col_tok.raw)
         {
@@ -2777,15 +2860,27 @@ fn parse_leaf_condition(
                 None
             };
             return Some((
-                Condition::AttachedPermanentMatches { colors, untapped },
+                Condition::MatchesFilter {
+                    target: Some(of),
+                    filter: Box::new(ObjectFilter {
+                        colors_any: colors,
+                        flags: match untapped {
+                            Some(true) => magic_ir::FilterFlags::UNTAPPED,
+                            Some(false) => magic_ir::FilterFlags::TAPPED,
+                            None => magic_ir::FilterFlags::empty(),
+                        },
+                        ..Default::default()
+                    }),
+                    any: false,
+                },
                 c.pos(),
             ));
         }
 
         let word_tok = c.bump()?;
-        let st = if let Some(s) = parse_object_state_word_cond(of, word_tok.raw) {
+        let st = if let Some(s) = parse_object_state_word_cond(of.clone(), word_tok.raw) {
             s
-        } else if of == AttachmentOwnerTarget::AttachedTo
+        } else if of == Ref::AttachedTo
             && let Some(sup) = match word_tok.raw.to_ascii_lowercase().as_str() {
                 "legendary" => Some(magic_ir::SupertypeMask::LEGENDARY),
                 "basic" => Some(magic_ir::SupertypeMask::BASIC),
@@ -3290,8 +3385,8 @@ fn parse_leaf_condition(
             .windows(2)
             .position(|w| w[0].eq_ci("and") && (w[1].eq_ci("a") || w[1].eq_ci("an")));
         if let Some(at) = second
-            && let Some(left) = parse_object_filter_exact(&all[..at], ctx, options())
-            && let Some(right) = parse_object_filter_exact(&all[at + 2..], ctx, options())
+            && let Some(left) = parse_object_filter_exact(&all[..at], ctx, options(), scope)
+            && let Some(right) = parse_object_filter_exact(&all[at + 2..], ctx, options(), scope)
         {
             for _ in 0..f_used {
                 c.bump();
@@ -3527,7 +3622,6 @@ fn parse_leaf_condition(
 #[allow(dead_code)]
 fn _keep_unused_imports_referenced() {
     let _ = (
-        AttachmentOwnerTarget::SelfObj,
         CardTypeMask::empty(),
         CostPaidCountKind::Exiled,
         CountedThisWayKind::RevealedThisWay,
@@ -3535,12 +3629,10 @@ fn _keep_unused_imports_referenced() {
         ManaColor::W,
         ManaSourceKind::Treasure,
         NamedAltCostKind::Surge,
-        ObjectColorTarget::SelfObj,
         OpponentComparisonMetric::Life,
         OpponentMetricKind::Life,
         PlayerCounterKind::Poison,
         PlayerCounterScope::You,
-        SacrificedStatKind::Power,
         SpellsLastTurnMode::None,
         ZoneScopeWhose::You,
         singular_subtype("Elves"),

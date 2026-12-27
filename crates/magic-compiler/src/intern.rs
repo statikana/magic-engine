@@ -1033,9 +1033,7 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
             *counter = remapper.remap_counter(*counter)?;
             Ok(())
         }
-        Amount::CountersOn { counter, .. } | Amount::LkiCounterCount { counter } => {
-            remap_counter_target(counter, remapper)
-        }
+        Amount::CountersOn { counter, .. } => remap_counter_target(counter, remapper),
         Amount::CountersAmongPlayersAndPermanents { counter }
         | Amount::TargetCounterCount { counter } => {
             if let Some(ct) = counter {
@@ -1107,15 +1105,12 @@ fn remap_condition_ids(
         | Condition::ControlsFilter { filter }
         | Condition::PlayerControlsFilter { filter, .. }
         | Condition::OpponentControlsAtLeastNMore { filter, .. }
-        | Condition::EventObjectMatchedLki { filter }
         | Condition::EnteredUnderYourControlThisTurn { filter, .. }
         | Condition::NoMatchingCardsInHand { filter }
         | Condition::OnlyNamedOrNoMatchingInHand { filter }
         | Condition::AbilityTargetsFilter { filter }
         | Condition::EventPlayerControlsMoreThanYou { filter }
         | Condition::EventPlayerControlsMoreThanEachOther { filter }
-        | Condition::EventSpellMatchesFilter { filter }
-        | Condition::EventObjectMatchesOrSubtype { filter }
         | Condition::SacrificedFilterThisTurn { filter, .. }
         | Condition::YouControlGreatestManaValueFilter { filter }
         | Condition::YourTeamControlsOtherFilter { filter }
@@ -1144,13 +1139,7 @@ fn remap_condition_ids(
             }
             Ok(())
         }
-        Condition::LkiHasNoCounter { counter } | Condition::SourceHasCounter { counter, .. } => {
-            *counter = remapper.remap_counter(*counter)?;
-            Ok(())
-        }
-        Condition::HadCounterOnIt { counter } => remap_counter_target(counter, remapper),
-        Condition::EventObjectWasNotSubtype { subtype }
-        | Condition::EventDamageDealtBySubtype { subtype }
+        Condition::EventDamageDealtBySubtype { subtype }
         | Condition::AllLandsAreSubtype { subtype } => {
             *subtype = remapper.remap_subtype(*subtype)?;
             Ok(())

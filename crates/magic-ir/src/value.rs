@@ -11,12 +11,20 @@ use crate::types::{
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Ref {
     SelfObj,
-    Target { index: u16 },
-    Binding { name: String },
+    Target {
+        index: u16,
+    },
+    Binding {
+        name: String,
+    },
     EventObject,
     Affected,
     AttachedTo,
     LinkedExile,
+    /// What was sacrificed, by a cost or by a step before this one. All of it, if it's more than one.
+    Sacrificed,
+    /// What was revealed to pay for it.
+    Revealed,
 }
 
 /// Player reference resolved at runtime.
@@ -24,16 +32,22 @@ pub enum Ref {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum PlayerRef {
     You,
-    ControllerOf { of: Box<Ref> },
-    OwnerOf { of: Box<Ref> },
-    Target { index: u16 },
+    /// Of a target that is a player, that player: "that player or that planeswalker's controller".
+    ControllerOf {
+        of: Box<Ref>,
+    },
+    OwnerOf {
+        of: Box<Ref>,
+    },
+    Target {
+        index: u16,
+    },
     ActivePlayer,
     EventPlayer,
     DefendingPlayer,
     ChosenOpponent,
     EachLoopPlayer,
     PlayerToYourRight,
-    ControllerOrControllerOfPlaneswalker { target_index: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,30 +65,6 @@ pub enum PlayerCounterScope {
     Opponents,
     All,
     DefendingPlayer,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ObjectColorTarget {
-    SelfObj,
-    AttachedTo,
-    Affected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AttachmentOwnerTarget {
-    SelfObj,
-    AttachedTo,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SacrificedStatKind {
-    Power,
-    Toughness,
-    ManaValue,
-    ColorsCount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -219,12 +209,6 @@ pub enum Amount {
         counter: CounterTarget,
         of: Ref,
     },
-    LkiCounterCount {
-        counter: CounterTarget,
-    },
-    LkiTotalCounters {
-        of: Ref,
-    },
     CountersRemovedThisWay,
     DistinctCounterKindsOn {
         of: Ref,
@@ -263,7 +247,7 @@ pub enum Amount {
         player: PlayerRef,
     },
     AttachmentsOn {
-        target: AttachmentOwnerTarget,
+        target: Ref,
         #[serde(default)]
         filter: Option<Box<ObjectFilter>>,
     },
@@ -305,7 +289,7 @@ pub enum Amount {
     },
     TargetsBeyondFirst,
     ColorsOfObject {
-        of: ObjectColorTarget,
+        of: Ref,
     },
     PlayerSpeed {
         player: PlayerRef,
@@ -351,12 +335,6 @@ pub enum Amount {
     },
     CostPaidCount {
         kind: CostPaidCountKind,
-    },
-    SacrificedCostStat {
-        stat: SacrificedStatKind,
-    },
-    RevealedCostStat {
-        stat: StatKind,
     },
 
     ChosenPlayerZoneCount {
@@ -569,6 +547,7 @@ pub enum Condition {
     },
 
     EvolveCompare,
+    /// Of something that's gone, how it last was (CR 608.2h).
     MatchesFilter {
         #[serde(default)]
         target: Option<Ref>,
@@ -584,7 +563,7 @@ pub enum Condition {
         filter: Box<ObjectFilter>,
     },
     ObjectState {
-        of: AttachmentOwnerTarget,
+        of: Ref,
         #[serde(default)]
         tapped: Option<bool>,
         #[serde(default)]
@@ -601,12 +580,6 @@ pub enum Condition {
         enchanted: Option<bool>,
         #[serde(default)]
         filter: Option<Box<ObjectFilter>>,
-    },
-    AttachedPermanentMatches {
-        #[serde(default)]
-        colors: ColorMask,
-        #[serde(default)]
-        untapped: Option<bool>,
     },
 
     CreatureDiedThisTurn,
@@ -642,12 +615,6 @@ pub enum Condition {
     },
     CameUnderControlSinceLastUpkeep,
     NinjutsuWindow,
-    LkiHasNoCounter {
-        counter: CounterId,
-    },
-    HadCounterOnIt {
-        counter: CounterTarget,
-    },
     LkiToughnessLessThan {
         max: i32,
     },
@@ -781,9 +748,6 @@ pub enum Condition {
     CardLeftYourGraveyardThisTurn,
     CommittedCrimeThisTurn,
     ControlledByOtherThanOwner,
-    EventObjectMatchedLki {
-        filter: Box<ObjectFilter>,
-    },
     AnchorWordChosen {
         word: String,
     },
@@ -835,10 +799,10 @@ pub enum Condition {
         min: u16,
     },
     IsAttackingAlone {
-        of: AttachmentOwnerTarget,
+        of: Ref,
     },
     HasntDealtDamageYet {
-        of: AttachmentOwnerTarget,
+        of: Ref,
     },
     YourTurnsTakenAtLeast {
         min: u16,
@@ -901,10 +865,6 @@ pub enum Condition {
         zone: Zone,
     },
     EventEnteredOrCastFromGraveyardAny,
-    EventObjectPowerOrToughnessGreaterThanSelf,
-    EventObjectWasNotSubtype {
-        subtype: SubtypeId,
-    },
     EventWasAttachedEnchantedOrEquipped,
     EventCrewCountEquals {
         count: u16,
@@ -918,7 +878,6 @@ pub enum Condition {
     EventMinAttackersToYouOrPlaneswalkers {
         min: u16,
     },
-    EventSharesCardTypeWithLinkedExile,
     EventPlayerControlsMoreThanYou {
         filter: Box<ObjectFilter>,
     },
@@ -926,12 +885,6 @@ pub enum Condition {
         filter: Box<ObjectFilter>,
     },
     EventObjectGreatestPowerAmongAll,
-    EventSpellMatchesFilter {
-        filter: Box<ObjectFilter>,
-    },
-    EventObjectMatchesOrSubtype {
-        filter: Box<ObjectFilter>,
-    },
 
     PutCounterOnCreatureThisTurn {
         who: RelativeControl,
@@ -989,11 +942,6 @@ pub enum Condition {
         min: u16,
     },
     PlayedLandThisTurn,
-    SourceHasCounter {
-        counter: CounterId,
-        #[serde(default)]
-        min: Option<u16>,
-    },
     DistinctCardTypesAmongSacrificedAtLeast {
         min: u16,
     },

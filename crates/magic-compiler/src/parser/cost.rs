@@ -2378,7 +2378,9 @@ fn try_parse_exile(
                 flags: FilterFlags::OTHER,
                 ..Default::default()
             };
-            other_filter.extra.push(ObjectPredicate::SameNameAsSource);
+            other_filter.extra.push(ObjectPredicate::SameNameAs {
+                of: magic_ir::Ref::SelfObj,
+            });
             return Some(vec![
                 CostDef::ExileFrom {
                     zone: Zone::Graveyard,
@@ -5023,7 +5025,9 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
             && mode_rest[1].eq_ci("cast")
         {
             let mut sf = ObjectFilter::default();
-            sf.extra.push(ObjectPredicate::TargetsSelf);
+            sf.extra.push(ObjectPredicate::Targets {
+                of: magic_ir::Ref::SelfObj,
+            });
             return Some(StaticDef {
                 body: StaticBody::CostModifier {
                     affects: SpellOrAbilityFilter::Spell {
@@ -5506,8 +5510,12 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
             {
                 let mut f = ObjectFilter::default();
                 match tmatch {
-                    TargetClauseMatch::SelfObj => f.extra.push(ObjectPredicate::TargetsSelf),
-                    TargetClauseMatch::Attached => f.extra.push(ObjectPredicate::TargetsAttached),
+                    TargetClauseMatch::SelfObj => f.extra.push(ObjectPredicate::Targets {
+                        of: magic_ir::Ref::SelfObj,
+                    }),
+                    TargetClauseMatch::Attached => f.extra.push(ObjectPredicate::Targets {
+                        of: magic_ir::Ref::AttachedTo,
+                    }),
                     TargetClauseMatch::YouOrFilter(yf) => {
                         f.extra.push(ObjectPredicate::TargetsYouOrFilter {
                             filter: Box::new(yf),
@@ -6332,8 +6340,12 @@ fn try_parse_targeting_spell_mod_inner(
     }
     let tmatch = parse_spell_target_clause_filter_tokens(tgt_toks, ctx)?;
     match tmatch {
-        TargetClauseMatch::SelfObj => f.extra.push(ObjectPredicate::TargetsSelf),
-        TargetClauseMatch::Attached => f.extra.push(ObjectPredicate::TargetsAttached),
+        TargetClauseMatch::SelfObj => f.extra.push(ObjectPredicate::Targets {
+            of: magic_ir::Ref::SelfObj,
+        }),
+        TargetClauseMatch::Attached => f.extra.push(ObjectPredicate::Targets {
+            of: magic_ir::Ref::AttachedTo,
+        }),
         TargetClauseMatch::YouOrFilter(yf) => {
             f.extra.push(ObjectPredicate::TargetsYouOrFilter {
                 filter: Box::new(yf),
@@ -6629,7 +6641,10 @@ fn try_parse_chosen_and_exiled_spell_mod_inner(
             && tail[1].eq_ci("cast")
         {
             let delta = with_floor_and_colored(raw_delta)?;
-            f.extra.push(ObjectPredicate::SharesCardTypeWithExiled);
+            f.extra.push(ObjectPredicate::SharesWith {
+                what: magic_ir::Shared::CardType,
+                of: magic_ir::Ref::LinkedExile,
+            });
             return Some(StaticDef {
                 body: StaticBody::CostModifier {
                     affects: SpellOrAbilityFilter::Spell {
