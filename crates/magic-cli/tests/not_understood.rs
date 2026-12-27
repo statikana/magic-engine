@@ -55,6 +55,16 @@ fn the_rest_of_the_card_still_works() {
     assert_eq!(all.len(), 3);
 }
 
+/// "Your graveyard" isn't read, and then whatever went anywhere was exiled.
+#[test]
+fn half_a_rule_isnt_followed() {
+    let odd =
+        "If a card or token would be put into your graveyard from anywhere, exile it instead.";
+    let bundle = magic_compiler::compile_bundle(&[artifact(odd)], vec![]).unwrap();
+    let all = &bundle.cards[0].faces[0].abilities;
+    assert!(matches!(all[..], [magic_ir::AbilityDef::Unsupported(_)]));
+}
+
 #[test]
 fn what_points_at_nothing_is_said() {
     let creature = |text: &str| creature("t_it", "Test It", "2", text);

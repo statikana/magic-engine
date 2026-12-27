@@ -24,7 +24,7 @@ Scryfall oracle-cards.jsonl  --magic-compiler-->  card IR  --magic-ir-->  cards.
 
 What a card gives to something else (a token's "Sacrifice this token: Add {C}", a quote handed out until end of turn, an emblem) stays text on the card. `quoted.rs` compiles each such text once into `CardDatabase::quoted`, and the engine looks it up when it's given. Treasure, Food and the other tokens known by name are in `NAMED_TOKENS`. A keyword that stands for a sentence, like prowess, is given together with its sentence. 
 
-**A card says when it isn't understood.** Whatever is missing counts as nothing or as 0 in a game, without a word, so three checks look for it. A card one of them finds something on isn't automatic: a spell is left to the players, anything else does what it can.
+**A card says when it isn't understood.** Whatever is missing counts as nothing or as 0 in a game, without a word, so three checks look for it. A card one of them finds something on isn't automatic: a spell or a rule that was only half read is left to the players, and what's triggered or activated does what it can.
 
 - **Every word is read** (`unread_words.rs`). Each word is swapped for a nonsense one and the card is compiled again. If it still comes out the same, nobody read that word. Words that only say again what the rest says are in `harmless.txt`, each group with its reason. `magic-cli unread-words` lists the others.
 - **Nothing points at nothing** (`points_at_nothing.rs`). A look at the finished card: is there an "it" in this event, an amount, an X? Can this be done to a spell? Is the card where the ability moves it from? `magic-cli points-at-nothing` lists what it finds.
