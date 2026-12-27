@@ -37,6 +37,7 @@ use crate::parser::effect::{
     statically_interpretable,
 };
 use crate::parser::filter::{FilterOpts, NullScope, parse_multi_or_object_phrase};
+use crate::parser::it;
 use crate::parser::keyword::{
     KeywordImplKind, get_keyword_spec, parse_keyword_line, starts_with_ci,
 };
@@ -1303,6 +1304,7 @@ fn compile_single_face_with_quoted(
         has_cleave_keyword,
         has_gift_keyword,
         prototype_spec: None,
+        paid_with: None,
     };
 
     let mut abilities: Vec<AbilityDef> = Vec::new();
@@ -5069,6 +5071,7 @@ fn activated_line_core_with_colon(
         return Some(prefix_abilities);
     }
 
+    ctx.paid_with = it::paid_with(&cost.defs);
     let effect = parse_effects_with_quoted(
         &res.cleaned_effect_for_parse,
         effect_start,
@@ -5077,6 +5080,7 @@ fn activated_line_core_with_colon(
         ctx,
         quoted_compiler,
     );
+    ctx.paid_with = None;
     let is_mana = !is_loyalty
         && cost_keyword.is_none()
         && effect.targets.is_empty()
@@ -6267,6 +6271,7 @@ fn spell_ability_core(
             }
             if let Some(cp) = parse_additional_cost_sentence(&s.text, s.span.start, true, ctx) {
                 additional_costs.extend(cp.defs);
+                ctx.paid_with = it::paid_with(&additional_costs);
                 if !cp.unparsed.is_empty() {
                     cost_complete = false;
                     unparsed.extend(cp.unparsed);

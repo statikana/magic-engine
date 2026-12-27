@@ -9,6 +9,7 @@ use smallvec::{SmallVec, smallvec};
 use crate::intern::normalize_counter_name;
 use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokenize};
 use crate::parser::ParseCtx;
+use crate::parser::it::{self, Need, Word};
 use crate::parser::value::{
     parse_amount, parse_compare, parse_compared_with, parse_condition, parse_small_number,
 };
@@ -87,12 +88,6 @@ pub struct FilterOpts {
     pub expand_outlaw_subtypes: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PronounSubject {
-    SelfObj,
-    AttachedTo,
-}
-
 /// Abstract scope passed into `filter.rs` and `value.rs` so they work uniformly
 /// for costs, triggers, statics, keywords, and imperative effects.
 pub trait ParserScope {
@@ -103,15 +98,6 @@ pub trait ParserScope {
         false
     }
     fn trigger_event_is_exile(&self) -> bool {
-        false
-    }
-    fn trigger_targets_self(&self) -> bool {
-        false
-    }
-    fn trigger_matches_that_noun(&self, _noun: &str) -> bool {
-        false
-    }
-    fn trigger_is_ltb(&self) -> bool {
         false
     }
     fn has_sac_step_or_trigger(&self) -> bool {
@@ -129,26 +115,15 @@ pub trait ParserScope {
     fn has_mill_step(&self) -> bool {
         false
     }
-    fn it_ref(&self) -> Option<magic_ir::Ref> {
+    /// What "it", "that creature" and the like mean here. `None` when nothing says so.
+    fn meant(&self, _word: Word, _need: Need) -> Option<magic_ir::Ref> {
         None
-    }
-    fn has_a_spell_as_target(&self) -> bool {
-        false
-    }
-    fn has_reveal_drawn(&self) -> bool {
-        false
     }
     fn last_player_ref(&self) -> Option<PlayerRef> {
         None
     }
     fn defined_x(&self) -> Option<magic_ir::Amount> {
         None
-    }
-    fn default_pronoun_subject(&self) -> PronounSubject {
-        PronounSubject::SelfObj
-    }
-    fn has_non_self_pronoun_target(&self) -> bool {
-        false
     }
     fn is_each_loop_player(&self) -> bool {
         false
@@ -172,10 +147,6 @@ pub trait ParserScope {
     }
     fn truncate_targets(&mut self, _len: usize) {}
     fn record_last_player(&mut self, _p: PlayerRef) {}
-    fn record_last_target(&mut self, _r: magic_ir::Ref) {}
-    fn ensure_last_step_bound(&mut self) -> Option<magic_ir::Ref> {
-        None
-    }
 }
 
 pub struct NullScope;
@@ -193,15 +164,6 @@ impl ParserScope for ScopeRef<'_> {
     fn trigger_event_is_exile(&self) -> bool {
         self.0.trigger_event_is_exile()
     }
-    fn trigger_targets_self(&self) -> bool {
-        self.0.trigger_targets_self()
-    }
-    fn trigger_matches_that_noun(&self, noun: &str) -> bool {
-        self.0.trigger_matches_that_noun(noun)
-    }
-    fn trigger_is_ltb(&self) -> bool {
-        self.0.trigger_is_ltb()
-    }
     fn has_sac_step_or_trigger(&self) -> bool {
         self.0.has_sac_step_or_trigger()
     }
@@ -211,26 +173,14 @@ impl ParserScope for ScopeRef<'_> {
     fn those_of_the_event(&self) -> bool {
         self.0.those_of_the_event()
     }
-    fn it_ref(&self) -> Option<magic_ir::Ref> {
-        self.0.it_ref()
-    }
-    fn has_a_spell_as_target(&self) -> bool {
-        self.0.has_a_spell_as_target()
-    }
-    fn has_reveal_drawn(&self) -> bool {
-        self.0.has_reveal_drawn()
+    fn meant(&self, word: Word, need: Need) -> Option<magic_ir::Ref> {
+        self.0.meant(word, need)
     }
     fn last_player_ref(&self) -> Option<PlayerRef> {
         self.0.last_player_ref()
     }
     fn defined_x(&self) -> Option<magic_ir::Amount> {
         self.0.defined_x()
-    }
-    fn default_pronoun_subject(&self) -> PronounSubject {
-        self.0.default_pronoun_subject()
-    }
-    fn has_non_self_pronoun_target(&self) -> bool {
-        self.0.has_non_self_pronoun_target()
     }
     fn is_each_loop_player(&self) -> bool {
         self.0.is_each_loop_player()
@@ -2389,13 +2339,7 @@ fn parse_trailing_qualifiers(
         if cur.eat_words(&["its", "controller", "controls"])
             || cur.eat_words(&["their", "controller", "controls"])
         {
-            let target_ref = scope.it_ref().unwrap_or_else(|| {
-                if scope.default_pronoun_subject() == PronounSubject::AttachedTo {
-                    magic_ir::Ref::AttachedTo
-                } else {
-                    magic_ir::Ref::EventObject
-                }
-            });
+            let target_ref = it::meant(scope, Word::It);
             filter.extra.push(ObjectPredicate::ControllerRef {
                 player: PlayerRef::ControllerOf {
                     of: Box::new(target_ref),
@@ -2689,7 +2633,7 @@ fn parse_trailing_qualifiers(
                 if c.eat_words(&["equal", "to", "that", "spell's", "mana", "value"])
                     || c.eat_words(&["equal", "to", "that", "card's", "mana", "value"])
                 {
-                    let of_ref = scope.it_ref().unwrap_or(Ref::EventObject);
+                    let of_ref = it::meant(scope, Word::It);
                     filter.mana_value = Some(Compare {
                         op: CompareOp::Eq,
                         value: Box::new(Amount::Stat {
@@ -4062,6 +4006,11 @@ pub fn parse_target_spec(
         if let Some(cond) = cur.try_parse(|c| {
             let cp = ctx.interner.checkpoint();
             if !c.eat_ci("if") {
+                return None;
+            }
+            // "If its mana value is 2 or less": of the target, which isn't there to speak of yet.
+            let its = c.peek().is_some_and(|t| t.eq_ci("its") || t.eq_ci("it"));
+            if its {
                 return None;
             }
             let Some((cond, used)) = parse_condition(c.remaining(), ctx, scope) else {

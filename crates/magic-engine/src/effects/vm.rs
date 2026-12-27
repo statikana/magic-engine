@@ -698,16 +698,21 @@ fn note_not_put(state: &mut GameState, step: &EffectStep) {
 
 /// See [`ResolutionBinding::expected`].
 fn expect_binding(state: &mut GameState, step: &EffectStep) {
+    // "It deals 1 damage to each creature with flying. Tap those creatures": nothing takes their
+    // place later, a step like that moves none of them.
+    let hits_them_all = matches!(step.op, magic_ir::EffectOp::Damage { .. })
+        && matches!(step.subject, Selector::All { .. });
     let (Some(name), true) = (
         step.bind_as.as_deref(),
-        matches!(
-            step.subject,
-            Selector::Target { .. }
-                | Selector::SelfObj
-                | Selector::EventObject
-                | Selector::AttachedTo
-                | Selector::Binding { .. }
-        ),
+        hits_them_all
+            || matches!(
+                step.subject,
+                Selector::Target { .. }
+                    | Selector::SelfObj
+                    | Selector::EventObject
+                    | Selector::AttachedTo
+                    | Selector::Binding { .. }
+            ),
     ) else {
         return;
     };

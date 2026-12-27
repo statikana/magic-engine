@@ -3,6 +3,7 @@ mod copy_except;
 pub mod cost;
 pub mod effect;
 pub mod filter;
+pub mod it;
 pub mod keyword;
 pub(crate) mod shorthand;
 pub mod static_def;
@@ -35,6 +36,9 @@ pub struct ParseCtx<'a> {
     pub has_cleave_keyword: bool,
     pub has_gift_keyword: bool,
     pub prototype_spec: Option<PrototypeSpec>,
+    /// What the ability being read is paid for with: "Sacrifice a creature: ... that creature's
+    /// power".
+    pub paid_with: Option<it::Mention>,
 }
 
 impl<'a> ParseCtx<'a> {
@@ -63,6 +67,7 @@ impl<'a> ParseCtx<'a> {
             has_cleave_keyword: false,
             has_gift_keyword: false,
             prototype_spec: None,
+            paid_with: None,
         }
     }
 
@@ -97,6 +102,7 @@ impl<'a> ParseCtx<'a> {
             has_cleave_keyword: self.has_cleave_keyword,
             has_gift_keyword: self.has_gift_keyword,
             prototype_spec: self.prototype_spec.clone(),
+            paid_with: self.paid_with.clone(),
         }
     }
 }

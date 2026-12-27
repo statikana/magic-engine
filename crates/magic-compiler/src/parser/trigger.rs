@@ -17,8 +17,9 @@ use crate::lexer::tokenize;
 use crate::parser::ParseCtx;
 use crate::parser::cost::lookup_counter_id;
 use crate::parser::filter::{
-    FilterOpts, NullScope, parse_multi_or_object_phrase, parse_object_phrase, singular_subtype,
+    FilterOpts, parse_multi_or_object_phrase, parse_object_phrase, singular_subtype,
 };
+use crate::parser::it::{self, Mentions, OfTheEvent};
 use crate::parser::value::{parse_condition, parse_small_number};
 
 pub use crate::parser::effect::interpretable_trigger;
@@ -8678,9 +8679,18 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
 fn parse_trigger_condition_core(
     t: &str,
     allow_dungeon_completion: bool,
+    of: &Mentions,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Condition> {
     let low = t.to_ascii_lowercase();
+
+    // "If ~ is tapped", and "if it's tapped": what the event is about, if it's about something.
+    let meant = if low.contains('~') {
+        magic_ir::Ref::SelfObj
+    } else {
+        let it = of.meant(it::Word::It, it::Need::Nothing, None);
+        it.unwrap_or(magic_ir::Ref::SelfObj)
+    };
 
     // Kicker / Escape / Evoke / Foretell / Saddle / Monstrous / Blitz / Exert / Commander
     if low == "if it was kicked" || low == "if ~ was kicked" {
@@ -9721,7 +9731,7 @@ fn parse_trigger_condition_core(
     if let Some((neg, st)) = self_state_parsed {
         let obj_state = |tapped, attacking, blocking, monstrous, saddled, equipped, enchanted| {
             Condition::ObjectState {
-                of: magic_ir::Ref::SelfObj,
+                of: meant.clone(),
                 tapped,
                 attacking,
                 blocking,
@@ -9742,7 +9752,7 @@ fn parse_trigger_condition_core(
             "saddled" => Some(obj_state(None, None, None, None, Some(true), None, None)),
             "monstrous" => Some(obj_state(None, None, None, Some(true), None, None, None)),
             "modified" => Some(Condition::MatchesFilter {
-                target: Some(magic_ir::Ref::SelfObj),
+                target: Some(meant.clone()),
                 filter: Box::new(ObjectFilter {
                     flags: FilterFlags::MODIFIED,
                     ..Default::default()
@@ -10052,7 +10062,7 @@ fn parse_trigger_condition_core(
                     return Some(Condition::Compare {
                         left: Box::new(Amount::CountersOn {
                             counter: CounterTarget::Specific(ctr),
-                            of: magic_ir::Ref::SelfObj,
+                            of: meant.clone(),
                         }),
                         op: CompareOp::Ge,
                         right: const_amount(cnt),
@@ -10074,7 +10084,7 @@ fn parse_trigger_condition_core(
                     return Some(Condition::Compare {
                         left: Box::new(Amount::CountersOn {
                             counter: CounterTarget::Specific(ctr),
-                            of: magic_ir::Ref::SelfObj,
+                            of: meant.clone(),
                         }),
                         op: CompareOp::Le,
                         right: const_amount(cnt),
@@ -10096,7 +10106,7 @@ fn parse_trigger_condition_core(
         return Some(Condition::Compare {
             left: Box::new(Amount::CountersOn {
                 counter: CounterTarget::Any,
-                of: magic_ir::Ref::SelfObj,
+                of: meant.clone(),
             }),
             op: CompareOp::Eq,
             right: const_amount(0),
@@ -10117,7 +10127,7 @@ fn parse_trigger_condition_core(
             return Some(Condition::Compare {
                 left: Box::new(Amount::CountersOn {
                     counter: CounterTarget::Specific(ctr),
-                    of: magic_ir::Ref::SelfObj,
+                    of: meant.clone(),
                 }),
                 op: CompareOp::Eq,
                 right: const_amount(0),
@@ -10135,7 +10145,7 @@ fn parse_trigger_condition_core(
         return Some(Condition::Compare {
             left: Box::new(Amount::CountersOn {
                 counter: CounterTarget::Any,
-                of: magic_ir::Ref::SelfObj,
+                of: meant.clone(),
             }),
             op: CompareOp::Ge,
             right: const_amount(1),
@@ -10156,7 +10166,7 @@ fn parse_trigger_condition_core(
             return Some(Condition::Compare {
                 left: Box::new(Amount::CountersOn {
                     counter: CounterTarget::Specific(ctr),
-                    of: magic_ir::Ref::SelfObj,
+                    of: meant.clone(),
                 }),
                 op: CompareOp::Ge,
                 right: const_amount(1),
@@ -10250,7 +10260,7 @@ fn parse_trigger_condition_core(
             && object_filter_problem(&f).is_none()
         {
             let base = Condition::MatchesFilter {
-                target: Some(magic_ir::Ref::SelfObj),
+                target: Some(meant.clone()),
                 filter: Box::new(f),
                 any: false,
             };
@@ -10783,6 +10793,7 @@ fn cond_uses_dungeon_completion(c: &Condition) -> bool {
 fn parse_trigger_condition_depth(
     text: &str,
     allow_dungeon_completion: bool,
+    of: &Mentions,
     ctx: &mut ParseCtx<'_>,
     depth: u8,
 ) -> Option<Condition> {
@@ -10793,7 +10804,7 @@ fn parse_trigger_condition_depth(
     }
 
     let cp = ctx.interner.checkpoint();
-    if let Some(c) = parse_trigger_condition_core(t, allow_dungeon_completion, ctx) {
+    if let Some(c) = parse_trigger_condition_core(t, allow_dungeon_completion, of, ctx) {
         return Some(c);
     }
     ctx.interner.rollback(cp);
@@ -10810,10 +10821,17 @@ fn parse_trigger_condition_depth(
                 }
                 let cp = ctx.interner.checkpoint();
                 if let (Some(lc), Some(rc)) = (
-                    parse_trigger_condition_depth(left, allow_dungeon_completion, ctx, depth + 1),
+                    parse_trigger_condition_depth(
+                        left,
+                        allow_dungeon_completion,
+                        of,
+                        ctx,
+                        depth + 1,
+                    ),
                     parse_trigger_condition_depth(
                         &format!("if {right}"),
                         allow_dungeon_completion,
+                        of,
                         ctx,
                         depth + 1,
                     ),
@@ -10833,7 +10851,7 @@ fn parse_trigger_condition_depth(
     let cp = ctx.interner.checkpoint();
     let toks = tokenize(t, 0);
     if !toks.is_empty() {
-        let mut scope = NullScope;
+        let mut scope = OfTheEvent(of.clone());
         let mut sub_ctx = ctx.with_normalized_text(t);
         if let Some((cond, used)) = parse_condition(&toks, &mut sub_ctx, &mut scope)
             && used == toks.len()
@@ -10852,7 +10870,8 @@ pub fn parse_trigger_condition(
     allow_dungeon_completion: bool,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Condition> {
-    parse_trigger_condition_depth(text, allow_dungeon_completion, ctx, 0)
+    let of = Mentions::before(None, ctx.characteristics.types);
+    parse_trigger_condition_depth(text, allow_dungeon_completion, &of, ctx, 0)
 }
 
 fn parse_extra_restriction_str(s: &str) -> Option<ActivatedExtraRestriction> {
@@ -11046,13 +11065,15 @@ pub fn parse_trigger_header(
 
     if starts_with_word_ci(rest_trimmed, "if") {
         let cond_start = effect_start + lead;
+        let of = Mentions::before(trigger.as_ref(), ctx.characteristics.types);
         let cond_commas: Vec<usize> = commas.iter().copied().filter(|&c| c > cond_start).collect();
         let mut cond_end: Option<usize> = None;
         let mut post_comma_cond: Option<Condition> = None;
 
         if !cond_commas.is_empty() {
             for &c in cond_commas.iter().rev() {
-                if let Some(parsed_cond) = parse_trigger_condition(&body[cond_start..c], true, ctx)
+                if let Some(parsed_cond) =
+                    parse_trigger_condition_depth(&body[cond_start..c], true, &of, ctx, 0)
                 {
                     cond_end = Some(c);
                     post_comma_cond = Some(parsed_cond);
@@ -11065,7 +11086,8 @@ pub fn parse_trigger_header(
         } else if let Some(rel_c) = body[cond_start..].find(',') {
             let abs_c = cond_start + rel_c;
             cond_end = Some(abs_c);
-            post_comma_cond = parse_trigger_condition(&body[cond_start..abs_c], true, ctx);
+            post_comma_cond =
+                parse_trigger_condition_depth(&body[cond_start..abs_c], true, &of, ctx, 0);
         }
 
         let Some(ce) = cond_end else {

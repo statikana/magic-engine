@@ -595,6 +595,7 @@ fn test_costs_loyalty_delta_spending_and_validators() {
         has_cleave_keyword: false,
         has_gift_keyword: false,
         prototype_spec: None,
+        paid_with: None,
     };
 
     let toks = tokenize(text, 0);
@@ -759,6 +760,7 @@ fn test_filters_targets_values_and_conditions() {
         has_cleave_keyword: false,
         has_gift_keyword: false,
         prototype_spec: None,
+        paid_with: None,
     };
     let mut scope = NullScope;
 
@@ -1049,6 +1051,7 @@ fn make_ctx<'a>(
         has_cleave_keyword: false,
         has_gift_keyword: false,
         prototype_spec: None,
+        paid_with: None,
     }
 }
 

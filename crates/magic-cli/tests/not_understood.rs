@@ -85,20 +85,18 @@ fn what_points_at_nothing_is_said() {
         creature("{2}, Exile Test It: Return it to the battlefield under its owner's control."),
         // The engine only looks on the battlefield for mana.
         artifact("Exile Test It from your hand: Add {R}."),
-        // There's no "it" in gaining life, no "that much" in attacking.
-        creature(
-            "At the beginning of your upkeep, if Test It is tapped, put a +1/+1 counter on it.",
-        ),
+        // There's no "that much" in attacking.
         creature("Whenever a creature you control attacks, you gain that much life."),
-        // A spell can't have a +1/+1 counter.
-        creature("Whenever you cast a spell that targets Test It, put a +1/+1 counter on it."),
         creature("When Test It enters, create X 1/1 white Spirit creature tokens."),
         artifact("{T}: Remove a counter from target creature."),
-        // Whoever that is then, and one of the cards that were milled.
+        // Whoever that is then.
         artifact("{T}: Each player may sacrifice a creature. If they do, they gain 5 life."),
+        // Both, or only the second?
         artifact(
-            "{T}: Choose target creature. Mill two cards, then put a +1/+1 counter on that creature.",
+            "{T}: Tap Test It and up to one target creature. They don't untap during their controllers' next untap steps.",
         ),
+        // "That creature" isn't this one, and nobody says which.
+        creature("At the beginning of your upkeep, put a +1/+1 counter on that creature."),
         artifact(
             "{T}, Sacrifice Test It: Creatures that share a creature type with it get +1/+1 until end of turn.",
         ),

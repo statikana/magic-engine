@@ -29,10 +29,11 @@ use crate::parser::cost::{
 };
 use crate::parser::effect::{parse_effects, parse_static_extra_token, statically_interpretable};
 use crate::parser::filter::{
-    FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, PronounSubject, is_known_card_type_word,
+    FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, is_known_card_type_word,
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
     parse_target_spec, singular_subtype,
 };
+use crate::parser::it::{Need, Word};
 use crate::parser::keyword::{get_keyword_spec, is_known_keyword, make_empty_kw_def};
 use crate::parser::trigger::{
     ActivatedExtraRestriction, parse_activated_if_condition_sentence, parse_trigger_header,
@@ -1778,16 +1779,16 @@ fn try_parse_wave9_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condit
 struct StaticScope;
 
 impl ParserScope for StaticScope {
-    fn it_ref(&self) -> Option<magic_ir::Ref> {
-        Some(magic_ir::Ref::Affected)
+    fn meant(&self, word: Word, _need: Need) -> Option<magic_ir::Ref> {
+        (word != Word::Exiled).then_some(magic_ir::Ref::Affected)
     }
 }
 
 struct AttachedStaticScope;
 
 impl ParserScope for AttachedStaticScope {
-    fn default_pronoun_subject(&self) -> PronounSubject {
-        PronounSubject::AttachedTo
+    fn meant(&self, word: Word, _need: Need) -> Option<magic_ir::Ref> {
+        (word != Word::Exiled).then_some(magic_ir::Ref::AttachedTo)
     }
 }
 
