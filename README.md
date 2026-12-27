@@ -32,6 +32,10 @@ cargo run --release -p magic-cli -- inspect-db cards.bin
 cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl
 # Play every card eight times and list what resolves without ever doing anything (an hour)
 cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl --nothing
+# Before a change that isn't meant to change any card, write down what each one does. After it, see
+# which do something else (five minutes each)
+cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl --record before.zst
+cargo run --release -p magic-cli --example every-card -- cards.bin oracle-cards.jsonl --against before.zst
 ```
 
 ## Card data and license
