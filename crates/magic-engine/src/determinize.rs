@@ -1754,11 +1754,13 @@ mod tests {
                     zone: Zone::Battlefield,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 },
                 magic_ir::SearchDestination {
                     zone: Zone::Hand,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 },
             ],
             2,
@@ -1945,6 +1947,7 @@ mod tests {
                 zone: Zone::Battlefield,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             2,
         );

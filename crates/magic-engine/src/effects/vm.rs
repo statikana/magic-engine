@@ -1503,6 +1503,11 @@ fn validate_vm_pause_answer(
                 }
             }
         }
+        StepPauseState::PlaceToken { candidates, .. } => {
+            if crate::replace::picked_of_these(candidates, answer).is_none() {
+                return Err(EngineError::IllegalAction("it can't enter on that".into()));
+            }
+        }
         StepPauseState::MoveCountersSelectTarget {
             chooser,
             candidates,
@@ -2145,6 +2150,27 @@ pub(crate) fn handle_vm_pause_answer(
                     Ok(None)
                 }
                 StepExecOutcome::EnterSubframe => Ok(Some(StepExecOutcome::EnterSubframe)),
+                other => Ok(Some(other)),
+            }
+        }
+        StepPauseState::PlaceToken {
+            token,
+            candidates,
+            to_copy,
+            mut made,
+        } => {
+            let step = current_step_cloned(state)
+                .ok_or_else(|| EngineError::IllegalAction("missing step".into()))?;
+            let host = crate::replace::picked_of_these(&candidates, &answer);
+            crate::stack::attach_as_it_enters(state, token, host);
+            super::zones_tokens::token_is_there(state, &step, token);
+            made.push(token);
+            match super::zones_tokens::copy_these(state, &step, to_copy, made)? {
+                StepExecOutcome::Done => {
+                    finish_accepted_step(state, &step);
+                    advance_active_pc(state);
+                    Ok(None)
+                }
                 other => Ok(Some(other)),
             }
         }

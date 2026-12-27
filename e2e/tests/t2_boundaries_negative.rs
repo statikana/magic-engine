@@ -2313,6 +2313,7 @@ fn t2_f13_01_choose_objects_min_zero_on_empty_candidates_no_deadlock() {
                                 zone: Zone::Hand,
                                 tapped: false,
                                 on_top: false,
+                                attached_to: None,
                             }],
                             reveal: false,
                             description: None,

@@ -573,6 +573,8 @@ pub struct SearchDestination {
     pub tapped: bool,
     #[serde(default)]
     pub on_top: bool,
+    #[serde(default)]
+    pub attached_to: Option<Box<Selector>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

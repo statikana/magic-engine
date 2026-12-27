@@ -3590,6 +3590,7 @@ mod tests {
             lost_all_abilities: false,
             has_all_creature_types: true,
             attached_ids: SmallVec::from_slice(&[eq]),
+            attached_to: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

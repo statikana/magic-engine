@@ -765,6 +765,7 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                                 zone: Zone::Hand,
                                 tapped: false,
                                 on_top: false,
+                                attached_to: None,
                             }],
                             reveal: false,
                             description: None,

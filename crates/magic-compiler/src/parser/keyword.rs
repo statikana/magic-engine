@@ -3894,6 +3894,7 @@ pub fn parse_keyword_line(
                                 zone: Zone::Hand,
                                 tapped: false,
                                 on_top: false,
+                                attached_to: None,
                             }],
                             reveal: true,
                             description: Some(format!("a card named {partner_name}")),

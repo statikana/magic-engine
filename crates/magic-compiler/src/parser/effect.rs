@@ -12427,6 +12427,7 @@ fn parse_search_clause(
                     zone: Zone::Battlefield,
                     tapped,
                     on_top: false,
+                    attached_to: None,
                 });
             }
             if eq_ci(dest, "into your hand")
@@ -12438,6 +12439,7 @@ fn parse_search_clause(
                     zone: Zone::Hand,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 });
             }
             if eq_ci(dest, "into your graveyard")
@@ -12449,6 +12451,7 @@ fn parse_search_clause(
                     zone: Zone::Graveyard,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 });
             }
             if eq_ci(dest, "into exile") {
@@ -12456,6 +12459,7 @@ fn parse_search_clause(
                     zone: Zone::Exile,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 });
             }
             if let Some(after_top) = strip_prefix_word_ci(dest, "on top") {
@@ -12472,6 +12476,7 @@ fn parse_search_clause(
                         zone: Zone::Library,
                         tapped: false,
                         on_top: true,
+                        attached_to: None,
                     });
                 }
             }
@@ -12546,6 +12551,7 @@ fn parse_search_clause(
                 zone: Zone::Hand,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             true,
             false,
@@ -12561,6 +12567,7 @@ fn parse_search_clause(
                 zone: Zone::Library,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             false,
             false,
@@ -12576,6 +12583,7 @@ fn parse_search_clause(
                 zone: Zone::Exile,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             false,
             false,
@@ -12596,6 +12604,7 @@ fn parse_search_clause(
                 zone: Zone::Exile,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             false,
             false,
@@ -12611,6 +12620,7 @@ fn parse_search_clause(
                 zone: Zone::Hand,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             true,
             false,
@@ -12622,6 +12632,7 @@ fn parse_search_clause(
                 zone: Zone::Hand,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             }],
             false,
             false,
@@ -19706,7 +19717,7 @@ fn try_complete_pending_dig(
     }
 
     if let Some(last_step) = state.steps.last_mut()
-        && let EffectOp::Search { spec, tapped } = &mut last_step.op
+        && let EffectOp::Search { spec, tapped: _ } = &mut last_step.op
     {
         if eq_ci(clean, "then shuffle")
             || eq_ci(clean, "then shuffle your library")
@@ -19735,12 +19746,30 @@ fn try_complete_pending_dig(
             if contains_word_ci(clean, "reveal") {
                 spec.reveal = true;
             }
-            if contains_word_ci(clean, "onto the battlefield") {
-                let tap = contains_word_ci(clean, "tapped");
+            if let Some(at) = find_word_ci(clean, "onto the battlefield") {
+                let rest = clean[at + "onto the battlefield".len()..].trim();
+                let (rest, attached_to) = match strip_prefix_word_ci(rest, "attached to") {
+                    Some(host) => {
+                        let Some(host) =
+                            parse_object_selector(host, ZoneMask::BATTLEFIELD, ctx, state)
+                        else {
+                            return false;
+                        };
+                        ("", Some(Box::new(host.into_selector())))
+                    }
+                    None => (rest, None),
+                };
+                let tap = contains_word_ci(rest, "tapped");
+                let Some(EffectOp::Search { spec, tapped }) =
+                    state.steps.last_mut().map(|s| &mut s.op)
+                else {
+                    return false;
+                };
                 spec.destinations = vec![SearchDestination {
                     zone: Zone::Battlefield,
                     tapped: tap,
                     on_top: false,
+                    attached_to,
                 }];
                 *tapped = tap;
             } else if contains_word_ci(clean, "into your hand") {
@@ -19748,12 +19777,14 @@ fn try_complete_pending_dig(
                     zone: Zone::Hand,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 }];
             } else if contains_word_ci(clean, "on top of your library") {
                 spec.destinations = vec![SearchDestination {
                     zone: Zone::Library,
                     tapped: false,
                     on_top: true,
+                    attached_to: None,
                 }];
             }
             return true;
@@ -26469,6 +26500,7 @@ fn parse_sentences_into(
                     zone: Zone::Battlefield,
                     tapped: put_tapped.0,
                     on_top: false,
+                    attached_to: None,
                 }];
                 *tapped = put_tapped.0;
                 last_step.span.end = sent.span.end;
@@ -26491,16 +26523,19 @@ fn parse_sentences_into(
                         zone: Zone::Battlefield,
                         tapped: true,
                         on_top: false,
+                        attached_to: None,
                     },
                     SearchDestination {
                         zone: Zone::Battlefield,
                         tapped: true,
                         on_top: false,
+                        attached_to: None,
                     },
                     SearchDestination {
                         zone: Zone::Hand,
                         tapped: false,
                         on_top: false,
+                        attached_to: None,
                     },
                 ];
                 *tapped = true;

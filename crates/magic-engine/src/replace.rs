@@ -722,6 +722,15 @@ pub fn resume_pending_replacement(
                 }
             }
         }
+        PendingReplacementPrompt::EnterOn { candidates } => {
+            let Some(host) = picked_of_these(candidates, &answer) else {
+                return Err(EngineError::IllegalAction("it can't enter on that".into()));
+            };
+            state.take_pending_replacement();
+            state.set_decision(pending.resume_decision.clone());
+            state.set_priority_player(pending.resume_priority_player);
+            mods.move_opts.get_or_insert_default().onto = Some(vec![host]);
+        }
         PendingReplacementPrompt::AbundanceChoice { source_id } => {
             let ChoiceAnswer::YesNo { value } = answer else {
                 return Err(EngineError::IllegalAction(
@@ -811,6 +820,24 @@ pub fn legal_replacement_actions(state: &GameState, player: PlayerId) -> Vec<Act
                 actions.push(Action::Answer {
                     prompt_id: pid,
                     answer: ChoiceAnswer::PickReplacement { index: i as u16 },
+                });
+            }
+        }
+        PendingReplacementPrompt::EnterOn { candidates } => {
+            let named = matches!(
+                one_of_these(pid, candidates),
+                ChoiceRequest::ChooseMode { .. }
+            );
+            for (index, t) in candidates.iter().enumerate() {
+                let answer = match *t {
+                    TargetRef::Object { id } if !named => ChoiceAnswer::PickObject { id },
+                    _ => ChoiceAnswer::PickMode {
+                        index: index as u16,
+                    },
+                };
+                actions.push(Action::Answer {
+                    prompt_id: pid,
+                    answer,
                 });
             }
         }
@@ -1296,6 +1323,27 @@ fn run_replacement_loop(
         }
 
         let candidates = collect_applicable_candidates(state, &event, &mods, &applied);
+        if candidates.is_empty()
+            && let Some((chooser, candidates)) = what_it_enters_on(state, &event, &mut mods)
+        {
+            let prompt_id = state.allocate_prompt_id();
+            let request = one_of_these(prompt_id, &candidates);
+            state.set_pending_replacement(Some(PendingReplacementState {
+                prompt_id,
+                chooser,
+                event,
+                applied,
+                candidates: Vec::new(),
+                prompt_kind: PendingReplacementPrompt::EnterOn { candidates },
+                mods,
+                continuation,
+                resume_decision,
+                resume_priority_player,
+            }));
+            state.set_decision(DecisionState::Prompt { request });
+            state.set_priority_player(chooser);
+            return Ok(ReplacementResult::Paused { prompt_id, chooser });
+        }
         if candidates.is_empty() {
             finalize_draw_rule_clamp(state, &mut event, &mods);
             return Ok(ReplacementResult::Resolved(Box::new(ReplacementOutcome {
@@ -1364,6 +1412,145 @@ fn run_replacement_loop(
         mods,
         applied,
     })))
+}
+
+/// CR 303.4f: settles what an Aura that wasn't cast enters on, or what an effect attaches it to, and
+/// says whose choice it is among what when there is one. With nothing it can enchant, it doesn't
+/// enter at all (303.4g, 303.4i); an Equipment enters without.
+fn what_it_enters_on(
+    state: &mut GameState,
+    event: &ReplaceableEventKind,
+    mods: &mut ReplacementAccumulatedMods,
+) -> Option<(PlayerId, Vec<TargetRef>)> {
+    let ReplaceableEventKind::ZoneChange {
+        object,
+        from,
+        to: Zone::Battlefield,
+        controller,
+    } = *event
+    else {
+        return None;
+    };
+    let opts = mods.move_opts.clone().unwrap_or_default();
+    let said = opts.onto.is_some();
+    // Most cards never get past here. The other side may be an Aura when this one isn't.
+    let maybe = said || opts.entered_transformed || crate::stack::is_aura_spell(state, object);
+    // It becomes a creature when there's nothing left to be on (CR 702.103e).
+    let bestowed = |o: &crate::state::GameObject| o.flags.contains(ObjectFlags::BESTOWED);
+    if from == Zone::Battlefield
+        || mods.skipped
+        || mods.execute_instead.is_some()
+        || opts.enter_face_down.is_some()
+        || !maybe
+        || state.object(object).is_some_and(bestowed)
+    {
+        return None;
+    }
+    let (is_aura, mut on) =
+        with_hypothetical_battlefield_presence(state, object, controller, mods, |s| {
+            (
+                is_aura(s, object),
+                can_go_on(s, object, opts.onto.as_deref()),
+            )
+        });
+    if !is_aura && !said {
+        return None;
+    }
+    on.retain(|t| {
+        let TargetRef::Object { id } = t else {
+            return true;
+        };
+        !opts.together.iter().any(|o| o.index == id.index)
+    });
+    if is_aura && on.is_empty() {
+        mods.skipped = true;
+        return None;
+    }
+    if on.len() > 1 {
+        return Some((controller, on));
+    }
+    mods.move_opts.get_or_insert_default().onto = Some(on);
+    None
+}
+
+pub(crate) fn is_aura(state: &GameState, id: ObjectId) -> bool {
+    state.db().subtype_id("Aura").is_some_and(|aura| {
+        let board = state.evaluate_board();
+        board.get(id).is_some_and(|e| {
+            e.types.contains(CardTypeMask::ENCHANTMENT) && e.subtypes.contains(&aura)
+        })
+    })
+}
+
+/// What this Aura or Equipment on the battlefield could be on, or which of `these`.
+pub(crate) fn can_go_on(
+    state: &GameState,
+    id: ObjectId,
+    these: Option<&[TargetRef]>,
+) -> Vec<TargetRef> {
+    let mut on = match these {
+        Some(these) => these.to_vec(),
+        None => {
+            let seats = state.players().iter().filter(|p| !p.lost);
+            let objects = seats
+                .clone()
+                .flat_map(|p| p.battlefield.iter().chain(&p.graveyard))
+                .map(|&id| TargetRef::Object { id });
+            objects
+                .chain(seats.map(|p| TargetRef::Player { id: p.id }))
+                .collect()
+        }
+    };
+    let aura = is_aura(state, id);
+    on.retain(|&t| match t {
+        _ if aura => crate::keywords::enchant_legality_for_aura(state, id, t),
+        TargetRef::Object { id: host } => {
+            host != id
+                && state
+                    .object(host)
+                    .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
+                && !crate::keywords::has_protection_from(state, host, id, true)
+        }
+        _ => false,
+    });
+    on
+}
+
+/// A question for exactly one of these: cards are pointed at, players are named.
+pub(crate) fn one_of_these(prompt_id: u32, these: &[TargetRef]) -> ChoiceRequest {
+    let objects: Vec<ObjectId> = these
+        .iter()
+        .filter_map(|t| match t {
+            TargetRef::Object { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if objects.len() == these.len() {
+        return ChoiceRequest::ChooseObjects {
+            prompt_id,
+            candidates: objects,
+            min: 1,
+            max: 1,
+        };
+    }
+    ChoiceRequest::ChooseMode {
+        prompt_id,
+        option_count: these.len() as u16,
+        min: 1,
+        max: 1,
+    }
+}
+
+/// The one that was picked, if it was among them.
+pub(crate) fn picked_of_these(these: &[TargetRef], answer: &ChoiceAnswer) -> Option<TargetRef> {
+    match answer {
+        ChoiceAnswer::PickObject { id } => {
+            let picked = TargetRef::Object { id: *id };
+            these.contains(&picked).then_some(picked)
+        }
+        ChoiceAnswer::PickMode { index } => these.get(usize::from(*index)).copied(),
+        _ => None,
+    }
 }
 
 fn determine_chooser(state: &GameState, event: &ReplaceableEventKind) -> PlayerId {

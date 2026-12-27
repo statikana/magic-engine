@@ -8,7 +8,7 @@ use magic_ir::{
 };
 use smallvec::SmallVec;
 
-use crate::action::AttackTarget;
+use crate::action::{AttackTarget, DecisionState, TargetRef};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_object_filter};
@@ -17,8 +17,8 @@ use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome, ReplacementResult};
 use crate::state::{
     CopiableState, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
-    PendingStepContinuation, RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup,
-    UntilSourceLeavesReturn,
+    PendingPromptContext, PendingStepContinuation, PromptOwner, RareObjectState, StepPauseState,
+    TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
 };
 use crate::zones::{
     self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, MoveRawOutcome, ZonePosition,
@@ -28,9 +28,9 @@ use super::vm::{
     OP_TAG_BOUNCE, OP_TAG_CREATE_TOKEN, OP_TAG_DESTROY, OP_TAG_DISCARD, OP_TAG_EXILE, OP_TAG_MILL,
     OP_TAG_MOVE, OP_TAG_SACRIFICE, SelectionResult, StepExecOutcome, append_step_binding,
     handle_zone_move_outcome, move_opts_for_zone, rare_turn_state_mut, record_step_bindings,
-    resolve_selection_mod, resolve_selection_mod_ex, resolve_selector_objects, resolve_step_actor,
-    resolve_step_amount, resolve_target_players, set_waiting_on_replacement, vm_controller,
-    vm_source, with_vm_eval,
+    resolve_selection_mod, resolve_selection_mod_ex, resolve_selector_objects,
+    resolve_selector_targets, resolve_step_actor, resolve_step_amount, resolve_target_players,
+    set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
 };
 
 fn try_regenerate_permanent(state: &mut GameState, id: ObjectId) -> bool {
@@ -195,7 +195,6 @@ pub(crate) fn apply_post_zone_move_effects(
                 enters_tapped_and_attacking,
                 unearth,
                 with_counters,
-                attached_to,
                 ..
             } = &step.op
             {
@@ -248,14 +247,6 @@ pub(crate) fn apply_post_zone_move_effects(
                                 target: AttackTarget::Player { id: did },
                             });
                         state.mark_dirty(DirtyMask::COMBAT);
-                    }
-                    if let Some(sel) = attached_to.as_deref()
-                        && let Some(hid) = resolve_selector_objects(state, sel).into_iter().next()
-                        && state
-                            .object(hid)
-                            .is_some_and(|o| o.zone == Zone::Battlefield)
-                    {
-                        let _ = zones::attach_raw(state, final_id, hid);
                     }
                 }
             }
@@ -334,6 +325,7 @@ pub(crate) fn resume_zone_move_batch(
                     entered_transformed,
                     entered_flipped,
                     enters_tapped_and_attacking,
+                    attached_to,
                     ..
                 } = &step.op
                 {
@@ -356,6 +348,9 @@ pub(crate) fn resume_zone_move_batch(
                     );
                     opts.entered_transformed = *entered_transformed;
                     opts.entered_flipped = *entered_flipped;
+                    let onto = attached_to.as_deref();
+                    opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
+                    opts.together = batch.to_vec();
                     (dest, opts)
                 } else {
                     (Zone::Battlefield, MoveRawOptions::default())
@@ -1427,139 +1422,182 @@ fn compose_copy_modifications(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Makes the copies of these permanents that the step says.
 pub(crate) fn run_copy_permanent_targets(
     state: &mut GameState,
     step: &EffectStep,
     targets: Vec<ObjectId>,
-    not_legendary: bool,
-    tapped: bool,
-    tapped_and_attacking: bool,
-    per_opponent_tapped_attacking: Option<PerOpponentAttackMode>,
-    copy_mod: Option<&CopyModificationSpec>,
-    except_pt: Option<(i32, i32)>,
 ) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let count = resolve_step_amount(state, step, 1).max(0) as u32;
-    let copies_per = if per_opponent_tapped_attacking.is_some() {
-        state
-            .players()
-            .iter()
-            .filter(|p| !p.lost && p.id != ctrl)
-            .count() as u32
-    } else {
-        count
+    let magic_ir::EffectOp::CopyPermanent {
+        per_opponent_tapped_attacking,
+        ..
+    } = &step.op
+    else {
+        return Ok(StepExecOutcome::Done);
     };
+    let ctrl = resolve_step_actor(state, step);
+    let each = if per_opponent_tapped_attacking.is_some() {
+        let players = state.players().iter();
+        players.filter(|p| !p.lost && p.id != ctrl).count()
+    } else {
+        resolve_step_amount(state, step, 1).max(0) as usize
+    };
+    let to_copy = targets
+        .into_iter()
+        .flat_map(|t| std::iter::repeat_n(t, each))
+        .collect();
+    copy_these(state, step, to_copy, Vec::new())
+}
 
-    let mut mods_owned = copy_mod.cloned();
-    if not_legendary {
-        let m = mods_owned.get_or_insert_with(CopyModificationSpec::default);
+/// One token after the other, because a copy of an Aura asks what it enchants. `made` is what has
+/// been created already.
+pub(crate) fn copy_these(
+    state: &mut GameState,
+    step: &EffectStep,
+    mut to_copy: Vec<ObjectId>,
+    mut made: Vec<ObjectId>,
+) -> Result<StepExecOutcome, EngineError> {
+    let magic_ir::EffectOp::CopyPermanent {
+        not_legendary,
+        tapped,
+        tapped_and_attacking,
+        copy_mod,
+        except_pt,
+        ..
+    } = &step.op
+    else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let ctrl = resolve_step_actor(state, step);
+    let mut changes = copy_mod.as_deref().cloned();
+    if *not_legendary {
+        let m = changes.get_or_insert_with(CopyModificationSpec::default);
         m.remove_supertypes |= magic_ir::SupertypeMask::LEGENDARY;
     }
-    if let Some((ep, et)) = except_pt {
-        let m = mods_owned.get_or_insert_with(CopyModificationSpec::default);
-        m.power = Some(ep);
-        m.toughness = Some(et);
+    if let Some((power, toughness)) = *except_pt {
+        let m = changes.get_or_insert_with(CopyModificationSpec::default);
+        m.power = Some(power);
+        m.toughness = Some(toughness);
     }
-
-    let mut created = Vec::new();
-    for target in targets {
-        for _ in 0..copies_per {
-            let tid = if state
-                .object(target)
-                .is_some_and(|o| o.zone == Zone::Battlefield)
-            {
-                zones::create_token_copy_raw(
-                    state,
-                    ctrl,
-                    target,
-                    mods_owned.clone(),
-                    tapped || tapped_and_attacking,
-                )?
-            } else if let Some(lki) = resolve_copy_lki(state, target) {
-                zones::create_token_copy_from_lki_raw(
-                    state,
-                    ctrl,
-                    &lki,
-                    mods_owned.clone(),
-                    tapped || tapped_and_attacking,
-                )?
-            } else if state.object(target).is_some() {
-                zones::create_token_copy_raw(
-                    state,
-                    ctrl,
-                    target,
-                    mods_owned.clone(),
-                    tapped || tapped_and_attacking,
-                )?
-            } else {
+    let tapped = *tapped || *tapped_and_attacking;
+    while !to_copy.is_empty() {
+        let target = to_copy.remove(0);
+        let there = state.object(target).map(|o| o.zone);
+        let changes = changes.clone();
+        let token = match resolve_copy_lki(state, target) {
+            Some(lki) if there != Some(Zone::Battlefield) => {
+                zones::create_token_copy_from_lki_raw(state, ctrl, &lki, changes, tapped)?
+            }
+            _ if there.is_some() => {
+                zones::create_token_copy_raw(state, ctrl, target, changes, tapped)?
+            }
+            _ => {
                 return Err(EngineError::IllegalAction(format!(
                     "source {target:?} does not exist"
                 )));
-            };
-            emit_event(
-                state,
-                AtomicEventKind::TokenCreated {
-                    player: ctrl,
-                    object: tid,
-                },
-            );
-            if tapped_and_attacking
-                && state.combat().active
-                && let Some(did) = state
-                    .players()
-                    .iter()
-                    .find(|p| !p.lost && p.id != ctrl)
-                    .map(|p| p.id)
-            {
-                state
-                    .combat_mut()
-                    .attackers
-                    .push(crate::state::AttackerEntry {
-                        attacker: tid,
-                        target: AttackTarget::Player { id: did },
-                    });
-                state.mark_dirty(DirtyMask::COMBAT);
             }
-            created.push((tid, None));
+        };
+        if replace::is_aura(state, token) {
+            let on = replace::can_go_on(state, token, None);
+            match on[..] {
+                // CR 303.4g: then it isn't created.
+                [] => {
+                    if let Some(p) = state.player_mut(ctrl) {
+                        p.battlefield.retain(|&id| id != token);
+                    }
+                    let _ = state.remove_object(token);
+                    state.mark_dirty(DirtyMask::TOPOLOGY);
+                    continue;
+                }
+                [host] => crate::stack::attach_as_it_enters(state, token, Some(host)),
+                _ => return Ok(ask_where(state, ctrl, token, on, to_copy, made)),
+            }
         }
+        token_is_there(state, step, token);
+        made.push(token);
     }
-    record_step_bindings(state, step.bind_as.as_deref(), &created);
+    let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
+    record_step_bindings(state, step.bind_as.as_deref(), &made);
     Ok(StepExecOutcome::Done)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// CR 303.4f, for a token.
+fn ask_where(
+    state: &mut GameState,
+    chooser: PlayerId,
+    token: ObjectId,
+    candidates: Vec<TargetRef>,
+    to_copy: Vec<ObjectId>,
+    made: Vec<ObjectId>,
+) -> StepExecOutcome {
+    let prompt_id = state.allocate_prompt_id();
+    let request = replace::one_of_these(prompt_id, &candidates);
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.pause_state = Some(StepPauseState::PlaceToken {
+            token,
+            candidates,
+            to_copy,
+            made,
+        });
+    }
+    if let Some(frame) = state.resolution_frames_mut().last_mut() {
+        frame.pending_prompt_id = Some(prompt_id);
+    }
+    state.set_pending_prompt(Some(PendingPromptContext {
+        prompt_id,
+        chooser,
+        request: request.clone(),
+        owner: PromptOwner::ResolutionFrame,
+    }));
+    state.set_decision(DecisionState::Prompt { request });
+    state.set_priority_player(chooser);
+    StepExecOutcome::Paused { prompt_id, chooser }
+}
+
+/// The token has been created: that counts now, and it attacks if it's said to.
+pub(crate) fn token_is_there(state: &mut GameState, step: &EffectStep, token: ObjectId) {
+    let ctrl = resolve_step_actor(state, step);
+    emit_event(
+        state,
+        AtomicEventKind::TokenCreated {
+            player: ctrl,
+            object: token,
+        },
+    );
+    let attacks = matches!(
+        step.op,
+        magic_ir::EffectOp::CopyPermanent {
+            tapped_and_attacking: true,
+            ..
+        }
+    );
+    let mut players = state.players().iter();
+    if attacks
+        && state.combat().active
+        && let Some(id) = players.find(|p| !p.lost && p.id != ctrl).map(|p| p.id)
+    {
+        let attackers = &mut state.combat_mut().attackers;
+        attackers.push(crate::state::AttackerEntry {
+            attacker: token,
+            target: AttackTarget::Player { id },
+        });
+        state.mark_dirty(DirtyMask::COMBAT);
+    }
+}
+
 pub(crate) fn exec_copy_permanent(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-    not_legendary: bool,
-    tapped: bool,
-    tapped_and_attacking: bool,
-    per_opponent_tapped_attacking: Option<PerOpponentAttackMode>,
-    copy_mod: Option<&CopyModificationSpec>,
-    except_pt: Option<(i32, i32)>,
 ) -> Result<StepExecOutcome, EngineError> {
     let ctrl = resolve_step_actor(state, step);
     let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, ctrl, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_copy_permanent_targets(
-        state,
-        step,
-        targets,
-        not_legendary,
-        tapped,
-        tapped_and_attacking,
-        per_opponent_tapped_attacking,
-        copy_mod,
-        except_pt,
-    )
+    match resolve_selection_mod(state, raw_cands, select, ctrl, ZoneMask::BATTLEFIELD)? {
+        SelectionResult::Paused { prompt_id, chooser } => {
+            Ok(StepExecOutcome::Paused { prompt_id, chooser })
+        }
+        SelectionResult::Ready(targets) => run_copy_permanent_targets(state, step, targets),
+    }
 }
 
 fn copiable_from_live_object(

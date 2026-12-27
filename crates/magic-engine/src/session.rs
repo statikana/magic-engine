@@ -1282,6 +1282,9 @@ impl MatchSession {
                 PendingReplacementPrompt::ChooseReplacement => {
                     (PromptPurposeView::ChooseReplacement, true)
                 }
+                PendingReplacementPrompt::EnterOn { .. } => {
+                    (PromptPurposeView::ChooseReplacement, true)
+                }
                 PendingReplacementPrompt::EtbCopy { .. } => {
                     (PromptPurposeView::ChooseReplacement, true)
                 }
@@ -1949,6 +1952,7 @@ mod tests {
                                     zone: Zone::Hand,
                                     tapped: false,
                                     on_top: false,
+                                    attached_to: None,
                                 }],
                                 reveal: false,
                                 description: None,

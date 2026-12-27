@@ -722,6 +722,7 @@ fn synth_pausable_vm_scry_search_optional_and_bind_as_lki() {
                     zone: Zone::Hand,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 }],
                 reveal: false,
                 description: None,

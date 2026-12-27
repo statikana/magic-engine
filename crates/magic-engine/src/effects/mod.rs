@@ -499,6 +499,7 @@ pub fn abort_resolution_prompt_on_concede(
             | StepPauseState::DigPick { .. }
             | StepPauseState::ChooseNumber { .. }
             | StepPauseState::ChooseMode { .. }
+            | StepPauseState::PlaceToken { .. }
             | StepPauseState::MoveCountersSelectTarget { .. }
             | StepPauseState::MoveCountersChooseAmount { .. }
             | StepPauseState::GuidedResolution { .. }
@@ -883,25 +884,9 @@ pub(crate) fn dispatch_effect_op(
             *multiply_by_opponents_did_this_way,
             *benthic_anomaly_clone,
         ),
-        EffectOp::CopyPermanent {
-            select,
-            not_legendary,
-            tapped,
-            tapped_and_attacking,
-            per_opponent_tapped_attacking,
-            copy_mod,
-            except_pt,
-        } => zones_tokens::exec_copy_permanent(
-            state,
-            step,
-            select,
-            *not_legendary,
-            *tapped,
-            *tapped_and_attacking,
-            *per_opponent_tapped_attacking,
-            copy_mod.as_deref(),
-            *except_pt,
-        ),
+        EffectOp::CopyPermanent { select, .. } => {
+            zones_tokens::exec_copy_permanent(state, step, select)
+        }
         EffectOp::BecomeCopy {
             copy_source,
             duration,
@@ -1402,25 +1387,9 @@ pub(crate) fn resume_selection_op(
         EffectOp::TurnFace { face_up, .. } => {
             counters_mods::run_turn_face_targets(state, step, selected, *face_up)
         }
-        EffectOp::CopyPermanent {
-            not_legendary,
-            tapped,
-            tapped_and_attacking,
-            per_opponent_tapped_attacking,
-            copy_mod,
-            except_pt,
-            ..
-        } => zones_tokens::run_copy_permanent_targets(
-            state,
-            step,
-            selected,
-            *not_legendary,
-            *tapped,
-            *tapped_and_attacking,
-            *per_opponent_tapped_attacking,
-            copy_mod.as_deref(),
-            *except_pt,
-        ),
+        EffectOp::CopyPermanent { .. } => {
+            zones_tokens::run_copy_permanent_targets(state, step, selected)
+        }
         EffectOp::GrantPlayFromExile { spec, .. } => {
             stack_control::run_grant_play_from_exile_targets(state, step, selected, spec)
         }
@@ -2647,6 +2616,7 @@ mod tests {
                     zone: Zone::Hand,
                     tapped: false,
                     on_top: false,
+                    attached_to: None,
                 }],
                 reveal: false,
                 description: None,
@@ -7485,11 +7455,13 @@ mod tests {
                         zone: Zone::Battlefield,
                         tapped: true,
                         on_top: false,
+                        attached_to: None,
                     },
                     magic_ir::SearchDestination {
                         zone: Zone::Hand,
                         tapped: false,
                         on_top: false,
+                        attached_to: None,
                     },
                 ],
                 reveal: true,
@@ -8895,6 +8867,7 @@ mod tests {
                         zone: Zone::Hand,
                         tapped: false,
                         on_top: false,
+                        attached_to: None,
                     }],
                     reveal: false,
                     description: None,

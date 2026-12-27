@@ -8,6 +8,7 @@ use magic_ir::{
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::action::TargetRef;
 use crate::id::{ObjectId, PlayerId};
 use crate::replace::{ReplacementOutcome, ReplacementResult};
 use crate::state::{
@@ -45,6 +46,10 @@ pub struct MoveRawOptions {
     pub capture_lki: Option<bool>,
     pub is_discard: bool,
     pub discard_caused_by: Option<PlayerId>,
+    /// What it may enter attached to. `None` when nobody said: then an Aura's controller chooses.
+    pub onto: Option<Vec<TargetRef>>,
+    /// What moves at the same time, itself included. An Aura can't go on any of it.
+    pub together: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +544,7 @@ pub(crate) fn finalize_zone_move(
         Vec::new()
     };
 
+    let onto = final_opts.onto.take();
     let raw = move_object_raw(state, object, to, final_opts, mods.lki_eval.as_ref())?;
     let to_player = raw
         .new_id
@@ -556,6 +562,10 @@ pub(crate) fn finalize_zone_move(
         && !raw.ceased_to_exist
         && let Some(new_id) = raw.new_id
     {
+        // By now it's settled (replace::what_it_enters_on).
+        if let Some([host]) = onto.as_deref() {
+            crate::stack::attach_as_it_enters(state, new_id, Some(*host));
+        }
         if mods.enters_prepared
             && let Some(obj) = state.object_mut(new_id)
         {

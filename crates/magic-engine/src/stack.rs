@@ -457,8 +457,12 @@ fn finalize_resolved_stack_entry(
                     let opts = MoveRawOptions {
                         controller: Some(entry.controller),
                         preserve_cast_state: false,
+                        onto: attach_target
+                            .filter(|_| !entry.choices.bestowed)
+                            .map(|t| vec![t]),
                         ..Default::default()
                     };
+                    let attach_target = attach_target.filter(|_| entry.choices.bestowed);
                     let mv = move_object(state, object, Zone::Battlefield, opts, None)?;
                     if matches!(mv, MoveObjectOutcome::Paused { .. }) {
                         state.set_pending_replacement_resume(Some(
@@ -524,7 +528,7 @@ fn finalize_resolved_stack_entry(
 
 /// CR 303.4b: a resolving Aura enters attached to what its spell targeted: a permanent, a card in
 /// a graveyard ("enchant creature card in a graveyard") or a player, who is then its chosen player.
-fn attach_as_it_enters(state: &mut GameState, id: ObjectId, target: Option<TargetRef>) {
+pub(crate) fn attach_as_it_enters(state: &mut GameState, id: ObjectId, target: Option<TargetRef>) {
     let bestowed = |o: &GameObject| o.flags.contains(ObjectFlags::BESTOWED);
     match target {
         Some(TargetRef::Object { id: host })
@@ -1100,7 +1104,7 @@ fn spell_resolves_as_permanent(
     false
 }
 
-fn is_aura_spell(state: &GameState, object: ObjectId) -> bool {
+pub(crate) fn is_aura_spell(state: &GameState, object: ObjectId) -> bool {
     let Some(aura_sid) = state.db().subtype_id("Aura") else {
         return false;
     };

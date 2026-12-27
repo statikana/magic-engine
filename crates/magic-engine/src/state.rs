@@ -1088,6 +1088,8 @@ pub enum PendingReplacementPrompt {
     ChooseReplacement,
     /// `CR 903.9b`: `ChoiceRequest::YesNo` for moving commander from Hand/Library to Command.
     CommanderRedirect { intended_zone: Zone },
+    /// CR 303.4f: what the entering Aura or Equipment goes on.
+    EnterOn { candidates: Vec<TargetRef> },
     /// `CR 616.1c`: `ChoiceRequest::ChooseObjects` for ETB Clone copy.
     EtbCopy {
         source_id: ReplacementSourceId,
@@ -1810,6 +1812,14 @@ pub enum StepPauseState {
         allow_duplicates: bool,
         min: u16,
         max: u16,
+    },
+    /// CR 303.4f: a token that's a copy of an Aura, before it's on anything.
+    PlaceToken {
+        token: ObjectId,
+        candidates: Vec<TargetRef>,
+        /// What is still to be copied after this one, and what has been.
+        to_copy: Vec<ObjectId>,
+        made: Vec<ObjectId>,
     },
     MoveCountersSelectTarget {
         chooser: PlayerId,
@@ -4037,6 +4047,20 @@ impl GameState {
                             push_oid(&mut keep, id);
                         }
                     }
+                    StepPauseState::PlaceToken {
+                        token,
+                        candidates,
+                        to_copy,
+                        made,
+                    } => {
+                        push_oid(&mut keep, *token);
+                        for t in candidates {
+                            push_tref(&mut keep, t);
+                        }
+                        for &id in to_copy.iter().chain(made) {
+                            push_oid(&mut keep, id);
+                        }
+                    }
                     StepPauseState::MoveCountersSelectTarget {
                         from_id,
                         candidates,
@@ -4331,6 +4355,11 @@ impl GameState {
                     push_oid(&mut keep, source_id.object);
                     if let Some(gs) = source_id.grant_source {
                         push_oid(&mut keep, gs);
+                    }
+                }
+                PendingReplacementPrompt::EnterOn { candidates } => {
+                    for t in candidates {
+                        push_tref(&mut keep, t);
                     }
                 }
                 PendingReplacementPrompt::ChooseReplacement
@@ -5776,6 +5805,7 @@ mod tests {
                 lost_all_abilities: false,
                 has_all_creature_types: false,
                 attached_ids,
+                attached_to: None,
                 chosen_color: None,
                 chosen_subtype: None,
                 chosen_card_name: None,

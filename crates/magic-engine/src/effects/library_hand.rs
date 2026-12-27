@@ -24,8 +24,8 @@ use super::counters_mods::apply_resolved_put_counters;
 use super::vm::{
     OP_TAG_DIG, OP_TAG_DRAW, OP_TAG_SEARCH, SelectionResult, StepExecOutcome, append_step_binding,
     move_opts_for_zone, record_step_bindings, resolve_selection_mod, resolve_selector_objects,
-    resolve_step_actor, resolve_step_amount, resolve_target_players, set_waiting_on_replacement,
-    vm_controller, vm_source, with_vm_eval,
+    resolve_selector_targets, resolve_step_actor, resolve_step_amount, resolve_target_players,
+    set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
 };
 use super::zones_tokens::apply_resolved_create_token;
 
@@ -1020,6 +1020,7 @@ pub(crate) fn advance_multi_dest_search(
             zone: Zone::Hand,
             tapped: false,
             on_top: false,
+            attached_to: None,
         });
     let different_names = matches!(
         &step.op,
@@ -1060,7 +1061,9 @@ pub(crate) fn advance_multi_dest_search(
     } else {
         ZonePosition::Default
     };
-    let opts = move_opts_for_zone(dest_spec.zone, dest_spec.tapped, Some(chooser), pos);
+    let mut opts = move_opts_for_zone(dest_spec.zone, dest_spec.tapped, Some(chooser), pos);
+    let onto = dest_spec.attached_to.as_deref();
+    opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
     match zones::move_object(state, picked_id, dest_spec.zone, opts, None)? {
         MoveObjectOutcome::Moved(raw) => {
             let final_id = raw.new_id.unwrap_or(raw.old_id);
@@ -1146,6 +1149,7 @@ pub(crate) fn finalize_search_picks_from(
                 zone: Zone::Hand,
                 tapped: false,
                 on_top: false,
+                attached_to: None,
             });
         if reveal {
             zones::reveal_to_all(state, id);
@@ -1155,12 +1159,15 @@ pub(crate) fn finalize_search_picks_from(
         } else {
             ZonePosition::Default
         };
-        let opts = move_opts_for_zone(
+        let mut opts = move_opts_for_zone(
             dest_spec.zone,
             tapped || dest_spec.tapped,
             Some(chooser),
             pos,
         );
+        let onto = dest_spec.attached_to.as_deref();
+        opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
+        opts.together = selected.to_vec();
         match zones::move_object(state, id, dest_spec.zone, opts, None)? {
             MoveObjectOutcome::Moved(raw) => {
                 let final_id = raw.new_id.unwrap_or(raw.old_id);

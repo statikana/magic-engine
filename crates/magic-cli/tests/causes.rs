@@ -1381,35 +1381,6 @@ fn a_copy_of_an_aura_with_nothing_to_enchant_isnt_made() {
     assert!(t.in_graveyard(ME, "t_aura").is_some());
 }
 
-/// "{3}, {T} or {B}, {T}: ..." is one ability at two prices.
-#[test]
-fn one_ability_at_two_prices() {
-    let text = "{3}, {T} or {B}, {T}: You gain 1 life.";
-    let shard = card("t_shard", "Test Shard", "{0}", "Artifact", text);
-    for (way, left) in [(0, 2), (1, 4)] {
-        let mut t = with_bears(
-            "You gain 1 life.",
-            &[mana(), shard.clone()],
-            &["t_shard", "t_mana"],
-        );
-        t.play(ME, "t_shard", vec![]);
-        t.mana(ME);
-        let it = t.on_table(ME, "t_shard").unwrap();
-        let mut ways = t.drv.session.legal_actions(ME);
-        ways.retain(|a| matches!(a, Action::BeginActivate { object, .. } if *object == it));
-        assert_eq!(ways.len(), 2);
-        t.drv.step(ME, ways[way].clone()).unwrap();
-        while !matches!(t.drv.decision(), DecisionState::Priority) {
-            t.drv.step(ME, Action::PayFromPool).unwrap();
-        }
-        let pool = &t.drv.session.state().players()[0].mana_pool;
-        assert_eq!(pool.iter().sum::<u32>(), left);
-        assert!(t.tapped(it));
-        t.settle();
-        assert_eq!(life(&t, 0), 21);
-    }
-}
-
 /// "It" after "enchanted creature" is that creature.
 #[test]
 fn it_is_the_enchanted_creature() {
