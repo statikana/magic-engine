@@ -585,6 +585,9 @@ pub(crate) fn on_event_with_granted(
             if !zone_allows_trigger(&cand, alt.event, &alt.filter, eff_from_zones, &event.kind) {
                 continue;
             }
+            if looks_back(alt) && came_just_now(state, &cand, &event.kind) {
+                continue;
+            }
             let eff_scope = alt.scope.or(cand.trigger.scope);
             if !scope_allows_trigger(state, cand.source_ctrl, eff_scope) {
                 continue;
@@ -733,6 +736,39 @@ fn zone_allows_trigger(
             from_zones.is_some_and(|m| m.contains(ZoneMask::from_zone(cand.source_zone)))
         }
     }
+}
+
+/// CR 603.10a: abilities about something leaving the battlefield, also by being sacrificed, look at
+/// how things were just before that. "From anywhere" isn't one of those.
+fn looks_back(trigger: &TriggerDef) -> bool {
+    match &trigger.filter.detail {
+        Some(magic_ir::EventDetail::ZoneChange {
+            from,
+            from_anywhere,
+            ..
+        }) => *from == ZoneMask::BATTLEFIELD && !from_anywhere,
+        _ => trigger.event == EventKind::Sacrificed,
+    }
+}
+
+/// Whether this card, which isn't on the battlefield, is only there since this same event.
+fn came_just_now(
+    state: &GameState,
+    cand: &TriggerCandidate,
+    ev_kind: &crate::events::AtomicEventKind,
+) -> bool {
+    if cand.is_look_back || cand.delayed_id.is_some() || cand.source_zone == Zone::Battlefield {
+        return false;
+    }
+    let moved = match ev_kind {
+        crate::events::AtomicEventKind::ZoneChange { object, .. }
+        | crate::events::AtomicEventKind::Sacrificed { object, .. } => Some(*object),
+        _ => None,
+    };
+    let before = state.batch_lki_scopes().iter().flatten().map(|e| e.id);
+    before
+        .chain(moved)
+        .any(|id| id.index == cand.source_id.index && id != cand.source_id)
 }
 
 fn scope_allows_trigger(

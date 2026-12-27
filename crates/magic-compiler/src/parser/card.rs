@@ -50,7 +50,7 @@ use crate::parser::trigger::{
 };
 use crate::parser::value::{parse_condition, parse_small_number};
 use crate::parser::{AbilityContext, ParseCtx, QuotedAbilityCompiler, Wave4RewriteOpts};
-use crate::points_at_nothing;
+use crate::{points_at_nothing, works_in};
 
 const SUPPORTED_MULTIFACE_LAYOUTS: [CardLayout; 8] = [
     CardLayout::Split,
@@ -171,6 +171,7 @@ pub(crate) fn compile_quoted_and_say(
 ) -> Vec<AbilityDef> {
     let mut all = CardQuotedAbilityCompiler::default().compile_quoted_ability(text, "~", interner);
     for ab in &mut all {
+        works_in::settle(ab);
         if let Some(why) = points_at_nothing::why(ab, None, interner) {
             said.push((why, text.to_string()));
             let none = Span::default();
@@ -1122,6 +1123,7 @@ pub(crate) fn compile_faces_and_say(
     for (i, f) in faces.iter_mut().enumerate() {
         let mut abilities = std::mem::take(&mut f.abilities);
         for ab in &mut abilities {
+            works_in::settle(ab);
             let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
                 continue;
             };
@@ -4695,48 +4697,6 @@ fn parse_non_mana_ability_cost_modifier(body: &str) -> Option<StaticDef> {
     })
 }
 
-fn infer_activated_zones(
-    cost_defs: &[CostDef],
-    effect_steps: &[EffectStep],
-    explicit_zones: Option<ZoneMask>,
-) -> ZoneMask {
-    if let Some(z) = explicit_zones {
-        return z;
-    }
-    if cost_defs.iter().any(|d| {
-        matches!(
-            d,
-            CostDef::Discard {
-                target: Some(CostObjectTarget::SelfObj),
-                ..
-            }
-        )
-    }) {
-        return ZoneMask::HAND;
-    }
-    if cost_defs.iter().any(|d| {
-        matches!(
-            d,
-            CostDef::ExileFrom {
-                zone: Zone::Graveyard,
-                target: Some(CostObjectTarget::SelfObj),
-                ..
-            }
-        )
-    }) || effect_steps.iter().any(|s| {
-        matches!(
-            s.op,
-            EffectOp::Move {
-                from: Some(Zone::Graveyard),
-                ..
-            }
-        ) && matches!(s.subject, Selector::SelfObj)
-    }) {
-        return ZoneMask::GRAVEYARD;
-    }
-    ZoneMask::BATTLEFIELD
-}
-
 fn activated_line(
     ctx: &mut ParseCtx<'_>,
     group: &[NormalizedLine],
@@ -4838,7 +4798,6 @@ fn activated_line_core_with_colon(
     let mut cost_keyword = None;
     let mut cost_keyword_name: Option<&str> = None;
     let mut kw_id_override: Option<String> = None;
-    let mut forced_zones: Option<ZoneMask> = None;
     let mut power_up_reduction = false;
     let mut extra_restrictions: Vec<ActivationRestriction> = Vec::new();
 
@@ -4861,9 +4820,6 @@ fn activated_line_core_with_colon(
                 cost_keyword_name = Some(kw_name);
                 kw_id_override = Some(format!("{prefix_id}_{}", line.raw_index));
                 let param_str = inner_cost.to_string();
-                if kw_name == "forecast" {
-                    forced_zones = Some(ZoneMask::HAND);
-                }
                 if kw_name == "power-up" {
                     power_up_reduction = true;
                     extra_restrictions.push(ActivationRestriction::OncePerGame);
@@ -5042,18 +4998,7 @@ fn activated_line_core_with_colon(
             .or(std_modal)
             .unwrap_or_default()
         };
-        let modal_steps: Vec<EffectStep> = modal_parse
-            .modal
-            .as_ref()
-            .map(|m| {
-                m.modes
-                    .iter()
-                    .flat_map(|md| md.effect.iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let activation_zones = forced_zones
-            .unwrap_or_else(|| infer_activated_zones(&cost.defs, &modal_steps, res.explicit_zones));
+        let activation_zones = res.explicit_zones.unwrap_or(ZoneMask::BATTLEFIELD);
         let effect_ok = modal_parse.modal.is_some()
             && modal_parse.unparsed.is_empty()
             && modal_interpretable(&modal_parse, false);
@@ -5137,8 +5082,7 @@ fn activated_line_core_with_colon(
         && effect.targets.is_empty()
         && adds_mana(&effect.steps);
     let timing = if is_mana { Timing::Mana } else { res.timing };
-    let activation_zones = forced_zones
-        .unwrap_or_else(|| infer_activated_zones(&cost.defs, &effect.steps, res.explicit_zones));
+    let activation_zones = res.explicit_zones.unwrap_or(ZoneMask::BATTLEFIELD);
 
     let id = if is_mana
         && kw_id_override.is_none()

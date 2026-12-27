@@ -317,7 +317,8 @@ fn face_spell_ability(
     })
 }
 
-/// Checks `ZonePlayPermission` statics on the battlefield/command that grant casting spells from `zone`.
+/// What lets this player play this card from this zone: permanents and emblems of theirs, and the card
+/// itself ("you may cast this card from your graveyard", which works wherever it is: CR 113.6f).
 fn matching_zone_play_permissions_cached(
     state: &GameState,
     player: PlayerId,
@@ -326,108 +327,115 @@ fn matching_zone_play_permissions_cached(
     for_land: bool,
     cache: &LayerCache,
 ) -> Vec<(ObjectId, bool, bool, Vec<CostDef>)> {
-    if !cache
-        .static_presence
-        .contains(StaticPresenceFlags::ZONE_PLAY_PERMISSION)
-    {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     let Some(obj) = state.object(object) else {
         return out;
     };
-    for p in state.players() {
-        for &perm_id in p.battlefield.iter().chain(p.command.iter()) {
-            let Some(perm_obj) = state.object(perm_id) else {
-                continue;
-            };
-            if perm_obj.is_phased_out() {
-                continue;
-            }
-            let perm_ctrl = cache
-                .get(perm_id)
-                .map_or(perm_obj.controller, |e| e.controller);
-            if perm_ctrl != player {
-                continue;
-            }
-            let perm_ctx =
-                EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
-            let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);
-            for ab in abilities {
-                if let AbilityDef::Static(st) = ab.ability
-                    && let StaticBody::ZonePlayPermission {
-                        zone,
-                        allow_lands,
-                        allow_spells,
-                        spell_filter,
-                        self_only,
-                        during_your_turn_only,
-                        exiled_with_self,
-                        require_counter,
-                        card_owner,
-                        spend_mana_as_any_color,
-                        alt_cost_defs,
-                        grant_flash,
-                        put_into_graveyard_from_non_battlefield_this_turn,
-                        ..
-                    } = &st.static_def.body
-                {
-                    if *zone != from_zone {
-                        continue;
-                    }
-                    if for_land && !*allow_lands {
-                        continue;
-                    }
-                    if !for_land && !*allow_spells {
-                        continue;
-                    }
-                    if *self_only && perm_id != object {
-                        continue;
-                    }
-                    if *during_your_turn_only && state.active_player() != player {
-                        continue;
-                    }
-                    if *exiled_with_self
-                        && state.rare(object).and_then(|r| r.exiled_by) != Some(perm_id)
-                    {
-                        continue;
-                    }
-                    if let Some(cid) = require_counter
-                        && state.counter_count(object, *cid) == 0
-                    {
-                        continue;
-                    }
-                    if let Some(rel) = card_owner
-                        && !crate::filter::matches_relative_control(obj.owner, *rel, &perm_ctx)
-                    {
-                        continue;
-                    }
-                    if *put_into_graveyard_from_non_battlefield_this_turn
-                        && from_zone == Zone::Graveyard
-                        && !state
-                            .turn_history()
-                            .put_into_graveyard_from_non_battlefield_this_turn
-                            .contains(&object)
-                    {
-                        continue;
-                    }
-                    if let Some(cond) = st.static_def.condition.as_deref()
-                        && !evaluate_condition(state, cond, &perm_ctx)
-                    {
-                        continue;
-                    }
-                    if let Some(sf) = spell_filter.as_deref()
-                        && !matches_object_filter(state, object, sf, &perm_ctx)
-                    {
-                        continue;
-                    }
-                    out.push((
-                        perm_id,
-                        *spend_mana_as_any_color,
-                        *grant_flash,
-                        alt_cost_defs.clone(),
-                    ));
+    let by_others = cache
+        .static_presence
+        .contains(StaticPresenceFlags::ZONE_PLAY_PERMISSION);
+    let by_itself = obj.owner == player
+        && state.db().get(obj.card_def).is_some_and(|c| {
+            c.faces.iter().flat_map(|f| &f.abilities).any(|a| {
+                matches!(a, AbilityDef::Static(st) if matches!(
+                    st.static_def.body,
+                    StaticBody::ZonePlayPermission { self_only: true, .. }
+                ))
+            })
+        });
+    let others = state.players().iter().filter(|_| by_others);
+    let others = others.flat_map(|p| p.battlefield.iter().chain(p.command.iter()));
+    let itself = std::iter::once(&object).filter(|_| by_itself);
+    for &perm_id in others.chain(itself) {
+        let Some(perm_obj) = state.object(perm_id) else {
+            continue;
+        };
+        if perm_obj.is_phased_out() {
+            continue;
+        }
+        let perm_ctrl = cache
+            .get(perm_id)
+            .map_or(perm_obj.controller, |e| e.controller);
+        if perm_ctrl != player {
+            continue;
+        }
+        let perm_ctx =
+            EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
+        let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);
+        for ab in abilities {
+            if let AbilityDef::Static(st) = ab.ability
+                && let StaticBody::ZonePlayPermission {
+                    zone,
+                    allow_lands,
+                    allow_spells,
+                    spell_filter,
+                    self_only,
+                    during_your_turn_only,
+                    exiled_with_self,
+                    require_counter,
+                    card_owner,
+                    spend_mana_as_any_color,
+                    alt_cost_defs,
+                    grant_flash,
+                    put_into_graveyard_from_non_battlefield_this_turn,
+                    ..
+                } = &st.static_def.body
+            {
+                if *zone != from_zone {
+                    continue;
                 }
+                if for_land && !*allow_lands {
+                    continue;
+                }
+                if !for_land && !*allow_spells {
+                    continue;
+                }
+                if *self_only && perm_id != object {
+                    continue;
+                }
+                if *during_your_turn_only && state.active_player() != player {
+                    continue;
+                }
+                if *exiled_with_self
+                    && state.rare(object).and_then(|r| r.exiled_by) != Some(perm_id)
+                {
+                    continue;
+                }
+                if let Some(cid) = require_counter
+                    && state.counter_count(object, *cid) == 0
+                {
+                    continue;
+                }
+                if let Some(rel) = card_owner
+                    && !crate::filter::matches_relative_control(obj.owner, *rel, &perm_ctx)
+                {
+                    continue;
+                }
+                if *put_into_graveyard_from_non_battlefield_this_turn
+                    && from_zone == Zone::Graveyard
+                    && !state
+                        .turn_history()
+                        .put_into_graveyard_from_non_battlefield_this_turn
+                        .contains(&object)
+                {
+                    continue;
+                }
+                if let Some(cond) = st.static_def.condition.as_deref()
+                    && !evaluate_condition(state, cond, &perm_ctx)
+                {
+                    continue;
+                }
+                if let Some(sf) = spell_filter.as_deref()
+                    && !matches_object_filter(state, object, sf, &perm_ctx)
+                {
+                    continue;
+                }
+                out.push((
+                    perm_id,
+                    *spend_mana_as_any_color,
+                    *grant_flash,
+                    alt_cost_defs.clone(),
+                ));
             }
         }
     }

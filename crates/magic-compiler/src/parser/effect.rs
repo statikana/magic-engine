@@ -10411,13 +10411,20 @@ fn parse_put_clause(
             let eff_from = from_zone.or_else(|| {
                 if matches!(obj, ParsedObj::SelfObj | ParsedObj::EventObject)
                     && state.trigger.is_some_and(|tr| {
-                        matches!(
-                            tr.filter.detail.as_ref(),
-                            Some(EventDetail::ZoneChange {
-                                to: Some(Zone::Graveyard),
-                                ..
-                            })
-                        )
+                        // Another creature that dies takes this one nowhere.
+                        let this_too = tr.filter.or_self
+                            || matches!(
+                                tr.filter.object,
+                                Some(TriggerSubject::SelfObj | TriggerSubject::AttachedTo)
+                            );
+                        (this_too || matches!(obj, ParsedObj::EventObject))
+                            && matches!(
+                                tr.filter.detail.as_ref(),
+                                Some(EventDetail::ZoneChange {
+                                    to: Some(Zone::Graveyard),
+                                    ..
+                                })
+                            )
                     })
                 {
                     Some(Zone::Graveyard)

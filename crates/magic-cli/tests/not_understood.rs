@@ -72,16 +72,19 @@ fn what_points_at_nothing_is_said() {
         creature("When Test It dies, return it to its owner's hand."),
         creature("Whenever Test It attacks, put a +1/+1 counter on it."),
         creature("Whenever you gain life, put that many +1/+1 counters on Test It."),
-        creature("{2}, Exile Test It: Return it to the battlefield under its owner's control."),
+        creature("Whenever you gain life, return Test It from your graveyard to your hand."),
+        creature("You may cast Test It from your graveyard as long as you control a Swamp."),
         artifact("{2}: Test It becomes a 3/3 Golem artifact creature until end of turn."),
         artifact("{T}: Remove all counters from target creature."),
     ] {
         assert!(automatic(fine.clone()), "{}", fine.oracle_text);
     }
     for odd in [
-        // It's in the graveyard, and this only works on the battlefield.
-        creature("Whenever you gain life, return Test It from your graveyard to your hand."),
-        creature("You may cast Test It from your graveyard as long as you control a Swamp."),
+        // It's in exile by then, and looked for in the graveyard.
+        creature("{2}, Exile Test It: Return it to the battlefield under its owner's control."),
+        // The engine doesn't know which card that is now.
+        creature("{0}, Discard Test It: Shuffle Test It into your library from your graveyard."),
+        artifact("Exile Test It from your hand: Add {R}."),
         // There's no "it" in gaining life, no "that much" in attacking.
         creature(
             "At the beginning of your upkeep, if Test It is tapped, put a +1/+1 counter on it.",

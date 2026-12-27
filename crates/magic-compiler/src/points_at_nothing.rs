@@ -6,6 +6,7 @@ use magic_ir::{AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags
 use serde_json::Value;
 
 use crate::intern::Interner;
+use crate::works_in::{self, Because};
 
 /// Only something on the battlefield can have this done to it.
 const TO_A_PERMANENT: [&str; 25] = [
@@ -55,10 +56,7 @@ pub(crate) fn why(
         return Some("a kind of counter that doesn't exist");
     }
     if matches!(ability, AbilityDef::Static(_)) {
-        let way = &body["static_def"]["body"]["zonePlayPermission"];
-        // CR 113.6f
-        let from_elsewhere = way["self_only"] == true && way["zone"] != "battlefield";
-        return from_elsewhere.then_some("works on the battlefield, about a card that's elsewhere");
+        return None;
     }
     if aims_at_nothing(&body, 0) {
         return Some("a target nobody chooses");
@@ -140,6 +138,30 @@ impl Ability<'_> {
     }
 
     fn as_a_whole(&self) -> Option<&'static str> {
+        if let AbilityDef::Activated(a) = self.kind
+            && a.is_mana
+            && a.activation_zones != ZoneMask::BATTLEFIELD
+        {
+            return Some("not yet: mana from somewhere else than the battlefield");
+        }
+        if let Some(taken) = works_in::taken_from(self.kind) {
+            let named = match taken.zone {
+                ZoneMask::GRAVEYARD => "graveyard",
+                ZoneMask::HAND => "hand",
+                ZoneMask::EXILE => "exile",
+                _ => "library",
+            };
+            match taken.already_there {
+                // "Put this creature on the bottom of its owner's library" says no such thing.
+                None if !self.text.is_some_and(|t| t.contains(named)) => {
+                    return Some("moves its own card from where it needn't be");
+                }
+                Some(Because::LostTrackOf) => {
+                    return Some("not yet: where its own card went");
+                }
+                _ => {}
+            }
+        }
         let [effect, modal, _] = self.body;
         let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
         if !matches!(self.kind, AbilityDef::Spell(_)) && empty(effect) && empty(modal) {
@@ -194,11 +216,7 @@ impl Ability<'_> {
         let is_it = *subject == "eventObject";
         let about_itself = *subject == "selfObj";
         let events = self.events();
-        let from = how["from"].as_str();
 
-        if about_itself && op == "move" && from.is_some_and(|z| !self.is_there(z)) {
-            return Some("moves its own card from where it doesn't work");
-        }
         if op == "putCounters" && how["copy_counters_from"] == *subject {
             return Some("puts its own counters on itself");
         }
@@ -261,65 +279,20 @@ impl Ability<'_> {
         }
         None
     }
-
-    /// Whether this card can be in that zone when the ability moves it from there (CR 113.6m).
-    fn is_there(&self, zone: &str) -> bool {
-        let Some(zone) = named_zone(zone) else {
-            return true;
-        };
-        let works_in = match self.kind {
-            AbilityDef::Activated(a) => a.activation_zones,
-            AbilityDef::Triggered(t) => t.trigger.from_zones.unwrap_or_default(),
-            _ => return true,
-        };
-        let works_in = if works_in.is_empty() {
-            ZoneMask::BATTLEFIELD
-        } else {
-            works_in
-        };
-        if works_in.contains(zone) {
-            return true;
-        }
-        // A step before this one, or the cost, put it there.
-        let there = |v: &Value| {
-            let (op, how) = variant(&v["op"]);
-            let puts = ["exile", "sacrifice", "destroy", "bounce", "mill"].contains(&op)
-                || (op == "move" && how["to"].as_str().and_then(named_zone) == Some(zone));
-            puts && v["subject"] == "selfObj"
-        };
-        if self.body.iter().any(|v| any(v, &there)) {
-            return true;
-        }
-        // Not when it was discarded for the cost: the engine loses track of it then.
-        let by_cost = |k: &str| any(self.cost, &|v| v[k]["target"] == "selfObj");
-        if by_cost("sacrifice") || by_cost("exileFrom") {
-            return true;
-        }
-        // It's about this card going there: "when this creature dies, return it".
-        let Some(trigger) = self.trigger else {
-            return false;
-        };
-        let about_it =
-            trigger["filter"]["object"] == "selfObj" || trigger["filter"]["or_self"] == true;
-        let goes = self.moves().is_some_and(|(from, to)| {
-            from.contains(ZoneMask::BATTLEFIELD) || to.and_then(named_zone) == Some(zone)
-        });
-        about_it && (goes || ["discard", "cycle"].contains(&self.event()))
-    }
 }
 
 fn creature() -> u64 {
     u64::from(CardTypeMask::CREATURE.bits())
 }
 
-fn named_zone(name: &str) -> Option<ZoneMask> {
+pub(crate) fn named_zone(name: &str) -> Option<ZoneMask> {
     serde_json::from_value::<magic_ir::Zone>(name.into())
         .ok()
         .map(ZoneMask::from_zone)
 }
 
 /// `{"putCounters": {..}}` and `"scry"` to the name and what's in it.
-fn variant(v: &Value) -> (&str, &Value) {
+pub(crate) fn variant(v: &Value) -> (&str, &Value) {
     match v {
         Value::String(s) => (s, &Value::Null),
         Value::Object(m) if m.len() == 1 => {
@@ -330,7 +303,7 @@ fn variant(v: &Value) -> (&str, &Value) {
     }
 }
 
-fn any(v: &Value, is: &impl Fn(&Value) -> bool) -> bool {
+pub(crate) fn any(v: &Value, is: &impl Fn(&Value) -> bool) -> bool {
     is(v)
         || match v {
             Value::Object(m) => m.values().any(|x| any(x, is)),
