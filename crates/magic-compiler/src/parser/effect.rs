@@ -12230,6 +12230,9 @@ fn parse_look_clause(
     false
 }
 
+/// More than any library has.
+const ANY_NUMBER: u16 = 999;
+
 fn parse_search_clause(
     t: &str,
     subj: Selector,
@@ -12579,7 +12582,7 @@ fn parse_search_clause(
         filter_raw
     };
 
-    let (up_to, after_up_to) = if let Some(r) = strip_prefix_word_ci(filter_raw, "up to") {
+    let (mut up_to, after_up_to) = if let Some(r) = strip_prefix_word_ci(filter_raw, "up to") {
         (true, r)
     } else {
         (false, filter_raw)
@@ -12599,6 +12602,8 @@ fn parse_search_clause(
         }
     } else if let Some(after_any) = strip_prefix_word_ci(after_up_to, "any number of") {
         filter_str = after_any;
+        up_to = true;
+        count = ANY_NUMBER;
     } else if eq_ci(first_w, "a") || eq_ci(first_w, "an") {
         filter_str = after_up_to[first_w.len()..].trim();
     } else if eq_ci(first_w, "x") {
@@ -12611,7 +12616,7 @@ fn parse_search_clause(
         count = n.max(1) as u16;
         filter_str = after_up_to[first_w.len()..].trim();
     }
-    if dests.len() == 1 && count > 1 && contains_word_ci(body, "put them") {
+    if dests.len() == 1 && count > 1 && count != ANY_NUMBER && contains_word_ci(body, "put them") {
         let d0 = dests[0].clone();
         while dests.len() < count as usize {
             dests.push(d0.clone());
@@ -19408,6 +19413,9 @@ fn try_complete_pending_dig(
                 if s.until_filter.is_none() && old_spec.until_filter.is_some() {
                     s.until_filter = old_spec.until_filter.clone();
                 }
+                if is_face_down_dig {
+                    s.reveal_all = false;
+                }
                 if preserve_plural_keep && old_spec.keep > s.keep {
                     s.keep = old_spec.keep;
                 }
@@ -19415,7 +19423,7 @@ fn try_complete_pending_dig(
             let keep_exile_bind = s.keep_to == DigKeepTo::Exile;
             st.op = EffectOp::Dig {
                 spec: Box::new(s),
-                look_only: is_face_down_dig,
+                look_only: false,
             };
             st.bind_as = if keep_exile_bind {
                 Some("exiled".to_string())
@@ -21133,6 +21141,17 @@ fn parse_wave10_11_sentence(
             let idx = state.steps.len();
             state.push_step(st, true);
             state.pending_dig = Some(idx);
+            return true;
+        }
+        let back = strip_prefix_word_ci(rest_dig.trim_start_matches(',').trim(), "then");
+        if back.is_some_and(|b| eq_ci(b, "put them back in any order")) {
+            let mut st = make_step(
+                EffectOp::LookAndReorder { may_shuffle: false },
+                dig_subj,
+                span,
+            );
+            st.amount = Some(Box::new(amt));
+            state.push_step(st, true);
             return true;
         }
         let mut spec = build_dig_spec(rest_dig, ctx, state);

@@ -1,10 +1,8 @@
 use magic_ir::EffectOp;
 
-use crate::action::{ChoiceRequest, DecisionState};
-use crate::id::PlayerId;
-use crate::state::{
-    EngineError, GameState, NONE_OBJECT_ID, PendingPromptContext, PromptOwner, StepPauseState,
-};
+use crate::ask::Stop;
+use crate::effects::vm::StepExecOutcome;
+use crate::state::{EngineError, GameState};
 
 /// Audit list of all 101 Phase 1 [`EffectOp`] variants genuinely executed by `effects/*`.
 pub const PHASE1_EFFECT_OP_NAMES: &[&str] = &[
@@ -149,11 +147,6 @@ pub const PHASE2_EFFECT_OP_NAMES: &[&str] = &[
     "SolveCase",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase2Outcome {
-    GuidedPaused { prompt_id: u32, chooser: PlayerId },
-}
-
 /// Returns the static `NotImplemented` diagnostic message for any of the 33 Phase 2 [`EffectOp`]
 /// variants, or `None` for the 101 Phase 1 variants.
 pub fn phase2_deferred_message(op: &EffectOp) -> Option<&'static str> {
@@ -199,49 +192,14 @@ pub fn phase2_deferred_message(op: &EffectOp) -> Option<&'static str> {
     }
 }
 
-/// Handles any of the 33 Phase 2 [`EffectOp`] variants cleanly:
-/// - If `state.config().allow_guided_fallback` is `true`, pauses the active `ResolutionFrame`
-///   with `ChoiceRequest::GuidedResolution`.
-/// - Otherwise returns `Err(EngineError::NotImplemented("EffectOp::<Variant> deferred to Phase 2"))`.
-pub fn handle_phase2_op(
+/// An effect nobody wrote yet: the players do it by hand, where that's allowed.
+pub(crate) fn not_written_yet(
     state: &mut GameState,
     op: &EffectOp,
-) -> Result<Phase2Outcome, EngineError> {
-    let msg = phase2_deferred_message(op).ok_or(EngineError::NotImplemented(
-        "unexpected op in phase2 handler",
-    ))?;
+) -> Result<StepExecOutcome, Stop> {
+    let msg = phase2_deferred_message(op).unwrap_or("unexpected op in phase2 handler");
     if !state.config().allow_guided_fallback {
-        return Err(EngineError::NotImplemented(msg));
+        return Err(EngineError::NotImplemented(msg).into());
     }
-    let (controller, source) = state
-        .resolution_vms()
-        .last()
-        .map(|vm| (vm.controller, vm.source.unwrap_or(NONE_OBJECT_ID)))
-        .ok_or_else(|| {
-            EngineError::IllegalAction("no active resolution VM for guided fallback".into())
-        })?;
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::GuidedResolution { controller, source });
-    }
-    if let Some(frame) = state.resolution_frames_mut().last_mut() {
-        frame.pending_prompt_id = Some(prompt_id);
-    }
-    let request = ChoiceRequest::GuidedResolution {
-        prompt_id,
-        source,
-        text: msg.to_string(),
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: controller,
-        request: request.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request });
-    state.set_priority_player(controller);
-    Ok(Phase2Outcome::GuidedPaused {
-        prompt_id,
-        chooser: controller,
-    })
+    super::guided::do_by_hand(state, msg.to_string())
 }

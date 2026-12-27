@@ -1570,7 +1570,6 @@ pub enum PromptOwner {
     Payment(Box<crate::payment::PaymentPrompt>),
     CostPayment(CostPaymentPromptState),
     TriggerOrder,
-    ResolutionFrame,
     /// A step that asks (`ask.rs`).
     Step,
     Sba(SbaPromptKind),
@@ -1651,7 +1650,6 @@ pub enum TurnReplacementContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplacementResumeHook {
-    ResolutionFrame,
     StackResolutionFinish {
         attach_target: Option<TargetRef>,
         is_adventure: bool,
@@ -1735,117 +1733,6 @@ pub enum StepAcceptance {
     Declined,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NumberPausePurpose {
-    CounterSpellUnlessPays,
-    UpToDraw,
-    GenericAmount,
-    DivideDamage,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ModePausePurpose {
-    PunisherChoice,
-    DesignationChoice,
-    GrantKeywordChoice,
-    OddOrEvenChoice,
-    ModalSuffixOrReflexive,
-    PartitionChoice,
-    ProliferatePlayers,
-    Opponent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum YesNoPausePurpose {
-    OptionalSpec { is_unless: bool },
-    EndTurnActiveMay,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum StepPauseState {
-    OptionalChoice {
-        chooser: PlayerId,
-        purpose: YesNoPausePurpose,
-    },
-    SelectionPick {
-        chooser: PlayerId,
-        candidates: Vec<ObjectId>,
-        selected: Vec<ObjectId>,
-        min: u16,
-        max: u16,
-    },
-    SearchPick {
-        chooser: PlayerId,
-        searched_player: PlayerId,
-        candidates: Vec<ObjectId>,
-        selected: Vec<ObjectId>,
-        min: u16,
-        max: u16,
-        destinations: Vec<magic_ir::SearchDestination>,
-        dest_idx: usize,
-        moved_ids: Vec<ObjectId>,
-        shuffle_library: bool,
-        reveal: bool,
-        tapped: bool,
-    },
-    DigPick {
-        player: PlayerId,
-        revealed: Vec<ObjectId>,
-        candidates: Vec<ObjectId>,
-        selected: Vec<ObjectId>,
-        min: u16,
-        max: u16,
-        partition_picks: Vec<ObjectId>,
-    },
-    ChooseNumber {
-        chooser: PlayerId,
-        purpose: NumberPausePurpose,
-    },
-    ChooseMode {
-        chooser: PlayerId,
-        purpose: ModePausePurpose,
-        options: Vec<String>,
-        picked: SmallVec<[u16; 4]>,
-        allow_duplicates: bool,
-        min: u16,
-        max: u16,
-    },
-    /// CR 303.4f: a token that's a copy of an Aura, before it's on anything.
-    PlaceToken {
-        token: ObjectId,
-        candidates: Vec<TargetRef>,
-        /// What is still to be copied after this one, and what has been.
-        to_copy: Vec<ObjectId>,
-        made: Vec<ObjectId>,
-    },
-    MoveCountersSelectTarget {
-        chooser: PlayerId,
-        from_id: ObjectId,
-        counter: CounterId,
-        candidates: Vec<ObjectId>,
-        remaining: u32,
-        transfers: Vec<(ObjectId, u32)>,
-    },
-    MoveCountersChooseAmount {
-        chooser: PlayerId,
-        from_id: ObjectId,
-        counter: CounterId,
-        candidates: Vec<ObjectId>,
-        target_id: ObjectId,
-        remaining: u32,
-        transfers: Vec<(ObjectId, u32)>,
-    },
-    GuidedResolution {
-        controller: PlayerId,
-        source: ObjectId,
-    },
-    WaitingOnReplacement {
-        batch_remaining: Vec<ObjectId>,
-        batch_idx: usize,
-        op_tag: u8,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ControlFlowFrame {
     ForEachPlayer {
@@ -1867,45 +1754,12 @@ pub enum ControlFlowFrame {
         event_object: Option<ObjectId>,
         event_player: Option<PlayerId>,
         event_amount: Option<i32>,
+        /// Whether the step these came from is done with them. Not when more of the kind follow.
+        ends_step: bool,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DigMoveRole {
-    PartitionHand,
-    PartitionSecond,
-    PartitionBottom,
-    PickKept,
-    PickRest,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PendingStepContinuation {
-    pub remaining_players: SmallVec<[PlayerId; 4]>,
-    pub remaining_damage: Vec<(Option<ObjectId>, TargetRef, u32)>,
-    pub damage_do_excess: bool,
-    pub fight_return_damage: Option<(ObjectId, ObjectId, u32)>,
-    pub fight_excess_mana: Option<ManaColor>,
-    pub search_moved_ids: Vec<ObjectId>,
-    pub search_destinations: Vec<magic_ir::SearchDestination>,
-    pub search_dest_idx: usize,
-    pub search_different_names: bool,
-    pub search_candidates: Vec<ObjectId>,
-    pub search_searched_player: Option<PlayerId>,
-    pub search_chooser: Option<PlayerId>,
-    pub search_shuffle: bool,
-    pub search_reveal: bool,
-    pub search_tapped: bool,
-    pub move_shuffle_owners: SmallVec<[PlayerId; 4]>,
-    pub proliferate_count: u32,
-    pub proliferate_selected_perms: Vec<ObjectId>,
-    pub proliferate_counter_queue: Vec<(ObjectId, CounterId)>,
-    pub proliferate_chosen_players: SmallVec<[PlayerId; 4]>,
-    pub dig_player: Option<PlayerId>,
-    pub dig_roles: SmallVec<[DigMoveRole; 8]>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolutionVmState {
     pub stack_item: StackItemId,
     pub controller: PlayerId,
@@ -1918,8 +1772,6 @@ pub struct ResolutionVmState {
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     /// Whether each step was done, for "if you do": how deep in loops, which step, and how it went.
     pub step_results: Vec<(u8, u16, StepAcceptance)>,
-    pub pause_state: Option<StepPauseState>,
-    pub pending_continuation: Option<Box<PendingStepContinuation>>,
     pub subframes: Vec<ControlFlowFrame>,
     pub step_acted_ids: Vec<ObjectId>,
     pub already_selected_controllers: SmallVec<[PlayerId; 4]>,
@@ -1939,15 +1791,6 @@ pub struct ResolutionVmState {
     pub paid_with: Vec<Arc<LkiSnapshot>>,
     /// What its event, its cost or a step of it moved, and what that is now (`became.rs`).
     pub became: Vec<(ObjectId, ObjectId)>,
-    pub keeping: Keeping,
-}
-
-/// "Each player chooses three permanents they control, then sacrifices the rest": halfway through.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Keeping {
-    /// The last one is next.
-    pub to_ask: Vec<PlayerId>,
-    pub kept: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1961,13 +1804,14 @@ pub struct ResolutionBinding {
     pub expected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResolutionFrame {
     pub stack_item: StackItemId,
     pub steps_remaining: Vec<EffectStep>,
     pub pc: usize,
     pub bindings: Vec<ResolutionBinding>,
-    pub pending_prompt_id: Option<u32>,
+    /// Nobody could read it: whoever controls it does what this says, by hand.
+    pub by_hand: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -4004,129 +3848,6 @@ impl GameState {
                     push_oid(&mut keep, *eo);
                 }
             }
-            if let Some(ref ps) = vm.pause_state {
-                match ps {
-                    StepPauseState::SelectionPick {
-                        candidates,
-                        selected,
-                        ..
-                    } => {
-                        for &id in candidates.iter().chain(selected.iter()) {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::SearchPick {
-                        candidates,
-                        selected,
-                        moved_ids,
-                        ..
-                    } => {
-                        for &id in candidates
-                            .iter()
-                            .chain(selected.iter())
-                            .chain(moved_ids.iter())
-                        {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::DigPick {
-                        revealed,
-                        candidates,
-                        selected,
-                        partition_picks,
-                        ..
-                    } => {
-                        for &id in revealed
-                            .iter()
-                            .chain(candidates.iter())
-                            .chain(selected.iter())
-                            .chain(partition_picks.iter())
-                        {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::PlaceToken {
-                        token,
-                        candidates,
-                        to_copy,
-                        made,
-                    } => {
-                        push_oid(&mut keep, *token);
-                        for t in candidates {
-                            push_tref(&mut keep, t);
-                        }
-                        for &id in to_copy.iter().chain(made) {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::MoveCountersSelectTarget {
-                        from_id,
-                        candidates,
-                        transfers,
-                        ..
-                    } => {
-                        push_oid(&mut keep, *from_id);
-                        for &id in candidates {
-                            push_oid(&mut keep, id);
-                        }
-                        for &(id, _) in transfers {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::MoveCountersChooseAmount {
-                        from_id,
-                        candidates,
-                        target_id,
-                        transfers,
-                        ..
-                    } => {
-                        push_oid(&mut keep, *from_id);
-                        push_oid(&mut keep, *target_id);
-                        for &id in candidates {
-                            push_oid(&mut keep, id);
-                        }
-                        for &(id, _) in transfers {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::GuidedResolution { source, .. } => {
-                        push_oid(&mut keep, *source);
-                    }
-                    StepPauseState::WaitingOnReplacement {
-                        batch_remaining, ..
-                    } => {
-                        for &id in batch_remaining {
-                            push_oid(&mut keep, id);
-                        }
-                    }
-                    StepPauseState::OptionalChoice { .. }
-                    | StepPauseState::ChooseNumber { .. }
-                    | StepPauseState::ChooseMode { .. } => {}
-                }
-            }
-            if let Some(ref cont) = vm.pending_continuation {
-                for (src, tgt, _) in &cont.remaining_damage {
-                    if let Some(s) = src {
-                        push_oid(&mut keep, *s);
-                    }
-                    push_tref(&mut keep, tgt);
-                }
-                if let Some((a, b, _)) = cont.fight_return_damage {
-                    push_oid(&mut keep, a);
-                    push_oid(&mut keep, b);
-                }
-                for &id in cont
-                    .search_moved_ids
-                    .iter()
-                    .chain(cont.search_candidates.iter())
-                    .chain(cont.proliferate_selected_perms.iter())
-                {
-                    push_oid(&mut keep, id);
-                }
-                for &(id, _) in &cont.proliferate_counter_queue {
-                    push_oid(&mut keep, id);
-                }
-            }
         }
 
         for trig in &self.pending_triggers {
@@ -4269,9 +3990,7 @@ impl GameState {
                         push_oid(&mut keep, id);
                     }
                 }
-                PromptOwner::Replacement
-                | PromptOwner::TriggerOrder
-                | PromptOwner::ResolutionFrame => {}
+                PromptOwner::Replacement | PromptOwner::TriggerOrder => {}
             }
         }
 
@@ -5593,38 +5312,21 @@ mod tests {
 
         let sid = state.allocate_stack_id();
         state.resolution_vms.push(ResolutionVmState {
-            paid_with: Vec::new(),
-            became: Vec::new(),
-            keeping: Default::default(),
             stack_item: sid,
             controller: PlayerId(0),
             source: Some(obj_id),
-            source_lki: None,
             x_value: 3,
             targets: vec![TargetRef::Player { id: PlayerId(1) }],
             targets_by_spec: vec![vec![TargetRef::Player { id: PlayerId(1) }]],
-            divisions: SmallVec::new(),
             step_results: vec![(0, 0, StepAcceptance::Accepted)],
-            pause_state: Some(StepPauseState::SelectionPick {
-                chooser: PlayerId(0),
-                candidates: vec![obj_id],
-                selected: Vec::new(),
-                min: 1,
-                max: 1,
-            }),
-            pending_continuation: None,
-            subframes: Vec::new(),
             step_acted_ids: vec![obj_id],
             already_selected_controllers: SmallVec::from_slice(&[PlayerId(0)]),
             each_loop_player: Some(PlayerId(0)),
             chosen_opponent: Some(PlayerId(1)),
-            event_object: None,
-            event_lki: None,
-            event_player: None,
-            event_amount: None,
             defending_player: Some(PlayerId(1)),
             did: vec![crate::did::Did::number(crate::did::What::Damage, None, 2)],
             step: 1,
+            ..Default::default()
         });
 
         state

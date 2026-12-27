@@ -5,7 +5,8 @@ mod table;
 
 use magic_compiler::RawCardInput;
 use magic_engine::{
-    Action, ChoiceAnswer, ChoiceRequest, DecisionState, GameState, ObjectId, RngState,
+    Action, ChoiceAnswer, ChoiceRequest, DecisionState, GameState, ObjectId, PlayerId, RngState,
+    TargetRef,
 };
 use magic_ir::Zone;
 use table::*;
@@ -179,4 +180,344 @@ fn told_once() {
     };
     assert_eq!(count("DrawCard"), 1);
     assert_eq!(count("LibraryShuffled"), 1);
+}
+
+fn asked(t: &Table) -> (PlayerId, ChoiceRequest) {
+    let DecisionState::Prompt { request } = t.drv.decision() else {
+        panic!("nobody is asked: {:?}", t.drv.decision());
+    };
+    (t.drv.session.current_actor().unwrap(), request)
+}
+
+/// Everyone chooses before anything goes, and it all goes together (CR 101.4).
+#[test]
+fn each_player_at_once() {
+    let widow = creature(
+        "t_widow",
+        "Test Widow",
+        "2",
+        "Whenever another creature dies, you gain 1 life.",
+    );
+    let text = "Each player sacrifices a creature.";
+    let cards = [bear(), widow, spell(text)];
+    let mine = ["t_ask", "t_widow", "t_bear"];
+    let mut t = Table::new(&cards, &[&mine, &["t_bear", "t_widow"]]);
+    t.main(1);
+    t.play(ME, "t_widow", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.play(THEM, "t_widow", vec![]);
+    t.main(3);
+    t.play(ME, "t_ask", vec![]);
+    let my_widow = t.on_table(ME, "t_widow").unwrap();
+    assert_eq!(asked(&t).0, ME);
+    t.say(pick(my_widow));
+    assert!(t.on_table(ME, "t_widow").is_some(), "she hasn't chosen yet");
+    assert_eq!(asked(&t).0, THEM);
+    let theirs = t.on_table(THEM, "t_bear").unwrap();
+    t.say(pick(theirs));
+    t.settle();
+    assert!(t.on_table(ME, "t_widow").is_none() && t.on_table(THEM, "t_bear").is_none());
+    // Mine saw hers die, although it went at the same time. The one that's left saw both.
+    assert_eq!((t.life(ME), t.life(THEM)), (21, 22));
+
+    let mut t = asks(
+        "Each player discards a card.",
+        &[],
+        &[&["t_ask", "t_bear", "t_bear"], &["t_bear", "t_bear"]],
+    );
+    let (hand, theirs) = (t.hand(ME), t.hand(THEM));
+    let one = t.in_hand(ME, "t_bear");
+    t.say(pick(one));
+    assert_eq!(t.hand(ME), hand);
+    let one = t.in_hand(THEM, "t_bear");
+    t.say(pick(one));
+    assert_eq!((t.hand(ME), t.hand(THEM)), (hand - 1, theirs - 1));
+}
+
+/// What was looked at stays in sight while something else is decided about it.
+#[test]
+fn still_in_sight() {
+    let rest = card(
+        "t_rest",
+        "Test Rest",
+        "{0}",
+        "Enchantment",
+        "If a card or token would be put into a graveyard from anywhere, exile it instead.",
+    );
+    let text = "Look at the top three cards of your library. Put one of them into your hand and the rest into your graveyard.";
+    let mut t = asks(
+        text,
+        &[rest],
+        &[&["t_ask", "t_rest", "t_rest"], &["t_bear"]],
+    );
+    let cards = top(state(&t), 3);
+    t.say(pick(cards[0]));
+    assert!(matches!(
+        asked(&t).1,
+        ChoiceRequest::ChooseReplacement { .. }
+    ));
+    for &id in &cards[1..] {
+        assert!(magic_engine::is_object_visible_to(state(&t), id, Some(ME)));
+        assert!(!magic_engine::is_object_visible_to(
+            state(&t),
+            id,
+            Some(THEM)
+        ));
+    }
+    // Both of them, and the sorcery.
+    for _ in 0..3 {
+        t.say(ChoiceAnswer::PickReplacement { index: 0 });
+    }
+    assert_eq!(state(&t).player(ME).unwrap().exile.len(), 3);
+}
+
+/// With a bear on the table, and the sorcery aimed at it.
+fn on_a_bear(text: &str) -> (Table, ObjectId) {
+    let hands: [&[&str]; 2] = [&["t_ask", "t_bear", "t_bear"], &["t_bear"]];
+    let mut t = Table::new(&[bear(), spell(text)], &hands);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_ask", vec![object(it)]);
+    (t, it)
+}
+
+// The engine used to decide all of these by itself.
+
+/// No land on top: it gets a counter, and the card may go (CR 701.44a).
+#[test]
+fn explore() {
+    for goes in [true, false] {
+        let (mut t, bear) = on_a_bear("Target creature you control explores.");
+        let library = state(&t).player(ME).unwrap().library.len();
+        t.say(ChoiceAnswer::YesNo { value: goes });
+        assert_eq!(t.size(bear), (3, 3));
+        let left = state(&t).player(ME).unwrap().library.len();
+        assert_eq!(left, library - usize::from(goes));
+    }
+}
+
+/// Which card goes, and it's drawn like any other (CR 701.50a).
+#[test]
+fn connive() {
+    let (mut t, bear) = on_a_bear("Target creature you control connives.");
+    let other = t.in_hand(ME, "t_bear");
+    assert!(matches!(
+        asked(&t).1,
+        ChoiceRequest::ChooseObjects { min: 1, max: 1, .. }
+    ));
+    t.say(pick(other));
+    assert_eq!(t.size(bear), (3, 3), "a bear isn't a land");
+    assert!(t.in_graveyard(ME, "t_bear").is_some());
+}
+
+/// One of those with the least toughness (CR 701.39a).
+#[test]
+fn bolster() {
+    let big = creature("t_big", "Test Big", "9", "");
+    let hand = ["t_ask", "t_bear", "t_bear", "t_big"];
+    let mut t = Table::new(&[bear(), big, spell("Bolster 2.")], &[&hand, &["t_bear"]]);
+    t.main(1);
+    for id in &hand[1..] {
+        t.play(ME, id, vec![]);
+    }
+    t.play(ME, "t_ask", vec![]);
+    let bears = t.all(ME, "t_bear");
+    t.say(pick(bears[1]));
+    assert_eq!((t.size(bears[0]), t.size(bears[1])), ((2, 2), (4, 4)));
+}
+
+/// Everyone says how many, not only the first one.
+#[test]
+fn up_to_two_cards_each() {
+    let text = "Each player may draw up to two cards.";
+    let mut t = asks(text, &[], &[&["t_ask"], &["t_bear"]]);
+    let (mine, hers) = (t.hand(ME), t.hand(THEM));
+    while let (_, ChoiceRequest::YesNo { .. }) = asked(&t) {
+        t.say(ChoiceAnswer::YesNo { value: true });
+    }
+    t.say(ChoiceAnswer::PickNumber { value: 1 });
+    t.finish();
+    assert_eq!(t.hand(ME), mine + 1);
+    assert!(t.hand(THEM) <= hers + 2);
+}
+
+/// Everyone from their own hand, not only the first one.
+#[test]
+fn each_player_exiles_a_card() {
+    let text = "Exile target creature. Each player exiles a card from their hand.";
+    let (mut t, _) = on_a_bear(text);
+    let (mine, hers) = (t.hand(ME), t.hand(THEM));
+    assert_eq!(asked(&t).0, ME);
+    let one = t.in_hand(ME, "t_bear");
+    t.say(pick(one));
+    assert_eq!(asked(&t).0, THEM);
+    t.finish();
+    assert_eq!((t.hand(ME), t.hand(THEM)), (mine - 1, hers - 1));
+}
+
+/// "Third from the top" isn't on top.
+#[test]
+fn where_in_the_library() {
+    let text = "Put target creature into its owner's library third from the top.";
+    let mut t = Table::new(&[bear(), spell(text)], &[&["t_ask", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let above = top(state(&t), 2);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_ask", vec![object(bear)]);
+    let now = top(state(&t), 3);
+    assert_eq!(now[..2], above);
+    assert_eq!(state(&t).object(now[2]).unwrap().card_def, t.def("t_bear"));
+}
+
+/// Two effects that could both apply to the second of three: nothing of the rest is lost.
+#[test]
+fn all_of_them_go() {
+    let rest = card(
+        "t_rest",
+        "Test Rest",
+        "{0}",
+        "Enchantment",
+        "If a card or token would be put into a graveyard from anywhere, exile it instead.",
+    );
+    let text = "Destroy all creatures.";
+    let hand = ["t_ask", "t_bear", "t_bear", "t_bear", "t_rest", "t_rest"];
+    let mut t = Table::new(&[bear(), rest, spell(text)], &[&hand, &["t_bear"]]);
+    t.main(1);
+    for id in &hand[1..] {
+        t.play(ME, id, vec![]);
+    }
+    t.play(ME, "t_ask", vec![]);
+    while let DecisionState::Prompt { .. } = t.drv.decision() {
+        t.say(ChoiceAnswer::PickReplacement { index: 0 });
+    }
+    assert_eq!(t.count(ME, "t_bear"), 0);
+    assert_eq!(state(&t).player(ME).unwrap().exile.len(), 4);
+}
+
+/// A counter that can't get there stays where it is (CR 122.5).
+#[test]
+fn a_counter_moves_or_stays() {
+    let text = "Test Graft enters with two +1/+1 counters on it.\nWhenever another creature enters, you may move a +1/+1 counter from Test Graft onto that creature.";
+    let graft = creature("t_graft", "Test Graft", "0", text);
+    let hands: [&[&str]; 2] = [&["t_graft", "t_bear"], &["t_bear"]];
+    let mut t = Table::new(&[bear(), graft], &hands);
+    t.main(1);
+    t.play(ME, "t_graft", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.say(ChoiceAnswer::YesNo { value: true });
+    let one = |t: &Table, id: &str| t.size(t.on_table(ME, id).unwrap());
+    assert_eq!((one(&t, "t_graft"), one(&t, "t_bear")), ((1, 1), (3, 3)));
+}
+
+/// Somebody else's library: you look, and it stays theirs.
+#[test]
+fn at_somebody_elses_library() {
+    let hers = |t: &Table| {
+        let library = &state(t).player(THEM).unwrap().library;
+        let top: Vec<ObjectId> = library.iter().rev().take(3).copied().collect();
+        top
+    };
+    let play = |text: &str| {
+        let hands: [&[&str]; 2] = [&["t_ask"], &["t_bear"]];
+        let mut t = Table::new(&[bear(), spell(text)], &hands);
+        t.main(1);
+        let before = (hers(&t), t.hand(ME));
+        t.play(ME, "t_ask", vec![TargetRef::Player { id: THEM }]);
+        (t, before.0, before.1)
+    };
+    let (mut t, cards, _) = play(
+        "Look at the top three cards of target player's library, then put them back in any order.",
+    );
+    t.say(next(cards[2]));
+    t.say(next(cards[0]));
+    assert_eq!(hers(&t), [cards[2], cards[0], cards[1]]);
+
+    let (t, cards, hand) = play("Look at the top card of target player's library.");
+    assert_eq!((hers(&t), t.hand(ME)), (cards.clone(), hand - 1));
+    assert!(magic_engine::is_object_visible_to(
+        state(&t),
+        cards[0],
+        Some(ME)
+    ));
+}
+
+/// "Any number" isn't one, and "that many" is how many were found.
+#[test]
+fn search_for_any_number() {
+    let text = "Search your library for any number of creature cards, exile them, then create that many 1/1 white Soldier creature tokens. Then shuffle.";
+    let mut t = asks(text, &[], &[&["t_ask", "t_bear"], &["t_bear"]]);
+    let (
+        _,
+        ChoiceRequest::ChooseObjects {
+            candidates, max, ..
+        },
+    ) = asked(&t)
+    else {
+        panic!("which ones?")
+    };
+    assert_eq!(
+        (usize::from(max), candidates.len()),
+        (2, 2),
+        "all there are"
+    );
+    for &id in &candidates {
+        t.say(pick(id));
+    }
+    assert_eq!(state(&t).player(ME).unwrap().exile.len(), 2);
+    assert_eq!(t.tokens(ME), 2);
+}
+
+/// The whole spell used to do nothing.
+#[test]
+fn shuffle_your_library() {
+    let mut t = Table::new(
+        &[bear(), spell("Shuffle your library.")],
+        &[&["t_ask", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.drv.session.watch(true);
+    let before = top(state(&t), 6);
+    t.play(ME, "t_ask", vec![]);
+    let happened = t.drv.session.take_happened();
+    let shuffled = |e: &&magic_engine::AtomicEvent| {
+        matches!(
+            e.kind,
+            magic_engine::AtomicEventKind::LibraryShuffled { .. }
+        )
+    };
+    let events = happened.iter().flat_map(|h| &h.events);
+    assert_eq!(events.filter(shuffled).count(), 1);
+    assert_ne!(top(state(&t), 6), before);
+}
+
+/// The card is on top after shuffling, and not shuffled in (CR 701.24).
+#[test]
+fn a_tutor_puts_it_on_top() {
+    let text = "Search your library for a card, then shuffle and put that card on top.";
+    let mut t = asks(text, &[], &[&["t_ask", "t_bear"], &["t_bear"]]);
+    let (_, ChoiceRequest::ChooseObjects { candidates, .. }) = asked(&t) else {
+        panic!("which one?")
+    };
+    let one = candidates[candidates.len() / 2];
+    t.say(pick(one));
+    assert_eq!(top(state(&t), 1), [one]);
+    assert!(magic_engine::is_object_visible_to(state(&t), one, Some(ME)));
+    assert!(!magic_engine::is_object_visible_to(
+        state(&t),
+        one,
+        Some(THEM)
+    ));
+}
+
+/// "Up to X" with an X of 0 looks for nothing, so nobody is asked.
+#[test]
+fn search_for_none() {
+    let text = "Search your library for up to X cards, where X is the number of Goblins you control, put those cards into your hand, then shuffle.";
+    let t = asks(text, &[], &[&["t_ask", "t_bear"], &["t_bear"]]);
+    let asking = state(&t).pending_prompt();
+    assert!(asking.is_none_or(|p| !matches!(p.request, ChoiceRequest::ChooseObjects { .. })));
 }

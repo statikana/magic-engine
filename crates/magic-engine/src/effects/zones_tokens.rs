@@ -2,37 +2,34 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use magic_ir::{
-    CardTypeMask, CoerciveDiscardSpec, Condition, CopyModificationSpec, CountedThisWayKind,
-    Duration, EffectStep, LibraryChoiceBy, LibraryPosition, PartialRevealSpec,
-    PerOpponentAttackMode, RoundMode, SelectionMod, Selector, SpecialRevealTag, TokenSpec, Zone,
-    ZoneMask,
+    CardTypeMask, CoerciveDiscardSpec, CopyModificationSpec, CountedThisWayKind, Duration,
+    EffectOp, EffectStep, LibraryPosition, PartialRevealSpec, PerOpponentAttackMode, RoundMode,
+    SelectionMod, Selector, TokenSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
-use crate::action::{AttackTarget, DecisionState, TargetRef};
+use crate::action::{AttackTarget, TargetRef};
+use crate::ask::{self, About, Stop};
 use crate::did::{self, What};
-use crate::eval::{EvalContext, evaluate_amount, evaluate_condition};
+use crate::eval::{evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event, tokens_entered};
-use crate::filter::{find_objects, matches_object_filter};
+use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
-use crate::replace::{self, ReplacementOutcome, ReplacementResult};
+use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
     CopiableState, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
-    PendingPromptContext, PendingStepContinuation, PromptOwner, RareObjectState, StepPauseState,
-    TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
+    RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
 };
+use crate::triggers::apnap_player_order;
 use crate::zones::{
     self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, MoveRawOutcome, ZonePosition,
 };
 
 use super::vm::{
-    OP_TAG_BOUNCE, OP_TAG_CREATE_TOKEN, OP_TAG_DESTROY, OP_TAG_DISCARD, OP_TAG_EXILE, OP_TAG_MILL,
-    OP_TAG_MOVE, OP_TAG_SACRIFICE, SelectionResult, StepExecOutcome, append_step_binding,
-    handle_zone_move_outcome, move_opts_for_zone, note_moved, note_revealed, rare_turn_state_mut,
-    record_step_bindings, resolve_selection_mod, resolve_selection_mod_ex,
-    resolve_selector_objects, resolve_selector_targets, resolve_step_actor, resolve_step_amount,
-    resolve_target_players, set_waiting_on_replacement, vm_controller, vm_source, with_vm_eval,
+    StepExecOutcome, append_step_binding, choose, note_moved, note_revealed, rare_turn_state_mut,
+    record_step_bindings, resolve_selector_objects, resolve_selector_targets, resolve_step_actor,
+    resolve_step_amount, resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
 
 fn try_regenerate_permanent(state: &mut GameState, id: ObjectId) -> bool {
@@ -86,379 +83,343 @@ fn can_be_sacrificed(state: &GameState, id: ObjectId, forced_by_opponent: bool) 
             .is_some_and(|ep| ep.immune_to_opp_forced_sacrifice))
 }
 
-pub(crate) fn apply_post_zone_move_effects(
-    state: &mut GameState,
-    step: &EffectStep,
-    op_tag: u8,
-    raw: &MoveRawOutcome,
-) {
+/// What goes with a card's new place, by the word for how it got there.
+fn after_move(state: &mut GameState, step: &EffectStep, what: What, raw: &MoveRawOutcome) {
     let ctrl = vm_controller(state);
-    let src = vm_source(state);
-    let final_id = raw.new_id.unwrap_or(raw.old_id);
-    let obj_ctrl = raw
-        .lki
-        .as_ref()
-        .map(|l| l.controller)
-        .or_else(|| state.object(final_id).map(|o| o.controller))
-        .unwrap_or(ctrl);
-    let obj_owner = raw
-        .lki
-        .as_ref()
-        .map(|l| l.owner)
-        .or_else(|| state.object(final_id).map(|o| o.owner))
-        .unwrap_or(ctrl);
-
-    match op_tag {
-        OP_TAG_EXILE if !raw.ceased_to_exist && raw.to_zone == Zone::Exile => {
-            if let Some(r) = state.rare_or_default(final_id) {
-                r.exiled_by = src;
-                if let magic_ir::EffectOp::Exile {
+    let source = vm_source(state);
+    let id = raw.new_id.unwrap_or(raw.old_id);
+    let was = raw.lki.as_ref();
+    let object = state.object(id);
+    match (what, &step.op) {
+        (What::Exiled, op) if !raw.ceased_to_exist && raw.to_zone == Zone::Exile => {
+            if let Some(r) = state.rare_or_default(id) {
+                r.exiled_by = source;
+                if let EffectOp::Exile {
                     until_source_leaves: true,
                     ..
-                } = &step.op
-                    && let Some(s) = src
+                } = op
+                    && let Some(source) = source
                 {
                     r.until_source_leaves_return = Some(UntilSourceLeavesReturn {
-                        source: s,
+                        source,
                         return_zone: Zone::Battlefield,
                     });
                 }
             }
             state.mark_dirty(DirtyMask::EXILE);
-            if let magic_ir::EffectOp::Exile {
-                exile_with_counters: Some((cid, cnt)),
+            if let EffectOp::Exile {
+                exile_with_counters: Some((counter, n)),
                 ..
-            } = &step.op
+            } = op
             {
-                crate::events::put_counters(state, final_id, *cid, u32::from(*cnt), Some(ctrl));
+                crate::events::put_counters(state, id, *counter, u32::from(*n), Some(ctrl));
             }
         }
-        OP_TAG_SACRIFICE => {
-            let lki = raw
-                .lki
-                .clone()
-                .unwrap_or_else(|| Arc::new(crate::picture::nothing(raw.old_id, obj_ctrl)));
+        (What::Sacrificed, _) => {
+            let player = was.map(|l| l.controller).or(object.map(|o| o.controller));
+            let player = player.unwrap_or(ctrl);
+            let lki = was.cloned();
+            let lki = lki.unwrap_or_else(|| Arc::new(crate::picture::nothing(raw.old_id, player)));
+            if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                vm.paid_with.push(Arc::clone(&lki));
+            }
             emit_event(
                 state,
                 AtomicEventKind::Sacrificed {
-                    player: obj_ctrl,
+                    player,
                     object: raw.old_id,
-                    lki: Arc::clone(&lki),
+                    lki,
                 },
             );
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.paid_with.push(lki);
-            }
         }
-        OP_TAG_DISCARD => {
+        (What::Discarded, _) => {
+            let player = was.map(|l| l.owner).or(object.map(|o| o.owner));
             emit_event(
                 state,
                 AtomicEventKind::Discard {
-                    player: obj_owner,
-                    object: final_id,
+                    player: player.unwrap_or(ctrl),
+                    object: id,
                     dest_zone: raw.to_zone,
                     cycled: None,
                     cause_controller: Some(ctrl),
                 },
             );
         }
-        OP_TAG_MOVE if !raw.ceased_to_exist => {
-            if let magic_ir::EffectOp::Move {
-                tapped,
-                under_your_control,
-                enters_tapped_and_attacking,
-                unearth,
-                with_counters,
-                ..
-            } = &step.op
-            {
-                if *unearth && let Some(o) = state.object_mut(final_id) {
-                    o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
-                }
-                if let Some((cid, cnt)) = *with_counters {
-                    crate::events::put_counters(state, final_id, cid, u32::from(cnt), Some(ctrl));
-                }
-                if raw.to_zone == Zone::Battlefield {
-                    // "Enchant creature put onto the battlefield with this Aura" asks for it.
-                    if raw.from_zone == Zone::Graveyard
-                        && src.is_some()
-                        && let Some(r) = state.rare_or_default(final_id)
-                    {
-                        r.created_by_source = src;
-                    }
-                    if (*tapped || *enters_tapped_and_attacking)
-                        && let Some(o) = state.object_mut(final_id)
-                        && !o.flags.contains(ObjectFlags::TAPPED)
-                    {
-                        o.flags.insert(ObjectFlags::TAPPED);
-                        state.mark_dirty(DirtyMask::TAPPED);
-                    }
-                    if *under_your_control
-                        && state
-                            .object(final_id)
-                            .is_some_and(|o| o.zone == Zone::Battlefield && o.controller != ctrl)
-                    {
-                        let _ = zones::transfer_control_raw(state, final_id, ctrl);
-                    }
-                    if *enters_tapped_and_attacking
-                        && state.combat().active
-                        && !state
-                            .combat()
-                            .attackers
-                            .iter()
-                            .any(|a| a.attacker == final_id)
-                        && let Some(did) = state
-                            .players()
-                            .iter()
-                            .find(|p| !p.lost && p.id != ctrl)
-                            .map(|p| p.id)
-                    {
-                        state
-                            .combat_mut()
-                            .attackers
-                            .push(crate::state::AttackerEntry {
-                                attacker: final_id,
-                                target: AttackTarget::Player { id: did },
-                            });
-                        state.mark_dirty(DirtyMask::COMBAT);
-                    }
-                }
-            }
+        (What::Moved, op @ EffectOp::Move { .. }) if !raw.ceased_to_exist => {
+            after_the_move(state, op, id, raw);
         }
         _ => {}
     }
 }
 
-pub(crate) fn resume_zone_move_batch(
+fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &MoveRawOutcome) {
+    let EffectOp::Move {
+        tapped,
+        under_your_control,
+        enters_tapped_and_attacking,
+        unearth,
+        with_counters,
+        ..
+    } = op
+    else {
+        return;
+    };
+    let ctrl = vm_controller(state);
+    if *unearth && let Some(o) = state.object_mut(id) {
+        o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
+    }
+    if let Some((counter, n)) = *with_counters {
+        crate::events::put_counters(state, id, counter, u32::from(n), Some(ctrl));
+    }
+    if raw.to_zone != Zone::Battlefield {
+        return;
+    }
+    // "Enchant creature put onto the battlefield with this Aura" asks for it.
+    let source = vm_source(state);
+    if raw.from_zone == Zone::Graveyard
+        && source.is_some()
+        && let Some(r) = state.rare_or_default(id)
+    {
+        r.created_by_source = source;
+    }
+    if (*tapped || *enters_tapped_and_attacking)
+        && let Some(o) = state.object_mut(id)
+        && !o.flags.contains(ObjectFlags::TAPPED)
+    {
+        o.flags.insert(ObjectFlags::TAPPED);
+        state.mark_dirty(DirtyMask::TAPPED);
+    }
+    if *under_your_control
+        && let Some(o) = state.object(id)
+        && o.zone == Zone::Battlefield
+        && o.controller != ctrl
+    {
+        let _ = zones::transfer_control_raw(state, id, ctrl);
+    }
+    if *enters_tapped_and_attacking {
+        attacks_too(state, id, ctrl);
+    }
+}
+
+/// It enters attacking.
+fn attacks_too(state: &mut GameState, attacker: ObjectId, controller: PlayerId) {
+    let combat = state.combat();
+    if !combat.active || combat.attackers.iter().any(|a| a.attacker == attacker) {
+        return;
+    }
+    let mut players = state.players().iter();
+    let Some(id) = players
+        .find(|p| !p.lost && p.id != controller)
+        .map(|p| p.id)
+    else {
+        return;
+    };
+    let target = AttackTarget::Player { id };
+    let attackers = &mut state.combat_mut().attackers;
+    attackers.push(crate::state::AttackerEntry { attacker, target });
+    state.mark_dirty(DirtyMask::COMBAT);
+}
+
+/// Moves one card and notes what became of it. What it is now, unless something kept it where it is
+/// or does something else instead.
+pub(crate) fn move_one(
     state: &mut GameState,
     step: &EffectStep,
-    batch: &[ObjectId],
-    start_idx: usize,
-    op_tag: u8,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = vm_controller(state);
-    let bind_as = step.bind_as.as_deref();
-    let is_move_shuffle = op_tag == OP_TAG_MOVE
-        && matches!(
-            &step.op,
-            magic_ir::EffectOp::Move {
-                to: Some(Zone::Library),
-                may_shuffle: true,
-                ..
-            }
-        );
-    let mut shuffle_owners: SmallVec<[PlayerId; 4]> = if start_idx > 0 && is_move_shuffle {
-        state
-            .resolution_vms_mut()
-            .last_mut()
-            .and_then(|vm| vm.pending_continuation.take())
-            .map(|c| c.move_shuffle_owners)
-            .unwrap_or_default()
-    } else {
-        SmallVec::new()
-    };
-
-    for (offset, &id) in batch[start_idx..].iter().enumerate() {
-        let idx = start_idx + offset;
-        let Some(obj) = state.object(id) else {
-            continue;
-        };
-        let obj_zone = obj.zone;
-        let obj_owner = obj.owner;
-        if op_tag == OP_TAG_DESTROY {
-            if obj_zone != Zone::Battlefield || has_indestructible(state, id) {
-                continue;
-            }
-            if try_regenerate_permanent(state, id) {
-                continue;
-            }
-        }
-        if is_move_shuffle && !shuffle_owners.contains(&obj_owner) {
-            shuffle_owners.push(obj_owner);
-        }
-        let (dest, opts) = match op_tag {
-            OP_TAG_DESTROY => (Zone::Graveyard, MoveRawOptions::default()),
-            OP_TAG_EXILE => (Zone::Exile, MoveRawOptions::default()),
-            OP_TAG_BOUNCE => (Zone::Hand, MoveRawOptions::default()),
-            OP_TAG_SACRIFICE => (Zone::Graveyard, MoveRawOptions::default()),
-            OP_TAG_DISCARD => (
-                Zone::Graveyard,
-                MoveRawOptions {
-                    is_discard: true,
-                    discard_caused_by: Some(ctrl),
-                    ..Default::default()
-                },
-            ),
-            OP_TAG_MILL => (Zone::Graveyard, MoveRawOptions::default()),
-            OP_TAG_MOVE => {
-                if let magic_ir::EffectOp::Move {
-                    to,
-                    tapped,
-                    under_your_control,
-                    position,
-                    entered_transformed,
-                    entered_flipped,
-                    enters_tapped_and_attacking,
-                    attached_to,
-                    ..
-                } = &step.op
-                {
-                    let dest = to.unwrap_or(Zone::Battlefield);
-                    let pos = match position {
-                        Some(LibraryPosition::Top) => ZonePosition::Top,
-                        Some(LibraryPosition::Bottom) => ZonePosition::Bottom,
-                        Some(LibraryPosition::SecondOrBottom) => ZonePosition::FromTop(1),
-                        _ => ZonePosition::Default,
-                    };
-                    let mut opts = move_opts_for_zone(
-                        dest,
-                        *tapped || *enters_tapped_and_attacking,
-                        if *under_your_control {
-                            Some(ctrl)
-                        } else {
-                            None
-                        },
-                        pos,
-                    );
-                    opts.entered_transformed = *entered_transformed;
-                    opts.entered_flipped = *entered_flipped;
-                    let onto = attached_to.as_deref();
-                    opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
-                    opts.together = batch.to_vec();
-                    (dest, opts)
-                } else {
-                    (Zone::Battlefield, MoveRawOptions::default())
-                }
-            }
-            _ => (Zone::Graveyard, MoveRawOptions::default()),
-        };
-
-        let mv = zones::move_object(state, id, dest, opts, None)?;
-        let moved_raw = if let MoveObjectOutcome::Moved(ref r) = mv {
-            Some(r.clone())
-        } else {
-            None
-        };
-        let res = handle_zone_move_outcome(state, mv, bind_as, batch.to_vec(), idx, op_tag)?;
-        match res {
-            StepExecOutcome::Paused { prompt_id, chooser } => {
-                if is_move_shuffle
-                    && !shuffle_owners.is_empty()
-                    && let Some(vm) = state.resolution_vms_mut().last_mut()
-                {
-                    let cont = vm
-                        .pending_continuation
-                        .get_or_insert_with(|| Box::new(PendingStepContinuation::default()));
-                    cont.move_shuffle_owners = shuffle_owners;
-                }
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            StepExecOutcome::EnterSubframe => {
-                return Ok(StepExecOutcome::EnterSubframe);
-            }
-            _ => {}
-        }
-
-        if let Some(ref raw) = moved_raw {
-            apply_post_zone_move_effects(state, step, op_tag, raw);
-        }
+    id: ObjectId,
+    what: What,
+    to: Zone,
+    opts: MoveRawOptions,
+) -> Result<Option<ObjectId>, Stop> {
+    if state.object(id).is_none() {
+        return Ok(None);
     }
-
-    if is_move_shuffle {
-        if shuffle_owners.is_empty()
-            && let Selector::All { ref filter } = step.subject
-        {
-            if step.actor.is_some() {
-                let actor = resolve_step_actor(state, step);
-                if !shuffle_owners.contains(&actor) {
-                    shuffle_owners.push(actor);
-                }
-            } else if matches!(
-                filter.owner.or(filter.controller),
-                Some(magic_ir::RelativeControl::You)
-            ) {
-                if !shuffle_owners.contains(&ctrl) {
-                    shuffle_owners.push(ctrl);
-                }
-            } else if matches!(
-                filter.owner.or(filter.controller),
-                Some(magic_ir::RelativeControl::Opponent)
-            ) {
-                for pid in crate::triggers::apnap_player_order(state) {
-                    if pid != ctrl && state.player(pid).is_some_and(|p| !p.lost) {
-                        shuffle_owners.push(pid);
-                    }
-                }
-            } else {
-                for pid in crate::triggers::apnap_player_order(state) {
-                    if state.player(pid).is_some_and(|p| !p.lost) {
-                        shuffle_owners.push(pid);
-                    }
-                }
-            }
+    let moved = zones::move_object(state, id, to, opts, None)?;
+    match ask::settled(state, moved)? {
+        MoveObjectOutcome::Moved(raw) => {
+            let now = raw.new_id.unwrap_or(raw.old_id);
+            append_step_binding(state, step.bind_as.as_deref(), now, raw.lki.clone());
+            note_moved(state, what, &raw);
+            after_move(state, step, what, &raw);
+            Ok(Some(now))
         }
-        for owner in shuffle_owners {
-            if state.player(owner).is_some_and(|p| !p.lost) {
-                zones::shuffle_library(state, owner, 0)?;
-                emit_event(state, AtomicEventKind::LibraryShuffled { player: owner });
-            }
+        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
+            ask::instead(state, object, steps);
+            Ok(None)
         }
+        MoveObjectOutcome::Skipped { zone, .. } => {
+            if zone != Zone::Battlefield {
+                did::note_number(state, What::LeftWhereItWas, None, 0);
+            }
+            Ok(None)
+        }
+        MoveObjectOutcome::Paused { .. } => Ok(None),
     }
+}
 
+/// Moves all of these at once.
+pub(crate) fn move_all(
+    state: &mut GameState,
+    step: &EffectStep,
+    ids: &[ObjectId],
+    what: What,
+    to: Zone,
+    opts: &MoveRawOptions,
+) -> Result<StepExecOutcome, Stop> {
+    crate::events::begin_simultaneous_batch(state, ids);
+    for &id in ids {
+        move_one(state, step, id, what, to, opts.clone())?;
+    }
+    crate::events::end_batch_of_a_step(state);
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn run_move_targets(
+fn sacrifice(
     state: &mut GameState,
     step: &EffectStep,
-    mut targets: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    if let magic_ir::EffectOp::Move {
-        to: Some(Zone::Library),
-        position,
-        from_top: None,
-        may_shuffle: false,
-        ..
-    } = &step.op
-        && matches!(position, None | Some(LibraryPosition::Top))
-        && targets.len() > 1
-    {
-        targets.reverse();
-    }
-    resume_zone_move_batch(state, step, &targets, 0, OP_TAG_MOVE)
+    ids: &[ObjectId],
+) -> Result<StepExecOutcome, Stop> {
+    let opts = MoveRawOptions::default();
+    move_all(state, step, ids, What::Sacrificed, Zone::Graveyard, &opts)
 }
 
-pub(crate) fn run_destroy_targets(
+pub(crate) fn discard(
     state: &mut GameState,
     step: &EffectStep,
-    targets: Vec<ObjectId>,
-    cant_be_regenerated: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    if cant_be_regenerated {
-        let rts = rare_turn_state_mut(state);
-        for &id in &targets {
-            if !rts.cant_be_regenerated_this_turn.contains(&id) {
-                rts.cant_be_regenerated_this_turn.push(id);
-            }
-        }
-    }
+    ids: &[ObjectId],
+) -> Result<StepExecOutcome, Stop> {
+    let opts = MoveRawOptions {
+        is_discard: true,
+        discard_caused_by: Some(vm_controller(state)),
+        ..Default::default()
+    };
+    move_all(state, step, ids, What::Discarded, Zone::Graveyard, &opts)
+}
 
-    let valid: Vec<ObjectId> = targets
-        .into_iter()
-        .filter(|&id| {
-            state
-                .object(id)
-                .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-        })
-        .collect();
-    if valid.is_empty() {
+fn move_these(
+    state: &mut GameState,
+    step: &EffectStep,
+    ids: Vec<ObjectId>,
+) -> Result<StepExecOutcome, Stop> {
+    let EffectOp::Move {
+        to,
+        tapped,
+        under_your_control,
+        position,
+        from_top,
+        may_shuffle,
+        random_order,
+        entered_transformed,
+        entered_flipped,
+        enters_tapped_and_attacking,
+        attached_to,
+        ..
+    } = &step.op
+    else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let to = to.unwrap_or(Zone::Battlefield);
+    let mut opts = MoveRawOptions {
+        enter_tapped: *tapped || *enters_tapped_and_attacking,
+        controller: under_your_control.then(|| vm_controller(state)),
+        to_player: under_your_control.then(|| vm_controller(state)),
+        entered_transformed: *entered_transformed,
+        entered_flipped: *entered_flipped,
+        together: ids.clone(),
+        ..Default::default()
+    };
+    let onto = attached_to.as_deref();
+    opts.onto = onto.map(|sel| resolve_selector_targets(state, sel));
+    if to != Zone::Library {
+        return move_all(state, step, &ids, What::Moved, to, &opts);
+    }
+    if *may_shuffle {
+        let owners = who_shuffles(state, step, &ids);
+        move_all(state, step, &ids, What::Moved, to, &opts)?;
+        for player in owners {
+            super::library_hand::shuffle(state, player)?;
+        }
         return Ok(StepExecOutcome::Done);
     }
+    let mut ids = ids;
+    if *random_order {
+        state.rng_mut().shuffle(&mut ids);
+    }
+    // CR 401.4: whoever owns them puts them in any order. At the bottom that's how they come.
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    for owner in apnap_player_order(state) {
+        let mut theirs = ids.clone();
+        theirs.retain(|&id| state.object(id).is_some_and(|o| o.owner == owner));
+        let bottom = match position {
+            Some(LibraryPosition::Bottom) => true,
+            Some(end @ (LibraryPosition::TopOrBottom | LibraryPosition::SecondOrBottom)) => {
+                let top = match end {
+                    LibraryPosition::SecondOrBottom => "second from the top",
+                    _ => "on top",
+                };
+                let ends = vec![top.to_string(), "on the bottom".to_string()];
+                !theirs.is_empty() && ask::word(state, owner, About::Mode, ends)? == 1
+            }
+            Some(LibraryPosition::Top) | None => false,
+        };
+        if bottom {
+            last.extend(theirs);
+        } else if *random_order {
+            first.extend(theirs);
+        } else {
+            first.extend(ask::order(state, owner, About::OnTop, theirs)?);
+        }
+    }
+    // The last one put there is above the others.
+    first.reverse();
+    opts.position = match (position, from_top) {
+        (Some(LibraryPosition::SecondOrBottom), _) => ZonePosition::FromTop(1),
+        (_, Some(nth)) => ZonePosition::FromTop(usize::from(*nth).saturating_sub(1)),
+        _ => ZonePosition::Top,
+    };
+    move_all(state, step, &first, What::Moved, to, &opts)?;
+    opts.position = ZonePosition::Bottom;
+    move_all(state, step, &last, What::Moved, to, &opts)
+}
 
-    crate::events::begin_simultaneous_batch(state, &valid);
-    let res = resume_zone_move_batch(state, step, &valid, 0, OP_TAG_DESTROY);
-    crate::events::end_simultaneous_batch(state);
-    res
+/// "Shuffle them into their owners' libraries": also whoever had none of them (CR 701.24).
+fn who_shuffles(state: &GameState, step: &EffectStep, ids: &[ObjectId]) -> Vec<PlayerId> {
+    let mut owners: Vec<PlayerId> = Vec::new();
+    for o in ids.iter().filter_map(|&id| state.object(id)) {
+        if !owners.contains(&o.owner) {
+            owners.push(o.owner);
+        }
+    }
+    let ctrl = vm_controller(state);
+    if let (true, Selector::All { filter }) = (owners.is_empty(), &step.subject) {
+        owners = match filter.owner.or(filter.controller) {
+            _ if step.actor.is_some() => vec![resolve_step_actor(state, step)],
+            Some(magic_ir::RelativeControl::You) => vec![ctrl],
+            whose => {
+                let mut all = apnap_player_order(state).to_vec();
+                all.retain(|&p| p != ctrl || whose != Some(magic_ir::RelativeControl::Opponent));
+                all
+            }
+        };
+    }
+    // "Then shuffle": whoever searched has done that already.
+    let vm = state.resolution_vms().last();
+    let did = vm.map_or(&[][..], |vm| &vm.did);
+    let shuffled = |p: &PlayerId| {
+        let mut all = did.iter().filter(|d| d.what == What::Shuffled);
+        all.any(|d| d.who == Some(*p))
+    };
+    if owners.is_empty() && !matches!(step.subject, Selector::All { .. }) {
+        let players = resolve_selector_targets(state, &step.subject).into_iter();
+        owners = players
+            .filter_map(|t| match t {
+                TargetRef::Player { id } if !shuffled(&id) => Some(id),
+                _ => None,
+            })
+            .collect();
+    }
+    owners.retain(|&p| state.player(p).is_some_and(|p| !p.lost));
+    owners
 }
 
 pub(crate) fn exec_destroy(
@@ -466,49 +427,64 @@ pub(crate) fn exec_destroy(
     step: &EffectStep,
     cant_be_regenerated: bool,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let raw_cands = resolve_selector_objects(state, &step.subject);
+) -> Result<StepExecOutcome, Stop> {
+    let all = resolve_selector_objects(state, &step.subject);
     let actor = resolve_step_actor(state, step);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
+    let zone = ZoneMask::BATTLEFIELD;
+    let mut ids = choose(state, all, select, (actor, About::Destroy), zone)?;
+    if cant_be_regenerated {
+        let marked = &mut rare_turn_state_mut(state).cant_be_regenerated_this_turn;
+        for &id in &ids {
+            if !marked.contains(&id) {
+                marked.push(id);
             }
-            SelectionResult::Ready(v) => v,
-        };
-
-    run_destroy_targets(state, step, targets, cant_be_regenerated)
+        }
+    }
+    ids.retain(|&id| {
+        let there = state.object(id);
+        there.is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
+            && !has_indestructible(state, id)
+    });
+    ids.retain(|&id| !try_regenerate_permanent(state, id));
+    let opts = MoveRawOptions::default();
+    move_all(state, step, &ids, What::Destroyed, Zone::Graveyard, &opts)
 }
 
-pub(crate) fn run_exile_targets(
+fn exile_these(
     state: &mut GameState,
     step: &EffectStep,
-    targets: Vec<ObjectId>,
-    face_down: bool,
-    look_only: bool,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
+    ids: Vec<ObjectId>,
+) -> Result<StepExecOutcome, Stop> {
+    let (face_down, look_only) = match &step.op {
+        EffectOp::Exile {
+            face_down,
+            look_only,
+            ..
+        } => (*face_down, *look_only),
+        _ => (false, false),
+    };
     if look_only {
-        for &id in &targets {
+        let actor = resolve_step_actor(state, step);
+        for &id in &ids {
             zones::reveal_to_player(state, id, actor);
         }
-        note_revealed(state, &targets);
-        let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
+        note_revealed(state, &ids);
+        let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
         record_step_bindings(state, step.bind_as.as_deref(), &acted);
         return Ok(StepExecOutcome::Done);
     }
     if face_down {
-        let src = vm_source(state);
-        for &id in &targets {
-            let outcome =
-                zones::exile_face_down(state, id, crate::state::FaceDownSpec::default(), src)?;
-            let final_id = outcome.new_id.unwrap_or(outcome.old_id);
-            note_moved(state, OP_TAG_EXILE, &outcome);
-            append_step_binding(state, step.bind_as.as_deref(), final_id, outcome.lki);
+        let source = vm_source(state);
+        for id in ids {
+            let raw = zones::exile_face_down(state, id, Default::default(), source)?;
+            note_moved(state, What::Exiled, &raw);
+            let now = raw.new_id.unwrap_or(raw.old_id);
+            append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
         }
         return Ok(StepExecOutcome::Done);
     }
-    resume_zone_move_batch(state, step, &targets, 0, OP_TAG_EXILE)
+    let opts = MoveRawOptions::default();
+    move_all(state, step, &ids, What::Exiled, Zone::Exile, &opts)
 }
 
 /// "Sacrifice two creatures", "exile a card from your hand": how many is the step's amount, and which
@@ -525,140 +501,115 @@ fn how_many<'a>(step: &EffectStep, select: &'a SelectionMod) -> Cow<'a, Selectio
     select
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What to exile. Everyone chooses their own, before any of it goes.
+fn choose_exile(
+    state: &mut GameState,
+    step: &EffectStep,
+    select: &SelectionMod,
+) -> Result<Vec<ObjectId>, Stop> {
+    let actor = resolve_step_actor(state, step);
+    if let EffectOp::Exile {
+        exile_all_except_bottom: true,
+        ..
+    } = &step.op
+    {
+        let library = state.player(actor).map_or(&[][..], |p| &p.library);
+        return Ok(library.get(1..).unwrap_or_default().to_vec());
+    }
+    let all = super::vm::resolve_step_objects(state, step);
+    let select = how_many(step, select);
+    let about = About::Put(Zone::Exile);
+    let first = all.first().and_then(|&id| state.object(id));
+    if first.is_none_or(|o| o.zone != Zone::Hand) || select.choice_count.is_none() {
+        return choose(state, all, &select, (actor, about), ZoneMask::BATTLEFIELD);
+    }
+    // Who exiles from their hand chooses; nobody else gets to look.
+    let mut ids = Vec::new();
+    for owner in apnap_player_order(state) {
+        let mut theirs = all.clone();
+        theirs.retain(|&id| state.object(id).is_some_and(|o| o.owner == owner));
+        if !theirs.is_empty() {
+            let who = (owner, about.clone());
+            ids.extend(choose(state, theirs, &select, who, ZoneMask::HAND)?);
+        }
+    }
+    Ok(ids)
+}
+
 pub(crate) fn exec_exile(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-    _duration: Option<Duration>,
-    _until_source_leaves: bool,
-    _until_opponent_becomes_monarch: bool,
-    exile_all_except_bottom: bool,
-    face_down: bool,
-    look_only: bool,
-    _exile_with_counters: Option<(magic_ir::CounterId, u16)>,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    if exile_all_except_bottom {
-        if let Some(p) = state.player(actor) {
-            let len = p.library.len();
-            if len > 1 {
-                let to_exile: Vec<ObjectId> = p.library[1..].to_vec();
-                return resume_zone_move_batch(state, step, &to_exile, 0, OP_TAG_EXILE);
-            }
-        }
-        return Ok(StepExecOutcome::Done);
-    }
-    let mut raw_cands = super::vm::resolve_step_objects(state, step);
-    let select = how_many(step, select);
-    // Who exiles from their hand chooses; nobody else gets to look.
-    let hand_of = raw_cands
-        .first()
-        .and_then(|&id| state.object(id))
-        .filter(|o| o.zone == Zone::Hand && select.choice_count.is_some())
-        .map(|o| o.owner);
-    if let Some(owner) = hand_of {
-        raw_cands.retain(|&id| state.object(id).is_some_and(|o| o.owner == owner));
-    }
-    let actor = hand_of.unwrap_or(actor);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, &select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_exile_targets(state, step, targets, face_down, look_only)
+) -> Result<StepExecOutcome, Stop> {
+    let ids = choose_exile(state, step, select)?;
+    exile_these(state, step, ids)
 }
 
 pub(crate) fn exec_bounce(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let select = how_many(step, select);
-    let actor = resolve_step_actor(state, step);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, &select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    resume_zone_move_batch(state, step, &targets, 0, OP_TAG_BOUNCE)
+) -> Result<StepExecOutcome, Stop> {
+    let ids = choose_bounce(state, step, select)?;
+    let opts = MoveRawOptions::default();
+    move_all(state, step, &ids, What::Moved, Zone::Hand, &opts)
 }
 
-#[allow(clippy::too_many_arguments)]
+fn choose_bounce(
+    state: &mut GameState,
+    step: &EffectStep,
+    select: &SelectionMod,
+) -> Result<Vec<ObjectId>, Stop> {
+    let all = resolve_selector_objects(state, &step.subject);
+    let select = how_many(step, select);
+    let who = (resolve_step_actor(state, step), About::Put(Zone::Hand));
+    choose(state, all, &select, who, ZoneMask::BATTLEFIELD)
+}
+
 pub(crate) fn exec_move(
     state: &mut GameState,
     step: &EffectStep,
-    from: Option<Zone>,
-    to: Option<Zone>,
     select: &SelectionMod,
-    _tapped: bool,
-    _under_your_control: bool,
-    topmost_only: bool,
-    may_shuffle: bool,
-    _position: Option<LibraryPosition>,
-    from_top: Option<u16>,
-    _library_choice_by: Option<LibraryChoiceBy>,
-    _random_order: bool,
-    _entered_transformed: bool,
-    _entered_flipped: bool,
-    _enters_tapped_and_attacking: bool,
-    _as_enchantment_only: bool,
-    _unearth: bool,
-    _with_counters: Option<(magic_ir::CounterId, u16)>,
-    _attached_to: Option<&Selector>,
-    condition: Option<&Condition>,
-) -> Result<StepExecOutcome, EngineError> {
-    if let Some(cond) = condition
+) -> Result<StepExecOutcome, Stop> {
+    let ids = choose_move(state, step, select)?;
+    move_these(state, step, ids)
+}
+
+fn choose_move(
+    state: &mut GameState,
+    step: &EffectStep,
+    select: &SelectionMod,
+) -> Result<Vec<ObjectId>, Stop> {
+    let EffectOp::Move {
+        from,
+        to,
+        topmost_only,
+        condition,
+        ..
+    } = &step.op
+    else {
+        return Ok(Vec::new());
+    };
+    if let Some(cond) = condition.as_deref()
         && !with_vm_eval(state, |ctx, _| evaluate_condition(state, cond, ctx))
     {
-        return Ok(StepExecOutcome::Done);
+        return Ok(Vec::new());
     }
     let actor = resolve_step_actor(state, step);
-    let mut raw_cands = resolve_selector_objects(state, &step.subject);
-    if raw_cands.is_empty()
-        && let Some(ft) = from_top
-        && let Some(p) = state.player(actor)
-    {
-        let take_n = usize::from(ft).min(p.library.len());
-        raw_cands = p.library[p.library.len() - take_n..]
-            .iter()
-            .copied()
-            .rev()
-            .collect();
+    let mut all = resolve_selector_objects(state, &step.subject);
+    if let Some(from) = from {
+        all.retain(|&id| state.object(id).is_some_and(|o| o.zone == *from));
     }
-    if let Some(fz) = from {
-        raw_cands.retain(|&id| state.object(id).is_some_and(|o| o.zone == fz));
+    if *topmost_only {
+        all.truncate(1);
     }
-    if topmost_only && raw_cands.len() > 1 {
-        raw_cands.truncate(1);
+    let mut select = select.clone();
+    if select.choice_count.is_none() {
+        select.choice_count = step.amount.clone();
     }
-    let default_zm = from.map_or(ZoneMask::ALL, ZoneMask::from_zone);
-    let mut eff_select = select.clone();
-    if eff_select.choice_count.is_none() && step.amount.is_some() {
-        eff_select.choice_count = step.amount.clone();
-    }
-    let pause_for_library_order =
-        from == Some(Zone::Hand) && to == Some(Zone::Library) && !may_shuffle && from_top.is_none();
-    let targets = match resolve_selection_mod_ex(
-        state,
-        raw_cands,
-        &eff_select,
-        actor,
-        default_zm,
-        pause_for_library_order,
-    )? {
-        SelectionResult::Paused { prompt_id, chooser } => {
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-        SelectionResult::Ready(v) => v,
-    };
-
-    run_move_targets(state, step, targets)
+    let zones = from.map_or(ZoneMask::ALL, ZoneMask::from_zone);
+    let who = (actor, About::Put(to.unwrap_or(Zone::Battlefield)));
+    choose(state, all, &select, who, zones)
 }
 
 /// They're sacrificed at once, except what an effect protects from it.
@@ -666,23 +617,20 @@ pub(crate) fn sacrifice_these(
     state: &mut GameState,
     step: &EffectStep,
     mut ids: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
     ids.retain(|&id| {
         let by_opponent = state.object(id).is_some_and(|o| o.controller != ctrl);
         can_be_sacrificed(state, id, by_opponent)
     });
-    if ids.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    resume_zone_move_batch(state, step, &ids, 0, OP_TAG_SACRIFICE)
+    sacrifice(state, step, &ids)
 }
 
-pub(crate) fn exec_sacrifice(
+fn choose_sacrifice(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<Vec<ObjectId>, Stop> {
     let ctrl = vm_controller(state);
     let players = resolve_target_players(state, step);
     let chooser = players.first().copied().unwrap_or(ctrl);
@@ -714,138 +662,72 @@ pub(crate) fn exec_sacrifice(
     }
     raw_cands.retain(|&id| can_be_sacrificed(state, id, forced_by_opp));
 
-    let targets =
-        match resolve_selection_mod(state, raw_cands, &select, chooser, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    if targets.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    resume_zone_move_batch(state, step, &targets, 0, OP_TAG_SACRIFICE)
+    let who = (chooser, About::Sacrifice);
+    choose(state, raw_cands, &select, who, ZoneMask::BATTLEFIELD)
 }
 
-pub(crate) fn run_discard_players(
+pub(crate) fn exec_sacrifice(
     state: &mut GameState,
     step: &EffectStep,
-    players: &[PlayerId],
     select: &SelectionMod,
-    amt: u16,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = vm_controller(state);
-    for (idx, &pid) in players.iter().enumerate() {
-        let immune = pid != ctrl
-            && state
-                .evaluate_board()
-                .player(pid)
-                .is_some_and(|ep| ep.immune_to_opp_forced_discard);
-        if immune {
-            continue;
-        }
-        let hand: Vec<ObjectId> = state
-            .player(pid)
-            .map(|p| p.hand.clone())
-            .unwrap_or_default();
-        if hand.is_empty() {
-            did::note_number(state, What::DiscardedNothing, pid, 0);
-            continue;
-        }
-        let mut eff_select = select.clone();
-        if eff_select.choice_count.is_none() && amt > 0 {
-            eff_select.choice_count = Some(Box::new(magic_ir::Amount::Const { n: i32::from(amt) }));
-        }
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                remaining_players: players[idx + 1..].iter().copied().collect(),
-                ..Default::default()
-            }));
-        }
-        let picked = match resolve_selection_mod(state, hand, &eff_select, pid, ZoneMask::HAND)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-        return finish_discard_picked(state, step, picked);
-    }
-    Ok(StepExecOutcome::Done)
+) -> Result<StepExecOutcome, Stop> {
+    let ids = choose_sacrifice(state, step, select)?;
+    sacrifice(state, step, &ids)
 }
 
-pub(crate) fn finish_discard_picked(
+/// In turn order from whoever's turn it is, as they choose (CR 101.4).
+fn in_turn_order(state: &GameState, mut players: Vec<PlayerId>) -> Vec<PlayerId> {
+    let order = apnap_player_order(state);
+    players.sort_by_key(|p| order.iter().position(|o| o == p));
+    players
+}
+
+/// What everyone discards. They all choose before any of it goes.
+fn choose_discard(
     state: &mut GameState,
     step: &EffectStep,
-    picked: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    if picked.is_empty() {
-        did::note_number(state, What::DiscardedNothing, None, 0);
-        return continue_discard_remaining(state, step);
+    select: &SelectionMod,
+) -> Result<Vec<ObjectId>, Stop> {
+    let ctrl = vm_controller(state);
+    let amount = resolve_step_amount(state, step, 1).max(0);
+    let mut select = select.clone();
+    if select.choice_count.is_none() {
+        if amount == 0 {
+            return Ok(Vec::new());
+        }
+        select.choice_count = Some(Box::new(magic_ir::Amount::Const { n: amount }));
     }
-    match resume_zone_move_batch(state, step, &picked, 0, OP_TAG_DISCARD)? {
-        StepExecOutcome::Done => continue_discard_remaining(state, step),
-        other => Ok(other),
+    let mut all = Vec::new();
+    let players = resolve_target_players(state, step);
+    for player in in_turn_order(state, players) {
+        let board = state.evaluate_board();
+        let immune = board.player(player);
+        if player != ctrl && immune.is_some_and(|p| p.immune_to_opp_forced_discard) {
+            continue;
+        }
+        let hand = state.player(player).map(|p| p.hand.clone());
+        let hand = hand.unwrap_or_default();
+        let picked = if hand.is_empty() {
+            Vec::new()
+        } else {
+            let who = (player, About::Discard);
+            choose(state, hand, &select, who, ZoneMask::HAND)?
+        };
+        if picked.is_empty() {
+            did::note_number(state, What::DiscardedNothing, player, 0);
+        }
+        all.extend(picked);
     }
+    Ok(all)
 }
 
 pub(crate) fn exec_discard(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u16;
-    if amt == 0 && select.choice_count.is_none() {
-        return Ok(StepExecOutcome::Done);
-    }
-    run_discard_players(state, step, &players, select, amt)
-}
-
-pub(crate) fn run_discard_hand_players(
-    state: &mut GameState,
-    step: &EffectStep,
-    players: &[PlayerId],
-    draw_that_many: bool,
-    draw_after: Option<&magic_ir::Amount>,
-) -> Result<StepExecOutcome, EngineError> {
-    for (idx, &pid) in players.iter().enumerate() {
-        let hand = state
-            .player(pid)
-            .map(|p| p.hand.clone())
-            .unwrap_or_default();
-        let last_discarded = hand.len();
-        if !hand.is_empty() {
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pending_continuation = Some(Box::new(PendingStepContinuation {
-                    remaining_players: players[idx + 1..].iter().copied().collect(),
-                    proliferate_chosen_players: smallvec::smallvec![pid],
-                    proliferate_count: last_discarded as u32,
-                    ..Default::default()
-                }));
-            }
-            let res = resume_zone_move_batch(state, step, &hand, 0, OP_TAG_DISCARD)?;
-            if !matches!(res, StepExecOutcome::Done) {
-                return Ok(res);
-            }
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pending_continuation = None;
-            }
-            did::note_number(state, What::DiscardedHand, pid, 0);
-        }
-        let draw_n = if draw_that_many {
-            last_discarded as u32
-        } else if let Some(amt) = draw_after {
-            with_vm_eval(state, |ctx, _| {
-                evaluate_amount(state, amt, ctx).max(0) as u32
-            })
-        } else {
-            0
-        };
-        for _ in 0..draw_n {
-            let _ = zones::draw_one_raw(state, pid)?;
-        }
-    }
-    Ok(StepExecOutcome::Done)
+) -> Result<StepExecOutcome, Stop> {
+    let ids = choose_discard(state, step, select)?;
+    discard(state, step, &ids)
 }
 
 pub(crate) fn exec_discard_hand(
@@ -853,64 +735,42 @@ pub(crate) fn exec_discard_hand(
     step: &EffectStep,
     draw_that_many: bool,
     draw_after: Option<&magic_ir::Amount>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
-    run_discard_hand_players(state, step, &players, draw_that_many, draw_after)
+    discard_hands(state, step, players, draw_that_many, draw_after)
 }
 
-pub(crate) fn continue_discard_remaining(
+/// Everyone's hand goes at once. Then they draw, one after the other.
+fn discard_hands(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let Some(cont) = state
-        .resolution_vms_mut()
-        .last_mut()
-        .and_then(|vm| vm.pending_continuation.take())
-    else {
-        return Ok(StepExecOutcome::Done);
-    };
-    match &step.op {
-        magic_ir::EffectOp::Discard { select } => {
-            if !cont.remaining_players.is_empty() {
-                let amt = resolve_step_amount(state, step, 1).max(0) as u16;
-                return run_discard_players(state, step, &cont.remaining_players, select, amt);
-            }
+    players: Vec<PlayerId>,
+    draw_that_many: bool,
+    draw_after: Option<&magic_ir::Amount>,
+) -> Result<StepExecOutcome, Stop> {
+    let mut hands = Vec::new();
+    for player in in_turn_order(state, players) {
+        let hand = state.player(player).map(|p| p.hand.clone());
+        hands.push((player, hand.unwrap_or_default()));
+    }
+    let all: Vec<ObjectId> = hands.iter().flat_map(|(_, hand)| hand).copied().collect();
+    discard(state, step, &all)?;
+    for (player, hand) in hands {
+        if !hand.is_empty() {
+            did::note_number(state, What::DiscardedHand, player, 0);
         }
-        magic_ir::EffectOp::DiscardHand {
-            draw_that_many,
-            draw_after,
-        } => {
-            if let Some(&cur_pid) = cont.proliferate_chosen_players.first() {
-                did::note_number(state, What::DiscardedHand, cur_pid, 0);
-                let draw_n = if *draw_that_many {
-                    cont.proliferate_count
-                } else if let Some(amt) = draw_after.as_deref() {
-                    with_vm_eval(state, |ctx, _| {
-                        evaluate_amount(state, amt, ctx).max(0) as u32
-                    })
-                } else {
-                    0
-                };
-                for _ in 0..draw_n {
-                    let _ = zones::draw_one_raw(state, cur_pid)?;
-                }
-            }
-            if !cont.remaining_players.is_empty() {
-                return run_discard_hand_players(
-                    state,
-                    step,
-                    &cont.remaining_players,
-                    *draw_that_many,
-                    draw_after.as_deref(),
-                );
-            }
+        let n = match draw_after {
+            _ if draw_that_many => hand.len() as u32,
+            Some(n) => with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0) as u32,
+            None => 0,
+        };
+        if n > 0 {
+            super::library_hand::draw(state, player, n, false, None)?;
         }
-        _ => {}
     }
     Ok(StepExecOutcome::Done)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_reveal_and_discard(
     state: &mut GameState,
     step: &EffectStep,
@@ -918,9 +778,7 @@ pub(crate) fn exec_reveal_and_discard(
     partial_reveal: Option<&PartialRevealSpec>,
     coercive_count: Option<&magic_ir::Amount>,
     include_graveyard: bool,
-    _discard_all_matching_sacrificed_colors: bool,
-    _discard_all_with_chosen_name: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     let Some(target_pid) = players.first().copied() else {
         return Ok(StepExecOutcome::Done);
@@ -977,66 +835,41 @@ pub(crate) fn exec_reveal_and_discard(
     let count = coercive_count
         .map(|a| with_vm_eval(state, |ctx, _| evaluate_amount(state, a, ctx).max(0) as u16))
         .unwrap_or(1);
-    let sel_mod = SelectionMod {
-        choice_count: Some(Box::new(magic_ir::Amount::Const {
-            n: i32::from(count),
-        })),
-        up_to: cs.optional_choice,
-        ..Default::default()
-    };
-    let picked = match resolve_selection_mod(state, matching, &sel_mod, chooser, ZoneMask::HAND)? {
-        SelectionResult::Paused { prompt_id, chooser } => {
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-        SelectionResult::Ready(v) => v,
-    };
-    run_reveal_and_discard_picked(state, step, Some(cs), &picked)
-}
-
-pub(crate) fn run_reveal_and_discard_picked(
-    state: &mut GameState,
-    step: &EffectStep,
-    spec: Option<&CoerciveDiscardSpec>,
-    picked: &[ObjectId],
-) -> Result<StepExecOutcome, EngineError> {
-    if picked.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    let tag = if spec.is_some_and(|cs| cs.destination == Zone::Exile) {
-        OP_TAG_EXILE
+    let least = if cs.optional_choice { 0 } else { count.into() };
+    let to = cs.destination;
+    let about = if to == Zone::Exile {
+        About::Put(to)
     } else {
-        OP_TAG_DISCARD
+        About::Discard
     };
-    resume_zone_move_batch(state, step, picked, 0, tag)
+    let picked = ask::which(state, chooser, about, matching, least..=count.into())?;
+    if to == Zone::Exile {
+        let opts = MoveRawOptions::default();
+        return move_all(state, step, &picked, What::Exiled, to, &opts);
+    }
+    discard(state, step, &picked)
 }
 
-pub(crate) fn exec_mill(
-    state: &mut GameState,
-    step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
-    let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as usize;
-    if amt == 0 {
-        return Ok(StepExecOutcome::Done);
+pub(crate) fn exec_mill(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let mut ids = Vec::new();
+    for player in resolve_target_players(state, step) {
+        ids.extend(super::library_hand::top_cards(state, player, n));
     }
-    let mut to_mill = Vec::new();
-    for pid in players {
-        let Some(p) = state.player(pid) else {
-            continue;
-        };
-        let n = amt.min(p.library.len());
-        to_mill.extend(p.library[p.library.len() - n..].iter().rev());
-    }
-    resume_zone_move_batch(state, step, &to_mill, 0, OP_TAG_MILL)
+    let opts = MoveRawOptions::default();
+    move_all(state, step, &ids, What::Milled, Zone::Graveyard, &opts)
 }
 
-pub(crate) fn run_phase_out_targets(
+pub(crate) fn exec_phase_out(
     state: &mut GameState,
     step: &EffectStep,
-    targets: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
+    select: &SelectionMod,
+) -> Result<StepExecOutcome, Stop> {
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (resolve_step_actor(state, step), About::PhaseOut);
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
     let mut acted = Vec::new();
-    for id in targets {
+    for id in ids {
         if zones::phase_out_permanent(state, id) {
             acted.push((id, None));
         }
@@ -1045,30 +878,13 @@ pub(crate) fn run_phase_out_targets(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_phase_out(
+fn apply_resolved_create_token(
     state: &mut GameState,
-    step: &EffectStep,
-    select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets =
-        match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(v) => v,
-        };
-    run_phase_out_targets(state, step, targets)
-}
-
-pub(crate) fn apply_resolved_create_token(
-    state: &mut GameState,
-    step: &EffectStep,
+    bind_as: Option<&str>,
     out: &ReplacementOutcome,
-) -> Result<(), EngineError> {
+) -> Result<Vec<ObjectId>, EngineError> {
     if out.mods.skipped {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let crate::state::ReplaceableEventKind::CreateToken {
         controller,
@@ -1077,10 +893,9 @@ pub(crate) fn apply_resolved_create_token(
         source,
     } = &out.event
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let opts = out.mods.token_opts.clone().unwrap_or_default();
-    let bind_as = step.bind_as.as_deref();
     let mut created_ids = Vec::new();
 
     if !out.mods.replace_tokens.is_empty() {
@@ -1144,9 +959,9 @@ pub(crate) fn apply_resolved_create_token(
     }
 
     let _ = source;
-    let acted: Vec<_> = created_ids.into_iter().map(|id| (id, None)).collect();
+    let acted: Vec<_> = created_ids.iter().map(|&id| (id, None)).collect();
     record_step_bindings(state, bind_as, &acted);
-    Ok(())
+    Ok(created_ids)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1159,7 +974,7 @@ pub(crate) fn exec_create_token(
     per_opponent_tapped_attacking: Option<PerOpponentAttackMode>,
     multiply_by_opponents_did_this_way: bool,
     _benthic_anomaly_clone: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let mut count = resolve_step_amount(state, step, 1).max(0) as u32;
@@ -1205,16 +1020,23 @@ pub(crate) fn exec_create_token(
         created_by_source: src,
         owner: Some(ctrl),
     };
-    match replace::resolve_create_token(state, ctrl, eff_spec, eff_count, src, opts)? {
-        ReplacementResult::Paused { prompt_id, chooser } => {
-            set_waiting_on_replacement(state, prompt_id, Vec::new(), 0, OP_TAG_CREATE_TOKEN);
-            Ok(StepExecOutcome::Paused { prompt_id, chooser })
-        }
-        ReplacementResult::Resolved(out) => {
-            apply_resolved_create_token(state, step, &out)?;
-            Ok(StepExecOutcome::Done)
-        }
-    }
+    let bind_as = step.bind_as.as_deref();
+    create_tokens(state, ctrl, eff_spec, eff_count, opts, bind_as)?;
+    Ok(StepExecOutcome::Done)
+}
+
+pub(crate) fn create_tokens(
+    state: &mut GameState,
+    player: PlayerId,
+    token: Option<TokenSpec>,
+    count: u32,
+    opts: CreateTokenOptions,
+    bind_as: Option<&str>,
+) -> Result<Vec<ObjectId>, Stop> {
+    let source = opts.created_by_source;
+    let out = replace::resolve_create_token(state, player, token, count, source, opts)?;
+    let out = ask::decided(state, out)?;
+    Ok(apply_resolved_create_token(state, bind_as, &out)?)
 }
 
 fn resolve_copy_lki(state: &GameState, target: ObjectId) -> Option<Arc<LkiSnapshot>> {
@@ -1342,13 +1164,18 @@ fn compose_copy_modifications(
     }
 }
 
-/// Makes the copies of these permanents that the step says.
-pub(crate) fn run_copy_permanent_targets(
+/// Creates copies of these. A copy of an Aura asks what it enchants (CR 303.4f).
+pub(crate) fn exec_copy_permanent(
     state: &mut GameState,
     step: &EffectStep,
-    targets: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let magic_ir::EffectOp::CopyPermanent {
+    select: &SelectionMod,
+) -> Result<StepExecOutcome, Stop> {
+    let EffectOp::CopyPermanent {
+        not_legendary,
+        tapped,
+        tapped_and_attacking,
+        copy_mod,
+        except_pt,
         per_opponent_tapped_attacking,
         ..
     } = &step.op
@@ -1356,39 +1183,17 @@ pub(crate) fn run_copy_permanent_targets(
         return Ok(StepExecOutcome::Done);
     };
     let ctrl = resolve_step_actor(state, step);
+    let all = resolve_selector_objects(state, &step.subject);
+    let who = (ctrl, About::Copy);
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
     let each = if per_opponent_tapped_attacking.is_some() {
         let players = state.players().iter();
         players.filter(|p| !p.lost && p.id != ctrl).count()
     } else {
         resolve_step_amount(state, step, 1).max(0) as usize
     };
-    let to_copy = targets
-        .into_iter()
-        .flat_map(|t| std::iter::repeat_n(t, each))
-        .collect();
-    copy_these(state, step, to_copy, Vec::new())
-}
-
-/// One token after the other, because a copy of an Aura asks what it enchants. `made` is what has
-/// been created already.
-pub(crate) fn copy_these(
-    state: &mut GameState,
-    step: &EffectStep,
-    mut to_copy: Vec<ObjectId>,
-    mut made: Vec<ObjectId>,
-) -> Result<StepExecOutcome, EngineError> {
-    let magic_ir::EffectOp::CopyPermanent {
-        not_legendary,
-        tapped,
-        tapped_and_attacking,
-        copy_mod,
-        except_pt,
-        ..
-    } = &step.op
-    else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let ctrl = resolve_step_actor(state, step);
+    let to_copy = ids.iter().flat_map(|&id| std::iter::repeat_n(id, each));
+    let mut made = Vec::new();
     let mut changes = copy_mod.as_deref().cloned();
     if *not_legendary {
         let m = changes.get_or_insert_with(CopyModificationSpec::default);
@@ -1400,8 +1205,7 @@ pub(crate) fn copy_these(
         m.toughness = Some(toughness);
     }
     let tapped = *tapped || *tapped_and_attacking;
-    while !to_copy.is_empty() {
-        let target = to_copy.remove(0);
+    for target in to_copy {
         let there = state.object(target).map(|o| o.zone);
         let changes = changes.clone();
         let token = match resolve_copy_lki(state, target) {
@@ -1412,106 +1216,33 @@ pub(crate) fn copy_these(
                 zones::create_token_copy_raw(state, ctrl, target, changes, tapped)?
             }
             _ => {
-                return Err(EngineError::IllegalAction(format!(
-                    "source {target:?} does not exist"
-                )));
+                let what = format!("source {target:?} does not exist");
+                return Err(EngineError::IllegalAction(what).into());
             }
         };
         if replace::is_aura(state, token) {
             let on = replace::can_go_on(state, token, None);
-            match on[..] {
+            let on = ask::one_of(state, ctrl, About::Enchant(token), on)?;
+            let Some(host) = on else {
                 // CR 303.4g: then it isn't created.
-                [] => {
-                    if let Some(p) = state.player_mut(ctrl) {
-                        p.battlefield.retain(|&id| id != token);
-                    }
-                    let _ = state.remove_object(token);
-                    state.mark_dirty(DirtyMask::TOPOLOGY);
-                    continue;
+                if let Some(p) = state.player_mut(ctrl) {
+                    p.battlefield.retain(|&id| id != token);
                 }
-                [host] => crate::stack::attach_as_it_enters(state, token, Some(host)),
-                _ => return Ok(ask_where(state, ctrl, token, on, to_copy, made)),
-            }
+                let _ = state.remove_object(token);
+                state.mark_dirty(DirtyMask::TOPOLOGY);
+                continue;
+            };
+            crate::stack::attach_as_it_enters(state, token, Some(host));
         }
-        token_is_there(state, step, token);
+        if *tapped_and_attacking {
+            attacks_too(state, token, ctrl);
+        }
         made.push(token);
     }
     tokens_entered(state, ctrl, &made);
     let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &made);
     Ok(StepExecOutcome::Done)
-}
-
-/// CR 303.4f, for a token.
-fn ask_where(
-    state: &mut GameState,
-    chooser: PlayerId,
-    token: ObjectId,
-    candidates: Vec<TargetRef>,
-    to_copy: Vec<ObjectId>,
-    made: Vec<ObjectId>,
-) -> StepExecOutcome {
-    let prompt_id = state.allocate_prompt_id();
-    let request = replace::one_of_these(prompt_id, &candidates);
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::PlaceToken {
-            token,
-            candidates,
-            to_copy,
-            made,
-        });
-    }
-    if let Some(frame) = state.resolution_frames_mut().last_mut() {
-        frame.pending_prompt_id = Some(prompt_id);
-    }
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: request.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request });
-    state.set_priority_player(chooser);
-    StepExecOutcome::Paused { prompt_id, chooser }
-}
-
-/// The token has been created: it attacks if it's said to.
-pub(crate) fn token_is_there(state: &mut GameState, step: &EffectStep, token: ObjectId) {
-    let ctrl = resolve_step_actor(state, step);
-    let attacks = matches!(
-        step.op,
-        magic_ir::EffectOp::CopyPermanent {
-            tapped_and_attacking: true,
-            ..
-        }
-    );
-    let mut players = state.players().iter();
-    if attacks
-        && state.combat().active
-        && let Some(id) = players.find(|p| !p.lost && p.id != ctrl).map(|p| p.id)
-    {
-        let attackers = &mut state.combat_mut().attackers;
-        attackers.push(crate::state::AttackerEntry {
-            attacker: token,
-            target: AttackTarget::Player { id },
-        });
-        state.mark_dirty(DirtyMask::COMBAT);
-    }
-}
-
-pub(crate) fn exec_copy_permanent(
-    state: &mut GameState,
-    step: &EffectStep,
-    select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let ctrl = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    match resolve_selection_mod(state, raw_cands, select, ctrl, ZoneMask::BATTLEFIELD)? {
-        SelectionResult::Paused { prompt_id, chooser } => {
-            Ok(StepExecOutcome::Paused { prompt_id, chooser })
-        }
-        SelectionResult::Ready(targets) => run_copy_permanent_targets(state, step, targets),
-    }
 }
 
 fn copiable_from_live_object(
@@ -1564,7 +1295,7 @@ pub(crate) fn exec_become_copy(
     copy_source: &Selector,
     duration: Option<Duration>,
     copy_mod: Option<&CopyModificationSpec>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let subjects = resolve_selector_objects(state, &step.subject);
@@ -1657,7 +1388,7 @@ pub(crate) fn exec_create_emblem(
     state: &mut GameState,
     step: &EffectStep,
     abilities: &[String],
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let ts = state.allocate_timestamp();
     let spec = TokenSpec {
@@ -1695,11 +1426,70 @@ pub(crate) fn exec_create_emblem(
     Ok(StepExecOutcome::Done)
 }
 
-#[allow(dead_code)]
-fn _keep_used(
-    _: SpecialRevealTag,
-    _: fn(&GameState, ObjectId, &magic_ir::ObjectFilter, &EvalContext<'_>) -> bool,
-) {
-    let _ = find_objects;
-    let _ = matches_object_filter;
+/// "Each player sacrifices a creature": they all choose, and then it all goes at once (CR 101.4).
+/// Nothing if the step isn't like that.
+pub(crate) fn each_at_once(
+    state: &mut GameState,
+    players: &[PlayerId],
+    step: &EffectStep,
+) -> Result<Option<StepExecOutcome>, Stop> {
+    let plain = step.optional.is_none()
+        && step.gate.is_none()
+        && step.reflexive_trigger.is_none()
+        && !step.do_this_once_per_turn;
+    let moves = matches!(
+        step.op,
+        EffectOp::Sacrifice { .. }
+            | EffectOp::Discard { .. }
+            | EffectOp::Exile { .. }
+            | EffectOp::Bounce { .. }
+            | EffectOp::Move { .. }
+    );
+    if let (
+        true,
+        EffectOp::DiscardHand {
+            draw_that_many,
+            draw_after,
+        },
+    ) = (plain, &step.op)
+        // Another amount would be about one of them.
+        && matches!(draw_after.as_deref(), None | Some(magic_ir::Amount::Const { .. }))
+    {
+        let (players, after) = (players.to_vec(), draw_after.as_deref());
+        return discard_hands(state, step, players, *draw_that_many, after).map(Some);
+    }
+    if !plain || !moves {
+        return Ok(None);
+    }
+    let mut ids = Vec::new();
+    for &player in players {
+        set_loop_player(state, Some(player));
+        ids.extend(match &step.op {
+            EffectOp::Sacrifice { select } => choose_sacrifice(state, step, select)?,
+            EffectOp::Discard { select } => choose_discard(state, step, select)?,
+            EffectOp::Exile { select, .. } => choose_exile(state, step, select)?,
+            EffectOp::Bounce { select } => choose_bounce(state, step, select)?,
+            EffectOp::Move { select, .. } => choose_move(state, step, select)?,
+            _ => Vec::new(),
+        });
+    }
+    set_loop_player(state, None);
+    let done = match &step.op {
+        EffectOp::Sacrifice { .. } => sacrifice(state, step, &ids)?,
+        EffectOp::Discard { .. } => discard(state, step, &ids)?,
+        EffectOp::Exile { .. } => exile_these(state, step, ids)?,
+        EffectOp::Bounce { .. } => {
+            let opts = MoveRawOptions::default();
+            move_all(state, step, &ids, What::Moved, Zone::Hand, &opts)?
+        }
+        _ => move_these(state, step, ids)?,
+    };
+    did::note_nothing(state, &step.op);
+    Ok(Some(done))
+}
+
+fn set_loop_player(state: &mut GameState, player: Option<PlayerId>) {
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.each_loop_player = player;
+    }
 }

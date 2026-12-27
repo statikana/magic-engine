@@ -1444,6 +1444,17 @@ pub fn end_simultaneous_batch(state: &mut GameState) {
     }
 }
 
+/// Several things a resolving ability does at once are done. What they triggered waits until the
+/// ability is done too (CR 603.3).
+pub(crate) fn end_batch_of_a_step(state: &mut GameState) {
+    let _ = state.batch_lki_scopes_mut().pop();
+    let outer = state.defer_flush().saturating_sub(1);
+    state.set_defer_flush(outer);
+    if outer == 0 {
+        state.batch_triggered_keys_mut().clear();
+    }
+}
+
 /// These tokens have been created, all at once: they enter like anything else (CR 603.6a). What that
 /// triggers waits until whatever made them is done.
 pub(crate) fn tokens_entered(state: &mut GameState, player: PlayerId, tokens: &[ObjectId]) {

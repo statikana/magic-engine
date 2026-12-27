@@ -418,7 +418,7 @@ pub fn apply_concede(
 
     if a_step_asked {
         crate::ask::go_on(state);
-        let outcome = crate::effects::do_step_without(state, player)?;
+        let outcome = crate::effects::go_on_without(state, player)?;
         if matches!(outcome, crate::effects::FrameOutcome::Completed) {
             crate::stack::finish_or_resume_stack_resolution(state)?;
         }
@@ -456,21 +456,6 @@ pub fn apply_concede(
             state.set_decision(DecisionState::Priority);
         }
         match hook {
-            Some(ReplacementResumeHook::ResolutionFrame) => {
-                match crate::effects::abort_resolution_prompt_on_concede(state, player)? {
-                    crate::effects::FrameOutcome::Completed => {
-                        crate::stack::finish_or_resume_stack_resolution(state)?;
-                        return Ok(check_paused_or_gameover(state)
-                            .unwrap_or(TurnAdvanceOutcome::Continued));
-                    }
-                    crate::effects::FrameOutcome::Paused { prompt_id, chooser } => {
-                        return Ok(TurnAdvanceOutcome::Paused { prompt_id, chooser });
-                    }
-                    crate::effects::FrameOutcome::GameOver { winner } => {
-                        return Ok(TurnAdvanceOutcome::GameOver { winner });
-                    }
-                }
-            }
             Some(ReplacementResumeHook::CombatDamageStep) => {
                 return Ok(crate::combat::resume_combat_damage_replacement_on_concede(
                     state, player,
@@ -524,30 +509,6 @@ pub fn apply_concede(
         }
         if let Some(pp) = pp {
             match pp.owner {
-                PromptOwner::ResolutionFrame => {
-                    match crate::effects::abort_resolution_prompt_on_concede(state, player)? {
-                        crate::effects::FrameOutcome::Completed => {
-                            crate::stack::finish_or_resume_stack_resolution(state)?;
-                            return Ok(check_paused_or_gameover(state)
-                                .unwrap_or(TurnAdvanceOutcome::Continued));
-                        }
-                        crate::effects::FrameOutcome::Paused { prompt_id, chooser } => {
-                            return Ok(TurnAdvanceOutcome::Paused { prompt_id, chooser });
-                        }
-                        crate::effects::FrameOutcome::GameOver { winner } => {
-                            return Ok(TurnAdvanceOutcome::GameOver { winner });
-                        }
-                    }
-                }
-                PromptOwner::Payment(p) if p.after.is_resolving() => {
-                    let outcome = crate::effects::resume_after_payment(state, &p.after, None)?;
-                    if matches!(outcome, crate::effects::FrameOutcome::Completed) {
-                        crate::stack::finish_or_resume_stack_resolution(state)?;
-                    }
-                    return Ok(
-                        check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued)
-                    );
-                }
                 PromptOwner::Combat(kind) => {
                     return Ok(crate::combat::resume_combat_prompt_on_concede(
                         state, player, kind,

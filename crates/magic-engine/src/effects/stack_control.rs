@@ -7,24 +7,24 @@ use magic_ir::{
 };
 use smallvec::SmallVec;
 
-use crate::action::{ChoiceRequest, DecisionState, TargetRef};
+use crate::action::{DecisionState, TargetRef};
+use crate::ask::{self, About, Stop};
 use crate::eval::{evaluate_amount, evaluate_condition, resolve_player_ref};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::find_objects;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
-use crate::payment::{self, After, Payment};
+use crate::payment::Payment;
 use crate::state::{
-    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, EngineError, GameState, Keeping,
-    ModePausePurpose, PendingPromptContext, PlayableFromExileState, PromptOwner, StackEntryKind,
-    StepPauseState, TOKEN_CARD_DEF_ID, YesNoPausePurpose,
+    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, GameState, NONE_OBJECT_ID,
+    PlayableFromExileState, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
 use super::vm::{
-    SelectionResult, StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, note_paid,
-    rare_turn_state_mut, resolve_selection_mod, resolve_selector_objects, resolve_selector_targets,
-    resolve_step_actor, resolve_target_players, vm_controller, vm_source, with_vm_eval,
+    StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, choose, note_paid,
+    rare_turn_state_mut, resolve_selector_objects, resolve_selector_targets, resolve_step_actor,
+    resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
 
 fn resolve_stack_item_for_target(state: &GameState, tref: TargetRef) -> Option<StackItemId> {
@@ -43,7 +43,7 @@ pub(crate) fn exec_copy_spell(
     step: &EffectStep,
     count: Option<&magic_ir::Amount>,
     _may_choose_new_targets: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let n = count
         .map(|a| with_vm_eval(state, |ctx, _| evaluate_amount(state, a, ctx).max(0) as u32))
@@ -78,99 +78,42 @@ pub(crate) fn exec_counter_spell(
     step: &EffectStep,
     replacement_zone: Option<CounterReplacementZone>,
     unless_pays_generic: Option<&magic_ir::Amount>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let targets = resolve_selector_targets(state, &step.subject);
-    let stack_ids: Vec<StackItemId> = targets
-        .into_iter()
+    let targets = targets.into_iter();
+    let items: Vec<StackItemId> = targets
         .filter_map(|t| resolve_stack_item_for_target(state, t))
         .collect();
-    if stack_ids.is_empty() {
+    let Some(&first) = items.first() else {
         return Ok(StepExecOutcome::Done);
-    }
-
-    if let Some(amt) = unless_pays_generic {
-        let generic = with_vm_eval(state, |ctx, _| {
-            evaluate_amount(state, amt, ctx).max(0) as u32
-        });
-        let target_ctrl = state
-            .stack_entries()
-            .iter()
-            .find(|se| se.id == stack_ids[0])
-            .map_or(ctrl, |se| se.controller);
+    };
+    if let Some(amount) = unless_pays_generic {
+        let generic = with_vm_eval(state, |ctx, _| evaluate_amount(state, amount, ctx));
         let cost = magic_ir::ManaCost {
-            generic,
+            generic: generic.max(0) as u32,
             ..Default::default()
         };
-        let spend_ctx = crate::mana::ManaSpendContext::for_generic_cost(target_ctrl);
-        if generic > 0 && crate::auto_tap::could_pay(state, target_ctrl, &cost, &spend_ctx) {
-            let prompt_id = state.allocate_prompt_id();
-            if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                vm.pause_state = Some(StepPauseState::ChooseNumber {
-                    chooser: target_ctrl,
-                    purpose: crate::state::NumberPausePurpose::CounterSpellUnlessPays,
-                });
-            }
-            if let Some(fr) = state.resolution_frames_mut().last_mut() {
-                fr.pending_prompt_id = Some(prompt_id);
-            }
-            let req = ChoiceRequest::ChooseNumber {
-                prompt_id,
-                min: 0,
-                max: 1,
-            };
-            state.set_pending_prompt(Some(PendingPromptContext {
-                prompt_id,
-                chooser: target_ctrl,
-                request: req.clone(),
-                owner: PromptOwner::ResolutionFrame,
-            }));
-            state.set_decision(DecisionState::Prompt { request: req });
-            state.set_priority_player(target_ctrl);
-            return Ok(StepExecOutcome::Paused {
-                prompt_id,
-                chooser: target_ctrl,
-            });
-        }
-    }
-
-    for sid in stack_ids {
-        crate::stack::counter_stack_item(state, sid, replacement_zone, ctrl, src)?;
-    }
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn resume_counter_unless_pays(
-    state: &mut GameState,
-    step: &EffectStep,
-    chooser: PlayerId,
-    choice_val: i32,
-    replacement_zone: Option<CounterReplacementZone>,
-    unless_pays_generic: Option<&magic_ir::Amount>,
-) -> Result<StepExecOutcome, EngineError> {
-    if choice_val > 0
-        && let Some(amt) = unless_pays_generic
-    {
-        let generic = with_vm_eval(state, |ctx, _| {
-            evaluate_amount(state, amt, ctx).max(0) as u32
-        });
-        let cost = magic_ir::ManaCost {
-            generic,
-            ..Default::default()
+        let price = magic_ir::CostDef::Mana {
+            cost: cost.clone(),
+            x_spend_colors: ColorMask::empty(),
+            x_colored_only: false,
+            x_max_one_per_color: false,
         };
-        let spend_ctx = crate::mana::ManaSpendContext::for_generic_cost(chooser);
-        if crate::auto_tap::could_pay(state, chooser, &cost, &spend_ctx) {
-            crate::auto_tap::pay_or_tap(state, chooser, &cost, &spend_ctx)?;
+        let entry = state.stack_entries().iter().find(|e| e.id == first);
+        let payer = entry.map_or(ctrl, |e| e.controller);
+        let spending = crate::mana::ManaSpendContext::for_generic_cost(payer);
+        if cost.generic > 0
+            && crate::auto_tap::could_pay(state, payer, &cost, &spending)
+            && ask::yes(state, payer, About::Unless(vec![price]))?
+        {
+            crate::auto_tap::pay_or_tap(state, payer, &cost, &spending)?;
             return Ok(StepExecOutcome::Done);
         }
     }
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    for t in resolve_selector_targets(state, &step.subject) {
-        if let Some(sid) = resolve_stack_item_for_target(state, t) {
-            crate::stack::counter_stack_item(state, sid, replacement_zone, ctrl, src)?;
-        }
+    for item in items {
+        crate::stack::counter_stack_item(state, item, replacement_zone, ctrl, src)?;
     }
     Ok(StepExecOutcome::Done)
 }
@@ -179,7 +122,7 @@ pub(crate) fn exec_redirect_targets(
     state: &mut GameState,
     step: &EffectStep,
     spec: &RedirectTargetsSpec,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_targets(state, &step.subject);
     let Some(sid) = targets
         .into_iter()
@@ -206,7 +149,7 @@ pub(crate) fn exec_cast_name_lock(
     step: &EffectStep,
     _name_ref: &magic_ir::Ref,
     duration: Option<Duration>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let chosen_name = src.and_then(|s| state.rare(s).and_then(|r| r.chosen_card_name.clone()));
@@ -240,7 +183,7 @@ pub(crate) fn exec_for_each_player_loop(
     steps: &[EffectStep],
     choose_random_opponent: bool,
     exclude_event_player: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let picks_opponent = matches!(
         kind,
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent
@@ -254,7 +197,14 @@ pub(crate) fn exec_for_each_player_loop(
     if total == 0 {
         return Ok(StepExecOutcome::Done);
     }
-    let start_seat = usize::from(ctrl.0) % total;
+    // CR 101.4: whoever's turn it is comes first, unless the text says who.
+    let first = match kind {
+        LoopPlayersKind::EachPlayer
+        | LoopPlayersKind::EachOpponent
+        | LoopPlayersKind::EachOtherPlayer => state.active_player(),
+        _ => ctrl,
+    };
+    let start_seat = usize::from(first.0) % total;
     let mut ordered_alive: Vec<PlayerId> = Vec::with_capacity(total);
     for k in 0..total {
         let p = &state.players()[(start_seat + k) % total];
@@ -289,10 +239,8 @@ pub(crate) fn exec_for_each_player_loop(
             {
                 let idx = state.rng_mut().next_index(opps.len());
                 vec![opps[idx]]
-            } else if opps.len() > 1 {
-                return ask_for_opponent(state, ctrl, &opps);
             } else {
-                opps
+                ask::players(state, ctrl, About::Opponent, opps, 1..=1)?
             }
         }
     };
@@ -304,6 +252,11 @@ pub(crate) fn exec_for_each_player_loop(
         return Ok(StepExecOutcome::Done);
     }
 
+    if let ([one], false) = (steps, picks_opponent)
+        && let Some(done) = super::zones_tokens::each_at_once(state, &players, one)?
+    {
+        return Ok(done);
+    }
     run_player_loop(state, players, steps, picks_opponent)
 }
 
@@ -312,7 +265,7 @@ fn run_player_loop(
     players: Vec<PlayerId>,
     steps: &[EffectStep],
     is_chosen_opponent: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let first = players[0];
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         if is_chosen_opponent {
@@ -333,75 +286,12 @@ fn run_player_loop(
     Ok(StepExecOutcome::EnterSubframe)
 }
 
-/// The options are written "Player 2", like the ones for proliferating.
-fn ask_for_opponent(
-    state: &mut GameState,
-    chooser: PlayerId,
-    opponents: &[PlayerId],
-) -> Result<StepExecOutcome, EngineError> {
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ChooseMode {
-            chooser,
-            purpose: ModePausePurpose::Opponent,
-            options: opponents
-                .iter()
-                .map(|p| format!("Player {}", p.0))
-                .collect(),
-            picked: SmallVec::new(),
-            allow_duplicates: false,
-            min: 1,
-            max: 1,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let request = ChoiceRequest::ChooseMode {
-        prompt_id,
-        option_count: opponents.len() as u16,
-        min: 1,
-        max: 1,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: request.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
-pub(crate) fn resume_opponent_choice(
-    state: &mut GameState,
-    step: &EffectStep,
-    picked: usize,
-) -> Result<StepExecOutcome, EngineError> {
-    let EffectOp::ForEachPlayerLoop { steps, .. } = &step.op else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let ctrl = resolve_step_actor(state, step);
-    let total = state.players().len();
-    // In turn order, as they were offered.
-    let opponents: Vec<PlayerId> = (1..total)
-        .map(|k| state.players()[(usize::from(ctrl.0) + k) % total].clone())
-        .filter(|p| !p.lost)
-        .map(|p| p.id)
-        .collect();
-    match opponents.get(picked).or(opponents.first()) {
-        Some(&one) => run_player_loop(state, vec![one], steps, true),
-        None => Ok(StepExecOutcome::Done),
-    }
-}
-
 pub(crate) fn exec_conditional_sequence(
     state: &mut GameState,
     condition: &Condition,
     then_steps: &[EffectStep],
     else_steps: &[EffectStep],
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let cond_ok = with_vm_eval(state, |ctx, _| evaluate_condition(state, condition, ctx));
     let chosen = if cond_ok { then_steps } else { else_steps };
     if chosen.is_empty() {
@@ -414,6 +304,7 @@ pub(crate) fn exec_conditional_sequence(
             event_object: None,
             event_player: None,
             event_amount: None,
+            ends_step: true,
         });
     }
     Ok(StepExecOutcome::EnterSubframe)
@@ -424,7 +315,7 @@ pub(crate) fn exec_repeat_sequence(
     steps: &[EffectStep],
     condition: &Condition,
     max_iterations: Option<u16>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     if steps.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
@@ -444,7 +335,7 @@ pub(crate) fn exec_punisher_choice(
     state: &mut GameState,
     step: &EffectStep,
     spec: &PunisherSpec,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     // "Each opponent ... unless they ...": every one of them is asked, one after the other.
     if let Some(kind @ (PunisherPlayersKind::EachOpponent | PunisherPlayersKind::EachPlayer)) =
@@ -475,172 +366,66 @@ pub(crate) fn exec_punisher_choice(
             resolve_player_ref(state, &spec.unless_who, ctx).unwrap_or(ctrl)
         }),
     };
-    let src = vm_source(state).unwrap_or(crate::state::NONE_OBJECT_ID);
-    let x_val = state.resolution_vms().last().map_or(0, |v| v.x_value);
-    let can_pay = spec.unless_cost.is_empty()
-        || can_pay_cost_list(state, chooser, src, &spec.unless_cost, x_val);
-    if !can_pay {
-        if spec.default_steps.is_empty() {
-            return Ok(StepExecOutcome::Done);
-        }
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.subframes.push(ControlFlowFrame::SubSteps {
-                steps: spec.default_steps.clone(),
-                step_pc: 0,
-                event_object: None,
-                event_player: Some(chooser),
-                event_amount: None,
-            });
-        }
-        return Ok(StepExecOutcome::EnterSubframe);
+    let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
+    let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
+    let cost = &spec.unless_cost;
+    let pays = can_pay_cost_list(state, chooser, source, cost, x)
+        && ask::yes(state, chooser, About::Unless(cost.clone()))?;
+    if pays && !cost.is_empty() {
+        let payment = Payment::new(chooser, source, cost.clone(), Some(x));
+        let payment = ask::pay(state, payment)?;
+        note_paid(state, payment)?;
     }
-
-    let options = vec![
-        "Decline cost (default effect occurs)".into(),
-        "Pay cost to prevent / choose alternative".into(),
-    ];
-    let prompt_id = state.allocate_prompt_id();
-    if let Some(vm) = state.resolution_vms_mut().last_mut() {
-        vm.pause_state = Some(StepPauseState::ChooseMode {
-            chooser,
-            purpose: ModePausePurpose::PunisherChoice,
-            options,
-            picked: SmallVec::new(),
-            allow_duplicates: false,
-            min: 1,
-            max: 1,
-        });
-    }
-    if let Some(fr) = state.resolution_frames_mut().last_mut() {
-        fr.pending_prompt_id = Some(prompt_id);
-    }
-    let req = ChoiceRequest::ChooseMode {
-        prompt_id,
-        option_count: 2,
-        min: 1,
-        max: 1,
-    };
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser,
-        request: req.clone(),
-        owner: PromptOwner::ResolutionFrame,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
-    Ok(StepExecOutcome::Paused { prompt_id, chooser })
-}
-
-pub(crate) fn resume_punisher_choice(
-    state: &mut GameState,
-    spec: &PunisherSpec,
-    chooser: PlayerId,
-    picked_index: u16,
-) -> Result<StepExecOutcome, EngineError> {
-    if picked_index != 1 {
-        return Ok(after_unless(state, spec, chooser, false));
-    }
-    if !spec.unless_cost.is_empty() {
-        let src = vm_source(state).unwrap_or(crate::state::NONE_OBJECT_ID);
-        let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
-        let payment = Payment::new(chooser, src, spec.unless_cost.clone(), Some(x));
-        match payment.go_on(state, After::Unless)? {
-            payment::Outcome::Asks { prompt_id, chooser } => {
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            payment::Outcome::Ready(payment) => note_paid(state, payment)?,
-        }
-    }
-    Ok(after_unless(state, spec, chooser, true))
-}
-
-/// What follows from paying, or from not paying.
-pub(crate) fn after_unless(
-    state: &mut GameState,
-    spec: &PunisherSpec,
-    chooser: PlayerId,
-    paid: bool,
-) -> StepExecOutcome {
-    let sub_steps = if paid {
-        spec.unless_effect.clone()
+    let steps = if pays {
+        &spec.unless_effect
     } else {
-        spec.default_steps.clone()
+        &spec.default_steps
     };
-    if sub_steps.is_empty() {
-        return StepExecOutcome::Done;
+    if steps.is_empty() {
+        return Ok(StepExecOutcome::Done);
     }
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         vm.subframes.push(ControlFlowFrame::SubSteps {
-            steps: sub_steps,
+            steps: steps.clone(),
             step_pc: 0,
             event_object: None,
             event_player: Some(chooser),
             event_amount: None,
+            ends_step: true,
         });
     }
-    StepExecOutcome::EnterSubframe
+    Ok(StepExecOutcome::EnterSubframe)
 }
 
 /// "Each player chooses three permanents they control, then sacrifices the rest." They're asked one
-/// after another (CR 101.4), and when everyone has chosen it all goes at once. `picked` is what the
-/// one who was just asked keeps.
+/// after another, and when everyone has chosen it all goes at once (CR 101.4).
 pub(crate) fn exec_partition_keep_by_types(
     state: &mut GameState,
     step: &EffectStep,
     types: CardTypeMask,
     keep_count_per_player: Option<&magic_ir::Amount>,
     up_to: bool,
-    picked: Option<Vec<ObjectId>>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
+    let keep = keep_count_per_player.map_or(1, |n| {
+        with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0) as usize
+    });
+    let least = if up_to { 0 } else { keep };
+    let mut players = triggers::apnap_player_order(state).to_vec();
     let who = resolve_target_players(state, step);
-    let theirs = |state: &GameState, player: PlayerId| -> Vec<ObjectId> {
-        let cache = state.evaluate_board();
-        let fits = |&id: &ObjectId| {
-            let types_now = cache.get(id).map(|e| e.types);
-            types_now.is_some_and(|t| types.is_empty() || t.intersects(types))
-        };
-        let all = state.player(player).map(|p| p.battlefield.iter());
-        all.into_iter().flatten().copied().filter(fits).collect()
-    };
-    let vm = |state: &mut GameState| {
-        let vms = state.resolution_vms_mut();
-        vms.last_mut().map(|vm| std::mem::take(&mut vm.keeping))
-    };
-    let mut keeping = match picked {
-        Some(picked) => {
-            let mut k = vm(state).unwrap_or_default();
-            k.kept.extend(picked);
-            k
-        }
-        None => Keeping {
-            to_ask: triggers::apnap_player_order(state)
-                .into_iter()
-                .filter(|p| who.contains(p))
-                .rev()
-                .collect(),
-            kept: Vec::new(),
-        },
-    };
-    let keep = keep_count_per_player.map(|a| Box::new(a.clone()));
-    let select = SelectionMod {
-        choice_count: Some(keep.unwrap_or(Box::new(magic_ir::Amount::Const { n: 1 }))),
-        up_to,
-        ..SelectionMod::default()
-    };
-    while let Some(player) = keeping.to_ask.pop() {
-        let all = theirs(state, player);
-        match resolve_selection_mod(state, all, &select, player, ZoneMask::BATTLEFIELD)? {
-            SelectionResult::Paused { prompt_id, chooser } => {
-                if let Some(vm) = state.resolution_vms_mut().last_mut() {
-                    vm.keeping = keeping;
-                }
-                return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-            }
-            SelectionResult::Ready(ids) => keeping.kept.extend(ids),
-        }
+    players.retain(|p| who.contains(p));
+    let mut rest = Vec::new();
+    for player in players {
+        let board = state.evaluate_board();
+        let mut theirs = state
+            .player(player)
+            .map_or(Vec::new(), |p| p.battlefield.clone());
+        theirs.retain(|&id| {
+            let e = board.get(id);
+            e.is_some_and(|e| types.is_empty() || e.types.intersects(types))
+        });
+        let kept = ask::which(state, player, About::Keep, theirs.clone(), least..=keep)?;
+        rest.extend(theirs.into_iter().filter(|id| !kept.contains(id)));
     }
-    let mut rest: Vec<ObjectId> = who.iter().flat_map(|&p| theirs(state, p)).collect();
-    rest.retain(|id| !keeping.kept.contains(id));
     super::zones_tokens::sacrifice_these(state, step, rest)
 }
 
@@ -649,7 +434,7 @@ pub(crate) fn exec_delayed_trigger(
     step: &EffectStep,
     delayed: Option<&DelayedTriggerPayload>,
     inline_delayed: Option<&DelayedInlineTriggerSpec>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let src_lki = src.and_then(|s| crate::picture::remembered(state, s));
@@ -778,7 +563,7 @@ pub(crate) fn exec_delayed_tap_mana_trigger(
     land_subtype: Option<magic_ir::SubtypeId>,
     mana: &[ManaColor],
     to_tapping_player: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     if mana.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
@@ -872,7 +657,7 @@ pub(crate) fn exec_delayed_next_spell_copy(
     not_types: CardTypeMask,
     colors: ColorMask,
     copy_count: u16,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
     let filter = ObjectFilter {
@@ -902,7 +687,7 @@ pub(crate) fn exec_grant_player(
     duration: Option<Duration>,
     extra_land_plays: Option<u16>,
     next_main_phase_add_mana: Option<&(ManaColor, Box<magic_ir::Amount>)>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let src = vm_source(state);
     let players = resolve_target_players(state, step);
     let dur = duration.unwrap_or(Duration::EndOfTurn);
@@ -1004,13 +789,15 @@ pub(crate) fn exec_grant_player(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn run_grant_play_from_exile_targets(
+pub(crate) fn exec_grant_play_from_exile(
     state: &mut GameState,
     step: &EffectStep,
-    targets: Vec<ObjectId>,
     spec: &PlayFromExileSpec,
-) -> Result<StepExecOutcome, EngineError> {
+    select: &SelectionMod,
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
+    let all = resolve_selector_objects(state, &step.subject);
+    let ids = choose(state, all, select, (actor, About::Play), ZoneMask::EXILE)?;
     let expires_turn = match spec.duration {
         PlayFromExileDuration::ThisTurn => Some(state.turn_number()),
         PlayFromExileDuration::UntilEndOfYourNextTurn
@@ -1022,7 +809,7 @@ pub(crate) fn run_grant_play_from_exile_targets(
     } else {
         spec.alternative_mana_cost.clone()
     };
-    for id in targets {
+    for id in ids {
         if state.object(id).is_some_and(|o| o.zone == Zone::Exile)
             && let Some(r) = state.rare_or_default(id)
         {
@@ -1037,28 +824,11 @@ pub(crate) fn run_grant_play_from_exile_targets(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_grant_play_from_exile(
-    state: &mut GameState,
-    step: &EffectStep,
-    spec: &PlayFromExileSpec,
-    select: &SelectionMod,
-) -> Result<StepExecOutcome, EngineError> {
-    let actor = resolve_step_actor(state, step);
-    let raw_cands = resolve_selector_objects(state, &step.subject);
-    let targets = match resolve_selection_mod(state, raw_cands, select, actor, ZoneMask::EXILE)? {
-        SelectionResult::Paused { prompt_id, chooser } => {
-            return Ok(StepExecOutcome::Paused { prompt_id, chooser });
-        }
-        SelectionResult::Ready(v) => v,
-    };
-    run_grant_play_from_exile_targets(state, step, targets, spec)
-}
-
 pub(crate) fn exec_grant_graveyard_cast(
     state: &mut GameState,
     step: &EffectStep,
     spec: Option<&GraveyardCastGrantSpec>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let targets = resolve_selector_objects(state, &step.subject);
     let exp = if spec.is_some_and(|s| s.until_end_of_next_turn) {
@@ -1092,7 +862,7 @@ pub(crate) fn exec_cast_free(
     state: &mut GameState,
     step: &EffectStep,
     spec: Option<&CastFreeSpec>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let mut cands = resolve_selector_objects(state, &step.subject);
     if cands.is_empty()
@@ -1118,7 +888,7 @@ pub(crate) fn exec_cast_free(
 pub(crate) fn exec_extra_turn(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     for pid in players {
         let skipped = state
@@ -1135,7 +905,7 @@ pub(crate) fn exec_extra_turn(
 pub(crate) fn exec_skip_turn(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     let rts = rare_turn_state_mut(state);
     for pid in players {
@@ -1152,32 +922,12 @@ pub(crate) fn exec_end_turn(
     state: &mut GameState,
     step: &EffectStep,
     active_player_may: bool,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     if active_player_may {
-        let chooser = state.active_player();
-        let prompt_id = state.allocate_prompt_id();
-        if let Some(vm) = state.resolution_vms_mut().last_mut() {
-            vm.pause_state = Some(StepPauseState::OptionalChoice {
-                chooser,
-                purpose: YesNoPausePurpose::EndTurnActiveMay,
-            });
+        let player = state.active_player();
+        if !ask::yes(state, player, About::EndTurn)? {
+            return Ok(StepExecOutcome::Declined);
         }
-        if let Some(fr) = state.resolution_frames_mut().last_mut() {
-            fr.pending_prompt_id = Some(prompt_id);
-        }
-        let req = ChoiceRequest::YesNo {
-            prompt_id,
-            label: "End the turn?".into(),
-        };
-        state.set_pending_prompt(Some(PendingPromptContext {
-            prompt_id,
-            chooser,
-            request: req.clone(),
-            owner: PromptOwner::ResolutionFrame,
-        }));
-        state.set_decision(DecisionState::Prompt { request: req });
-        state.set_priority_player(chooser);
-        return Ok(StepExecOutcome::Paused { prompt_id, chooser });
     }
     let actor = resolve_step_actor(state, step);
     match crate::turn::end_the_turn_immediately(state, actor)? {
@@ -1191,9 +941,7 @@ pub(crate) fn exec_end_turn(
     }
 }
 
-pub(crate) fn exec_extra_combat_phase(
-    state: &mut GameState,
-) -> Result<StepExecOutcome, EngineError> {
+pub(crate) fn exec_extra_combat_phase(state: &mut GameState) -> Result<StepExecOutcome, Stop> {
     let next = state.additional_combat_phases().saturating_add(1);
     state.set_additional_combat_phases(next);
     Ok(StepExecOutcome::Done)
@@ -1202,7 +950,7 @@ pub(crate) fn exec_extra_combat_phase(
 pub(crate) fn exec_skip_combat_phase(
     state: &mut GameState,
     step: &EffectStep,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
     let rts = rare_turn_state_mut(state);
     for pid in players {
@@ -1219,7 +967,7 @@ pub(crate) fn exec_skip_combat_phase(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_end_combat_phase(state: &mut GameState) -> Result<StepExecOutcome, EngineError> {
+pub(crate) fn exec_end_combat_phase(state: &mut GameState) -> Result<StepExecOutcome, Stop> {
     let _ = crate::combat::end_combat_phase_immediately(state)?;
     Ok(StepExecOutcome::Done)
 }
@@ -1228,7 +976,7 @@ pub(crate) fn exec_win(
     state: &mut GameState,
     step: &EffectStep,
     condition: Option<&Condition>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     if let Some(cond) = condition
         && !with_vm_eval(state, |ctx, _| evaluate_condition(state, cond, ctx))
     {
@@ -1259,7 +1007,7 @@ pub(crate) fn exec_lose(
     state: &mut GameState,
     step: &EffectStep,
     condition: Option<&Condition>,
-) -> Result<StepExecOutcome, EngineError> {
+) -> Result<StepExecOutcome, Stop> {
     if let Some(cond) = condition
         && !with_vm_eval(state, |ctx, _| evaluate_condition(state, cond, ctx))
     {

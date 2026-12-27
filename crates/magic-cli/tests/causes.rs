@@ -422,13 +422,9 @@ fn unless_they_pay_can_be_paid_from_lands() {
             let all = t.drv.session.legal_actions(who);
             let wanted = |a: &&Action| match a {
                 Action::Answer {
-                    answer: ChoiceAnswer::PickMode { index },
-                    ..
-                } => *index == u16::from(pays),
-                Action::Answer {
                     answer: ChoiceAnswer::YesNo { value },
                     ..
-                } => *value,
+                } => *value == (pays || who == ME),
                 _ => false,
             };
             asked |= who == THEM && matches!(t.drv.decision(), DecisionState::Prompt { .. });
@@ -1009,7 +1005,7 @@ fn what_you_may_pay_with_is_yours_to_pick() {
 fn what_an_unless_costs_is_yours_to_pick() {
     let text = "You lose 5 life unless you sacrifice a creature.";
     let (t, asked) = answering(text, &["t_bear"], 0);
-    assert_eq!(asked, ["ChooseMode", "ChooseObjects"]);
+    assert_eq!(asked, ["YesNo", "ChooseObjects"]);
     assert_eq!(life(&t, 0), 20);
     assert!(t.on_table(ME, "t_bear").is_none() && t.on_table(ME, "t_big").is_some());
 }

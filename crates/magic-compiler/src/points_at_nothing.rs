@@ -243,10 +243,6 @@ impl Ability<'_> {
         if op == "putCounters" && how["copy_counters_from"] == *subject {
             return Some("puts its own counters on itself");
         }
-        if op == "dig" && how["spec"]["rest"] == "libraryTop" && how["spec"]["rest_order"] == "any"
-        {
-            return Some("not yet: in which order the rest goes on top");
-        }
         let token = |f: &Value| {
             let flags = f["filter"]["flags"].as_u64().unwrap_or(0);
             flags & FilterFlags::TOKEN.bits() != 0

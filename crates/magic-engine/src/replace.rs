@@ -7100,7 +7100,7 @@ mod tests {
                 steps_remaining: vec![],
                 pc: 0,
                 bindings: vec![],
-                pending_prompt_id: None,
+                by_hand: None,
             });
         let MoveObjectOutcome::Moved(r5) = move_object(
             &mut state,

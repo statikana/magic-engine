@@ -37,7 +37,7 @@ use crate::state::{
     CastStep, CastingPromptKind, CostPromptKind, CostSelectionKind, EngineError,
     EtbInteractiveStep, FaceDownKind, GameObject, GameState, GameStateSnapshot, NONE_OBJECT_ID,
     ObjectFlags, PendingReplacementPrompt, PromptOwner, SbaPromptKind, StackEntryKind,
-    StepPauseState, TOKEN_CARD_DEF_ID, TurnPromptKind,
+    TOKEN_CARD_DEF_ID, TurnPromptKind,
 };
 use crate::turn::{
     apply_concede, apply_mulligan_action, begin_opening_mulligans, legal_turn_actions,
@@ -1233,6 +1233,7 @@ impl MatchSession {
         };
 
         let mut prompt = self.build_prompt_view(viewer);
+        let mut shown: Vec<ObjectId> = Vec::new();
         if let Some(pr) = prompt.as_mut()
             && viewer == Some(pr.chooser)
             && !pr.is_redacted
@@ -1241,7 +1242,18 @@ impl MatchSession {
             }
             | ChoiceRequest::OrderObjects { objects: ids, .. } = &pr.request
         {
-            pr.hidden_objects = ids
+            shown.extend(ids);
+        }
+        if let Some(pr) = prompt.as_mut()
+            && viewer == Some(pr.chooser)
+        {
+            let question = crate::ask::open_question(&self.state);
+            for &id in question.map_or(&[][..], |q| q.cards()) {
+                if !shown.contains(&id) {
+                    shown.push(id);
+                }
+            }
+            pr.hidden_objects = shown
                 .iter()
                 .filter_map(|&oid| self.state.object(oid).map(|obj| (oid, obj)))
                 .filter(|(_, obj)| {
@@ -1383,30 +1395,7 @@ impl MatchSession {
                 let question = crate::ask::open_question(&self.state)?;
                 let mut cards = question.cards().iter();
                 let public = cards.all(|&id| is_object_visible_to(&self.state, id, None));
-                (question.about.purpose(), public)
-            }
-            PromptOwner::ResolutionFrame => {
-                match self
-                    .state
-                    .resolution_vms()
-                    .last()
-                    .and_then(|vm| vm.pause_state.as_ref())
-                {
-                    Some(StepPauseState::SearchPick { .. }) => {
-                        (PromptPurposeView::SearchLibrary, false)
-                    }
-                    Some(StepPauseState::DigPick { .. }) => (PromptPurposeView::DigPick, false),
-                    Some(StepPauseState::GuidedResolution { .. }) => {
-                        (PromptPurposeView::GuidedResolution, false)
-                    }
-                    Some(StepPauseState::SelectionPick { candidates, .. }) => {
-                        let public = candidates
-                            .iter()
-                            .all(|&oid| is_object_visible_to(&self.state, oid, None));
-                        (PromptPurposeView::ResolutionChoice, public)
-                    }
-                    _ => (PromptPurposeView::ResolutionChoice, false),
-                }
+                (question.purpose(), public)
             }
             PromptOwner::Combat(_) => (PromptPurposeView::Generic, true),
             PromptOwner::Replacement => (PromptPurposeView::ChooseReplacement, true),
@@ -3753,6 +3742,13 @@ mod tests {
         pass_all_alive(&mut s_up);
         assert_eq!(s_up.current_actor(), Some(PlayerId(1)));
         s_up.apply_action(PlayerId(1), Action::Concede).unwrap();
+        for who in [PlayerId(2), PlayerId(3)] {
+            assert_eq!(s_up.current_actor(), Some(who));
+            let prompt_id = s_up.state().pending_prompt().unwrap().prompt_id;
+            let answer = ChoiceAnswer::PickNumber { value: 2 };
+            s_up.apply_action(who, Action::Answer { prompt_id, answer })
+                .unwrap();
+        }
         assert_eq!(s_up.state().players()[2].hand.len(), p2_hand_before + 2);
         assert_eq!(s_up.state().players()[3].hand.len(), p3_hand_before + 2);
         assert_eq!(s_up.state().decision(), &DecisionState::Priority);
