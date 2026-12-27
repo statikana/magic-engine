@@ -451,3 +451,108 @@ fn a_keyword_nobody_plays_is_not_called_automatic() {
     let bundle = magic_compiler::compile_bundle(&[storm], vec![]).unwrap();
     assert!(!bundle.cards[0].fully_supported);
 }
+
+/// Creatures with these texts in hand, and this much black mana.
+fn to_kick(text: &str, mana: usize) -> Table {
+    let kicked = creature("t_kicked", "Test Kicker", "1", text);
+    let one = card("t_one", "Test Ritual", "{0}", "Sorcery", "Add {B}.");
+    let ones = vec!["t_one"; mana];
+    let hand: Vec<&str> = std::iter::once("t_kicked").chain(ones).collect();
+    let mut t = Table::new(&[bear(), kicked, one], &[&hand, &["t_bear"]]);
+    t.main(1);
+    for _ in 0..mana {
+        t.play(ME, "t_one", vec![]);
+    }
+    t
+}
+
+fn ways_to_cast(t: &Table) -> usize {
+    let of = t.in_hand(ME, "t_kicked");
+    let ways = t.drv.session.legal_actions(ME);
+    let cast = |a: &&Action| matches!(a, Action::BeginCast { object, .. } if *object == of);
+    ways.iter().filter(cast).count()
+}
+
+#[test]
+fn kicking_costs_mana() {
+    let text = "Kicker {B}{B}\nWhen this creature enters, if it was kicked, you gain 5 life.";
+    assert_eq!(ways_to_cast(&to_kick(text, 1)), 1, "that isn't enough");
+    assert_eq!(ways_to_cast(&to_kick(text, 2)), 2);
+}
+
+/// Casts it the way that comes last, and pays.
+fn kick(t: &mut Table, times: Option<i32>) {
+    let object = t.in_hand(ME, "t_kicked");
+    let mut ways = t.drv.session.legal_actions(ME).into_iter();
+    let cast = |a: &Action| matches!(a, Action::BeginCast { object: o, .. } if *o == object);
+    let way = ways.rfind(cast).unwrap();
+    t.drv.step(ME, way).unwrap();
+    if let Some(value) = times {
+        t.say(ChoiceAnswer::PickNumber { value });
+    }
+    t.finish();
+}
+
+fn black_mana(t: &Table) -> usize {
+    let pool = &t.drv.session.state().player(ME).unwrap().mana_pool;
+    pool.iter().sum::<u32>() as usize
+}
+
+#[test]
+fn a_multikicker_asks_how_often() {
+    let text =
+        "Multikicker {B}\nWhen this creature enters, you gain 5 life for each time it was kicked.";
+    let mut t = to_kick(text, 3);
+    let life = t.life(ME);
+    kick(&mut t, Some(2));
+    assert_eq!((t.life(ME), black_mana(&t)), (life + 10, 1));
+}
+
+#[test]
+fn two_kickers_together() {
+    let text = "Kicker {B} and/or {1}{B}\n\
+        When this creature enters, if it was kicked with its {B} kicker, you gain 5 life.\n\
+        When this creature enters, if it was kicked with its {1}{B} kicker, you gain 7 life.";
+    assert_eq!(ways_to_cast(&to_kick(text, 1)), 2);
+    assert_eq!(ways_to_cast(&to_kick(text, 2)), 3);
+    let mut t = to_kick(text, 3);
+    let life = t.life(ME);
+    assert_eq!(ways_to_cast(&t), 4);
+    kick(&mut t, None);
+    assert_eq!((t.life(ME), black_mana(&t)), (life + 12, 0));
+}
+
+/// CR 702.177a: once, also in later turns. A mana ability too (CR 605.1a).
+#[test]
+fn exhaust_works_once() {
+    let text = "Exhaust — {0}: You gain 5 life.\nExhaust — {T}: Add {B}{B}{B}.";
+    let (mut t, it) = with(text, &[], &[]);
+    let life = t.life(ME);
+    assert_eq!(t.offered(ME, it).len(), 2);
+    t.activate(ME, it, &[]);
+    t.settle();
+    assert_eq!(t.life(ME), life + 5);
+    let left = t.offered(ME, it);
+    assert!(matches!(left[..], [Action::TapMana { .. }]), "{left:?}");
+    t.drv.step(ME, left[0].clone()).unwrap();
+    assert!(t.drv.session.state().stack().is_empty());
+    assert_eq!(black_mana(&t), 3);
+    t.main(5);
+    assert!(t.offered(ME, it).is_empty());
+}
+
+/// CR 702.142a: once it attacked, and once a turn.
+#[test]
+fn boast_after_attacking() {
+    let (mut t, it) = with("Boast — {0}: You gain 5 life.", &[], &[]);
+    let life = t.life(ME);
+    assert!(t.offered(ME, it).is_empty());
+    t.attack(&[it]);
+    for _ in 0..2 {
+        if let [_, ..] = t.offered(ME, it)[..] {
+            t.activate(ME, it, &[]);
+            t.settle();
+        }
+    }
+    assert_eq!(t.life(ME), life + 5);
+}

@@ -18,7 +18,6 @@ Condition::abilityActivatedCountThisTurn
 Condition::additionalCostPaid.mana_cost
 Condition::allPlayersCantCastCheck
 Condition::altCostPaid.mana_cost
-Condition::boastAttackedThisTurn
 Condition::cameUnderControlSinceLastUpkeep
 Condition::cardsPutIntoGraveyardFromAnywhereThisTurn
 Condition::castTriggerCreatureSpell
@@ -124,7 +123,6 @@ EffectOp::copySpell.may_choose_new_targets
 EffectOp::copySpell.non_legendary
 EffectOp::counterSpell.on_countered_steal_filter
 EffectOp::createRoleToken
-EffectOp::createRoleToken.role
 EffectOp::createToken.benthic_anomaly_clone
 EffectOp::cumulativeUpkeep
 EffectOp::cumulativeUpkeep.text
@@ -137,7 +135,6 @@ EffectOp::earthbend
 EffectOp::empowerJace
 EffectOp::endure
 EffectOp::exchange
-EffectOp::exchange.spec
 EffectOp::exile.duration
 EffectOp::exile.until_opponent_becomes_monarch
 EffectOp::exileInsteadOfDying.duration
@@ -175,10 +172,6 @@ EffectOp::heal
 EffectOp::increaseSpeed
 EffectOp::learn
 EffectOp::meld
-EffectOp::meld.partner_must_attack
-EffectOp::meld.partner_name
-EffectOp::meld.result_name
-EffectOp::meld.tapped_and_attacking
 EffectOp::move.as_enchantment_only
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
@@ -202,7 +195,6 @@ EffectOp::revealAndDiscard.discard_all_with_chosen_name
 EffectOp::rollDie
 EffectOp::rollDie.bonus
 EffectOp::rollDie.sides
-EffectOp::solveCase
 EffectOp::suspendCast
 EffectOp::suspendTick
 EffectOp::takeInitiative
@@ -210,16 +202,13 @@ EffectOp::temptWithRing
 EffectOp::timeTravel
 EffectOp::unprepare
 EffectOp::ventureIntoDungeon
-EffectOp::ventureIntoDungeon.undercity
 EffectOp::villainousChoice
 EffectOp::villainousChoice.labels
 EffectOp::vote
 EventKind::attackTriggered
 EventKind::becameRenowned
 EventKind::becomesCrewed
-EventKind::caseSolved
 EventKind::clash
-EventKind::classLevelGained
 EventKind::coinFlipped
 EventKind::crewedVehicle
 EventKind::dieRolled

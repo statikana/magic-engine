@@ -1104,7 +1104,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
 
         Condition::IsTurnOf { player }
         | Condition::PlayerLostLifeThisTurn { player }
-        | Condition::OpponentHasMoreCardsInHandThan { who: player }
         | Condition::WasDealtCombatDamageBySelfNameThisGame { player } => {
             reads_for_player_ref(player)
         }
@@ -1246,7 +1245,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::ClassLevelAtLeast { .. }
         | Condition::CaseSolved
         | Condition::CaseUnsolved
-        | Condition::BoastAttackedThisTurn
+        | Condition::SelfAttackedThisTurn
         | Condition::ExhaustUnused { .. }
         | Condition::DethroneMostLife
         | Condition::CreaturesAttackedCountThisTurn { .. }

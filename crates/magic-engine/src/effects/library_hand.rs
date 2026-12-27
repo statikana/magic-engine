@@ -593,7 +593,6 @@ pub(crate) fn exec_dig(
         }
     }
     if look_only {
-        note_revealed(state, &cards);
         let seen: Vec<_> = cards.into_iter().map(|id| (id, None)).collect();
         record_step_bindings(state, step.bind_as.as_deref(), &seen);
         return Ok(StepExecOutcome::Done);
@@ -926,7 +925,9 @@ pub(crate) fn exec_reveal(
             zones::reveal_to_all(state, id);
         }
     }
-    note_revealed(state, &ids);
+    if !look_only {
+        note_revealed(state, &ids);
+    }
     let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)

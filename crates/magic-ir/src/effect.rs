@@ -1701,6 +1701,10 @@ pub enum EffectOp {
     Recruit,
     Heal,
     SolveCase,
+    /// "This Class's level becomes N" (CR 717.2a).
+    SetClassLevel {
+        level: u8,
+    },
     // Structured control flow
     ForEachPlayerLoop {
         players: LoopPlayersKind,

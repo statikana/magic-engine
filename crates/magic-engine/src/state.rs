@@ -1338,6 +1338,7 @@ impl PendingCostPaymentPlan {
 pub enum CastStep {
     ChooseModes,
     ChooseX,
+    ChooseKicks,
     ChooseOptionalCosts,
     ChooseTargets,
     ChooseDivisions,
@@ -1481,6 +1482,10 @@ pub enum CastingPromptKind {
     CastXValue {
         min: i32,
         max: i32,
+    },
+    /// How many times a multikicker is paid.
+    CastKicks {
+        max: u16,
     },
     CastOptionalCost {
         cost_index: u16,

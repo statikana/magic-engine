@@ -549,3 +549,74 @@ fn the_final_chapter_and_first_counters_are_heard() {
     t.settle();
     assert_eq!(my_life(&t), 21);
 }
+
+/// CR 717.2a: each level costs, comes after the one before, and only as a sorcery.
+#[test]
+fn a_class_gains_its_levels() {
+    let class = card(
+        "t_class",
+        "Test Class",
+        "{0}",
+        "Enchantment — Class",
+        "(Gain the next level as a sorcery to add its ability.)\n\
+         When this Class enters, you gain 1 life.\n\
+         {B}: Level 2\n\
+         When this Class becomes level 2, you gain 10 life.\n\
+         {1}{B}: Level 3\n\
+         Creatures you control get +1/+1.",
+    );
+    let mut t = Table::new(
+        &[class, bear(), mana()],
+        &[&["t_class", "t_bear", "t_mana"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_class", vec![]);
+    t.mana(ME);
+    let life = my_life(&t);
+    let class = t.on_table(ME, "t_class").unwrap();
+    let bear = t.on_table(ME, "t_bear").unwrap();
+
+    assert_eq!(t.offered(ME, class).len(), 1, "level 2 first");
+    t.activate(ME, class, &[]);
+    t.finish();
+    assert_eq!(my_life(&t), life + 10);
+    assert_eq!(t.size(bear), (2, 2));
+
+    assert_eq!(t.offered(ME, class).len(), 1, "then level 3");
+    t.activate(ME, class, &[]);
+    t.finish();
+    assert_eq!(t.size(bear), (3, 3));
+    assert_eq!(my_life(&t), life + 10, "that was level 2");
+    assert!(t.offered(ME, class).is_empty(), "there is no level 4");
+}
+
+/// CR 720.3a: at the end of my turn, if what it says is true by then. It stays solved.
+#[test]
+fn a_case_is_solved() {
+    let case = card(
+        "t_case",
+        "Case of the Test Bear",
+        "{0}",
+        "Enchantment — Case",
+        "When this Case enters, you gain 1 life.\n\
+         To solve — You control a creature. (If unsolved, solve at the beginning of your end step.)\n\
+         Solved — At the beginning of your upkeep, you gain 10 life.",
+    );
+    let mut t = Table::new(
+        &[case, bear(), kill()],
+        &[&["t_case", "t_bear", "t_kill"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_case", vec![]);
+    let life = my_life(&t);
+    t.main(3);
+    assert_eq!(my_life(&t), life, "nobody was there");
+    t.play(ME, "t_bear", vec![]);
+    t.main(5);
+    assert_eq!(my_life(&t), life + 10);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.main(7);
+    assert_eq!(my_life(&t), life + 20, "it stays solved");
+}

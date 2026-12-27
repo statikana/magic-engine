@@ -9687,7 +9687,7 @@ fn parse_trigger_condition_core(
         });
     }
     if low == "if ~ attacked this turn" {
-        return Some(Condition::BoastAttackedThisTurn);
+        return Some(Condition::SelfAttackedThisTurn);
     }
     if let Some(after_stat) = strip_prefix_word_ci(&low, "if ~'s power is")
         .map(|r| (StatKind::Power, r))
@@ -10720,7 +10720,7 @@ fn parse_trigger_condition_core(
         return Some(Condition::And {
             of: vec![
                 Condition::Not {
-                    of: Box::new(Condition::BoastAttackedThisTurn),
+                    of: Box::new(Condition::SelfAttackedThisTurn),
                 },
                 Condition::Not {
                     of: Box::new(Condition::SelfEnteredThisTurn),
@@ -11785,8 +11785,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
     if matches!(
         ev,
         EventKind::BecomesBlockedBy
-            | EventKind::ClassLevelGained
-            | EventKind::CaseSolved
             | EventKind::BecameRenowned
             | EventKind::DrawReplacement
             | EventKind::DamageReplacement
@@ -12314,7 +12312,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 if expend_threshold.is_some() && ev != EventKind::Expended {
                     return Some("unsupported expendThreshold");
                 }
-                if class_level.is_some() {
+                if class_level.is_some() && ev != EventKind::ClassLevelGained {
                     return Some("unsupported classLevel");
                 }
                 if this_door_face_index.is_some() && ev != EventKind::DoorUnlocked {

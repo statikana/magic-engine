@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, ColorMask, CostDef, CostDelta, CostDeltaMode,
-    CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId,
-    KickerCostOption, LoyaltySign, ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind,
-    ManaSpendScope, PlayerFilter, RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter,
-    StaticBody, Zone, ZoneMask,
+    CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId, LoyaltySign,
+    ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind, ManaSpendScope, PlayerFilter,
+    RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter, StaticBody, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -35,7 +34,7 @@ pub struct EffectiveCostBreakdown {
     pub base_mana: ManaCost,
     pub locked_mana: ManaCost,
     pub non_mana_costs: Vec<CostDef>,
-    pub optional_costs: Vec<(u16, KickerCostOption)>,
+    pub optional_costs: Vec<(u16, Vec<CostDef>)>,
     pub allows_convoke: bool,
     pub allows_improvise: bool,
     pub allows_delve: bool,
@@ -551,7 +550,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     // Phase 2: Accumulate additional_mana, non_mana_costs, optional_costs, and cost flags.
     let mut additional_mana = ManaCost::default();
     let mut non_mana_costs: Vec<CostDef> = Vec::new();
-    let mut optional_costs: Vec<(u16, KickerCostOption)> = Vec::new();
+    let mut optional_costs: Vec<(u16, Vec<CostDef>)> = Vec::new();
+    // The optional costs that are paid. A multikicker's comes once for each time (CR 702.33c).
+    let mut chosen_costs: Vec<CostDef> = Vec::new();
     let mut allows_convoke = false;
     let mut allows_improvise = false;
     let mut allows_delve = false;
@@ -588,23 +589,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
-                                let mut opt_mana = ManaCost::default();
-                                let mut opt_defs = Vec::new();
-                                for inner in cost {
-                                    if let CostDef::Mana { cost: mc, .. } = inner {
-                                        add_mana_cost(&mut opt_mana, mc);
-                                    } else {
-                                        opt_defs.push(inner.clone());
-                                    }
-                                }
-                                optional_costs.push((
-                                    opt_idx_counter,
-                                    KickerCostOption {
-                                        cost: opt_mana,
-                                        cost_defs: opt_defs,
-                                        tags: Vec::new(),
-                                    },
-                                ));
+                                optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
                             other => non_mana_costs.push(other.clone()),
@@ -687,9 +672,10 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                         _ => {}
                     }
                 }
-                for kc in &kw.keyword.kicker_costs {
-                    optional_costs.push((opt_idx_counter, kc.clone()));
-                    opt_idx_counter = opt_idx_counter.saturating_add(1);
+                for &times in &option.kicker_indices {
+                    if let Some(kicker) = kw.keyword.kicker_costs.get(usize::from(times)) {
+                        chosen_costs.extend(kicker.cost_defs.iter().cloned());
+                    }
                 }
                 if !is_special_alt_base
                     && option.extra_costs.is_empty()
@@ -735,23 +721,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
-                                let mut opt_mana = ManaCost::default();
-                                let mut opt_defs = Vec::new();
-                                for inner in cost {
-                                    if let CostDef::Mana { cost: mc, .. } = inner {
-                                        add_mana_cost(&mut opt_mana, mc);
-                                    } else {
-                                        opt_defs.push(inner.clone());
-                                    }
-                                }
-                                optional_costs.push((
-                                    opt_idx_counter,
-                                    KickerCostOption {
-                                        cost: opt_mana,
-                                        cost_defs: opt_defs,
-                                        tags: Vec::new(),
-                                    },
-                                ));
+                                optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
                             other => non_mana_costs.push(other.clone()),
@@ -795,17 +765,17 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         }
     }
 
-    // Apply chosen optional / kicker costs (supports Multikicker via repeated indices)
-    for &opt_id in chosen_optional {
-        if let Some((_, kc)) = optional_costs.iter().find(|(idx, _)| *idx == opt_id) {
-            add_mana_cost(&mut additional_mana, &kc.cost);
-            for cd in &kc.cost_defs {
-                if let CostDef::Mana { cost, .. } = cd {
-                    add_mana_cost(&mut additional_mana, cost);
-                } else {
-                    non_mana_costs.push(cd.clone());
-                }
-            }
+    for id in chosen_optional {
+        let mut all = optional_costs.iter();
+        if let Some((_, costs)) = all.find(|(of, _)| of == id) {
+            chosen_costs.extend(costs.iter().cloned());
+        }
+    }
+    for cost in chosen_costs {
+        if let CostDef::Mana { cost, .. } = &cost {
+            add_mana_cost(&mut additional_mana, cost);
+        } else {
+            non_mana_costs.push(cost);
         }
     }
 
@@ -7708,8 +7678,12 @@ mod tests {
                         n: None,
                         cost_defs: vec![],
                         kicker_costs: vec![KickerCostOption {
-                            cost: ManaCost::parse("{R}"),
-                            cost_defs: vec![],
+                            cost_defs: vec![CostDef::Mana {
+                                cost: ManaCost::parse("{R}"),
+                                x_spend_colors: ColorMask::empty(),
+                                x_colored_only: false,
+                                x_max_one_per_color: false,
+                            }],
                             tags: vec!["kicked".into()],
                         }],
                         equip_filter: None,
@@ -7805,9 +7779,13 @@ mod tests {
             &state,
             PlayerId(0),
             sp_id,
-            &normal_opt(Zone::Hand),
+            &CastOption {
+                kicker_indices: smallvec::smallvec![0],
+                is_kicked: true,
+                ..normal_opt(Zone::Hand)
+            },
             None,
-            &[0],
+            &[],
             &[],
         )
         .unwrap();
@@ -8017,8 +7995,12 @@ mod tests {
 
         let mut kicker_kw = make_kw_def(KeywordId(0), None, vec![]);
         kicker_kw.kicker_costs.push(KickerCostOption {
-            cost: ManaCost::parse("{R}"),
-            cost_defs: vec![],
+            cost_defs: vec![CostDef::Mana {
+                cost: ManaCost::parse("{R}"),
+                x_spend_colors: ColorMask::empty(),
+                x_colored_only: false,
+                x_max_one_per_color: false,
+            }],
             tags: vec!["kicked".into()],
         });
 
@@ -8324,9 +8306,13 @@ mod tests {
             &state,
             PlayerId(0),
             kicked_id,
-            &normal_opt(Zone::Hand),
+            &CastOption {
+                kicker_indices: smallvec::smallvec![0],
+                is_kicked: true,
+                ..normal_opt(Zone::Hand)
+            },
             None,
-            &[0],
+            &[],
             &[],
         )
         .unwrap();

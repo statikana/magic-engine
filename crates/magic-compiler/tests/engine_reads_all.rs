@@ -66,6 +66,8 @@ struct Read {
     calls: BTreeSet<String>,
     /// The function this is in.
     within: Vec<String>,
+    /// Effects the engine knows, and asks the players to do by hand.
+    by_hand: BTreeSet<String>,
 }
 
 fn is_test(attrs: &[syn::Attribute]) -> bool {
@@ -240,6 +242,13 @@ impl<'a> Visit<'a> for Read {
     }
     fn visit_arm(&mut self, a: &'a syn::Arm) {
         if a.guard.is_none() && does_nothing(&a.body) {
+            let mut calls = Calls::default();
+            calls.visit_expr(&a.body);
+            if calls.0.contains("not_written_yet") {
+                let mut named = Read::default();
+                named.visit_pat(&a.pat);
+                self.by_hand.extend(named.variants);
+            }
             return;
         }
         let outer = std::mem::take(&mut self.calls);
@@ -554,28 +563,12 @@ fn the_list_of_what_the_engine_never_reads_is_true() {
             }
         }
     }
-    // The engine knows these, and asks the player to do them by hand.
-    let by_hand = engine.iter().flat_map(|f| &f.items).find_map(|i| match i {
-        syn::Item::Const(c) if c.ident == "PHASE2_EFFECT_OP_NAMES" => Some(&*c.expr),
-        _ => None,
-    });
-    let Some(syn::Expr::Reference(names)) = by_hand else {
-        panic!("the list of effects that aren't written yet moved");
-    };
-    let syn::Expr::Array(names) = &*names.expr else {
-        panic!("the list of effects that aren't written yet changed");
-    };
-    for name in &names.elems {
-        let syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(name),
-            ..
-        }) = name
-        else {
-            panic!("a name");
-        };
-        let variant = format!("EffectOp::{}", name.value());
-        unread.insert(language.variants[&variant].clone());
-    }
+    assert!(
+        !read.by_hand.is_empty(),
+        "the list of effects nobody wrote moved"
+    );
+    let by_hand = read.by_hand.iter();
+    unread.extend(by_hand.filter_map(|op| language.variants.get(op).cloned()));
     let mut events = Events::default();
     for f in &engine {
         events.aliases.clear();
@@ -682,7 +675,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (7, 5195432523415187763);
+const LANGUAGE: (u32, u64) = (8, 10525222750834874658);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

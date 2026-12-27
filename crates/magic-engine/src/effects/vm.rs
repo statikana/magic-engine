@@ -279,6 +279,23 @@ pub(crate) fn resolve_step_amount(state: &GameState, step: &EffectStep, default:
     with_vm_eval(state, |ctx, _| evaluate_amount(state, amt, ctx))
 }
 
+/// The same where every one of them does it: "each creature deals damage equal to its power".
+pub(crate) fn amount_for_each(
+    state: &GameState,
+    step: &EffectStep,
+    of: Option<ObjectId>,
+    default: i32,
+) -> i32 {
+    let Some(amount) = step.amount.as_deref() else {
+        return default;
+    };
+    with_vm_eval(state, |ctx, _| {
+        let mut ctx = *ctx;
+        ctx.affected = of;
+        evaluate_amount(state, amount, &ctx)
+    })
+}
+
 pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
     let mut found = objects_named(state, subject);
     for id in &mut found {

@@ -817,6 +817,13 @@ pub(crate) fn legal_casting_cost_branch_indices(
     )
 }
 
+fn face_being_cast<'a>(state: &'a GameState, cs: &CastingState) -> Option<&'a magic_ir::FaceDef> {
+    let copied = state.rare(cs.object).and_then(|r| r.copiable.as_deref());
+    let printed = state.object(cs.object)?.card_def;
+    let card = state.db().get(copied.map_or(printed, |c| c.card_def))?;
+    card.faces.get(usize::from(cs.face_idx))
+}
+
 fn collect_optional_cost_indices(
     state: &GameState,
     cs: &CastingState,
@@ -826,17 +833,7 @@ fn collect_optional_cost_indices(
     if cs.kind != CastKind::Spell {
         return out;
     }
-    let Some(obj) = state.object(cs.object) else {
-        return out;
-    };
-    let eff_def = state
-        .rare(cs.object)
-        .and_then(|r| r.copiable.as_deref())
-        .map_or(obj.card_def, |c| c.card_def);
-    let Some(card) = state.db().get(eff_def) else {
-        return out;
-    };
-    let Some(face) = card.faces.get(usize::from(cs.face_idx)) else {
+    let Some(face) = face_being_cast(state, cs) else {
         return out;
     };
     let caster_ctx =
@@ -855,11 +852,6 @@ fn collect_optional_cost_indices(
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
-                }
-            }
-            AbilityDef::Keyword(kw) => {
-                for _ in &kw.keyword.kicker_costs {
-                    opt_idx_counter = opt_idx_counter.saturating_add(1);
                 }
             }
             AbilityDef::Static(st) => {
@@ -924,6 +916,44 @@ fn can_pay_optional_cost_cached(
     spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, cs.x_value, cache)
 }
 
+/// The first kicker, this many times.
+fn kicks(times: u16) -> SmallVec<[u16; 2]> {
+    (0..times).map(|_| 0).collect()
+}
+
+/// How many times this can be kicked with what its caster has (CR 702.33c): 1 for an ordinary kicker.
+fn most_kicks(state: &GameState, cs: &CastingState, cache: &LayerCache) -> u16 {
+    let option = reconstruct_cast_option_cached(state, cs, cache);
+    let multi = face_being_cast(state, cs)
+        .is_some_and(|f| find_keyword(f, state.db(), "multikicker").is_some());
+    if !option.is_kicked || !multi {
+        return 1;
+    }
+    let affordable = |times: &u16| {
+        let option = CastOption {
+            kicker_indices: kicks(*times),
+            ..option.clone()
+        };
+        let breakdown = compute_effective_spell_cost_with_modes_cached(
+            state,
+            cs.caster,
+            cs.object,
+            &option,
+            &cs.chosen_modes,
+            cs.x_value,
+            &cs.optional_costs,
+            &cs.targets,
+            cache,
+        );
+        breakdown.is_ok_and(|breakdown| {
+            let spend = build_casting_spend_ctx_cached(state, cs, cache);
+            let spend = sync_spend_ctx_with_breakdown(spend, &breakdown);
+            spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend, cs.x_value, cache)
+        })
+    };
+    (1..=99).take_while(affordable).last().unwrap_or(1)
+}
+
 pub(crate) fn can_pay_casting_optional_cost(state: &GameState, cost_index: u16) -> bool {
     let Some(cs) = state.casting() else {
         return false;
@@ -951,17 +981,7 @@ fn casting_modal_needs_cost_check(state: &GameState, cs: &CastingState, modal: &
     if !modal.per_mode_costs.is_empty() {
         return true;
     }
-    let Some(obj) = state.object(cs.object) else {
-        return false;
-    };
-    let eff_def = state
-        .rare(cs.object)
-        .and_then(|r| r.copiable.as_deref())
-        .map_or(obj.card_def, |c| c.card_def);
-    state
-        .db()
-        .get(eff_def)
-        .and_then(|c| c.faces.get(usize::from(cs.face_idx)))
+    face_being_cast(state, cs)
         .is_some_and(|face| find_keyword(face, state.db(), "escalate").is_some())
 }
 
@@ -1828,6 +1848,30 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                             min: min_bound,
                             max: max_bound,
                         }),
+                    }));
+                    state.set_casting(Some(cs));
+                    state.set_priority_player(chooser);
+                    state.set_decision(DecisionState::Prompt { request: req });
+                    return Ok(());
+                }
+                cs.step = CastStep::ChooseKicks;
+                state.set_casting(Some(cs));
+            }
+            CastStep::ChooseKicks => {
+                let max = most_kicks(state, &cs, state.evaluate_board());
+                if max > 1 {
+                    let prompt_id = state.allocate_prompt_id();
+                    let req = ChoiceRequest::ChooseNumber {
+                        prompt_id,
+                        min: 1,
+                        max: i32::from(max),
+                    };
+                    let chooser = cs.caster;
+                    state.set_pending_prompt(Some(PendingPromptContext {
+                        prompt_id,
+                        chooser,
+                        request: req.clone(),
+                        owner: PromptOwner::Casting(CastingPromptKind::CastKicks { max }),
                     }));
                     state.set_casting(Some(cs));
                     state.set_priority_player(chooser);
@@ -2719,6 +2763,27 @@ pub fn resume_casting_prompt(
             state.take_pending_prompt();
             if let Some(cs) = state.casting_mut() {
                 cs.x_value = Some(value as u32);
+                cs.step = CastStep::ChooseKicks;
+            }
+            state.set_decision(DecisionState::CastingSequence);
+            advance_casting_state_machine(state)
+        }
+        CastingPromptKind::CastKicks { max } => {
+            let times = match answer {
+                ChoiceAnswer::PickNumber { value } => u16::try_from(value).ok(),
+                _ => None,
+            };
+            let Some(times) = times.filter(|n| (1..=*max).contains(n)) else {
+                return Err(EngineError::IllegalAction(
+                    "that's no number of times to kick it".into(),
+                ));
+            };
+            state.take_pending_prompt();
+            if let Some(cs) = state.casting_mut() {
+                cs.kicked_indices = kicks(times);
+                if let Some(option) = &mut cs.cast_option {
+                    option.kicker_indices = kicks(times);
+                }
                 cs.step = CastStep::ChooseOptionalCosts;
             }
             state.set_decision(DecisionState::CastingSequence);

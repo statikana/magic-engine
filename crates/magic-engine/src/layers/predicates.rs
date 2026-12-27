@@ -1429,7 +1429,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::PlayerHasFewerHandThan { .. }
         | Condition::PlayerHasFewerCountersThan { .. }
         | Condition::TargetHasFewerCountersThan { .. }
-        | Condition::OpponentHasMoreCardsInHandThan { .. }
         | Condition::MoreCardsInHandThanEachOpponent
         | Condition::PlayersLostGameAtLeast { .. }
         | Condition::RingBearerAndTemptedAtLeast { .. }
@@ -1510,7 +1509,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         Condition::AttackedThisTurn
         | Condition::AttackedWithCommanderThisTurn
         | Condition::ExertedThisTurn
-        | Condition::BoastAttackedThisTurn
+        | Condition::SelfAttackedThisTurn
         | Condition::TrainingGreaterAttacker
         | Condition::CreaturesAttackedCountThisTurn { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }

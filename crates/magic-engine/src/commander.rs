@@ -128,7 +128,6 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
             }
             scan_cost_defs(&kw.keyword.cost_defs, ci);
             for k in &kw.keyword.kicker_costs {
-                *ci |= mana_cost_color_identity(&k.cost);
                 scan_cost_defs(&k.cost_defs, ci);
             }
             if let Some(proto) = &kw.keyword.prototype_spec {

@@ -650,9 +650,6 @@ pub enum Condition {
         filter: Box<ObjectFilter>,
         n: u16,
     },
-    OpponentHasMoreCardsInHandThan {
-        who: PlayerRef,
-    },
     MoreCardsInHandThanEachOpponent,
     YouHaveMostLife,
     YourLifeLessThanStarting,
@@ -672,7 +669,7 @@ pub enum Condition {
     },
     CaseSolved,
     CaseUnsolved,
-    BoastAttackedThisTurn,
+    SelfAttackedThisTurn,
     ExhaustUnused {
         ability_id: String,
     },

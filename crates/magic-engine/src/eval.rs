@@ -3638,12 +3638,8 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             child_ctx
                 .board
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
-            state
-                .turn_history()
-                .cards_discarded_this_turn
-                .iter()
-                .map(|&(_, c)| i32::from(c))
-                .sum()
+            let by = &state.turn_history().cards_discarded_this_turn;
+            i32::from(TurnEventHistory::get_u16(by, child_ctx.controller))
         }
         Amount::TokensCreatedThisTurn { player } => {
             child_ctx
@@ -4123,20 +4119,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     opp_count >= you_count + usize::from(*n)
                 })
         }
-        Condition::OpponentHasMoreCardsInHandThan { who } => {
-            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
-            let Some(target_pid) = resolve_player_ref(state, who, &child_ctx) else {
-                return false;
-            };
-            let target_hand = state
-                .players()
-                .get(usize::from(target_pid.0))
-                .map_or(0, |p| p.hand.len());
-            state
-                .players()
-                .iter()
-                .any(|p| !p.lost && p.id != child_ctx.controller && p.hand.len() > target_hand)
-        }
         Condition::MoreCardsInHandThanEachOpponent => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             let you_hand = state
@@ -4464,6 +4446,11 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 })
                 .count();
             count >= needed
+        }
+        Condition::SelfAttackedThisTurn => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let mut attacked = state.turn_history().creatures_attacked_this_turn.iter();
+            attacked.any(|&(_, id)| Some(id) == child_ctx.source)
         }
         Condition::SelfEnteredThisTurn => {
             child_ctx
@@ -5664,7 +5651,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
         | Condition::TreasureManaSpentToCast
-        | Condition::BoastAttackedThisTurn
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
