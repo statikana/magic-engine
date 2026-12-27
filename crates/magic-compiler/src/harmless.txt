@@ -1,0 +1,289 @@
+# Words the compiler never looks at, and doesn't have to. A card with any others isn't automatic
+# (unread_words.rs). `magic-cli unread-words` lists what is found, most common first.
+#
+# "== " starts a group with its reason. Under it, a phrase on each line, the unread words in brackets:
+#   put [one] of them into your hand
+# What's outside the brackets has to be right next to them. In lower case, without punctuation, N for
+# every number but one. Look at what a card was compiled to before a phrase goes in here: many that
+# looked harmless weren't.
+
+== "Copy" already says it's a token
+create [a token] that's a copy of
+creates [a token] that's a copy of
+attacking [token] that's a copy of
+tapped [token] that's a copy of
+[tokens] that are copies of
+
+== Nobody sees the order at the bottom, and the rest goes there when nothing else is said
+put the rest [on the bottom of your library in a] random order
+put the rest [on the bottom of your library in] any order
+put the rest [on the bottom in a] random order
+library [and the rest on the bottom in a] random order
+library [and the rest on the bottom in] any order
+library [and the rest on the bottom of your library in] any order
+library [in any order and the rest on the bottom in] any order
+onto the battlefield [and the rest on the bottom of your library in a] random order
+top of your library [and the rest on the bottom of your library in a] random order
+those cards [and put the rest on the bottom of your library in a] random order
+one [on the] bottom of your library
+put one of them [on the] bottom of your library
+one [on] top of your library
+back on top of your library [in any order] and the rest into your graveyard
+
+== What's picked goes to the hand when nothing else is said
+among them [and put it into your hand] put
+among them [and put it into your hand] then put
+among those cards [and put it into your hand] put
+among them [and put that card into your hand]
+among them [and put them into your hand]
+among them [and put those cards into your hand]
+among them [and put the revealed cards into your hand]
+the top card of your library [and put that card into your hand]
+among them [into your hand] put the rest
+among them [into your hand] and the rest
+and the rest [into your] hand
+one of them [into your hand] and the rest into your graveyard
+one of them [into your hand] and the rest
+N of them [into your hand] and the rest
+one of those cards [into your hand] and the rest
+N of those cards [into your hand] and the rest
+one of them [into your hand and the rest on the bottom of your library in] any order
+N of them [into your hand and the rest on the bottom of your library in] any order
+one of those cards [into your hand and the rest on the bottom of your library in] any order
+one of them [into your hand and the rest on the bottom of your library in a] random order
+N of them [into your hand and the rest on the bottom of your library in a] random order
+one of those cards [into your hand and the rest on the bottom of your library in a] random order
+N of those cards [into your hand and the rest on the bottom of your library in a] random order
+one of them [into your hand and the other on the bottom of your library]
+one of those cards [into your hand and the other on the bottom of your library]
+reveal [those cards put them] into your hand
+from among them [and put it] on top of your library
+from among them [then put that card] on top of your library
+from among them [then put those cards] on top of your library
+into your hand and the rest [of the revealed cards into your] graveyard
+one of them [into your hand] and the other
+one of those cards [into your hand] and the other
+card from among them [into your hand and the rest on the bottom of your library in a] random order
+cards from among them [into your hand and the rest on the bottom of your library in a] random order
+library [then put one of them into your hand] and the rest into your graveyard
+into your hand [put one] of them
+
+== "Graveyard" says whose: a card goes to its owner's
+and the rest [into your] graveyard
+and the other [into your] graveyard
+put the rest [into your] graveyard
+one [into your] graveyard and
+battlefield [and the rest into your] graveyard
+tapped [and the rest into your] graveyard
+
+== One is what's meant when nobody says how many
+put [one] of
+put up to [one] of
+exile [one] of
+put [one of] those cards
+exile [one of] those cards
+and put the rest [back on] top of
+[one] mana of the chosen color
+adds [an additional one] mana of the chosen color
+N [of] those cards into your hand
+add [an amount of] mana of that color equal to
+may play [one of] those cards
+add [an additional one] mana of that color
+adds [an additional one] mana of that color
+add [one] mana of that color
+
+== Until end of turn is what's meant when nobody says how long
+you may play that card [this turn]
+you may play it [this turn]
+you may play them [this turn]
+you may play those cards [this turn]
+you may play that card [from exile this turn]
+from your graveyard [this turn]
+[until end of turn] you may play that card
+[until end of turn] you may play lands and
+[until end of turn] you may play cards you own exiled with
+may play the exiled card [this turn]
+may look at and play that card [this turn]
+may play one of those cards [this turn]
+[until end of turn] you may play those cards
+
+== "Enters tapped" says who
+if you don't [it] enters tapped
+if you don't [this land] enters tapped
+enters tapped unless [you revealed a dragon card this way] or you control a dragon
+enters tapped unless [you revealed a soldier card this way] or you control a soldier
+
+== "Instead" says it's the same thing again
+as you cast this spell you may choose both [instead]
+kicked choose both [instead]
+that much life plus N [instead]
+choose any number [instead]
+battlefield [instead] exile it and take an extra turn
+[choose one] if
+[choose one] at random
+extra turn [after this one]
+graveyard [from anywhere] exile it instead
+graveyard [from anywhere instead] exile it with
+into [an] opponent's graveyard
+double that [damage instead]
+twice that much [damage instead]
+double that [damage to that permanent or player instead]
+double that [damage to that player or permanent instead]
+plus N [to that permanent or player instead]
+twice that [much life instead]
+that many [of those tokens are created] instead
+[it creates twice that many of those tokens] instead
+would deal combat damage [to a permanent or player it deals] double
+would deal damage [to a permanent or player it deals]
+noncombat damage [to a permanent or player it deals]
+permanent an opponent controls [it deals]
+you control would deal damage [it deals] double
+permanent an opponent controls [that source deals]
+to an opponent [it deals]
+turn would deal damage [it deals]
+damage [to an opponent or a] permanent an opponent controls
+if [a source] would deal damage to
+gain life [you gain] that much
+gain life [you gain] twice
+[if an effect] would create
+[if one or more] tokens would be created
+[if] one or more +N/+N counters would be put
+prevented this way [comeuppance] deals
+that many plus one [+N/+N counters are put on it] instead
+that many plus one [+N/+N counters are put on that creature] instead
+that many plus one [+N/+N counters are put on that permanent] instead
+twice that [many +N/+N counters are put on that creature] instead
+twice that [many +N/+N counters are put on it] instead
+control [it puts] twice that many
+twice that many [of those counters on that permanent] instead
+draw [a card except the first one they draw in each of their draw steps] instead
+[that player skips that draw and] you draw a card
+you draw [a card]
+[you] may choose both
+choose both [instead]
+choose one or more [instead]
+damage plus N [instead]
+double that [damage to that player instead]
+
+== Where it goes is what it's shown for
+graveyard [from anywhere reveal blightsteel colossus and] shuffle it
+graveyard [from anywhere reveal darksteel colossus and] shuffle it
+graveyard [from anywhere reveal legacy weapon and] shuffle it
+graveyard [from anywhere reveal progenitus and] shuffle it
+from anywhere [reveal nexus of fate and] shuffle it
+shuffle [it] into its owner's library instead
+
+== A search and a reordering end like that
+library [then put them back in] any order
+into your hand [then shuffle]
+tapped [then shuffle]
+onto the battlefield [then shuffle]
+tapped [then] shuffle
+
+== Said twice
+[any] type that land produced
+of any type [that a] land you control could produce
+[any color in your] commander's color identity
+[any color that a] land an opponent controls could produce
+N [you may choose the] same mode more than once
+lands [and] cast spells
+lands and cast [spells] from
+you may cast [spells from among cards] exiled with
+you may cast [cards] exiled with azula
+exiled with azula [and you may cast them] as though they had flash
+the battlefield [and] the rest into your hand
+black [and] green plant zombie
+when [you] discard
+discard [a card] this way
+[you] don't lose unspent
+unspent red [mana] as steps
+[if this card is] in your opening hand
+[if quicksilver brash blur is] in your opening hand
+toughness [rather than its power]
+enchanted [creature] this aura deals
+enchanted [creature] creatures you control
+enchanted [creature] untap target
+enchanted [land] target blocking
+green bear [creature] with base power
+exiled with this [creature]
+exiled with this [enchantment]
+without paying [its mana cost]
+without paying [their mana costs]
+without paying [their] mana costs
+[mana in that cost] to less than one mana
+[mana in that ability's activation cost] to less than one mana
+can't reduce the [amount of mana this spell costs] by more than
+abilities [to trigger]
+put up to N of them [back] on top
+put one of those cards [back] on top
+for each creature [they control that's attacking you]
+abilities [your] opponents control
+all [counters] from
+a [creature card] put into a graveyard this way
+last [creature card] exiled with it
+return [each card] put into a graveyard this way
+return those [creatures] to their owners' hands
+all other [cards] with the same name
+[the top] card of your library
+[of your library]
+[you may] activate abilities of creatures
+as though [those creatures had] haste
+[the cards] milled this way
+black spells or abilities [from black sources]
+nongreen spells or abilities [from nongreen sources]
+red spells or abilities [from red sources]
+white spells or abilities [from white sources]
+opponents control or abilities [from nongreen sources your opponents control]
+can't have [hexproof or shroud]
+no other creature cards in [hand] or
+the only other [creature cards] in your hand
+stash counters [on them] from exile
+can be spent [to cast those spells]
+[creatures your opponents control can be the targets of spells and abilities] as though
+abilities [of those creatures don't trigger]
+N/N [green wolf creature] tokens instead
+if [the creature the opponent controls] is dealt excess damage
+control [that are already attached to it]
+cast [this card] from your graveyard
+[any] type that a land you control could produce
+[any] type that permanent produced
+[any color that a] land you control could produce
+play lands [and] cast
+until end of turn you may play [lands and cast spells from among] cards exiled this way
+lands and cast [spells from among cards] exiled with
+[permanents] entering don't cause
+when [you] exile a card this way
+exile [a card] this way
+the greatest mana value [or tied for the greatest mana value]
+unspent [mana] as steps
+
+== The counters it took off for its cost are the only ones it speaks of
+each [storage] counter removed this way
+each [charge] counter removed this way
+number of [charge] counters removed this way
+number of [aim] counters removed this way
+each [elixir] counter removed this way
+number of [eyeball] counters removed this way
+number of [pain] counters removed this way
+number of [stun] counters removed this way
+
+== Mana in two colors
+[and/or]
+
+== The deck is checked by what the card is called, and that's its own name
+cards named [N dwarves]
+cards named [cid timeless artificer]
+cards named [hare apparent]
+cards named [persistent petitioners]
+cards named [rat colony]
+cards named [relentless rats]
+cards named [shadowborn apostle]
+cards named [tempest hawk]
+cards named [templar knight]
+
+== A name for what follows
+[echo of the lost] during your turn
+
+== There's one effect that does just this, and it's named after the card that has it
+choose land or nonland [and reveal cards from the top of your library until you reveal a card of the chosen kind put that card into your hand and put all other cards revealed this way on the bottom of your library in any order]
+no cards in it [instead return a creature card from your graveyard to the battlefield if you can't you lose the game]

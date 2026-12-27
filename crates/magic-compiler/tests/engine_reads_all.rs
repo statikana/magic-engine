@@ -444,8 +444,10 @@ impl<'a> Visit<'a> for Events {
 }
 
 /// `.name` is read, but of something else with a field called that (from rust-analyzer's index,
-/// December 2026).
+/// December 2026), or only to pass it on.
 const NAMESAKES: &[&str] = &[
+    "CopyModificationSpec.added_ability_texts",
+    "CopyModificationSpec.keep_this_ability",
     "ExileUntilSpec.actor",
     "MoveCounterSpec.one_or_more",
     "MoveCounterSpec.up_to",
@@ -498,25 +500,14 @@ const FINE: &[(&str, &str)] = &[
         "spells are what it stops",
     ),
     ("PlayFromExileDuration::asLongAsExiled", "it never ends"),
-    // Without a way of their own these count what the last effect did.
-    (
-        "CountedThisWayKind::sacrificedThisWay",
-        "what the last effect did",
-    ),
+    // Without a way of their own these count what the last effect did. Only drawing, milling and
+    // damage leave that behind.
     (
         "CountedThisWayKind::drawnThisWay",
         "what the last effect did",
     ),
     (
         "CountedThisWayKind::milledThisWay",
-        "what the last effect did",
-    ),
-    (
-        "CountedThisWayKind::tappedThisWay",
-        "what the last effect did",
-    ),
-    (
-        "CountedThisWayKind::returnedToHandThisWay",
         "what the last effect did",
     ),
     (

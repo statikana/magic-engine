@@ -11,10 +11,10 @@ It lists the cards that differ, with what sets the nearest result apart. The 2,1
 
 | | Same | Different |
 |---|---|---|
-| cast | 1,959 | 35, at first 111 |
+| cast | 1,957 | 33, at first 111 |
 | die | 885 | 3 |
-| use | 322 | 6 |
-| round | 2,028 | 15 |
+| use | 317 | 5 |
+| round | 2,027 | 10 |
 
 About half of the differences left are noise. Each kind of mistake found has a test in `crates/magic-cli/tests/causes.rs`.
 

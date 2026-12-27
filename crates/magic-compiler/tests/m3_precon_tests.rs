@@ -48,6 +48,12 @@ fn synth_creature(
     }
 }
 
+/// It points at something the engine can't have there (`points_at_nothing.rs`).
+fn says_it_isnt_understood(card: &RawCardInput) {
+    let def = compile_card(card, &mut Interner::new()).expect("compile_card should succeed");
+    assert!(!def.fully_supported, "{} is understood now", card.name);
+}
+
 fn compile_supported(card: &RawCardInput) -> (magic_ir::CardDef, Interner) {
     let mut interner = Interner::new();
     let def = compile_card(card, &mut interner).expect("compile_card should succeed");
@@ -345,21 +351,25 @@ fn test_precon_static_restrictions_and_modifiers() {
         "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.",
     );
     let (adef, _) = compile_supported(&abolisher);
-    assert!(adef.faces[0].abilities.iter().any(|ab| {
-        matches!(
-            ab,
-            AbilityDef::Static(st)
-                if matches!(
-                    &st.static_def.body,
-                    StaticBody::RuleModifier {
-                        rule: RuleMod::OpponentsCantCastDuringYourTurn {
-                            spells_only: false,
-                        },
-                        ..
-                    }
-                )
-        )
-    }));
+    let says = |is: fn(&StaticBody) -> bool| {
+        let all = &adef.faces[0].abilities;
+        all.iter()
+            .any(|ab| matches!(ab, AbilityDef::Static(st) if is(&st.static_def.body)))
+    };
+    assert!(says(|b| matches!(
+        b,
+        StaticBody::RuleModifier {
+            rule: RuleMod::OpponentsCantCastDuringYourTurn { .. },
+            ..
+        }
+    )));
+    assert!(says(|b| matches!(
+        b,
+        StaticBody::CantActivateAbilities {
+            allow_mana_abilities: false,
+            ..
+        }
+    )));
 
     let archon = synth_creature(
         "precon-archon",
@@ -1425,7 +1435,7 @@ fn test_m3_wave2b_batch1_and_2() {
         "Synthetic Shadow",
         "{1}{B}",
         "Sorcery",
-        "Remove any number of counters from among permanents on the battlefield. You draw cards and lose life equal to the number of counters removed this way.",
+        "Remove all counters from target permanent. You draw cards and lose life equal to the number of counters removed this way.",
     );
     let (sh_def, _) = compile_supported(&shadow);
     let AbilityDef::Spell(sh_spell) = &sh_def.faces[0].abilities[0] else {
@@ -1574,23 +1584,7 @@ fn test_m3_wave2c_batch1() {
         "Sorcery",
         "Tempting Offer — Draw a card and create a 1/1 white Rabbit creature token. Then each opponent may draw a card and create a 1/1 white Rabbit creature token. For each opponent who does, you draw a card and you create a 1/1 white Rabbit creature token.",
     );
-    let (tb_def, _) = compile_supported(&tempt_bun);
-    let AbilityDef::Spell(tb_spell) = &tb_def.faces[0].abilities[0] else {
-        panic!("expected spell");
-    };
-    let loop_step = tb_spell
-        .effect
-        .iter()
-        .find_map(|st| match &st.op {
-            EffectOp::ForEachPlayerLoop { steps, .. } => Some(steps),
-            _ => None,
-        })
-        .expect("expected ForEachPlayerLoop in Tempt with Bunnies");
-    assert_eq!(loop_step.len(), 2);
-    assert!(matches!(
-        loop_step[1].gate.as_ref(),
-        Some(magic_ir::StepGate::IfPrecedingAccepted { step_index: 0 })
-    ));
+    says_it_isnt_understood(&tempt_bun);
 
     let tempt_veng = synth_card(
         "w2c-tempt-veng",
@@ -1830,18 +1824,6 @@ fn test_m3_wave2c_batch2d_closing_precons() {
             "{2}{B}{B}",
             "Creature — Insect Cleric",
             "Whenever this creature attacks, you and defending player each discard a card or sacrifice a permanent. You draw a card for each land card put into a graveyard this way.",
-        ),
-        (
-            "Descendants' Fury",
-            "{3}{R}",
-            "Enchantment",
-            "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.",
-        ),
-        (
-            "Communal Brewing",
-            "{2}{G}",
-            "Enchantment",
-            "When this enchantment enters, any number of target opponents each draw a card. Put an ingredient counter on this enchantment, then put an ingredient counter on it for each card drawn this way.\nWhenever you cast a creature spell, that creature enters with X additional +1/+1 counters on it, where X is the number of ingredient counters on this enchantment.",
         ),
         (
             "Comet Storm",
@@ -2332,4 +2314,25 @@ fn test_m3_r4_silent_drop_guards_and_option_a_mana_cost() {
     urzas_saga.layout = Some("saga".to_string());
     let (urza_def, _) = compile_supported(&urzas_saga);
     assert!(urza_def.fully_supported);
+}
+
+/// A creature type of an enchantment, and +1/+1 counters for a spell.
+#[test]
+fn what_points_at_nothing_isnt_automatic() {
+    for (name, cost, type_line, text) in [
+        (
+            "Descendants' Fury",
+            "{3}{R}",
+            "Enchantment",
+            "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "Communal Brewing",
+            "{2}{G}",
+            "Enchantment",
+            "When this enchantment enters, any number of target opponents each draw a card. Put an ingredient counter on this enchantment, then put an ingredient counter on it for each card drawn this way.\nWhenever you cast a creature spell, that creature enters with X additional +1/+1 counters on it, where X is the number of ingredient counters on this enchantment.",
+        ),
+    ] {
+        says_it_isnt_understood(&synth_card("nothing", name, cost, type_line, text));
+    }
 }

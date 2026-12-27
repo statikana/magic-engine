@@ -7,19 +7,18 @@ use smallvec::{SmallVec, smallvec};
 
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, ActivationRestriction, Affected, Amount,
-    AttachmentOwnerTarget, CardTypeMask, ColorMask, CombatRuleSpec, CompareOp, Condition,
-    ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta, CostDeltaMode, CounterId,
-    CounterTarget, CrewSaddleScope, DamageModMode, DamageModTarget, DamageScaleSpec, DrawScaleSpec,
-    EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail, EventFilter, EventKind,
-    EventPattern, FilterFlags, KeywordDef, KeywordId, Layer, LayerMod, LifeCompareWho,
-    LifeGainScaleSpec, LoyaltySign, ManaCost, ManaSourceKind, MultiplierTarget, ObjectFilter,
-    ObjectPredicate, OptionalMode, OptionalSpec, PhantomCounterRemoval, PlayerFilter, PlayerRef,
-    PlayerRelation, ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef,
-    ReplacementWith, RestrictionKind, RuleMod, SelectionMod, Selector, Span,
-    SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody,
-    StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented, SubTypeChoiceScope,
-    SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec, TriggerSubject,
-    TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
+    AttachmentOwnerTarget, CardTypeMask, ColorMask, CombatRuleSpec, CompareOp, Condition, CostDef,
+    CostDelta, CostDeltaMode, CounterId, CounterTarget, CrewSaddleScope, DamageModMode,
+    DamageModTarget, DamageScaleSpec, DrawScaleSpec, EffectOp, EffectStep, EtbChoiceSpec,
+    EtbCopySpec, EventDetail, EventFilter, EventKind, EventPattern, FilterFlags, KeywordDef,
+    KeywordId, Layer, LayerMod, LifeCompareWho, LifeGainScaleSpec, LoyaltySign, ManaCost,
+    ManaSourceKind, MultiplierTarget, ObjectFilter, ObjectPredicate, OptionalMode, OptionalSpec,
+    PhantomCounterRemoval, PlayerFilter, PlayerRef, PlayerRelation, ProtectionAttachmentExemption,
+    Ref, RelativeControl, ReplacementDef, ReplacementWith, RestrictionKind, RuleMod, SelectionMod,
+    Selector, Span, SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind,
+    StaticBody, StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented,
+    SubTypeChoiceScope, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec,
+    TriggerDef, TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
 };
 
 use crate::lexer::tokenize;
@@ -428,7 +427,7 @@ fn parse_signed_int(s: &str) -> Option<i32> {
     Some(if neg { -val } else { val })
 }
 
-fn parse_num_word_or_int(s: &str) -> Option<i32> {
+pub(super) fn parse_num_word_or_int(s: &str) -> Option<i32> {
     let t = s.trim();
     if let Some(v) = parse_signed_int(t) {
         return Some(v);
@@ -452,7 +451,7 @@ fn parse_pt_mod_pair(s: &str) -> Option<(i32, i32)> {
     Some((parse_signed_int(p_str)?, parse_signed_int(t_str)?))
 }
 
-fn parse_fixed_pt_pair(s: &str) -> Option<(i32, i32)> {
+pub(super) fn parse_fixed_pt_pair(s: &str) -> Option<(i32, i32)> {
     let (p_str, t_str) = s.trim().split_once('/')?;
     if p_str.starts_with('+')
         || p_str.starts_with('-')
@@ -556,6 +555,34 @@ fn make_zone_change_pattern(
     }
 }
 
+/// "a creature you control attacking", as what "whenever a creature you control attacks" waits for.
+fn parse_cause(what: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerDef> {
+    let doing = [
+        (
+            " entering or leaving the battlefield",
+            " enters or leaves the battlefield",
+        ),
+        (" entering the battlefield", " enters"),
+        (" entering", " enters"),
+        (" dying", " dies"),
+        (" attacking", " attacks"),
+        (" being dealt damage", " is dealt damage"),
+        (" becoming ", " becomes "),
+        (" dealing ", " deals "),
+        ("you gaining ", "you gain "),
+        ("you casting or copying ", "you cast or copy "),
+        ("you casting ", "you cast "),
+        (" drawing ", " draws "),
+    ];
+    let does = doing.iter().find_map(|(ing, s)| {
+        let at = find_ci(what, ing)?;
+        Some(format!("{}{s}{}", &what[..at], &what[at + ing.len()..]))
+    })?;
+    let read = parse_trigger_header(&format!("Whenever {does}, "), 0, ctx)?;
+    let whole = read.condition.is_none() && read.unparsed.is_empty();
+    read.trigger.filter(|_| whole)
+}
+
 fn make_simple_event_pattern(event: EventKind) -> EventPattern {
     EventPattern {
         event,
@@ -585,12 +612,27 @@ fn parse_card_type_word(w: &str) -> Option<CardTypeMask> {
     if m.is_empty() { None } else { Some(m) }
 }
 
-fn parse_supertype_word(w: &str) -> Option<SupertypeMask> {
+/// "artifacts, creatures, or enchantments"
+fn parse_card_types(list: &str) -> Option<CardTypeMask> {
+    let mut all = CardTypeMask::empty();
+    for w in list
+        .replace(" or ", " ")
+        .replace(" and ", " ")
+        .split([' ', ','])
+    {
+        if !w.is_empty() {
+            all |= parse_card_type_word(w)?;
+        }
+    }
+    Some(all)
+}
+
+pub(super) fn parse_supertype_word(w: &str) -> Option<SupertypeMask> {
     let m = is_known_supertype_word(&w.trim().to_ascii_lowercase());
     if m.is_empty() { None } else { Some(m) }
 }
 
-fn lookup_static_counter(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<CounterId> {
+pub(super) fn lookup_static_counter(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<CounterId> {
     let t = trim_clause_punct(raw);
     let trimmed = strip_prefix_ci(t, "an ")
         .or_else(|| strip_prefix_ci(t, "a "))
@@ -612,14 +654,14 @@ fn lookup_static_counter(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<CounterId>
 }
 
 #[derive(Default)]
-struct ParsedTypes {
-    types: CardTypeMask,
-    subtypes: SmallVec<[SubtypeId; 2]>,
-    colors: Option<ColorMask>,
-    colorless: bool,
+pub(super) struct ParsedTypes {
+    pub types: CardTypeMask,
+    pub subtypes: SmallVec<[SubtypeId; 2]>,
+    pub colors: Option<ColorMask>,
+    pub colorless: bool,
 }
 
-fn parse_type_description(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<ParsedTypes> {
+pub(super) fn parse_type_description(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<ParsedTypes> {
     let cp = ctx.interner.checkpoint();
     let t = strip_leading_article(trim_clause_punct(raw));
     if t.is_empty() {
@@ -815,7 +857,10 @@ fn is_valid_single_keyword(kw: &str, ctx: &mut ParseCtx<'_>) -> Option<String> {
     check_kw(&low)
 }
 
-fn parse_keyword_id_list(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<SmallVec<[KeywordId; 2]>> {
+pub(super) fn parse_keyword_id_list(
+    raw: &str,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<SmallVec<[KeywordId; 2]>> {
     let cp = ctx.interner.checkpoint();
     let mut t = trim_clause_punct(raw);
     t = strip_suffix_ci(t, " until end of turn").unwrap_or(t).trim();
@@ -2193,7 +2238,7 @@ fn map_extra_restriction(r: ActivatedExtraRestriction) -> Option<ActivationRestr
     }
 }
 
-fn replace_granted_self_refs(raw: &str) -> String {
+pub(super) fn replace_granted_self_refs(raw: &str) -> String {
     let mut s = raw.to_string();
     for pat in [
         "this creature",
@@ -2440,7 +2485,7 @@ fn parse_granted_triggered_ability(
     })
 }
 
-fn extract_quoted_segments(s: &str) -> Vec<&str> {
+pub(super) fn extract_quoted_segments(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let bytes = s.as_bytes();
     let mut start: Option<usize> = None;
@@ -3698,56 +3743,6 @@ fn split_pt_modifier_and_tail(raw: &str) -> Option<(Amount, Amount, Option<&str>
     Some((fixed_amt(p), fixed_amt(th), tail))
 }
 
-fn split_outside_quotes_clauses(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let bytes = s.as_bytes();
-    let mut in_q = false;
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            in_q = !in_q;
-            i += 1;
-            continue;
-        }
-        if !in_q {
-            if s[i..].starts_with(", and ") {
-                let piece = s[start..i].trim();
-                if !piece.is_empty() {
-                    out.push(piece);
-                }
-                i += 6;
-                start = i;
-                continue;
-            }
-            if s[i..].starts_with(", ") {
-                let piece = s[start..i].trim();
-                if !piece.is_empty() {
-                    out.push(piece);
-                }
-                i += 2;
-                start = i;
-                continue;
-            }
-            if s[i..].starts_with(" and ") {
-                let piece = s[start..i].trim();
-                if !piece.is_empty() {
-                    out.push(piece);
-                }
-                i += 5;
-                start = i;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
 fn parse_copy_modifications(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<EtbCopySpec> {
     let cp = ctx.interner.checkpoint();
     let t = trim_clause_punct(raw);
@@ -3779,105 +3774,23 @@ fn parse_copy_modifications(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<EtbCopy
             target_filter.flags |= FilterFlags::OTHER;
         }
     }
-    let mut mod_spec = CopyModificationSpec::default();
-    let mut has_mod = false;
-
-    if let Some(extra) = extra_part {
-        for c in split_outside_quotes_clauses(extra) {
-            if eq_ci(c, "it isn't legendary") || eq_ci(c, "it's not legendary") {
-                mod_spec.remove_supertypes |= SupertypeMask::LEGENDARY;
-                has_mod = true;
-            } else if let Some(ew_rest) = strip_prefix_ci(c, "it enters with ") {
-                let (cnt_part, cond_type) =
-                    if let Some((l, r)) = split_once_ci(ew_rest, " if it's ") {
-                        let type_s = strip_leading_article(r.trim());
-                        let ct = parse_type_description(type_s, ctx)
-                            .map(|p| p.types)
-                            .unwrap_or_default();
-                        (l.trim(), if ct.is_empty() { None } else { Some(ct) })
-                    } else {
-                        (ew_rest.trim(), None)
-                    };
-                if let Some(before_on) = strip_suffix_ci(cnt_part, " on it").or(Some(cnt_part))
-                    && let Some((amt_ctr_s, _)) = split_once_ci(before_on, " counter")
-                    && let Some((amt_s, ctr_s)) = split_once_ci(amt_ctr_s.trim(), " additional ")
-                {
-                    let amt = if eq_ci(amt_s.trim(), "a") || eq_ci(amt_s.trim(), "an") {
-                        Some(fixed_amt(1))
-                    } else {
-                        let amt_tok = strip_leading_article(amt_s.trim());
-                        if eq_ci(amt_tok, "x") {
-                            Some(Amount::X)
-                        } else {
-                            parse_num_word_or_int(amt_tok).map(fixed_amt)
-                        }
-                    };
-                    let cid = lookup_static_counter(ctr_s.trim(), ctx);
-                    if let (Some(amt_val), Some(cid_val)) = (amt, cid) {
-                        if let Some(ct) = cond_type {
-                            if let Amount::Const { n } = amt_val {
-                                mod_spec
-                                    .conditional_type_counters
-                                    .push(ConditionalTypeCounter {
-                                        card_type: ct,
-                                        counter: cid_val,
-                                        count: n as u16,
-                                    });
-                                has_mod = true;
-                            }
-                        } else {
-                            mod_spec.additional_counters = Some((cid_val, Box::new(amt_val)));
-                            has_mod = true;
-                        }
-                    }
-                }
-            } else if let Some(kw_part) = strip_prefix_ci(c, "it has ") {
-                let quoted = extract_quoted_segments(kw_part.trim());
-                if !quoted.is_empty() {
-                    for q in quoted {
-                        mod_spec
-                            .added_ability_texts
-                            .push(replace_granted_self_refs(q));
-                        has_mod = true;
-                    }
-                } else if let Some(kws) = parse_keyword_id_list(kw_part, ctx) {
-                    mod_spec.add_keywords.extend(kws);
-                    has_mod = true;
-                }
-            } else if let Some(type_part) =
-                strip_prefix_ci(c, "it's a ").or_else(|| strip_prefix_ci(c, "it's an "))
-            {
-                if let Some((types, subtypes, colors, _)) =
-                    parse_additive_types_and_colors(type_part, ctx)
-                {
-                    mod_spec.add_types |= types;
-                    mod_spec.add_subtypes.extend(subtypes);
-                    if let Some(cm) = colors {
-                        mod_spec.add_colors |= cm;
-                    }
-                    has_mod = true;
-                }
-            } else if let Some(pt_str) = strip_prefix_ci(c, "it's ")
-                && let Some((p, th)) = parse_fixed_pt_pair(pt_str)
-            {
-                mod_spec.power = Some(p);
-                mod_spec.toughness = Some(th);
-                has_mod = true;
+    let modifications = match extra_part {
+        Some(extra) => match super::copy_except::parse_copy_except(extra, ctx) {
+            Some(spec) => Some(Box::new(spec)),
+            None => {
+                ctx.interner.rollback(cp);
+                return None;
             }
-        }
-    }
+        },
+        None => None,
+    };
 
-    let _ = cp;
     Some(EtbCopySpec {
         filter: Box::new(target_filter),
         optional: true,
         from_graveyards: contains_ci(filter_part, "graveyard"),
         tapped_if_copied: false,
-        modifications: if has_mod {
-            Some(Box::new(mod_spec))
-        } else {
-            None
-        },
+        modifications,
     })
 }
 
@@ -5711,19 +5624,34 @@ fn parse_multiplier_sentence(
             ctx.interner.rollback(cp);
             return None;
         };
-        let counter = if contains_ci(t, "+1/+1") {
-            lookup_static_counter("+1/+1", ctx)
-        } else {
-            None
+        let (Some((_, what)), Some((_, on))) = (
+            split_once_ci(t, "one or more "),
+            split_once_ci(t, "counters would be put on "),
+        ) else {
+            ctx.interner.rollback(cp);
+            return None;
         };
-        let filt_opt = split_once_ci(t, "put on ")
-            .and_then(|(_, after_on)| after_on.split(',').next())
-            .and_then(|obj_s| {
-                let clean = strip_leading_article(obj_s.trim());
-                let mut f = parse_object_with_qualifiers(clean, ctx, FilterOpts::default())?;
-                f.zones = ZoneMask::empty();
-                Some(Box::new(f))
-            });
+        let (kind, _) = split_once_ci(what, "counters ").unwrap_or(("", ""));
+        let counter = match kind.trim() {
+            "" => None,
+            kind => lookup_static_counter(kind, ctx),
+        };
+        let on = [", that many ", ", twice "]
+            .iter()
+            .find_map(|s| split_once_ci(on, s));
+        let filter = on.and_then(|(on, _)| {
+            let options = FilterOpts {
+                allow_plural_and_disjunction: true,
+                ..Default::default()
+            };
+            let mut f = parse_object_with_qualifiers(on, ctx, options)?;
+            f.zones = ZoneMask::empty();
+            Some(Box::new(f))
+        });
+        if filter.is_none() || (counter.is_none() && !kind.trim().is_empty()) {
+            ctx.interner.rollback(cp);
+            return None;
+        }
         return Some(make_static(
             StaticBody::Multiplier {
                 what: MultiplierTarget::Counters,
@@ -5731,7 +5659,7 @@ fn parse_multiplier_sentence(
                 delta,
                 cause: None,
                 cause_or: Vec::new(),
-                filter: filt_opt,
+                filter,
                 counter,
                 round: None,
                 applies_to_players: false,
@@ -5750,130 +5678,31 @@ fn parse_multiplier_sentence(
         "causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time",
     ) || contains_ci(t, "trigger an additional time")
     {
-        let cause = if contains_ci(t, "drawing a card") {
-            let mut pat = make_simple_event_pattern(EventKind::DrawCard);
-            pat.filter.player = Some(PlayerFilter {
-                relation: PlayerRelation::Any,
-            });
-            Some(pat)
-        } else if contains_ci(t, "casting") {
-            let or_copy = contains_ci(t, "casting or copying");
-            let player = contains_ci(t, "you casting").then_some(PlayerFilter {
-                relation: PlayerRelation::You,
-            });
-            let spell_after = split_once_ci(t, "casting or copying ")
-                .or_else(|| split_once_ci(t, "casting "))
-                .and_then(|(_, r)| split_once_ci(r, " causes "))
-                .map(|(s, _)| s.trim());
-            let spell_subj = spell_after.and_then(|raw_s| {
-                let no_spell = strip_suffix_ci(raw_s, " spells")
-                    .or_else(|| strip_suffix_ci(raw_s, " spell"))
-                    .unwrap_or(raw_s)
-                    .trim();
-                let no_art = strip_leading_article(no_spell);
-                if eq_ci(no_art, "instant or sorcery") {
-                    Some(TriggerSubject::Filter {
-                        filter: Box::new(ObjectFilter {
-                            types_any: CardTypeMask::INSTANT | CardTypeMask::SORCERY,
-                            ..Default::default()
-                        }),
-                    })
-                } else {
-                    parse_object_with_qualifiers(no_art, ctx, FilterOpts::default()).map(|mut f| {
-                        f.zones = ZoneMask::empty();
-                        TriggerSubject::Filter {
-                            filter: Box::new(f),
-                        }
-                    })
-                }
-            });
-            Some(EventPattern {
-                event: EventKind::Cast,
-                filter: EventFilter {
-                    object: spell_subj,
-                    player,
-                    detail: Some(EventDetail::Cast {
-                        or_copy,
-                        targets_self: false,
-                        targets_only_self: false,
-                        during_opponent_turn: false,
-                        cast_from_not_hand: false,
-                        cast_from_zone: None,
-                        was_kicked: false,
-                        spell_ordinal: None,
-                        spell_has_keyword: None,
-                        enchanted_player_casts: false,
-                    }),
-                    ..Default::default()
-                },
-            })
-        } else if contains_ci(t, "entering") {
-            let enter_subj = split_once_ci(t, " entering")
-                .map(|(before, _)| {
-                    split_once_ci(before, "if ")
-                        .map(|(_, after_if)| after_if)
-                        .unwrap_or(before)
-                })
-                .map(|s| strip_leading_article(s.trim()))
-                .and_then(|clean_s| {
-                    if eq_ci(clean_s, "permanent") || eq_ci(clean_s, "permanents") {
-                        None
-                    } else if contains_ci(clean_s, " or ") || contains_ci(clean_s, " and ") {
-                        let sep = if contains_ci(clean_s, " or ") {
-                            " or "
-                        } else {
-                            " and "
-                        };
-                        let mut combined_types = CardTypeMask::empty();
-                        let mut ok = true;
-                        for part in clean_s.split(sep) {
-                            let pt = strip_leading_article(part.trim());
-                            if let Some(parsed) = parse_type_description(pt, ctx)
-                                && !parsed.types.is_empty()
-                                && parsed.subtypes.is_empty()
-                            {
-                                combined_types |= parsed.types;
-                            } else {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        if ok && !combined_types.is_empty() {
-                            Some(TriggerSubject::Filter {
-                                filter: Box::new(ObjectFilter {
-                                    types_any: combined_types,
-                                    ..Default::default()
-                                }),
-                            })
-                        } else {
-                            None
-                        }
-                    } else {
-                        parse_object_with_qualifiers(clean_s, ctx, FilterOpts::default()).map(
-                            |mut f| {
-                                f.zones = ZoneMask::empty();
-                                TriggerSubject::Filter {
-                                    filter: Box::new(f),
-                                }
-                            },
-                        )
-                    }
+        // "If a creature dying causes ...": the same as "whenever a creature dies". Without "causes",
+        // whatever makes it trigger.
+        let caused = strip_prefix_ci(t, "if ")
+            .and_then(|r| split_once_ci(r, " causes a triggered ability of "));
+        let (cause, cause_or) = match caused {
+            Some((what, _)) => {
+                let Some(event) = parse_cause(what, ctx) else {
+                    ctx.interner.rollback(cp);
+                    return None;
+                };
+                let either = event.or.into_iter().map(|t| EventPattern {
+                    event: t.event,
+                    filter: t.filter,
                 });
-            Some(make_zone_change_pattern(
-                enter_subj,
-                ZoneMask::empty(),
-                Some(Zone::Battlefield),
-                false,
-            ))
-        } else if contains_ci(t, "dying") {
-            Some(make_zone_change_pattern(
-                None,
-                ZoneMask::BATTLEFIELD,
-                Some(Zone::Graveyard),
-                false,
-            ))
-        } else {
-            None
+                let first = EventPattern {
+                    event: event.event,
+                    filter: event.filter,
+                };
+                let all: Vec<_> = std::iter::once(first).chain(either).collect();
+                match <[EventPattern; 1]>::try_from(all) {
+                    Ok([only]) => (Some(only), Vec::new()),
+                    Err(all) => (None, all),
+                }
+            }
+            None => (None, Vec::new()),
         };
         let trig_filter = split_once_ci(t, "triggered ability of ")
             .and_then(|(_, after)| split_once_ci(after, " to trigger"))
@@ -5886,13 +5715,17 @@ fn parse_multiplier_sentence(
                     ..Default::default()
                 })
             });
+        if caused.is_none() && trig_filter.is_none() {
+            ctx.interner.rollback(cp);
+            return None;
+        }
         return Some(make_static(
             StaticBody::Multiplier {
                 what: MultiplierTarget::Triggers,
                 factor: 2.0,
                 delta: 0,
                 cause,
-                cause_or: Vec::new(),
+                cause_or,
                 filter: trig_filter.map(Box::new),
                 counter: None,
                 round: None,
@@ -6024,6 +5857,48 @@ fn parse_rule_modifier_multi_sentence(
                     },
                 },
                 condition,
+            ),
+        ]);
+    }
+    // Grand Abolisher
+    if let Some(of) = strip_prefix_ci(
+        t,
+        "during your turn, your opponents can't cast spells or activate abilities of ",
+    ) && let Some(types) = parse_card_types(of)
+    {
+        let your_turn = Condition::IsTurnOf {
+            player: PlayerRef::You,
+        };
+        let when = match condition.clone() {
+            Some(c) => Condition::And {
+                of: vec![c, your_turn],
+            },
+            None => your_turn,
+        };
+        let theirs = ObjectFilter {
+            zones: ZoneMask::BATTLEFIELD,
+            types_any: types,
+            controller: Some(RelativeControl::Opponent),
+            ..Default::default()
+        };
+        return Some(vec![
+            make_static(
+                StaticBody::RuleModifier {
+                    rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
+                    who: PlayerFilter {
+                        relation: PlayerRelation::EachOpponent,
+                    },
+                },
+                condition,
+            ),
+            make_static(
+                StaticBody::CantActivateAbilities {
+                    affected: Affected::Filter {
+                        filter: Box::new(theirs),
+                    },
+                    allow_mana_abilities: false,
+                },
+                Some(when),
             ),
         ]);
     }
@@ -6505,7 +6380,7 @@ fn parse_rule_modifier_sentence(
         return Some(make_static(
             StaticBody::RetainUnspentMana {
                 colors: color.unwrap_or(ColorMask::ALL_COLORS | ColorMask::C),
-                all_players: false,
+                all_players: starts_with_ci(t, "players "),
                 convert_to: None,
             },
             condition,
@@ -9352,20 +9227,6 @@ fn parse_restriction_sentence(
         return Some(make_static(
             StaticBody::RuleModifier {
                 rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachOpponent,
-                },
-            },
-            condition,
-        ));
-    }
-    if contains_ci(t, "during your turn")
-        && contains_ci(t, "opponents can't cast spells")
-        && contains_ci(t, "activate abilities")
-    {
-        return Some(make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: false },
                 who: PlayerFilter {
                     relation: PlayerRelation::EachOpponent,
                 },

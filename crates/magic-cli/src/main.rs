@@ -1,6 +1,6 @@
 //! `magic-cli`: Build and inspect `cards.bin`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
+use magic_compiler::unread_words::Unread;
 use magic_compiler::{
     RawCardInput, ScryfallJsonCard, compile_bundle, is_non_game_layout, normalize_scryfall_card,
 };
@@ -46,6 +47,21 @@ enum Command {
         /// In Scryfall mode with `--decks`, include only cards referenced by those decks.
         #[arg(long)]
         only_deck_cards: bool,
+    },
+    /// List the words of cards that the compiler never looks at, by phrase, most common first. Cards
+    /// with such a word aren't automatic, except when `magic-compiler/src/harmless.txt` has it.
+    UnreadWords {
+        /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
+        input: PathBuf,
+        /// Those in `harmless.txt` too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// List the abilities that point at something that can't be there, by what's wrong with them. Cards
+    /// with one aren't automatic.
+    PointsAtNothing {
+        /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
+        input: PathBuf,
     },
     /// Load a `cards.bin` database and report load latency, coverage, and precon integrity.
     InspectDb {
@@ -134,6 +150,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        Command::UnreadWords { input, all } => {
+            let cards = load_scryfall_cards(&input, None)?;
+            list_unread(&cards, all)?;
+        }
+        Command::PointsAtNothing { input } => {
+            let cards = load_scryfall_cards(&input, None)?;
+            let mut all: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
+            for (card, why, text) in magic_compiler::points_at_nothing(&cards)? {
+                all.entry(why).or_default().push((card, text));
+            }
+            for (why, cards) in all {
+                println!("\n{} {why}", cards.len());
+                for (card, text) in cards {
+                    println!("  {card}: {}", text.replace('\n', " / "));
+                }
+            }
+        }
         Command::InspectDb {
             db: path,
             verify_precons,
@@ -196,6 +229,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn list_unread(cards: &[RawCardInput], all: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut phrases: BTreeMap<String, Vec<(&str, Unread)>> = BTreeMap::new();
+    let mut found = BTreeSet::new();
+    let all_unread = magic_compiler::unread_words(cards)?;
+    let not_needed = magic_compiler::unread_words::not_needed(&all_unread);
+    for (card, unread) in cards.iter().zip(all_unread) {
+        for u in unread.into_iter().filter(|u| all || !u.is_harmless()) {
+            found.insert(card.name.as_str());
+            let same = phrases.entry(u.words.clone()).or_default();
+            same.push((&card.name, u));
+        }
+    }
+    println!("{} cards, {} phrases", found.len(), phrases.len());
+    let mut phrases: Vec<_> = phrases.into_iter().collect();
+    phrases.sort_by_key(|(_, all)| std::cmp::Reverse(all.len()));
+    for (phrase, all) in phrases {
+        println!("\n{} [{phrase}]", all.len());
+        for (card, u) in all {
+            let quote = if u.quoted { " (in quotes)" } else { "" };
+            println!("  {card}{quote}: {} [{}] {}", u.before, u.words, u.after);
+        }
+    }
+    if !not_needed.is_empty() {
+        println!("\nIn harmless.txt, and on no card that is automatic otherwise:");
+        not_needed.iter().for_each(|line| println!("  {line}"));
     }
     Ok(())
 }

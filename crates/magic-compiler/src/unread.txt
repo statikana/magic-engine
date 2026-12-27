@@ -60,6 +60,8 @@ Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn
 Condition::yourNoncreatureDestroyedByOpponentThisTurn
 Condition::zoneChangeFromToThisTurn
+CopyModificationSpec.added_ability_texts
+CopyModificationSpec.keep_this_ability
 CostDef::behold
 CostDef::beholdOrChoose
 CostDef::discard.different_names
@@ -106,7 +108,10 @@ CountedThisWayKind::opponentsDidntThisWay
 CountedThisWayKind::opponentsDrewThisWay
 CountedThisWayKind::punisherDeclinedThisWay
 CountedThisWayKind::punisherPaidThisWay
+CountedThisWayKind::returnedToHandThisWay
 CountedThisWayKind::revealedThisWay
+CountedThisWayKind::sacrificedThisWay
+CountedThisWayKind::tappedThisWay
 CrewSaddleScope::both
 CrewSaddleScope::crew
 CrewSaddleScope::saddle

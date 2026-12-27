@@ -155,7 +155,7 @@ fn sentences(
             "{cost}, Exile this card from your graveyard: Create a token that's a copy of it, except it's white, has no mana cost, and it's a Zombie in addition to its other types. {sorcery}"
         )),
         "eternalize" => needs_cost(format!(
-            "{cost}, Exile this card from your graveyard: Create a token that's a copy of it, except it's a 4/4 black Zombie in addition to its other types. {sorcery}"
+            "{cost}, Exile this card from your graveyard: Create a token that's a copy of it, except it's black, it's 4/4, has no mana cost, and it's a Zombie in addition to its other types. {sorcery}"
         )),
         "scavenge" => needs_cost(format!(
             "{cost}, Exile this card from your graveyard: Put a number of +1/+1 counters equal to this card's power on target creature. {sorcery}"
