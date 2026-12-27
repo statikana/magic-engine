@@ -726,6 +726,23 @@ pub(crate) fn dispatch_effect_op(
     state: &mut GameState,
     step: &EffectStep,
 ) -> Result<StepExecOutcome, EngineError> {
+    let on_the_battlefield = matches!(
+        step.op,
+        EffectOp::Damage { .. }
+            | EffectOp::PutCounters { .. }
+            | EffectOp::Pump { .. }
+            | EffectOp::Animate { .. }
+            | EffectOp::Tap { .. }
+            | EffectOp::Untap { .. }
+    );
+    if on_the_battlefield
+        && vm::one_object(&step.subject).is_some()
+        && vm::resolve_selector_targets(state, &step.subject)
+            .iter()
+            .any(|t| matches!(t, crate::action::TargetRef::Object { id } if state.object(*id).is_some_and(|o| o.zone == Zone::Stack)))
+    {
+        crate::pointing::at_nothing("it, which is a spell,");
+    }
     match &step.op {
         // ---- Damage & Life (9) ----
         EffectOp::Damage {

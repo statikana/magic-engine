@@ -284,6 +284,20 @@ pub(crate) fn resolve_step_amount(state: &GameState, step: &EffectStep, default:
 }
 
 pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
+    let found = objects_named(state, subject);
+    let what = match subject {
+        Selector::SelfObj => "this card",
+        Selector::EventObject => "it",
+        Selector::AttachedTo => "what it's on",
+        _ => return found,
+    };
+    if !found.iter().any(|&id| state.object(id).is_some()) {
+        crate::pointing::at_nothing(what);
+    }
+    found
+}
+
+fn objects_named(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
     let Some(vm) = state.resolution_vms().last() else {
         return Vec::new();
     };

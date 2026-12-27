@@ -25,6 +25,7 @@ pub mod legality;
 pub mod mana;
 pub mod observe;
 pub mod payment;
+pub mod pointing;
 pub mod replace;
 pub mod replay;
 pub mod rng;

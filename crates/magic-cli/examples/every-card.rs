@@ -6,12 +6,13 @@
 //!
 //! With `--nothing` it plays each card many times, and lists what resolves without ever changing
 //! anything: an ability that does nothing, a cost that buys nothing. Some only had no chance to, so
-//! look for the kinds of effect where most of them are on the list.
+//! look for the kinds of effect where most of them are on the list. It also lists the abilities where
+//! a word points at nothing each time ("it" is a spell that's gone, "that much" isn't known).
 
 #[path = "../../magic-engine/tests/common/mod.rs"]
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{SessionDriver, guaranteed_decks};
 use magic_compiler::{RawCardInput, compile_bundle};
+use magic_engine::pointing;
 use magic_engine::world::world;
 use magic_engine::{
     Action, DecisionState, GameConfig, GameState, ObjectId, PlayerId, StackEntryKind, StackItemId,
@@ -145,8 +147,9 @@ fn next(seed: &mut u64, n: usize) -> usize {
     ((*seed >> 33) as usize) % n
 }
 
-/// What resolved of a card: how often, and how often anything was different after.
-type Did = BTreeMap<String, (u32, u32)>;
+/// What resolved of a card: how often, how often anything was different after, and how often each
+/// word in it pointed at nothing.
+type Did = BTreeMap<String, (u32, u32, BTreeMap<&'static str, u32>)>;
 
 /// Follows what one card puts on the stack until it's done.
 struct Watch<'a> {
@@ -156,6 +159,8 @@ struct Watch<'a> {
     on_top: Option<(StackItemId, String, String)>,
     /// Mana being made: what it's called, and what was there.
     mana: Option<(String, u32)>,
+    /// Words that pointed at nothing while it resolved.
+    nothing: BTreeSet<&'static str>,
     did: &'a mut Did,
 }
 
@@ -168,6 +173,9 @@ impl Watch<'_> {
         let n = self.did.entry(what).or_default();
         n.0 += 1;
         n.1 += u32::from(changed);
+        for word in std::mem::take(&mut self.nothing) {
+            *n.2.entry(word).or_default() += 1;
+        }
     }
 
     /// The kinds of effect in it, to sort by.
@@ -193,6 +201,7 @@ impl Watch<'_> {
     }
 
     fn before(&mut self, state: &GameState, action: &Action) {
+        pointing::take();
         if let Action::TapMana {
             object,
             ability_index,
@@ -243,6 +252,11 @@ impl Watch<'_> {
     }
 
     fn after(&mut self, state: &GameState) {
+        if self.on_top.is_some() {
+            self.nothing.extend(pointing::take());
+        } else {
+            self.nothing.clear();
+        }
         if matches!(state.decision(), DecisionState::Prompt { .. }) {
             return;
         }
@@ -283,6 +297,7 @@ fn play(
         db,
         on_top: None,
         mana: None,
+        nothing: BTreeSet::new(),
         did,
     });
     let mut seed = seed;
@@ -491,8 +506,15 @@ fn list_the_lazy(all: Vec<(String, Did)>) {
     let mut kinds: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
     let mut seen = 0;
     for (name, did) in &all {
-        for (what, &(times, changed)) in did {
+        for (what, &(times, changed, ref nothing)) in did {
             seen += 1;
+            for (word, &n) in nothing {
+                let k = kinds.entry(format!("\"{word}\" is nothing")).or_default();
+                k.0 += 1;
+                if n == times && times >= 2 {
+                    k.1.push(format!("{name} ({what}, {times} times)"));
+                }
+            }
             let kind = what.split_once(": ").map_or("mana", |(_, ops)| ops);
             for op in kind.split('+') {
                 let k = kinds.entry(op.to_string()).or_default();
@@ -508,8 +530,13 @@ fn list_the_lazy(all: Vec<(String, Did)>) {
     kinds.sort_by_key(|(_, (n, bad))| std::cmp::Reverse(bad.len() * 1000 / *n as usize));
     for (op, (n, mut bad)) in kinds {
         bad.sort();
-        println!("\n{op}: {} of {n} never did anything", bad.len());
-        for b in bad.iter().take(40) {
+        let what = if op.starts_with('"') {
+            "each time"
+        } else {
+            "never did anything"
+        };
+        println!("\n{op}: {} of {n} {what}", bad.len());
+        for b in bad.iter() {
             println!("  {b}");
         }
     }

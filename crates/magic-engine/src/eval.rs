@@ -328,6 +328,7 @@ impl EvalContext<'_> {
             return &l.counters;
         }
         let Some(id) = resolve_ref(state, of, self) else {
+            crate::pointing::at_nothing("its counters");
             return &[];
         };
         match self.gone(state, id) {
@@ -2518,7 +2519,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 child_ctx.last_effect_amount
             }
         }
-        Amount::EventAmount => child_ctx.event_amount.unwrap_or(0),
+        Amount::EventAmount => child_ctx.event_amount.unwrap_or_else(|| {
+            crate::pointing::at_nothing("that much");
+            0
+        }),
         Amount::CardsIn { zone, of } => {
             child_ctx.board.record_read(zone_dirty_mask(*zone));
             if *zone == Zone::Stack {
@@ -6121,6 +6125,7 @@ fn eval_stat_ref(
             StatKind::ManaValue => snap.mana_value as i32,
         };
     }
+    crate::pointing::at_nothing("its size");
     0
 }
 
