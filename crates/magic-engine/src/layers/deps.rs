@@ -645,6 +645,8 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::PairedWithSource
         | ObjectPredicate::ChosenObject
         | ObjectPredicate::AttachedToRef { .. }
+        | ObjectPredicate::AttackingYou
+        | ObjectPredicate::AttackingAnOpponent
         | ObjectPredicate::Targets { .. }
         | ObjectPredicate::WithSingleTarget
         | ObjectPredicate::CastFromZones { .. }

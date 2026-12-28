@@ -1112,6 +1112,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::DealtDamageByAttachedThisTurn => {
             DirtyMask::COMBAT | DirtyMask::TURN_HISTORY
         }
+        ObjectPredicate::AttackingYou | ObjectPredicate::AttackingAnOpponent => DirtyMask::COMBAT,
         ObjectPredicate::UntappedNonattackingSummoningReady => {
             DirtyMask::TAPPED | DirtyMask::COMBAT | DirtyMask::TURN_HISTORY
         }

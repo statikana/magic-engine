@@ -55,6 +55,33 @@ fn the_rest_of_the_card_still_works() {
     assert_eq!(all.len(), 3);
 }
 
+/// Each of these once called itself automatic and did something else.
+#[test]
+fn what_cant_be_done_yet_is_said() {
+    let creature = |text: &str| creature("t_it", "Test It", "2", text);
+    for said in [
+        creature(
+            "{T}: Choose target permanent you control. Creatures you control gain protection from \
+             each of that permanent's colors until end of turn.",
+        ),
+        creature("Elves you control have protection from Ring-bearers."),
+        creature(
+            "As long as this card is in your graveyard, each Human creature you control enters \
+             with an additional +1/+1 counter on it.",
+        ),
+        sorcery("Exile target attacking creature and all Equipment attached to it."),
+        sorcery("You may cast a creature spell from your graveyard this turn."),
+        sorcery("Until your next turn, prevent all damage that would be dealt to you."),
+    ] {
+        let text = said.oracle_text.clone();
+        assert!(!automatic(said), "{text:?}");
+    }
+    assert!(automatic(sorcery(
+        "Prevent all damage that would be dealt to you this turn."
+    )));
+    assert!(automatic(creature("Protection from Demons and from white")));
+}
+
 /// "Your graveyard" isn't read, and then whatever went anywhere was exiled.
 #[test]
 fn half_a_rule_isnt_followed() {

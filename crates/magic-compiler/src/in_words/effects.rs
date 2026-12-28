@@ -1,14 +1,14 @@
 //! What a step does.
 
 use magic_ir::{
-    Amount, ColorMask, CopyModificationSpec, DamagePreventionSpec, DelayedInlineDuration,
-    DelayedTriggerPayload, DigKeepTo, DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget,
-    Duration, EffectOp, EffectStep, ExileUntilHitAction, ExileUntilRest, ExileUntilSpec,
-    LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction,
-    ManaSpendingRestriction, OptionalMode, PlainManaFilter, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerRef, PlayerRuleKind, PreventMode, PreventScope, PunisherPlayersKind,
-    PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate, TimedCombatRestrictionKind,
-    TokenSpec, Zone, ZoneMask,
+    Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamagePreventionSpec,
+    DelayedInlineDuration, DelayedTriggerPayload, DigKeepTo, DigRestTo, DigSpec,
+    DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
+    ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
+    ManaProduction, ManaSpendingRestriction, OptionalMode, PlainManaFilter, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerRef, PlayerRuleKind, PreventMode, PreventScope, ProtectionColor,
+    PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate,
+    TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
 };
 
 use super::costs::mana;
@@ -1301,7 +1301,7 @@ impl Words<'_> {
             duration,
             granted_ability_texts,
             choose_keyword_options,
-            choose_protection_color,
+            protection_color,
             remove_all_abilities,
             can_attack_no_defender,
             must_attack_this_turn,
@@ -1352,8 +1352,12 @@ impl Words<'_> {
         }
         let marks = [
             (
-                *choose_protection_color,
+                *protection_color == Some(ProtectionColor::Asked),
                 "gains protection from the color of your choice",
+            ),
+            (
+                *protection_color == Some(ProtectionColor::Chosen),
+                "gains protection from the chosen color",
             ),
             (*remove_all_abilities, "loses all abilities"),
             (
@@ -1386,7 +1390,7 @@ impl Words<'_> {
                 &s.op,
                 "keywords remove_keywords cant_have_or_gain duration \
             granted_ability_texts choose_keyword_options \
-            choose_protection_color remove_all_abilities can_attack_no_defender \
+            protection_color remove_all_abilities can_attack_no_defender \
             must_attack_this_turn must_be_blocked_this_turn \
             must_block_this_turn must_block_self_this_turn \
             cant_block_self_this_turn assigns_no_combat_damage_this_turn",
@@ -1824,8 +1828,17 @@ impl Words<'_> {
             }
             ExileUntilHitAction::StayExiled | ExileUntilHitAction::None => String::new(),
         };
-        if let Some(c) = &e.cast_free_condition {
-            out += &format!(" if {}", self.condition(c));
+        match e.cast_free_condition.as_deref() {
+            // Always about the spell, whatever is on the left (`cast_what_was_hit`).
+            Some(Condition::Compare { op, right, .. }) => {
+                let than = match op {
+                    CompareOp::Lt => "less than ",
+                    _ => "at most ",
+                };
+                out += &format!(" if its mana value is {than}{}", self.amount(right));
+            }
+            Some(c) => out += &format!(" if {}", self.condition(c)),
+            None => {}
         }
         if e.fallback_to_hand {
             out += ". if you don't cast it, put it into your hand";

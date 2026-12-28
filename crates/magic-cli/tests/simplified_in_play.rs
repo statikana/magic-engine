@@ -5,7 +5,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, DecisionState};
+use magic_engine::{Action, ChoiceAnswer, DecisionState};
 use magic_ir::GamePhase;
 use table::*;
 
@@ -425,6 +425,30 @@ fn read_in_full() {
             "that player mills 10 cards",
         ),
         (
+            "Instant",
+            "Until end of turn, target artifact or creature becomes a 4/4 Angel artifact creature \
+             and gains flying.",
+            "that one⟨target artifact or creature⟩ gains flying until end of turn",
+        ),
+        (
+            "Artifact",
+            "{2}: Until end of turn, this artifact becomes a 3/2 Construct artifact creature and \
+             loses flying.",
+            "~ loses flying until end of turn",
+        ),
+        (
+            "Creature — Elf",
+            "{2}: This creature becomes a 2/2 blue Horror artifact creature until end of turn and \
+             can't be blocked this turn.",
+            "~ can't be blocked",
+        ),
+        (
+            "Sorcery",
+            "Exile the top X cards of your library, where X is one plus the number of spells cast \
+             this turn.",
+            "the number of spells cast this turn",
+        ),
+        (
             "Sorcery",
             "Sacrifice a creature. If you do, you may put a creature card and/or a land card from \
              your hand onto the battlefield.",
@@ -656,4 +680,187 @@ fn one_of_them_until_end_of_turn() {
     t.drv.step(ME, cast).unwrap();
     t.finish();
     assert_eq!(can(&t), 0);
+}
+
+/// "Protection from" what the engine has to know: each one once was only words.
+#[test]
+fn protection_from_each_of_my_opponents() {
+    let protected = |text: &str, from: &str| {
+        let mut t = table_with(free("t_it", "Test It", "Instant", text));
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_it", vec![object(bear)]);
+        let whose = |id: &str, who| {
+            let hand = &t.drv.session.state().player(who).unwrap().hand;
+            let def = t.def(id);
+            let is = |o: &&magic_engine::ObjectId| {
+                t.drv.session.state().object(**o).unwrap().card_def == def
+            };
+            *hand.iter().find(is).unwrap()
+        };
+        let source = match from {
+            "their creature" => whose("t_bat", THEM),
+            "their instant" => whose("t_kill", THEM),
+            _ => whose("t_kill", ME),
+        };
+        magic_engine::keywords::has_protection_from(t.drv.session.state(), bear, source, false)
+    };
+    let all = "Target permanent you control gains protection from each of your opponents until end \
+               of turn.";
+    assert!(protected(all, "their creature"));
+    assert!(protected(all, "their instant"));
+    assert!(!protected(all, "my instant"));
+    let creatures = "Target creature you control gains protection from creatures your opponents \
+                     control until end of turn.";
+    assert!(protected(creatures, "their creature"));
+    assert!(!protected(creatures, "their instant"));
+}
+
+/// What there is to pick from, and who picks.
+#[test]
+fn protection_from_what_somebody_picks() {
+    let asked = |text: &str, whose| {
+        let mut t = table_with(free("t_it", "Test It", "Sorcery", text));
+        if whose == THEM {
+            t.main(2);
+            t.play(THEM, "t_bear", vec![]);
+            t.main(3);
+        } else {
+            t.play(ME, "t_bear", vec![]);
+        }
+        let bear = t.on_table(whose, "t_bear").unwrap();
+        t.play(ME, "t_it", vec![object(bear)]);
+        let DecisionState::Prompt {
+            request: magic_engine::ChoiceRequest::ChooseMode { option_count, .. },
+        } = t.drv.decision()
+        else {
+            panic!("{text}: nothing to choose, but {:?}", t.drv.decision());
+        };
+        (option_count, t.drv.session.current_actor().unwrap())
+    };
+    let of =
+        |what: &str| format!("Target creature gains protection from {what} until end of turn.");
+    assert_eq!(asked(&of("the color of your choice"), THEM), (5, ME));
+    assert_eq!(
+        asked(&of("the color of its controller's choice"), THEM),
+        (5, THEM)
+    );
+    let more = of("colorless or from the color of your choice");
+    assert_eq!(asked(&more, ME), (6, ME));
+    let more = of("artifacts or from the color of your choice");
+    assert_eq!(asked(&more, ME), (6, ME));
+    assert_eq!(asked(&of("the card type of your choice"), ME), (9, ME));
+}
+
+/// "Creatures attacking you", and not whoever else is being attacked.
+#[test]
+fn only_those_that_attack_that_player() {
+    let watch = creature(
+        "t_watch",
+        "Test Watch",
+        "9",
+        "All creatures attacking you get -1/-0.",
+    );
+    let shout = creature(
+        "t_shout",
+        "Test Shout",
+        "9",
+        "Whenever this creature attacks, each other creature that's attacking one of your opponents \
+         gets +2/+0 until end of turn.",
+    );
+    let mut t = Table::new(
+        &[watch, shout, bear()],
+        &[&["t_bear", "t_bear", "t_shout"], &["t_watch"], &["t_bear"]],
+    );
+    t.main(1);
+    for id in ["t_bear", "t_bear", "t_shout"] {
+        t.play(ME, id, vec![]);
+    }
+    t.main(2);
+    t.play(THEM, "t_watch", vec![]);
+    t.main(4);
+    let bears = t.all(ME, "t_bear");
+    let shout = t.on_table(ME, "t_shout").unwrap();
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+        t.drv.pass_priority();
+    }
+    for (attacker, id) in [(bears[0], THEM), (bears[1], THIRD), (shout, THIRD)] {
+        let target = magic_engine::AttackTarget::Player { id };
+        t.drv
+            .step(ME, Action::AssignAttacker { attacker, target })
+            .unwrap();
+    }
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    assert_eq!(t.size(bears[0]).0, 1, "attacks who has the watch");
+    assert_eq!(t.size(bears[1]).0, 2, "attacks the third player");
+    t.settle();
+    assert_eq!(t.size(bears[0]).0, 3);
+    assert_eq!(t.size(bears[1]).0, 4);
+}
+
+/// "The chosen color" and "the chosen player" aren't qualities with that name.
+#[test]
+fn protection_from_what_was_chosen() {
+    let from_theirs = |t: &Table, mine| {
+        let state = t.drv.session.state();
+        let theirs = state.player(THEM).unwrap().hand[0];
+        magic_engine::keywords::has_protection_from(state, mine, theirs, false)
+    };
+    let green = |id: &str| RawCardInput {
+        colors: vec!["G".into()],
+        ..creature(id, "Test Green", "2", "")
+    };
+    let table = |it: RawCardInput| {
+        let cards = [it, bear(), green("t_green")];
+        let mut t = Table::new(&cards, &[&["t_it", "t_bear"], &["t_green"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t
+    };
+
+    // "As this creature enters, choose a player."
+    let nemesis = "As this creature enters, choose a player.\nThis creature has protection from the \
+                   chosen player.";
+    for (index, protected) in [(0, false), (1, true)] {
+        let mut t = table(creature("t_it", "Test Nemesis", "3", nemesis));
+        t.cast(ME, "t_it", vec![]);
+        t.settle();
+        t.say(ChoiceAnswer::PickMode { index });
+        t.settle();
+        let it = t.on_table(ME, "t_it").unwrap();
+        assert_eq!(from_theirs(&t, it), protected, "player {index}");
+    }
+
+    let voice = "As this creature enters, choose a color.\nThis creature has protection from the \
+                 chosen color.";
+    let blessing = "Choose a color. Creatures you control gain protection from the chosen color \
+                    until end of turn.";
+    // White, blue, black, red, green.
+    for (index, protected) in [(3, false), (4, true)] {
+        let mut t = table(creature("t_it", "Test Voice", "2", voice));
+        t.cast(ME, "t_it", vec![]);
+        t.settle();
+        t.say(ChoiceAnswer::PickMode { index });
+        t.settle();
+        let it = t.on_table(ME, "t_it").unwrap();
+        assert_eq!(
+            from_theirs(&t, it),
+            protected,
+            "color {index}, as it enters"
+        );
+
+        let mut t = table(free("t_it", "Test Blessing", "Instant", blessing));
+        t.cast(ME, "t_it", vec![]);
+        t.settle();
+        t.say(ChoiceAnswer::PickMode { index });
+        t.settle();
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        assert_eq!(
+            from_theirs(&t, bear),
+            protected,
+            "color {index}, of a spell"
+        );
+        t.main(2);
+        assert!(!from_theirs(&t, bear), "only this turn");
+    }
 }

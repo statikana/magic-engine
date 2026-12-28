@@ -512,6 +512,8 @@ impl Words<'_> {
                 AttachedHostRef::HostOfSelf => "~ is attached to".into(),
                 AttachedHostRef::ReanimatedBySelf => "put onto the battlefield with ~".into(),
             },
+            P::AttackingYou => "attacking you".into(),
+            P::AttackingAnOpponent => "attacking an opponent".into(),
             P::HasAnotherAuraAttached => "with another Aura attached to it".into(),
             P::OfChosenType => "of the chosen type".into(),
             P::NotOfChosenType => "that isn't of the chosen type".into(),

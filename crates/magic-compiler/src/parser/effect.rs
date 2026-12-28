@@ -7,8 +7,8 @@ mod distribute;
 use std::collections::HashMap;
 
 use magic_ir::{
-    AbilityDef, AllowAbilitiesRestriction, AllowSpellsRestriction, Amount, CardTypeMask,
-    CastFreeSpec, ColorMask, Condition, ConditionalModalRange, CopyModificationSpec,
+    AbilityDef, AllowAbilitiesRestriction, AllowSpellsRestriction, Amount, AttackedTargetFilter,
+    CardTypeMask, CastFreeSpec, ColorMask, Condition, ConditionalModalRange, CopyModificationSpec,
     CountedThisWayKind, CounterId, CounterReplacementZone, CounterTarget, DamagePreventionSpec,
     DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, DesignationKind,
     DigKeepTo, DigRestOrder, DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget, Duration,
@@ -19,12 +19,12 @@ use magic_ir::{
     MoveCounterSpec, ObjectFilter, ObjectPredicate, OpponentChoosesModal, OptionalMode,
     OptionalSpec, PerOpponentAttackMode, PileSide, PileSplitSpec, PlayFromExileDuration,
     PlayFromExileSpec, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation, PlayerRuleKind,
-    PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, PunisherPlayersKind,
-    PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref, ReflexiveEventFilter,
-    ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode, SearchDestination, SearchSpec,
-    SelectionMod, Selector, Span, StatKind, StepGate, SubtypeId, SupertypeMask, TargetKind,
-    TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec, TokenSpec, TriggerDef,
-    TriggerSubject, VoteSpec, Zone, ZoneMask,
+    PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, ProtectionColor,
+    PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
+    ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
+    SearchDestination, SearchSpec, SelectionMod, Selector, Span, StatKind, StepGate, SubtypeId,
+    SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec,
+    TokenSpec, TriggerDef, TriggerSubject, VoteSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -2329,19 +2329,37 @@ fn parse_object_selector(
             || eq_ci(noun_raw, "token")
             || eq_ci(noun_raw, "tokens"))
     {
+        // The ones that attacked. If two opponents were attacked it's one trigger for both here.
+        let attacked = |tr: &&TriggerDef| {
+            tr.event == EventKind::Attacks && tr.filter.one_or_more && tr.filter.player.is_none()
+        };
         if eq_ci(noun_raw, "creatures")
-            && state.trigger.is_some_and(|tr| {
-                tr.event == EventKind::Attacks
-                    && tr.filter.one_or_more
-                    && tr.filter.player.is_none()
-            })
+            && let Some(trigger) = state.trigger.filter(attacked)
         {
-            return Some(ParsedObj::All(ObjectFilter {
-                zones: ZoneMask::BATTLEFIELD,
-                types_any: CardTypeMask::CREATURE,
-                flags: FilterFlags::ATTACKING,
-                ..Default::default()
-            }));
+            let mut those = match &trigger.filter.object {
+                Some(TriggerSubject::Filter { filter }) => (**filter).clone(),
+                _ => ObjectFilter::default(),
+            };
+            those.zones = ZoneMask::BATTLEFIELD;
+            those.types_any |= CardTypeMask::CREATURE;
+            those.flags |= FilterFlags::ATTACKING;
+            let whom = match &trigger.filter.detail {
+                Some(EventDetail::Combat {
+                    attacked_target, ..
+                }) => attacked_target.as_ref(),
+                _ => None,
+            };
+            match whom {
+                None => {}
+                Some(AttackedTargetFilter::You) => {
+                    those.extra.push(ObjectPredicate::AttackingYou);
+                }
+                Some(AttackedTargetFilter::Opponent) => {
+                    those.extra.push(ObjectPredicate::AttackingAnOpponent);
+                }
+                Some(_) => return None,
+            }
+            return Some(ParsedObj::All(those));
         }
         let noun = it::Noun::of(noun_raw);
         let word = if starts_with_word_ci(that_subj, "that") {
@@ -7299,6 +7317,9 @@ fn parse_destroy_clause(
         } else {
             rhs_s_raw
         };
+        if attached_to_a_target(lhs_s, rhs_s) {
+            return false;
+        }
         let mark = state.mark(ctx);
         let before = state.steps.len();
         let synth1 = format!("destroy {lhs_s}");
@@ -7829,6 +7850,9 @@ fn parse_exile_clause(
     if let Some(and_pos) = find_word_ci(dur_body, " and all ") {
         let lhs_s = dur_body[..and_pos].trim();
         let rhs_s = dur_body[and_pos + " and all ".len()..].trim();
+        if attached_to_a_target(lhs_s, rhs_s) {
+            return false;
+        }
         let mark = state.mark(ctx);
         let synth1 = format!("exile {lhs_s}");
         let synth2 = format!("exile all {rhs_s}");
@@ -14525,6 +14549,69 @@ fn parse_pt_pair(pt: &str) -> Option<(Amount, Amount)> {
     Some((parse_signed(p_s)?, parse_signed(t_s)?))
 }
 
+/// "Exile target creature | all Equipment attached to it": a filter only knows what's attached to
+/// this card or to its host.
+fn attached_to_a_target(first: &str, all: &str) -> bool {
+    contains_word_ci(first, "target") && ends_with_ci(all.as_bytes(), b" attached to it")
+}
+
+/// Who picks what something gets protection from.
+#[derive(Clone, Copy)]
+enum Whose {
+    Yours,
+    ItsControllers,
+    /// Nobody now: "choose a color. Creatures you control gain protection from the chosen color".
+    ChosenBefore,
+}
+
+/// "Protection from artifacts or from the color of your choice": what there is to pick from, which
+/// is nothing if it's only a color (CR 702.16a).
+fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)> {
+    const COLORLESS: [&str; 6] = ["colorless", "white", "blue", "black", "red", "green"];
+    const ARTIFACTS: [&str; 6] = ["artifacts", "white", "blue", "black", "red", "green"];
+    const CARD_TYPES: [&str; 9] = [
+        "artifacts",
+        "battles",
+        "creatures",
+        "enchantments",
+        "instants",
+        "kindred",
+        "lands",
+        "planeswalkers",
+        "sorceries",
+    ];
+    let from = strip_prefix_word_ci(gains, "protection from")?;
+    let from = from.to_ascii_lowercase();
+    Some(match from.as_str() {
+        "the color of your choice" | "a color of your choice" => (&[], Whose::Yours),
+        "the color of its controller's choice" => (&[], Whose::ItsControllers),
+        "the chosen color" => (&[], Whose::ChosenBefore),
+        "colorless or from the color of your choice"
+        | "colorless or from a color of your choice" => (&COLORLESS, Whose::Yours),
+        "artifacts or from the color of your choice" => (&ARTIFACTS, Whose::Yours),
+        "the card type of your choice" => (&CARD_TYPES, Whose::Yours),
+        _ => return None,
+    })
+}
+
+/// "Becomes a 4/4 Angel artifact creature | gains flying".
+fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
+    let quote = says.find(['"', '“']).unwrap_or(says.len());
+    let first_word = says.split_whitespace().next()?;
+    if !["becomes", "become"].iter().any(|w| eq_ci(first_word, w)) {
+        return None;
+    }
+    let verbs = ["gains", "gain", "loses", "lose", "can't"];
+    verbs.iter().find_map(|verb| {
+        let at = find_word_ci(&says[..quote], &format!(" and {verb} "))?;
+        let (first, then) = (says[..at].trim(), says[at + " and ".len()..].trim());
+        // "And loses all other card types" is about what it becomes.
+        let about_that =
+            starts_with_word_ci(then, "loses all") || starts_with_word_ci(then, "lose all");
+        (!about_that).then_some((first, then))
+    })
+}
+
 fn parse_object_predicate_tail(
     subj: Selector,
     pred: &str,
@@ -14681,7 +14768,7 @@ fn parse_object_predicate_tail(
                             granted_ability_texts: granted_texts,
                             choose_keyword_options: SmallVec::new(),
                             choose_lose_keyword_options: SmallVec::new(),
-                            choose_protection_color: false,
+                            protection_color: None,
                             remove_all_abilities: false,
                             can_attack_no_defender: false,
                             must_attack_this_turn: must_atk,
@@ -14790,7 +14877,7 @@ fn parse_object_predicate_tail(
                             granted_ability_texts: Vec::new(),
                             choose_keyword_options: SmallVec::new(),
                             choose_lose_keyword_options: SmallVec::new(),
-                            choose_protection_color: false,
+                            protection_color: None,
                             remove_all_abilities: false,
                             can_attack_no_defender: false,
                             must_attack_this_turn: false,
@@ -14857,7 +14944,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: vec![q.to_string()],
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -14881,49 +14968,56 @@ fn parse_object_predicate_tail(
             );
             return true;
         }
-        if eq_ci(after_gains, "protection from the color of your choice")
-            || eq_ci(after_gains, "protection from a color of your choice")
-            || eq_ci(
-                after_gains,
-                "protection from colorless or from the color of your choice",
-            )
-            || eq_ci(
-                after_gains,
-                "protection from colorless or from a color of your choice",
-            )
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::Grant {
-                        keywords: SmallVec::new(),
-                        remove_keywords: SmallVec::new(),
-                        cant_have_or_gain: false,
-                        duration: gain_dur,
-                        granted_ability_texts: Vec::new(),
-                        choose_keyword_options: SmallVec::new(),
-                        choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: true,
-                        remove_all_abilities: false,
-                        can_attack_no_defender: false,
-                        must_attack_this_turn: false,
-                        must_be_blocked_this_turn: false,
-                        must_block_this_turn: false,
-                        must_block_self_this_turn: false,
-                        cant_block_self_this_turn: false,
-                        cant_be_blocked_by_opponents_creatures: false,
-                        assigns_no_combat_damage_this_turn: false,
-                        grant_suspend_if_missing: false,
-                        exile_resolving_spell_to_linked: false,
-                        grant_trigger_spell_sunburst: false,
-                        pay_any_mana_for_damage: None,
-                        pay_up_to_life_gained_mana_to_draw: false,
-                        gambit_combat_directive: false,
-                    },
-                    subj,
-                    span,
-                ),
-                true,
+        if let Some((what, whose)) = protection_of_choice(after_gains) {
+            let chooser = match (&subj, whose) {
+                (_, Whose::Yours | Whose::ChosenBefore) => None,
+                (Selector::Target { index }, Whose::ItsControllers) => {
+                    Some(PlayerRef::ControllerOf {
+                        of: Box::new(Ref::Target { index: *index }),
+                    })
+                }
+                _ => return false,
+            };
+            let protection =
+                |w: &&str| ctx.interner.intern_keyword(&format!("Protection from {w}"));
+            let choose_keyword_options: SmallVec<_> = what.iter().map(protection).collect();
+            let protection_color = match whose {
+                Whose::ChosenBefore => Some(ProtectionColor::Chosen),
+                _ => choose_keyword_options
+                    .is_empty()
+                    .then_some(ProtectionColor::Asked),
+            };
+            let mut step = make_step(
+                EffectOp::Grant {
+                    keywords: SmallVec::new(),
+                    remove_keywords: SmallVec::new(),
+                    cant_have_or_gain: false,
+                    duration: gain_dur,
+                    granted_ability_texts: Vec::new(),
+                    choose_keyword_options,
+                    choose_lose_keyword_options: SmallVec::new(),
+                    protection_color,
+                    remove_all_abilities: false,
+                    can_attack_no_defender: false,
+                    must_attack_this_turn: false,
+                    must_be_blocked_this_turn: false,
+                    must_block_this_turn: false,
+                    must_block_self_this_turn: false,
+                    cant_block_self_this_turn: false,
+                    cant_be_blocked_by_opponents_creatures: false,
+                    assigns_no_combat_damage_this_turn: false,
+                    grant_suspend_if_missing: false,
+                    exile_resolving_spell_to_linked: false,
+                    grant_trigger_spell_sunburst: false,
+                    pay_any_mana_for_damage: None,
+                    pay_up_to_life_gained_mana_to_draw: false,
+                    gambit_combat_directive: false,
+                },
+                subj,
+                span,
             );
+            step.actor = chooser;
+            state.push_step(step, true);
             return true;
         }
         if eq_ci(after_gains, "protection from each color") {
@@ -14947,7 +15041,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -14987,7 +15081,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -15055,7 +15149,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: granted_texts,
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: must_atk,
@@ -15141,7 +15235,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -15293,7 +15387,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -15328,7 +15422,7 @@ fn parse_object_predicate_tail(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -15446,6 +15540,23 @@ fn parse_object_predicate_tail(
         (cur, keep_types, keep_colors)
     }
 
+    // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
+    if let Some((first, then)) = becomes_and_then(body_no_dur) {
+        let how_long = &pred_body[body_no_dur.len()..];
+        let mark = state.mark(ctx);
+        let in_full = |part: &str| match parse_duration_suffix(part).1 {
+            Some(_) => part.to_string(),
+            None => format!("{part}{how_long}"),
+        };
+        let both = [first, then].iter().all(|part| {
+            parse_object_predicate_tail(subj.clone(), &in_full(part), span, ctx, state)
+        });
+        if !both {
+            state.rollback(mark, ctx);
+        }
+        return both;
+    }
+
     // "becomes a <P/T> <desc> creature [with <kw/quoted>]" / "is a 1/1 Spirit in addition to its other types"
     if let Some(after_bec) = strip_prefix_word_ci(body_no_dur, "becomes a")
         .or_else(|| strip_prefix_word_ci(body_no_dur, "becomes an"))
@@ -15488,15 +15599,21 @@ fn parse_object_predicate_tail(
                 && !eq_ci(raw_w, "artifacts")
                 && !eq_ci(raw_w, "enchantment")
                 && !eq_ci(raw_w, "enchantments")
+                && !eq_ci(raw_w, "land")
+                && !eq_ci(raw_w, "lands")
                 && !raw_w.contains('/')
             {
                 let st = singular_subtype(raw_w).unwrap_or_else(|| canonical_keyword_case(raw_w));
                 add_subtypes.push(ctx.interner.intern_subtype(&st));
             }
         }
-        let (granted_ability_texts, kws) = with_kw
-            .and_then(|kw| parse_animate_with(kw, ctx))
-            .unwrap_or_default();
+        let with = match with_kw {
+            Some(kw) => parse_animate_with(kw, ctx),
+            None => Some(Default::default()),
+        };
+        let Some((granted_ability_texts, kws)) = with else {
+            return false;
+        };
         for q in &granted_ability_texts {
             state.compile_quoted(q, "Creature", ctx);
         }
@@ -18042,6 +18159,11 @@ fn parse_prefixed_or_conditional_clause(
 
     // 3. Duration prefix: "Until end of turn, <body...>"
     let (dur_pre, rest_dur) = parse_duration_prefix(t);
+    // Preventing damage is only known for a turn.
+    let for_longer = dur_pre.is_some_and(|dur| dur != Duration::EndOfTurn);
+    if for_longer && starts_with_word_ci(rest_dur, "prevent") {
+        return false;
+    }
     if let Some(dur) = dur_pre {
         let before = state.steps.len();
         let mark = state.mark(ctx);
@@ -22355,7 +22477,7 @@ fn parse_wave10_11_sentence(
                     granted_ability_texts: Vec::new(),
                     choose_keyword_options: SmallVec::new(),
                     choose_lose_keyword_options: SmallVec::new(),
-                    choose_protection_color: false,
+                    protection_color: None,
                     remove_all_abilities: false,
                     can_attack_no_defender: false,
                     must_attack_this_turn: false,
@@ -22402,7 +22524,7 @@ fn parse_wave10_11_sentence(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -22538,7 +22660,11 @@ fn parse_wave10_11_sentence(
 
     // 17. "It's still a land." / "They're still lands." (after Animate)
     if (eq_ci(t, "it's still a land") || eq_ci(t, "they're still lands"))
-        && let Some(prev) = state.steps.last_mut()
+        && let Some(prev) = state
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|s| !matches!(s.op, EffectOp::Grant { .. }))
         && let EffectOp::Animate {
             ref mut set_types,
             ref mut add_types,
@@ -23033,7 +23159,7 @@ fn parse_extra_precon_ops(
                         granted_ability_texts: vec![EVERYBODY_BLOCKS.to_string()],
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -23323,7 +23449,7 @@ fn parse_extra_precon_ops(
                     granted_ability_texts: Vec::new(),
                     choose_keyword_options: SmallVec::new(),
                     choose_lose_keyword_options: SmallVec::new(),
-                    choose_protection_color: false,
+                    protection_color: None,
                     remove_all_abilities: false,
                     can_attack_no_defender: false,
                     must_attack_this_turn: false,
@@ -23524,6 +23650,17 @@ fn parse_extra_precon_ops(
             || gy_low.contains("next turn")
             || gy_low.contains("until ")
             || gy_low.contains("flashback");
+        // Which cards wasn't understood. And "you may cast a creature spell from your graveyard this
+        // turn" is one of all that are there by then, where a grant is for each that's there now.
+        let one_of_all = is_timed_gy_grant
+            && !gy_once_turn
+            && matches!(subj, Selector::All { .. })
+            && [" a ", " an "]
+                .iter()
+                .any(|a| gy_low[..gy_low.find("graveyard").unwrap_or(0)].contains(a));
+        if subj == you_sel() || one_of_all {
+            return false;
+        }
         let use_cast_free = !is_timed_gy_grant
             && (matches!(subj, Selector::All { .. })
                 || (matches!(subj, Selector::Target { .. }) && !gy_low.contains("without paying")));
@@ -24328,7 +24465,7 @@ fn parse_extra_precon_ops(
                         granted_ability_texts: Vec::new(),
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
@@ -24892,7 +25029,7 @@ fn make_empty_grant(duration: Duration) -> EffectOp {
         granted_ability_texts: Vec::new(),
         choose_keyword_options: SmallVec::new(),
         choose_lose_keyword_options: SmallVec::new(),
-        choose_protection_color: false,
+        protection_color: None,
         remove_all_abilities: false,
         can_attack_no_defender: false,
         must_attack_this_turn: false,

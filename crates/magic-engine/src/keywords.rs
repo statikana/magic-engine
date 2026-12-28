@@ -1294,6 +1294,10 @@ pub(crate) struct SourceProtContext<'a> {
     pub was_cast_this_turn: bool,
     pub is_on_battlefield: bool,
     pub counters: &'a [(magic_ir::CounterId, u32)],
+    /// Whether an opponent of whoever controls the protected permanent controls the source.
+    pub is_an_opponents: bool,
+    /// The colors of the protected permanent itself.
+    pub its_colors: ColorMask,
 }
 
 struct OwnedObjectChars {
@@ -1561,6 +1565,12 @@ fn source_matches_single_protection_quality(
                 && src.was_cast_this_turn
         }
         "modified creatures" => src.types.contains(CardTypeMask::CREATURE) && src.is_modified,
+        // CR 702.16k: whatever they control, not the players themselves.
+        "each of your opponents" => src.is_an_opponents,
+        "creatures your opponents control" => {
+            src.is_an_opponents && src.types.contains(CardTypeMask::CREATURE)
+        }
+        "each of its colors" => !(src.colors & src.its_colors & ColorMask::ALL_COLORS).is_empty(),
         "artifacts" | "artifact" => src.types.contains(CardTypeMask::ARTIFACT),
         "creatures" | "creature" => src.types.contains(CardTypeMask::CREATURE),
         "enchantments" | "enchantment" => src.types.contains(CardTypeMask::ENCHANTMENT),
@@ -1737,6 +1747,8 @@ pub(crate) fn source_matches_protection_quality_parts(
         was_cast_this_turn: false,
         is_on_battlefield: !is_spell && !is_ability,
         counters: &[],
+        is_an_opponents: false,
+        its_colors: ColorMask::empty(),
     };
     source_matches_protection_quality_ctx(db, quality, &ctx)
 }
@@ -1872,6 +1884,8 @@ pub fn has_protection_from(
             was_cast_this_turn: src_chars.was_cast_this_turn,
             is_on_battlefield: src_chars.is_on_battlefield,
             counters: &src_chars.counters,
+            is_an_opponents: src_ctrl != target_eval.controller,
+            its_colors: target_eval.colors,
         };
         source_matches_protection_quality_ctx(db, &lower_q, &src_ctx)
     };
