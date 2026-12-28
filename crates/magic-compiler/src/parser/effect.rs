@@ -4684,7 +4684,11 @@ fn parse_wave_amount_str(
         "its mana value" | "their mana value" => Some(magic_ir::StatKind::ManaValue),
         _ => None,
     } {
-        let of = it::meant(scope, Word::It);
+        let need = match stat {
+            magic_ir::StatKind::Power | magic_ir::StatKind::Toughness => Need::Power,
+            _ => Need::Nothing,
+        };
+        let of = scope.meant(Word::It, need).unwrap_or(Ref::SelfObj);
         let lki = !matches!(of, Ref::SelfObj) || scope.has_sac_step_or_trigger();
         return Some(Amount::Stat { of, stat, lki });
     }
@@ -5691,18 +5695,27 @@ fn parse_core_imperative(
     }
     // "You may put a creature card and/or a land card from your hand onto the battlefield": one of
     // each, and either can stay there.
-    const THERE: &str = " from your hand onto the battlefield";
+    const PLACES: [&str; 3] = [
+        " from your hand onto the battlefield",
+        " from among them into your hand",
+        " from among them onto the battlefield",
+    ];
     if let Some((one, other)) = trim_trailing_period(clause).split_once(" and/or a")
         && strip_prefix_word_ci(one, "you may put").is_some()
         && one.ends_with(" card")
-        && other.ends_with(&format!(" card{THERE}"))
+        && let Some(there) = PLACES
+            .iter()
+            .find(|p| other.ends_with(&format!(" card{p}")))
     {
         let mark = state.mark(ctx);
-        let both = [format!("{one}{THERE}"), format!("you may put a{other}")];
-        if both
-            .iter()
-            .all(|c| parse_core_imperative(c, span, ctx, state))
-        {
+        let both = [format!("{one}{there}"), format!("you may put a{other}")];
+        let spoken_of = state.mentions.clone();
+        let read = both.iter().all(|c| {
+            // "Them" are the same cards both times.
+            state.mentions = spoken_of.clone();
+            parse_core_imperative(c, span, ctx, state)
+        });
+        if read {
             return true;
         }
         state.rollback(mark, ctx);
@@ -13202,7 +13215,8 @@ fn parse_search_clause(
     let another = [" and a ", " and an ", " and/or a ", " and/or an "];
     let split = another.iter().find_map(|and| {
         let (one, other) = filter_str.split_once(and)?;
-        (one.ends_with(" card") && other.ends_with(" card")).then_some((one, other))
+        let whole = |s: &str| s.ends_with(" card") || s.contains("card named ");
+        (whole(one) && whole(other)).then_some((one, other))
     });
     if let Some((one, other)) = split
         && let Some(other) = parse_object_phrase_in(other, ctx, kinds, &*state)
@@ -17441,6 +17455,7 @@ fn parse_what_a_player_does(
                         play_from_exile: None,
                         partitions: Vec::new(),
                         destination_buckets: Vec::new(),
+                        one_of_each: Vec::new(),
                     }),
                     look_only: false,
                 },
@@ -19784,6 +19799,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
                     play_from_exile: None,
                     partitions,
                     destination_buckets: Vec::new(),
+                    one_of_each: Vec::new(),
                 };
             }
         }
@@ -19858,6 +19874,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         1
     };
     let mut keep_filter = None;
+    let mut one_of_each = Vec::new();
 
     let mut head = keep_raw.trim().trim_start_matches(',').trim();
     for p in [
@@ -19881,6 +19898,11 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
     }
     if let Some(pos) = find_word_ci(head, " from among them") {
         let mut filt_str = head[..pos].trim();
+        if let Some(kinds) = and_or(filt_str, ctx, state) {
+            keep_n = kinds.len() as u16;
+            one_of_each = kinds;
+            filt_str = "";
+        }
         if let Some(first_tok) = filt_str.split_whitespace().next()
             && (parse_small_number(first_tok).is_some()
                 || eq_ci(first_tok, "a")
@@ -19941,7 +19963,36 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         play_from_exile: None,
         partitions: Vec::new(),
         destination_buckets: Vec::new(),
+        one_of_each,
     }
+}
+
+/// "A creature card and/or a land card", "an Angel card, a Demon card, and/or a Dragon card": up to one
+/// of each.
+fn and_or(
+    text: &str,
+    ctx: &mut ParseCtx<'_>,
+    state: &ParserState<'_>,
+) -> Option<Vec<ObjectFilter>> {
+    let (before, last) = text.split_once("and/or ")?;
+    let before = before.trim_end().trim_end_matches(',');
+    let kinds = FilterOpts {
+        default_zone: ZoneMask::empty(),
+        strip_trailing_card: true,
+        ..Default::default()
+    };
+    let cp = ctx.interner.checkpoint();
+    let read = before.split(", ").chain([last]).map(|one| {
+        let one = one.trim();
+        let kind = without_article(one);
+        (kind.len() < one.len() && kind.ends_with(" card"))
+            .then(|| parse_object_phrase_in(kind, ctx, kinds, state))?
+    });
+    let read: Option<Vec<_>> = read.collect();
+    if read.is_none() {
+        ctx.interner.rollback(cp);
+    }
+    read
 }
 
 fn try_complete_pending_dig(
@@ -20022,6 +20073,7 @@ fn try_complete_pending_dig(
                     play_from_exile: None,
                     partitions: Vec::new(),
                     destination_buckets: Vec::new(),
+                    one_of_each: Vec::new(),
                 };
                 if let Some(pos) = find_word_ci(clean, " and put ") {
                     let tail = &clean[pos + 9..];
@@ -20159,6 +20211,7 @@ fn try_complete_pending_dig(
                 play_from_exile: None,
                 partitions: Vec::new(),
                 destination_buckets: Vec::new(),
+                one_of_each: Vec::new(),
             }),
             look_only: false,
         };
@@ -21103,7 +21156,16 @@ fn parse_wave10_11_sentence(
                     let before = state.targets.len() as u16;
                     let fixed_def = after_these(fixed_def, before);
                     let unless_effect = after_these(unless_effect, before);
-                    let unless_who = after_these(unless_who, before);
+                    let mut unless_who = after_these(unless_who, before);
+                    // "Whenever ~ becomes the target of a spell, counter that spell unless its
+                    // controller ...": the spell's, not ~'s.
+                    if state
+                        .trigger
+                        .is_some_and(|t| t.event == EventKind::BecomesTarget)
+                        && matches!(&unless_who, PlayerRef::ControllerOf { of } if **of == Ref::EventObject)
+                    {
+                        unless_who = PlayerRef::EventPlayer;
+                    }
                     state.targets.extend(def_sub.targets);
                     state.targets.extend(extra_targets);
                     let repeat_count = state.pending_repeat.take().map(Box::new);
@@ -21836,6 +21898,7 @@ fn parse_wave10_11_sentence(
                         play_from_exile: None,
                         partitions: Vec::new(),
                         destination_buckets: Vec::new(),
+                        one_of_each: Vec::new(),
                     }),
                     look_only: true,
                 },
@@ -21964,6 +22027,7 @@ fn parse_wave10_11_sentence(
                                 play_from_exile: None,
                                 partitions: Vec::new(),
                                 destination_buckets: Vec::new(),
+                                one_of_each: Vec::new(),
                             }),
                             look_only: true,
                         },
@@ -26023,6 +26087,7 @@ fn parse_effects_going_on(
     parse_sentences_into(&sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
+        super::put_right::put_right(&mut state.steps);
         names::tidy(&mut state.steps);
     }
 
@@ -28654,6 +28719,9 @@ fn parse_spell_face_inner(
         ctx.characteristics.types,
         quoted_compiler,
     );
+    if let Some(paid) = &ctx.paid_with {
+        state.mentions.was_paid_with(paid.clone());
+    }
     let mut all_sentences = Vec::new();
     for line in lines {
         let trimmed = line.body.trim();
@@ -28666,6 +28734,7 @@ fn parse_spell_face_inner(
     parse_sentences_into(&all_sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
+        super::put_right::put_right(&mut state.steps);
         names::tidy(&mut state.steps);
     }
 

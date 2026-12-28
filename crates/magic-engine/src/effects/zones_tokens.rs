@@ -666,7 +666,13 @@ fn choose_sacrifice(
         | Selector::SelfObj
         | Selector::EventObject
         | Selector::Target { .. }
-        | Selector::AttachedTo => {}
+        | Selector::AttachedTo => {
+            // CR 701.21a: it may be somebody else's by now.
+            if step.actor.is_none() {
+                let mine = |id| state.object(id).is_some_and(|o| o.controller == ctrl);
+                raw_cands.retain(|&id| mine(id));
+            }
+        }
         _ if raw_cands.is_empty() => {
             raw_cands = state
                 .player(chooser)
@@ -893,6 +899,24 @@ pub(crate) fn exec_phase_out(
     Ok(StepExecOutcome::Done)
 }
 
+/// The tokens something makes instead of those that were to be created, or along with them.
+fn tokens_besides(
+    state: &mut GameState,
+    player: PlayerId,
+    out: &ReplacementOutcome,
+) -> Result<Vec<ObjectId>, Stop> {
+    let opts = out.mods.token_opts.clone().unwrap_or_default();
+    let mut made = Vec::new();
+    for (token, n) in out.mods.replace_tokens.iter().chain(&out.mods.extra_tokens) {
+        let token = Arc::new(token.clone());
+        for _ in 0..*n {
+            let id = zones::create_token_arc_raw(state, player, Arc::clone(&token), opts.clone())?;
+            made.push(id);
+        }
+    }
+    Ok(made)
+}
+
 fn apply_resolved_create_token(
     state: &mut GameState,
     bind_as: Option<&str>,
@@ -913,20 +937,9 @@ fn apply_resolved_create_token(
     let opts = out.mods.token_opts.clone().unwrap_or_default();
     let mut created_ids = Vec::new();
 
-    if !out.mods.replace_tokens.is_empty() {
-        for (rep_spec, rep_cnt) in &out.mods.replace_tokens {
-            let arc_spec = Arc::new(rep_spec.clone());
-            for _ in 0..*rep_cnt {
-                let tid = zones::create_token_arc_raw(
-                    state,
-                    *controller,
-                    Arc::clone(&arc_spec),
-                    opts.clone(),
-                )?;
-                created_ids.push(tid);
-            }
-        }
-    } else if let Some(base_spec) = spec.as_deref() {
+    if out.mods.replace_tokens.is_empty()
+        && let Some(base_spec) = spec.as_deref()
+    {
         let arc_spec = Arc::new(base_spec.clone());
         for _ in 0..*count {
             let tid = zones::create_token_arc_raw(
@@ -938,19 +951,7 @@ fn apply_resolved_create_token(
             created_ids.push(tid);
         }
     }
-
-    for (extra_spec, extra_cnt) in &out.mods.extra_tokens {
-        let arc_spec = Arc::new(extra_spec.clone());
-        for _ in 0..*extra_cnt {
-            let tid = zones::create_token_arc_raw(
-                state,
-                *controller,
-                Arc::clone(&arc_spec),
-                opts.clone(),
-            )?;
-            created_ids.push(tid);
-        }
-    }
+    created_ids.extend(tokens_besides(state, *controller, out)?);
 
     let created_ids = tokens_enter(state, *controller, created_ids)?;
     if opts.attacking && state.combat().active {
@@ -1151,6 +1152,43 @@ fn resolve_copy_lki(state: &GameState, target: ObjectId) -> Option<Arc<LkiSnapsh
 }
 
 /// Creates copies of these. A copy of an Aura asks what it enchants (CR 303.4f).
+/// What a copy of this is created as, for whatever looks at the tokens being created.
+fn as_a_token(
+    state: &GameState,
+    of: ObjectId,
+    changes: Option<&CopyModificationSpec>,
+) -> TokenSpec {
+    let was = crate::picture::remembered(state, of);
+    let was = was.unwrap_or_else(|| Arc::new(crate::picture::nothing(of, PlayerId(0))));
+    let mut looks = TokenSpec {
+        name: was.name.clone(),
+        power: was.pt.map_or(0, |pt| pt.power),
+        toughness: was.pt.map_or(0, |pt| pt.toughness),
+        colors: was.colors,
+        types: was.types,
+        supertypes: was.supertypes,
+        subtypes: was.subtypes.iter().copied().collect(),
+        type_line: String::new(),
+        keywords: was.keywords.iter().copied().collect(),
+        tapped: false,
+        quoted_abilities: Vec::new(),
+        legendary: false,
+    };
+    if let Some(m) = changes {
+        looks.types = m.set_types.unwrap_or(looks.types) | m.add_types;
+        if let Some(only) = &m.set_subtypes {
+            looks.subtypes = only.iter().copied().collect();
+        }
+        looks.subtypes.extend(m.add_subtypes.iter().copied());
+        looks.colors = m.set_colors.unwrap_or(looks.colors) | m.add_colors;
+        looks.supertypes = (looks.supertypes | m.add_supertypes) - m.remove_supertypes;
+    }
+    looks.legendary = looks
+        .supertypes
+        .contains(magic_ir::SupertypeMask::LEGENDARY);
+    looks
+}
+
 pub(crate) fn exec_copy_permanent(
     state: &mut GameState,
     step: &EffectStep,
@@ -1178,7 +1216,6 @@ pub(crate) fn exec_copy_permanent(
     } else {
         resolve_step_amount(state, step, 1).max(0) as usize
     };
-    let to_copy = ids.iter().flat_map(|&id| std::iter::repeat_n(id, each));
     let mut made = Vec::new();
     let mut changes = copy_mod.as_deref().cloned();
     if *not_legendary {
@@ -1191,6 +1228,29 @@ pub(crate) fn exec_copy_permanent(
         m.toughness = Some(toughness);
     }
     let tapped = *tapped || *tapped_and_attacking;
+    // They're created like any other token, so there may be twice as many.
+    let mut to_copy = Vec::new();
+    for &id in &ids {
+        let source = vm_source(state);
+        let opts = CreateTokenOptions {
+            tapped,
+            attacking: false,
+            created_by_source: source,
+            owner: Some(ctrl),
+        };
+        let looks = as_a_token(state, id, changes.as_ref());
+        let out =
+            replace::resolve_create_token(state, ctrl, Some(looks), each as u32, source, opts)?;
+        let out = ask::decided(state, out)?;
+        if let crate::state::ReplaceableEventKind::CreateToken { count, .. } = out.event
+            && !out.mods.skipped
+        {
+            if out.mods.replace_tokens.is_empty() {
+                to_copy.extend(std::iter::repeat_n(id, count as usize));
+            }
+            made.extend(tokens_besides(state, ctrl, &out)?);
+        }
+    }
     for target in to_copy {
         let there = state.object(target).map(|o| o.zone);
         let changes = changes.clone();

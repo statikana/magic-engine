@@ -188,6 +188,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         pending_triggers: _,
         delayed_triggers,
         pending_reflexive_triggers: _,
+        mana_to_choose: _,
         stack_trigger_meta: _,
         pending_trigger_order: _,
         triggered_once_this_turn: _,

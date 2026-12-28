@@ -1132,6 +1132,10 @@ pub fn active_stack_spell_ability<'a>(
     if opts.is_face_down {
         return None;
     }
+    if opts.fused || opts.copiable_state.is_some_and(|c| c.fused) {
+        let card = opts.copiable_state.map_or(card_def, |c| c.card_def);
+        return db.get(card)?.faces.first()?.fused_spell_spec.as_deref();
+    }
     let view = resolve_object_faces(db, card_def, opts)?;
     if view.active_face_indices.len() != 1 {
         return None;
@@ -1709,6 +1713,7 @@ mod tests {
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         }

@@ -285,7 +285,8 @@ impl Mentions {
             }
             Some(TriggerSubject::AttachedTo) => {
                 before.extend([itself, event(CardTypeMask::empty())]);
-                if !gone {
+                // What's dealt damage may be dead by then, and the Equipment on nothing.
+                if !gone && t.event != EventKind::DealtDamage {
                     let host = Is {
                         zone: Some(Zone::Battlefield),
                         ..Is::default()

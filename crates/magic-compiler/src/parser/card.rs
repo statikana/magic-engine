@@ -1099,6 +1099,7 @@ pub(crate) fn compile_faces_and_say(
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         }]
@@ -1147,6 +1148,18 @@ pub(crate) fn compile_faces_and_say(
             *ab = unsupported_ability(UnsupportedReason::Unparsed, text, span, vec![span]);
         }
         f.abilities = abilities;
+    }
+    let has_fuse = |f: &FaceDef| {
+        f.abilities.iter().any(|a| match a {
+            AbilityDef::Keyword(k) => interner.keyword_name(k.keyword.keyword) == Some("fuse"),
+            _ => false,
+        })
+    };
+    if faces.iter().any(has_fuse) && !super::fuse::fuse(layout, &mut faces) {
+        let span = Span::default();
+        let why = UnsupportedReason::Unparsed;
+        let left_out = unsupported_ability(why, "Fuse".into(), span, vec![span]);
+        faces[0].abilities.push(left_out);
     }
     let fully_supported = faces.iter().all(|f| {
         !f.abilities
@@ -1249,6 +1262,7 @@ fn compile_single_face_with_quoted(
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         });
@@ -1818,6 +1832,7 @@ fn compile_single_face_with_quoted(
         has_read_ahead: ctx.has_read_ahead,
         prototype_spec: ctx.prototype_spec,
         cleaved_spell_spec,
+        fused_spell_spec: None,
         gift_promised_spell_spec,
         counts_which_mana: false,
     })

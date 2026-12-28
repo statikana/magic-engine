@@ -455,6 +455,9 @@ pub fn remap_face_ids(
     for ab in &mut face.abilities {
         remap_ability_ids(ab, remapper)?;
     }
+    if let Some(sp) = &mut face.fused_spell_spec {
+        remap_spell_ability_ids(sp, remapper)?;
+    }
     if let Some(sp) = &mut face.cleaved_spell_spec {
         remap_spell_ability_ids(sp, remapper)?;
     }
@@ -2289,8 +2292,12 @@ fn remap_effect_op_ids(
                 keep_max_mana_value,
                 play_from_exile,
                 destination_buckets,
+                one_of_each,
                 ..
             } = spec.as_mut();
+            for f in one_of_each {
+                remap_object_filter_ids(f, remapper)?;
+            }
             if let Some(f) = keep_filter {
                 remap_object_filter_ids(f, remapper)?;
             }

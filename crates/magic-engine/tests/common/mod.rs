@@ -425,6 +425,7 @@ impl FaceDraft {
             has_read_ahead: self.has_read_ahead,
             prototype_spec: self.prototype_spec,
             cleaved_spell_spec: self.cleaved_spell_spec,
+            fused_spell_spec: None,
             gift_promised_spell_spec: self.gift_promised_spell_spec,
             counts_which_mana: false,
         }

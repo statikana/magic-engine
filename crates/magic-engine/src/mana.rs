@@ -1817,7 +1817,171 @@ enum ManaPreActivation {
     },
 }
 
+/// Uses it, and asks for the colors of mana that can be of any.
 pub(crate) fn activate_mana_ability_with_bundle(
+    state: &mut GameState,
+    player: PlayerId,
+    object: ObjectId,
+    ability_index: u16,
+    chosen_color: Option<ManaColor>,
+    bundle_index: Option<usize>,
+) -> Result<ManaActivationOutcome, EngineError> {
+    // One color can't be said ahead for mana that can be of several.
+    let mixes = mana_ability_now(state, player, object, ability_index).is_ok_and(|(act, _)| {
+        let mixed = |s: &magic_ir::EffectStep| {
+            matches!(
+                s.op,
+                EffectOp::AddMana {
+                    production: ManaProduction::Combination { .. },
+                    ..
+                }
+            )
+        };
+        act.effect.iter().any(mixed)
+    });
+    let color = chosen_color.filter(|_| !mixes);
+    let made = use_mana_ability(state, player, object, ability_index, color, bundle_index)?;
+    ask_colors(state, object, ability_index, made)
+}
+
+/// The next color to be said for `mana_to_choose`, once the ability has been used.
+fn ask_colors(
+    state: &mut GameState,
+    object: ObjectId,
+    ability_index: u16,
+    made: ManaActivationOutcome,
+) -> Result<ManaActivationOutcome, EngineError> {
+    if matches!(made, ManaActivationOutcome::Paused { .. }) {
+        return Ok(made);
+    }
+    while let Some(next) = state.mana_to_choose_mut().first() {
+        let (chooser, colors) = (next.player, colors_from_mask(next.colors));
+        if colors.len() < 2 {
+            say_color(state, colors.first().copied().unwrap_or(ManaColor::C))?;
+            continue;
+        }
+        let prompt_id = state.allocate_prompt_id();
+        let request = ChoiceRequest::ChooseMode {
+            prompt_id,
+            option_count: colors.len() as u16,
+            min: 1,
+            max: 1,
+        };
+        let owner = PromptOwner::ManaAbility(ManaAbilityPromptState {
+            made_already: true,
+            source: object,
+            ability_index,
+            controller: chooser,
+            single_colors: colors,
+            bundle_options: Vec::new(),
+            resume_decision: state.decision().clone(),
+            resume_priority_player: state.priority_player(),
+        });
+        state.set_pending_prompt(Some(PendingPromptContext {
+            prompt_id,
+            chooser,
+            request: request.clone(),
+            owner,
+        }));
+        state.set_decision(DecisionState::Prompt { request });
+        state.set_priority_player(chooser);
+        return Ok(ManaActivationOutcome::Paused { prompt_id, chooser });
+    }
+    Ok(ManaActivationOutcome::Produced)
+}
+
+/// Adds the first of `mana_to_choose` in this color: one of it, or all if they're of one color.
+pub(crate) fn say_color(state: &mut GameState, color: ManaColor) -> Result<(), EngineError> {
+    let Some(next) = state.mana_to_choose_mut().first_mut() else {
+        return Ok(());
+    };
+    let n = if next.each { 1 } else { next.n };
+    next.n = next.n.saturating_sub(n);
+    let of = next.clone();
+    if of.n == 0 {
+        state.mana_to_choose_mut().remove(0);
+    }
+    add_mana_from_production(
+        state,
+        of.player,
+        of.source,
+        &ManaProduction::Fixed {
+            symbols: smallvec::smallvec![color],
+        },
+        of.restriction,
+        of.restriction_spec.as_deref(),
+        of.retain_until_eot,
+        of.delayed_rider.as_deref(),
+        None,
+        n,
+    )?;
+    Ok(())
+}
+
+/// While paying automatically nobody is asked: what the spell still needs comes first.
+pub(crate) fn say_colors_for_the_cost(state: &mut GameState) -> Result<(), EngineError> {
+    while let Some(next) = state.mana_to_choose_mut().first() {
+        let (player, colors) = (next.player, colors_from_mask(next.colors));
+        let pool = state.player(player).map_or([0; 6], |p| p.mana_pool);
+        let plan = state.casting().and_then(|c| c.payment_plan.as_ref());
+        let needs = |c: ManaColor| {
+            let pips = plan.map_or(0, |p| {
+                let of = |pip: &&ManaPip| matches!(pip, ManaPip::Colored { color } if *color == c);
+                p.remaining_mana.pips.iter().filter(of).count()
+            });
+            pips as u32 > pool[color_to_index(c)]
+        };
+        let wanted = colors.iter().copied().find(|&c| needs(c));
+        let color = wanted.or(colors.first().copied()).unwrap_or(ManaColor::C);
+        say_color(state, color)?;
+    }
+    Ok(())
+}
+
+/// The colors there are to choose from for this mana. None if there's no choice.
+pub(crate) fn colors_to_say(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+    production: &ManaProduction,
+) -> SmallVec<[ManaColor; 6]> {
+    let cache = state.evaluate_board();
+    let chosen = source.and_then(|s| state.rare(s)?.chosen_color);
+    let all = match (production, source) {
+        (ManaProduction::Choice { kind, colors }, Some(s)) => {
+            choice_colors_for_kind_cached(state, player, s, *kind, *colors, 0, cache)
+        }
+        (
+            ManaProduction::Choice {
+                kind: ManaChoiceKind::Any,
+                ..
+            },
+            None,
+        ) => SmallVec::from_slice(&FIVE_COLORS),
+        (ManaProduction::Choice { colors, .. }, None) => colors_from_mask(*colors),
+        (ManaProduction::Combination { any_color, colors }, _) => {
+            colors_from_mask(match any_color {
+                true => ColorMask::ALL_COLORS,
+                false => *colors,
+            })
+        }
+        (ManaProduction::ChosenColorAmount { .. }, _) if chosen.is_none() => {
+            SmallVec::from_slice(&FIVE_COLORS)
+        }
+        (
+            ManaProduction::OrChosenColor { .. }
+            | ManaProduction::FromExiledColors
+            | ManaProduction::LandProducedTypes,
+            Some(s),
+        ) => colors_from_mask(production_color_mask_cached(
+            state, player, s, production, 0, cache,
+        )),
+        _ => SmallVec::new(),
+    };
+    if all.len() < 2 { SmallVec::new() } else { all }
+}
+
+pub(crate) fn use_mana_ability(
     state: &mut GameState,
     player: PlayerId,
     object: ObjectId,
@@ -2019,6 +2183,7 @@ pub(crate) fn activate_mana_ability_with_bundle(
                 chooser: player,
                 request: request.clone(),
                 owner: PromptOwner::ManaAbility(ManaAbilityPromptState {
+                    made_already: false,
                     source: object,
                     ability_index,
                     controller: player,
@@ -2085,16 +2250,6 @@ fn detect_mana_choice_options_cached(
             ManaProduction::Bundles { options } => {
                 if options.len() > 1 {
                     return Some((SmallVec::new(), options.clone()));
-                }
-            }
-            ManaProduction::Combination { any_color, colors } => {
-                let cs = if *any_color {
-                    SmallVec::from_slice(&FIVE_COLORS)
-                } else {
-                    colors_from_mask(*colors)
-                };
-                if cs.len() > 1 {
-                    return Some((cs, Vec::new()));
                 }
             }
             ManaProduction::OrChosenColor { colors } => {
@@ -2166,6 +2321,7 @@ pub fn resume_mana_color_choice(
         Some(c)
     };
     let chosen_bundle = mp.bundle_options.get(idx).cloned();
+    let made_already = mp.made_already;
     let source = mp.source;
     let ability_index = mp.ability_index;
     let controller = mp.controller;
@@ -2175,6 +2331,16 @@ pub fn resume_mana_color_choice(
     state.take_pending_prompt();
     state.set_decision(resume_decision);
     state.set_priority_player(resume_priority);
+
+    if made_already {
+        say_color(state, chosen_color.unwrap_or(ManaColor::C))?;
+        return ask_colors(
+            state,
+            source,
+            ability_index,
+            ManaActivationOutcome::Produced,
+        );
+    }
 
     let (act_clone, is_land) = mana_ability_now(state, controller, source, ability_index)?;
 
@@ -2190,7 +2356,7 @@ pub fn resume_mana_color_choice(
         .zip(chosen_bundle)
         .and_then(|(all, b)| all.iter().position(|o| *o == b))
         .unwrap_or(idx);
-    pay_and_make_mana(
+    let made = pay_and_make_mana(
         state,
         controller,
         source,
@@ -2199,7 +2365,8 @@ pub fn resume_mana_color_choice(
         chosen_color,
         Some(idx),
         is_land,
-    )
+    )?;
+    ask_colors(state, source, ability_index, made)
 }
 
 /// Asks what to sacrifice, tap or discard for it, where there's a choice. Then it's done.
@@ -2246,15 +2413,11 @@ pub(crate) fn make_mana_after_all(
     else {
         return Err(EngineError::IllegalAction("that wasn't for mana".into()));
     };
-    let (act, is_land) = mana_ability_now(state, payment.payer, payment.source, ability_index)?;
-    make_mana(
-        state,
-        payment,
-        ability_index,
-        &act,
-        is_land,
-        (color, bundle),
-    )
+    let object = payment.source;
+    let (act, is_land) = mana_ability_now(state, payment.payer, object, ability_index)?;
+    let colors = (color, bundle);
+    let made = make_mana(state, payment, ability_index, &act, is_land, colors)?;
+    ask_colors(state, object, ability_index, made)
 }
 
 fn mana_ability_now(
@@ -2400,6 +2563,26 @@ fn make_mana(
                 retain_until_eot,
                 delayed_rider,
             } => {
+                if let ManaProduction::Combination { any_color, colors } = production
+                    && chosen_color.is_none()
+                {
+                    let next = crate::state::ManaToChoose {
+                        player: recipient,
+                        source: Some(object),
+                        colors: match any_color {
+                            true => ColorMask::ALL_COLORS,
+                            false => *colors,
+                        },
+                        n: step_mult,
+                        each: true,
+                        restriction: *restriction,
+                        restriction_spec: restriction_spec.clone(),
+                        retain_until_eot: *retain_until_eot,
+                        delayed_rider: delayed_rider.clone(),
+                    };
+                    state.mana_to_choose_mut().push(next);
+                    continue;
+                }
                 let effective_prod = match (production, bundle_idx) {
                     (ManaProduction::Bundles { options }, Some(bidx)) => {
                         if let Some(chosen_bundle) = options.get(bidx) {
@@ -4750,6 +4933,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -4782,6 +4966,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5038,6 +5223,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5085,6 +5271,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5185,6 +5372,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5273,6 +5461,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -6189,6 +6378,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -6289,6 +6479,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -6579,6 +6770,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -6668,6 +6860,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -6985,6 +7178,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7071,6 +7265,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7158,6 +7353,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7494,6 +7690,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7553,6 +7750,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7806,6 +8004,7 @@ mod tests {
                         has_read_ahead: false,
                         prototype_spec: None,
                         cleaved_spell_spec: None,
+                        fused_spell_spec: None,
                         gift_promised_spell_spec: None,
                         counts_which_mana: false,
                     }],
@@ -7883,6 +8082,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

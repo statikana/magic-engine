@@ -115,7 +115,11 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 }
             }
             // The same spell, cast another way: cleave, overload, with a gift.
-            for other in [&face.cleaved_spell_spec, &face.gift_promised_spell_spec] {
+            for other in [
+                &face.cleaved_spell_spec,
+                &face.gift_promised_spell_spec,
+                &face.fused_spell_spec,
+            ] {
                 if let Some(spell) = other
                     && says_something_unread(spell)
                 {

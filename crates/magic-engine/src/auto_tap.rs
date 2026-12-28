@@ -1497,14 +1497,16 @@ pub fn execute_auto_tap_plan(
         ));
     }
     for step in &plan.steps {
-        match mana::activate_mana_ability_with_bundle(
+        let made = mana::use_mana_ability(
             state,
             player,
             step.object,
             step.ability_index,
             step.chosen_color,
             step.bundle_index.map(usize::from),
-        )? {
+        )?;
+        mana::say_colors_for_the_cost(state)?;
+        match made {
             mana::ManaActivationOutcome::Produced => {}
             mana::ManaActivationOutcome::Paused { .. } => {
                 return Err(EngineError::IllegalAction(
@@ -1601,6 +1603,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1792,6 +1795,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1988,6 +1992,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2076,6 +2081,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2382,6 +2388,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2428,6 +2435,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2458,6 +2466,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2488,6 +2497,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2690,6 +2700,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2749,6 +2760,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2804,6 +2816,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2861,6 +2874,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3134,6 +3148,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3429,6 +3444,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

@@ -39,6 +39,8 @@ pub struct EffectiveCostBreakdown {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    /// How much of the generic mana tapped artifacts and creatures can pay for.
+    pub waterbend: u32,
     pub x_spend_colors: ColorMask,
     pub x_colored_only: bool,
     pub x_max_one_per_color: bool,
@@ -779,6 +781,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         }
     }
 
+    let waterbend = take_waterbend(&mut non_mana_costs, &mut additional_mana, x_value);
+
     let mut acc = CostDeltaAccumulator {
         generic_reduction: affinity_reduction,
         ..Default::default()
@@ -1007,6 +1011,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         allows_improvise,
         allows_delve,
         allows_emerge,
+        waterbend,
         x_spend_colors,
         x_colored_only,
         x_max_one_per_color,
@@ -1014,6 +1019,21 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         defiler_phyrexian_available,
         commander_tax_as_life_available,
     })
+}
+
+/// Waterbending is paid with mana, and each untapped artifact and creature can pay for {1} of it (CR
+/// 701.67). Gives how much of it there is.
+fn take_waterbend(costs: &mut Vec<CostDef>, mana: &mut ManaCost, x: Option<u32>) -> u32 {
+    let mut n = 0;
+    costs.retain(|c| {
+        let CostDef::Waterbend { cost } = c else {
+            return true;
+        };
+        add_mana_cost(mana, cost);
+        n += cost.generic + x.unwrap_or(0) * u32::from(cost.x_count);
+        false
+    });
+    n
 }
 
 pub fn compute_effective_ability_cost(
@@ -1076,6 +1096,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
             allows_improvise: false,
             allows_delve: false,
             allows_emerge: false,
+            waterbend: 0,
             x_spend_colors: ColorMask::empty(),
             x_colored_only: false,
             x_max_one_per_color: false,
@@ -1107,6 +1128,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
             other => non_mana_costs.push(other.clone()),
         }
     }
+    let waterbend = take_waterbend(&mut non_mana_costs, &mut base_mana, x_value);
 
     if let Some(xv) = x_value
         && base_mana.x_count > 0
@@ -1265,6 +1287,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
         allows_improvise: false,
         allows_delve: false,
         allows_emerge: false,
+        waterbend,
         x_spend_colors,
         x_colored_only,
         x_max_one_per_color,
@@ -1558,6 +1581,7 @@ pub(crate) struct CostAidCaps {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    pub waterbend: u32,
 }
 
 impl CostAidCaps {
@@ -1567,11 +1591,16 @@ impl CostAidCaps {
             allows_improvise: bd.allows_improvise,
             allows_delve: bd.allows_delve,
             allows_emerge: bd.allows_emerge,
+            waterbend: bd.waterbend,
         }
     }
 
     pub(crate) fn any(self) -> bool {
-        self.allows_convoke || self.allows_improvise || self.allows_delve || self.allows_emerge
+        self.allows_convoke
+            || self.allows_improvise
+            || self.allows_delve
+            || self.allows_emerge
+            || self.waterbend > 0
     }
 }
 
@@ -2901,7 +2930,7 @@ fn can_pay_mana_with_cost_aids_cached(
             }
         }
 
-        if !aids.allows_convoke && !aids.allows_improvise {
+        if !aids.allows_convoke && !aids.allows_improvise && aids.waterbend == 0 {
             continue;
         }
 
@@ -2926,7 +2955,9 @@ fn can_pay_mana_with_cost_aids_cached(
                 continue;
             }
             let can_convoke = aids.allows_convoke && ev.types.contains(CardTypeMask::CREATURE);
-            let can_improvise = aids.allows_improvise && ev.types.contains(CardTypeMask::ARTIFACT);
+            let bends = CardTypeMask::ARTIFACT | CardTypeMask::CREATURE;
+            let can_improvise = aids.allows_improvise && ev.types.contains(CardTypeMask::ARTIFACT)
+                || aids.waterbend > 0 && ev.types.intersects(bends);
             if !can_convoke && !can_improvise {
                 continue;
             }
@@ -2954,6 +2985,9 @@ fn can_pay_mana_with_cost_aids_cached(
             });
         }
         aid_cands.sort_by_key(|c| (c.is_mana_source, c.in_reserved));
+        if aids.waterbend > 0 && !aids.allows_convoke && !aids.allows_improvise {
+            aid_cands.truncate(aids.waterbend as usize);
+        }
         let mut used = vec![false; aid_cands.len()];
         let mut node_budget = 128usize;
         let mut auto_tap_budget = 16usize;
@@ -7504,6 +7538,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7542,6 +7577,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -7921,6 +7957,7 @@ mod tests {
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
             waterbend_tapped: SmallVec::new(),
+            waterbend: 0,
             sacrificed_lki: Vec::new(),
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
@@ -8015,6 +8052,7 @@ mod tests {
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
             waterbend_tapped: SmallVec::new(),
+            waterbend: 0,
             sacrificed_lki: Vec::new(),
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
@@ -8674,6 +8712,7 @@ mod tests {
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
             waterbend_tapped: SmallVec::new(),
+            waterbend: 0,
             sacrificed_lki: Vec::new(),
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
@@ -9215,6 +9254,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -9524,6 +9564,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -9834,6 +9875,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -9938,6 +9980,7 @@ mod tests {
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
             waterbend_tapped: SmallVec::new(),
+            waterbend: 0,
             sacrificed_lki: Vec::new(),
             revealed_cards: Vec::new(),
             revealed_card_defs: Vec::new(),
@@ -10072,6 +10115,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

@@ -4682,6 +4682,20 @@ fn execute_inline_mana_trigger(state: &mut GameState, t: &PendingTrigger) {
             continue;
         }
 
+        // Whoever gets it says the color once the land's own mana is there.
+        let to_choose = |state: &mut GameState, colors, n, each| {
+            state.mana_to_choose_mut().push(crate::state::ManaToChoose {
+                player: recipient,
+                source: Some(t.source),
+                colors,
+                n,
+                each,
+                restriction: *restriction,
+                restriction_spec: restriction_spec.clone(),
+                retain_until_eot: *retain_until_eot,
+                delayed_rider: delayed_rider.clone(),
+            });
+        };
         match production {
             ManaProduction::Fixed { symbols } => {
                 for &sym in symbols {
@@ -4694,26 +4708,21 @@ fn execute_inline_mana_trigger(state: &mut GameState, t: &PendingTrigger) {
                 }
             }
             ManaProduction::Choice { kind, colors } => {
-                let chosen = match kind {
-                    ManaChoiceKind::ChosenColor => state
-                        .rare(t.source)
-                        .and_then(|r| r.chosen_color)
-                        .or_else(|| {
-                            t.is_look_back
-                                .then_some(t.source_lki.chosen_color)
-                                .flatten()
+                let produced = t.last_tapped_mana_colors.iter();
+                let colors = match kind {
+                    ManaChoiceKind::ChosenColor => {
+                        let now = state.rare(t.source).and_then(|r| r.chosen_color);
+                        now.or(t.source_lki.chosen_color).unwrap_or(ColorMask::C)
+                    }
+                    ManaChoiceKind::EventProducedColors | ManaChoiceKind::EventProducedTypes => {
+                        produced.fold(ColorMask::empty(), |all, &c| {
+                            all | ColorMask::from_mana_color(c)
                         })
-                        .and_then(first_mana_color_from_mask)
-                        .unwrap_or(ManaColor::C),
-                    ManaChoiceKind::EventProducedColors | ManaChoiceKind::EventProducedTypes => t
-                        .last_tapped_mana_colors
-                        .first()
-                        .copied()
-                        .unwrap_or(ManaColor::C),
-                    ManaChoiceKind::Any => ManaColor::W,
-                    _ => first_mana_color_from_mask(*colors).unwrap_or(ManaColor::C),
+                    }
+                    ManaChoiceKind::Any => ColorMask::ALL_COLORS,
+                    _ => *colors,
                 };
-                add_mana_color(state, recipient, chosen, mult);
+                to_choose(state, colors, mult, false);
             }
             ManaProduction::ChosenColorAmount { amount } => {
                 let chosen_opt = state
@@ -4776,12 +4785,11 @@ fn execute_inline_mana_trigger(state: &mut GameState, t: &PendingTrigger) {
                 }
             }
             ManaProduction::Combination { any_color, colors } => {
-                let c = if *any_color {
-                    ManaColor::W
-                } else {
-                    first_mana_color_from_mask(*colors).unwrap_or(ManaColor::C)
+                let colors = match any_color {
+                    true => ColorMask::ALL_COLORS,
+                    false => *colors,
                 };
-                add_mana_color(state, recipient, c, mult);
+                to_choose(state, colors, mult, true);
             }
             ManaProduction::LandProducedTypes
             | ManaProduction::FromExiledColors
@@ -5618,6 +5626,7 @@ mod tests {
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         }
@@ -10076,7 +10085,7 @@ mod tests {
             [1, 1, 0, 0, 0, 0]
         );
 
-        // 5. Choice { kind: Any, colors: empty } with step.amount = 2 -> [2, 0, 0, 0, 0, 0] (W, not C)
+        // 5. Choice { kind: Any, colors: empty } with step.amount = 2: two of a color still to be said
         state.player_mut(PlayerId(0)).unwrap().mana_pool = [0; 6];
         let any_step = make_step(
             ManaProduction::Choice {
@@ -10086,10 +10095,10 @@ mod tests {
             2,
         );
         execute_inline_mana_trigger(&mut state, &make_pt(5, any_step, base_lki.clone(), false));
-        assert_eq!(
-            state.player(PlayerId(0)).unwrap().mana_pool,
-            [2, 0, 0, 0, 0, 0]
-        );
+        assert_eq!(state.player(PlayerId(0)).unwrap().mana_pool, [0; 6]);
+        let asked = state.mana_to_choose_mut().remove(0);
+        assert_eq!((asked.player, asked.n), (PlayerId(0), 2));
+        assert_eq!(asked.colors, ColorMask::ALL_COLORS);
 
         // 6. ChosenColorAmount(Devotion { W }) with chosen_color = G and {G}{G} creature -> [0, 0, 0, 0, 2, 0]
         state.player_mut(PlayerId(0)).unwrap().mana_pool = [0; 6];

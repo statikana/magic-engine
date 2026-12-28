@@ -48,6 +48,18 @@ pub(crate) fn tidy(steps: &mut Vec<EffectStep>) {
     }
 }
 
+/// The same names in two lists of steps are two different things.
+pub(crate) fn apart(steps: &mut Value, prefix: &str) {
+    each(steps, &mut |m| {
+        if let Some(Value::String(name)) = m.get_mut("bind_as") {
+            name.insert_str(0, prefix);
+        }
+        if let Some(name) = asked_for(m) {
+            name.insert_str(0, prefix);
+        }
+    });
+}
+
 fn asked_for(m: &mut Map<String, Value>) -> Option<&mut String> {
     let (what, name) = match m.contains_key("binding") {
         true => ("binding", "name"),

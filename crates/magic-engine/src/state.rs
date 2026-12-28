@@ -1373,6 +1373,9 @@ pub struct PendingCostPaymentPlan {
     pub delve_exiled: SmallVec<[ObjectId; 4]>,
     pub emerge_sacrificed: Option<ObjectId>,
     pub waterbend_tapped: SmallVec<[ObjectId; 4]>,
+    /// How many can be tapped to waterbend.
+    #[serde(default)]
+    pub waterbend: u32,
     #[serde(with = "vec_arc_serde")]
     pub sacrificed_lki: Vec<Arc<LkiSnapshot>>,
     pub revealed_cards: Vec<ObjectId>,
@@ -1525,6 +1528,9 @@ pub struct CostPaymentPromptState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaAbilityPromptState {
+    /// The ability has been used, and this is about the first of `mana_to_choose`.
+    #[serde(default)]
+    pub made_already: bool,
     pub source: ObjectId,
     pub ability_index: u16,
     pub controller: PlayerId,
@@ -1532,6 +1538,22 @@ pub struct ManaAbilityPromptState {
     pub bundle_options: Vec<SmallVec<[ManaColor; 3]>>,
     pub resume_decision: DecisionState,
     pub resume_priority_player: PlayerId,
+}
+
+/// Mana whose color is still to be said: "in any combination of colors", or what an Aura adds when its
+/// land is tapped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManaToChoose {
+    pub player: PlayerId,
+    pub source: Option<ObjectId>,
+    pub colors: ColorMask,
+    pub n: u32,
+    /// Each one can be of another color.
+    pub each: bool,
+    pub restriction: Option<magic_ir::ManaRestrictionTag>,
+    pub restriction_spec: Option<Box<magic_ir::ManaSpendingRestriction>>,
+    pub retain_until_eot: bool,
+    pub delayed_rider: Option<Box<magic_ir::DelayedTriggerPayload>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2241,6 +2263,8 @@ pub struct GameStateSnapshot {
     pub pending_triggers: Vec<crate::triggers::PendingTrigger>,
     pub delayed_triggers: Vec<crate::triggers::DelayedTriggerEntry>,
     pub pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
+    #[serde(default)]
+    pub mana_to_choose: Vec<ManaToChoose>,
     pub stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pub pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     pub triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2320,6 +2344,7 @@ pub struct GameState {
     pending_triggers: Vec<crate::triggers::PendingTrigger>,
     delayed_triggers: Vec<crate::triggers::DelayedTriggerEntry>,
     pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
+    mana_to_choose: Vec<ManaToChoose>,
     stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2395,6 +2420,7 @@ impl Clone for GameState {
             pending_triggers: self.pending_triggers.clone(),
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
+            mana_to_choose: self.mana_to_choose.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -2560,6 +2586,7 @@ impl GameState {
             pending_triggers: Vec::new(),
             delayed_triggers: Vec::new(),
             pending_reflexive_triggers: Vec::new(),
+            mana_to_choose: Vec::new(),
             stack_trigger_meta: Vec::new(),
             pending_trigger_order: None,
             triggered_once_this_turn: Vec::new(),
@@ -3321,6 +3348,15 @@ impl GameState {
     }
 
     #[inline]
+    /// Mana that's there once its color has been said, the next one first.
+    pub fn mana_to_choose(&self) -> &[ManaToChoose] {
+        &self.mana_to_choose
+    }
+
+    pub(crate) fn mana_to_choose_mut(&mut self) -> &mut Vec<ManaToChoose> {
+        &mut self.mana_to_choose
+    }
+
     pub fn pending_reflexive_triggers(&self) -> &[crate::triggers::PendingReflexiveTrigger] {
         &self.pending_reflexive_triggers
     }
@@ -4518,6 +4554,7 @@ impl GameState {
             pending_triggers: self.pending_triggers.clone(),
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
+            mana_to_choose: self.mana_to_choose.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -4592,6 +4629,7 @@ impl GameState {
             pending_triggers: snap.pending_triggers,
             delayed_triggers: snap.delayed_triggers,
             pending_reflexive_triggers: snap.pending_reflexive_triggers,
+            mana_to_choose: snap.mana_to_choose,
             stack_trigger_meta: snap.stack_trigger_meta,
             pending_trigger_order: snap.pending_trigger_order,
             triggered_once_this_turn: snap.triggered_once_this_turn,
@@ -4844,6 +4882,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -5150,8 +5189,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 2900,
-            "GameState size {} exceeded 2900 B",
+            std::mem::size_of::<GameState>() <= 2950,
+            "GameState size {} exceeded 2950 B",
             std::mem::size_of::<GameState>()
         );
 
@@ -5279,6 +5318,7 @@ mod tests {
                 delve_exiled: SmallVec::new(),
                 emerge_sacrificed: None,
                 waterbend_tapped: SmallVec::new(),
+                waterbend: 0,
                 sacrificed_lki: vec![],
                 revealed_cards: vec![],
                 revealed_card_defs: vec![],
