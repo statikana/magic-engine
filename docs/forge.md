@@ -11,7 +11,7 @@ It lists the cards that differ, with what sets the nearest result apart. The 2,1
 
 | | Same | Different |
 |---|---|---|
-| cast | 1,978 | 30, at first 111 |
+| cast | 1,978 | 29, at first 111 |
 | die | 887 | 2 |
 | use | 329 | 3 |
 | round | 2,030 | 11 |
