@@ -291,3 +291,167 @@ fn a_stolen_creature_is_mine() {
     assert!(t.on_table(ME, "t_bear").is_some());
     assert!(t.on_table(THEM, "t_bear").is_none());
 }
+
+/// These on top of my library, the first one at the very top.
+fn stack_library(t: &mut Table, ids: &[&str]) {
+    for id in ids.iter().rev() {
+        t.cast(ME, "t_top", vec![]);
+        t.settle();
+        let card = t.in_hand(ME, id);
+        t.say(ChoiceAnswer::PickObject { id: card });
+        t.finish();
+    }
+}
+
+fn digging(text: &str, line: &str, cost: &str) -> Table {
+    let it = magic_compiler::RawCardInput {
+        mana_cost: cost.into(),
+        power: Some("1".into()),
+        toughness: Some("1".into()),
+        ..card("t_it", "Test It", "{0}", line, text)
+    };
+    let sorcery =
+        |id: &str, name: &str, cost: &str, text: &str| card(id, name, cost, "Sorcery", text);
+    let cards = [
+        bear(),
+        it,
+        sorcery(
+            "t_top",
+            "Test Top",
+            "{0}",
+            "Put a card from your hand on top of your library.",
+        ),
+        sorcery("t_lots", "Test Lots", "{0}", "Add {C}{C}{C}{C}{C}."),
+        sorcery("t_two", "Test Two", "{2}", "You gain 10 life."),
+        sorcery("t_five", "Test Five", "{5}", "You gain 100 life."),
+        card("t_land", "Forest", "", "Basic Land — Forest", ""),
+    ];
+    let hand = [
+        "t_it", "t_top", "t_top", "t_top", "t_lots", "t_two", "t_five", "t_land",
+    ];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    stack_library(&mut t, &["t_land", "t_five", "t_two"]);
+    t
+}
+
+fn library(t: &Table) -> usize {
+    t.drv.session.state().player(ME).unwrap().library.len()
+}
+
+/// CR 702.85a: over the land and what costs as much, to the first that costs less. That's cast before
+/// the spell with cascade resolves, and the others go to the bottom.
+#[test]
+fn cascade() {
+    for cast in [true, false] {
+        let mut t = digging("Cascade", "Creature — Bear", "{5}");
+        t.play(ME, "t_lots", vec![]);
+        let (life, cards) = (t.life(ME), library(&t));
+        t.cast(ME, "t_it", vec![]);
+        while matches!(t.drv.decision(), DecisionState::Priority) {
+            t.drv.pass_priority();
+        }
+        assert!(
+            t.on_table(ME, "t_it").is_none(),
+            "the spell is still waiting"
+        );
+        let exile = &t.drv.session.state().player(ME).unwrap().exile;
+        assert_eq!(exile.len(), 3);
+        let hit = *exile.last().unwrap();
+        t.say(if cast {
+            ChoiceAnswer::PickObject { id: hit }
+        } else {
+            ChoiceAnswer::DonePicking
+        });
+        t.finish();
+        let gained = if cast { 10 } else { 0 };
+        assert_eq!(t.life(ME), life + gained);
+        assert_eq!(library(&t), cards - usize::from(cast));
+        assert!(t.drv.session.state().player(ME).unwrap().exile.is_empty());
+        assert!(t.on_table(ME, "t_it").is_some());
+    }
+}
+
+/// CR 701.57a: up to that much, and into the hand when it isn't cast.
+#[test]
+fn discover() {
+    for cast in [true, false] {
+        let mut t = digging("When ~ enters, discover 4.", "Creature — Bear", "{0}");
+        let (life, cards, hand) = (t.life(ME), library(&t), t.hand(ME));
+        t.play(ME, "t_it", vec![]);
+        let hit = *t
+            .drv
+            .session
+            .state()
+            .player(ME)
+            .unwrap()
+            .exile
+            .last()
+            .unwrap();
+        t.say(if cast {
+            ChoiceAnswer::PickObject { id: hit }
+        } else {
+            ChoiceAnswer::DonePicking
+        });
+        t.finish();
+        assert_eq!(t.life(ME), life + if cast { 10 } else { 0 });
+        assert_eq!(t.hand(ME), hand - usize::from(cast));
+        assert_eq!(library(&t), cards - 1);
+    }
+}
+
+/// "By paying life equal to its mana value rather than paying its mana cost."
+#[test]
+fn for_life() {
+    let text = "When ~ enters, exile cards from the top of your library until you exile a nonland card. You may cast that card by paying life equal to the spell's mana value rather than paying its mana cost.";
+    let mut t = digging(text, "Creature — Bear", "{0}");
+    let life = t.life(ME);
+    t.play(ME, "t_it", vec![]);
+    let hit = *t
+        .drv
+        .session
+        .state()
+        .player(ME)
+        .unwrap()
+        .exile
+        .last()
+        .unwrap();
+    t.say(ChoiceAnswer::PickObject { id: hit });
+    t.finish();
+    assert_eq!(t.life(ME), life - 5 + 100);
+}
+
+/// Given to other spells, and only to those, twice when it says so.
+#[test]
+fn spells_that_have_cascade() {
+    for (text, times) in [
+        ("Creature spells you cast have cascade.", 1),
+        ("Creature spells you cast from your hand have cascade.", 1),
+        (
+            "Creature spells you cast from your hand have \"Cascade, cascade.\"",
+            2,
+        ),
+        ("Artifact spells you cast have cascade.", 0),
+    ] {
+        let sliver = card("t_sliver", "Test Sliver", "{0}", "Enchantment", text);
+        let it = creature("t_it", "Test It", "1", "");
+        let it = magic_compiler::RawCardInput {
+            mana_cost: "{3}".into(),
+            ..it
+        };
+        let lots = card("t_lots", "Test Lots", "{0}", "Sorcery", "Add {C}{C}{C}.");
+        let one = card("t_one", "Test One", "{1}", "Sorcery", "You gain 10 life.");
+        let mut t = Table::new(
+            &[bear(), sliver, it, lots, one],
+            &[&["t_sliver", "t_it", "t_lots", "t_one"], &["t_bear"]],
+        );
+        t.main(1);
+        t.play(ME, "t_sliver", vec![]);
+        t.play(ME, "t_lots", vec![]);
+        let before = library(&t);
+        t.cast(ME, "t_it", vec![]);
+        t.finish();
+        // Each of them casts the first card that costs less.
+        assert_eq!(library(&t), before - times, "{text}");
+    }
+}

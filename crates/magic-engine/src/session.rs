@@ -3262,7 +3262,7 @@ mod tests {
                     id: None,
                     additional_costs: vec![],
                     targets: vec![],
-                    effect: vec![synth_step(EffectOp::Discover, Selector::None)],
+                    effect: vec![synth_step(EffectOp::Clash, Selector::None)],
                     modal: None,
                     cast_restrictions: vec![],
                     cast_condition: None,

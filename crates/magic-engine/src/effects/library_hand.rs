@@ -1,8 +1,9 @@
 use magic_ir::{
-    CardTypeMask, ColorMask, DelayedTriggerPayload, DigKeepTo, DigPartition, DigRestOrder,
-    DigRestTo, DigSpec, EffectStep, ExileUntilHitAction, ExileUntilRest, ManaProduction,
-    ManaRestrictionTag, ManaSpendingRestriction, PileSide, PileSplitSpec, PlayFromExileDuration,
-    RuleMod, SearchDestination, SearchSpec, SelectionMod, SubtypeId, TokenSpec, Zone, ZoneMask,
+    Amount, CardTypeMask, ColorMask, CompareOp, Condition, DelayedTriggerPayload, DigKeepTo,
+    DigPartition, DigRestOrder, DigRestTo, DigSpec, EffectStep, ExileUntilHitAction,
+    ExileUntilRest, ManaProduction, ManaRestrictionTag, ManaSpendingRestriction, ObjectFilter,
+    PileSide, PileSplitSpec, PlayFromExileDuration, RuleMod, SearchDestination, SearchSpec,
+    SelectionMod, SubtypeId, TokenSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -14,7 +15,9 @@ use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
 use crate::mana;
 use crate::replace::{self, ReplacementOutcome};
-use crate::state::{DirtyMask, FaceDownKind, FaceDownSpec, GameState, PlayableFromExileState};
+use crate::state::{
+    DirtyMask, DugUp, FaceDownKind, FaceDownSpec, GameState, PlayableFromExileState,
+};
 use crate::triggers::apnap_player_order;
 use crate::zones::{
     self, CreateTokenOptions, MoveObjectOutcome, MoveRawOptions, MoveRawOutcome, ZonePosition,
@@ -595,6 +598,7 @@ fn may_play(
             expires_turn,
             cast_with_mana_cost: cost,
             spells_only: false,
+            for_life: false,
         });
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
@@ -791,8 +795,17 @@ pub(crate) fn exec_exile_until(
     state: &mut GameState,
     step: &EffectStep,
     spec: &magic_ir::ExileUntilSpec,
+    discovers: Option<u16>,
 ) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
+    // The card has been cast, or it was taken back.
+    let dug_up = state
+        .resolution_vms()
+        .last()
+        .and_then(|vm| vm.dug_up.clone());
+    if let Some(dug_up) = dug_up {
+        return cast_what_was_hit(state, actor, spec, *dug_up, discovers);
+    }
     let lib_owner = match spec.library_owner.as_deref() {
         Some(sel) => {
             let mut tmp = step.clone();
@@ -831,6 +844,17 @@ pub(crate) fn exec_exile_until(
         misses.push(id);
     }
 
+    if spec.hit_action == ExileUntilHitAction::CastFree {
+        let dug_up = DugUp {
+            hit,
+            others: misses,
+        };
+        if let Some(vm) = state.resolution_vms_mut().last_mut() {
+            vm.dug_up = Some(Box::new(dug_up.clone()));
+        }
+        return cast_what_was_hit(state, actor, spec, dug_up, discovers);
+    }
+
     if let Some(id) = hit {
         let turn = state.turn_number();
         let to = match spec.hit_action {
@@ -847,7 +871,6 @@ pub(crate) fn exec_exile_until(
         let play = match spec.hit_action {
             ExileUntilHitAction::PlayThisTurn => Some((turn, None)),
             ExileUntilHitAction::PlayUntilEndOfNextTurn => Some((turn + 1, None)),
-            ExileUntilHitAction::CastFree => Some((turn, Some(Default::default()))),
             _ => None,
         };
         if let Some(to) = to {
@@ -864,10 +887,23 @@ pub(crate) fn exec_exile_until(
         }
     }
 
+    put_the_rest(state, spec, misses)?;
+    Ok(StepExecOutcome::Done)
+}
+
+fn put_the_rest(
+    state: &mut GameState,
+    spec: &magic_ir::ExileUntilSpec,
+    mut misses: Vec<ObjectId>,
+) -> Result<(), Stop> {
+    if spec.rest_destination == ExileUntilRest::StayExiled {
+        return Ok(());
+    }
     let (to, position) = match spec.rest_destination {
-        ExileUntilRest::LibraryBottomRandom => (Zone::Library, ZonePosition::Bottom),
         ExileUntilRest::Graveyard => (Zone::Graveyard, ZonePosition::Default),
-        ExileUntilRest::StayExiled => return Ok(StepExecOutcome::Done),
+        ExileUntilRest::LibraryBottomRandom | ExileUntilRest::StayExiled => {
+            (Zone::Library, ZonePosition::Bottom)
+        }
     };
     if to == Zone::Library {
         state.rng_mut().shuffle(&mut misses);
@@ -879,7 +915,101 @@ pub(crate) fn exec_exile_until(
         };
         place(state, id, to, opts)?;
     }
+    Ok(())
+}
+
+/// "You may cast that card without paying its mana cost. If you don't, put it into your hand. Put the
+/// rest on the bottom of your library in a random order."
+fn cast_what_was_hit(
+    state: &mut GameState,
+    who: PlayerId,
+    spec: &magic_ir::ExileUntilSpec,
+    dug_up: DugUp,
+    discovers: Option<u16>,
+) -> Result<StepExecOutcome, Stop> {
+    let hit = dug_up.hit.map(|id| crate::became::now(state, id));
+    // "If the resulting spell's mana value is less than ...".
+    let most = match spec.cast_free_condition.as_deref() {
+        Some(Condition::Compare { op, right, .. }) => {
+            let n = with_vm_eval(state, |ctx, _| evaluate_amount(state, right, ctx));
+            let n = if *op == CompareOp::Lt { n - 1 } else { n };
+            Some(Box::new(Amount::Const { n }))
+        }
+        _ => None,
+    };
+    let how = magic_ir::CastFreeSpec {
+        without_paying_mana_cost: true,
+        pay_life_equal_mana_value: spec.pay_life_equal_mana_value,
+        total_max_mv: most,
+        ..Default::default()
+    };
+    let cards: Vec<ObjectId> = hit.into_iter().collect();
+    let outcome = super::cast_now::offer(state, who, &cards, &how, false)?;
+    if matches!(outcome, StepExecOutcome::Casting) {
+        return Ok(outcome);
+    }
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.dug_up = None;
+    }
+    let was_cast = matches!(outcome, StepExecOutcome::Done);
+    let mut rest = dug_up.others;
+    let not_cast = |id: &ObjectId| state.object(*id).is_some_and(|o| o.zone == Zone::Exile);
+    if let Some(id) = hit.filter(not_cast) {
+        if spec.fallback_to_hand {
+            place(state, id, Zone::Hand, Default::default())?;
+        } else {
+            rest.push(id);
+        }
+    }
+    put_the_rest(state, spec, rest)?;
+    if let Some(n) = discovers {
+        let hit_object = hit.map(|id| crate::became::now(state, id));
+        emit_event(
+            state,
+            AtomicEventKind::Discover {
+                player: who,
+                n,
+                hit_object,
+                was_cast,
+            },
+        );
+    }
     Ok(StepExecOutcome::Done)
+}
+
+/// CR 701.57a
+pub(crate) fn exec_discover(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let n = u16::try_from(resolve_step_amount(state, step, 0)).unwrap_or(0);
+    let value = || Box::new(Amount::Const { n: n.into() });
+    let mana_value = magic_ir::Compare {
+        op: CompareOp::Le,
+        value: value(),
+    };
+    let spec = magic_ir::ExileUntilSpec {
+        filter: Box::new(ObjectFilter {
+            types_none: CardTypeMask::LAND,
+            mana_value: Some(mana_value),
+            ..Default::default()
+        }),
+        library_owner: None,
+        actor: None,
+        hit_action: ExileUntilHitAction::CastFree,
+        cast_free_condition: Some(Box::new(Condition::Compare {
+            left: value(),
+            op: CompareOp::Le,
+            right: value(),
+        })),
+        fallback_to_hand: true,
+        spend_mana_as_any_color: false,
+        without_paying_mana_cost: true,
+        spells_only: true,
+        pay_life_equal_mana_value: false,
+        rest_destination: ExileUntilRest::LibraryBottomRandom,
+    };
+    exec_exile_until(state, step, &spec, Some(n))
 }
 
 /// "An opponent separates them into two piles. Put one into your hand and the other into your

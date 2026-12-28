@@ -768,7 +768,7 @@ impl ParserScope for ParserState<'_> {
     }
 }
 
-fn make_step(op: EffectOp, subject: Selector, span: Span) -> EffectStep {
+pub(super) fn make_step(op: EffectOp, subject: Selector, span: Span) -> EffectStep {
     EffectStep {
         op,
         subject,
@@ -3658,6 +3658,78 @@ fn split_where_x_is(t: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+/// "if that spell's mana value is 8 or less", "if the spell's mana value is less than the number of
+/// Mountains you control".
+fn parse_if_the_spell_is_small(
+    text: &str,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<Condition> {
+    let starts = [
+        "if that spell's mana value is",
+        "if the spell's mana value is",
+        "if the resulting spell's mana value is",
+        "if it's a spell with mana value",
+    ];
+    let than = starts.iter().find_map(|s| strip_prefix_word_ci(text, s))?;
+    let (op, than) = if let Some(n) = strip_suffix_word_ci(than, "or less") {
+        (magic_ir::CompareOp::Le, n)
+    } else if let Some(n) = strip_prefix_word_ci(than, "less than or equal to") {
+        (magic_ir::CompareOp::Le, n)
+    } else {
+        let n = strip_prefix_word_ci(than, "less than")?;
+        (magic_ir::CompareOp::Lt, n)
+    };
+    let most = parse_amount_str(than.trim(), ctx, state)?;
+    Some(Condition::Compare {
+        left: Box::new(Amount::Stat {
+            of: Ref::SelfObj,
+            stat: StatKind::ManaValue,
+            lki: false,
+        }),
+        op,
+        right: Box::new(most),
+    })
+}
+
+/// "If you don't cast that card this way, put it into your hand."
+fn says_into_hand_if_not_cast(sentence: &str) -> bool {
+    let whens = [
+        "if you don't,",
+        "if you don't cast it,",
+        "if you don't cast it this way,",
+        "if you don't cast that card this way,",
+        "if you don't cast the card this way,",
+        "otherwise,",
+    ];
+    let does = whens.iter().find_map(|w| strip_prefix_ci(sentence, w));
+    does.is_some_and(|does| {
+        let does = does.trim();
+        eq_ci(does, "put it into your hand") || eq_ci(does, "put that card into your hand")
+    })
+}
+
+/// "Then put the exiled cards that weren't cast this way on the bottom of your library in a random
+/// order."
+fn says_the_rest_goes_to_the_bottom(sentence: &str) -> bool {
+    let sentence = strip_prefix_word_ci(sentence, "then").unwrap_or(sentence);
+    let bottom = "on the bottom of your library in a random order";
+    let what = strip_prefix_word_ci(sentence, "put").and_then(|s| strip_suffix_word_ci(s, bottom));
+    let all = [
+        "the rest",
+        "the rest of the exiled cards",
+        "the exiled cards",
+        "the exiled cards that weren't cast this way",
+        "the exiled cards not cast this way",
+        "the exiled cards that weren't cast",
+        "all cards exiled this way that weren't cast",
+        "all exiled cards not cast this way",
+        "each other card exiled this way",
+        "the rest of the cards exiled this way",
+    ];
+    what.is_some_and(|what| all.iter().any(|a| eq_ci(what.trim(), a)))
 }
 
 /// "You may cast it this turn", "for as long as it remains exiled". Without a time it's now, while the
@@ -26976,35 +27048,19 @@ fn parse_sentences_into(
                 Some(EffectOp::ExileUntil { spec }) if spec.hit_action == ExileUntilHitAction::StayExiled
             )
         {
-            if let Some(after_cast) = strip_prefix_word_ci(
-                s_clean_choose,
-                "you may cast it without paying its mana cost",
-            )
-            .or_else(|| {
-                strip_prefix_word_ci(
-                    s_clean_choose,
-                    "you may cast that card without paying its mana cost",
-                )
-            }) {
+            let cast_it = ["it", "that card", "the exiled card"]
+                .iter()
+                .find_map(|what| {
+                    let says = format!("you may cast {what} without paying its mana cost");
+                    strip_prefix_word_ci(s_clean_choose, &says)
+                });
+            if let Some(after_cast) = cast_it {
                 let rest_cond = after_cast.trim();
                 let parsed_cond: Option<Option<Box<Condition>>> = if rest_cond.is_empty() {
                     Some(None)
-                } else if let Some(after_mv) =
-                    strip_prefix_word_ci(rest_cond, "if that spell's mana value is")
-                    && let Some(amt_s) = strip_suffix_word_ci(after_mv, "or less")
-                    && let Some(amt) = parse_amount_str(amt_s.trim(), ctx, state)
-                {
-                    Some(Some(Box::new(Condition::Compare {
-                        left: Box::new(Amount::Stat {
-                            of: Ref::SelfObj,
-                            stat: magic_ir::StatKind::ManaValue,
-                            lki: false,
-                        }),
-                        op: magic_ir::CompareOp::Le,
-                        right: Box::new(amt),
-                    })))
                 } else {
-                    None
+                    parse_if_the_spell_is_small(rest_cond, ctx, state)
+                        .map(|cond| Some(Box::new(cond)))
                 };
                 if let Some(cond_opt) = parsed_cond
                     && let Some(last_step) = state.steps.last_mut()
@@ -27051,6 +27107,22 @@ fn parse_sentences_into(
                 spec.spells_only = true;
                 last_step.span.end = sent.span.end;
                 state.last_optional_step = Some(state.steps.len() - 1);
+                sent_idx += 1;
+                continue;
+            }
+        }
+        if let Some(last_step) = state.steps.last_mut()
+            && let EffectOp::ExileUntil { spec } = &mut last_step.op
+            && spec.hit_action == ExileUntilHitAction::CastFree
+        {
+            let into_hand = says_into_hand_if_not_cast(s_clean_choose);
+            let bottom = says_the_rest_goes_to_the_bottom(s_clean_choose);
+            spec.fallback_to_hand |= into_hand;
+            if bottom {
+                spec.rest_destination = ExileUntilRest::LibraryBottomRandom;
+            }
+            if into_hand || bottom {
+                last_step.span.end = sent.span.end;
                 sent_idx += 1;
                 continue;
             }

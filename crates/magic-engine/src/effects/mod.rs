@@ -787,7 +787,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         }
         EffectOp::Search { spec, tapped } => library_hand::exec_search(state, step, spec, *tapped),
         EffectOp::Dig { spec, look_only } => library_hand::exec_dig(state, step, spec, *look_only),
-        EffectOp::ExileUntil { spec } => library_hand::exec_exile_until(state, step, spec),
+        EffectOp::ExileUntil { spec } => library_hand::exec_exile_until(state, step, spec, None),
         EffectOp::PileSplit { spec } => library_hand::exec_pile_split(state, step, spec),
         EffectOp::Reveal {
             select,
@@ -966,11 +966,12 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Win { condition } => stack_control::exec_win(state, step, condition.as_deref()),
         EffectOp::Lose { condition } => stack_control::exec_lose(state, step, condition.as_deref()),
 
+        EffectOp::Discover => library_hand::exec_discover(state, step),
+
         // Nobody wrote these yet.
         EffectOp::SuspendTick
         | EffectOp::SuspendCast
         | EffectOp::CumulativeUpkeep { .. }
-        | EffectOp::Discover
         | EffectOp::Clash
         | EffectOp::Detain
         | EffectOp::Endure
@@ -1104,7 +1105,7 @@ mod tests {
 
     #[test]
     fn an_effect_nobody_wrote_is_done_by_hand() {
-        let discover = || vec![make_step(EffectOp::Discover)];
+        let discover = || vec![make_step(EffectOp::Clash)];
         let err = begin_resolution_frame(
             &mut synth_db_and_state(false),
             StackItemId(1),
@@ -8488,7 +8489,7 @@ mod tests {
                 vec![],
                 vec![],
                 SmallVec::new(),
-                vec![make_step(EffectOp::Discover)],
+                vec![make_step(EffectOp::Clash)],
                 vec![],
             )
             .unwrap()

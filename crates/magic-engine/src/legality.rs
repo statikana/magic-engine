@@ -1061,6 +1061,18 @@ fn enumerate_cast_options_with_perms_cached(
         }
     }
 
+    // "By paying life equal to its mana value rather than paying its mana cost."
+    let given = playable_exile.filter(|_| now.is_none());
+    if now.is_some_and(|now| now.for_life) || given.is_some_and(|given| given.for_life) {
+        for option in &mut out {
+            let face = card.faces.get(usize::from(option.face_idx));
+            let value = face.map_or(0, |f| f.characteristics.mana_cost.mana_value());
+            option.extra_costs.push(CostDef::PayLife {
+                amount: Box::new(magic_ir::Amount::Const { n: value as i32 }),
+                half_life_rounded_up: false,
+            });
+        }
+    }
     (out, reused_zone_perms)
 }
 
