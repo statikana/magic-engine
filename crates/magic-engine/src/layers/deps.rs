@@ -1345,6 +1345,12 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
 }
 
 fn reads_for_effect(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
+    reads_of_its_source(item) | reads_of_the_board(item)
+}
+
+/// What it reads of its own source and of nothing else: whether that still has the ability, and who
+/// controls it.
+fn reads_of_its_source(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
     let mut m = BoardFieldsMask::empty();
 
     if matches!(
@@ -1359,6 +1365,12 @@ fn reads_for_effect(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
     if item.source_id.is_some() {
         m |= BoardFieldsMask::CONTROLLER;
     }
+    m
+}
+
+/// What it reads of anything: for what it affects, its condition and its amounts.
+fn reads_of_the_board(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
+    let mut m = BoardFieldsMask::empty();
 
     if matches!(
         item.layer,
@@ -3020,7 +3032,7 @@ pub fn apply_layer_with_deps<'a>(
     }
 
     let n = effects.len();
-    let reads: SmallVec<[BoardFieldsMask; 16]> = effects.iter().map(reads_for_effect).collect();
+    let reads: SmallVec<[Reads; 16]> = effects.iter().map(|e| Reads::of(layer, e)).collect();
     let writes: SmallVec<[BoardFieldsMask; 16]> = effects.iter().map(writes_for_effect).collect();
     let mut applied = vec![false; n];
     let mut sig_base: Vec<Option<EffectSignature>> = Vec::with_capacity(n);
@@ -3028,18 +3040,39 @@ pub fn apply_layer_with_deps<'a>(
         sig_base.push(Some(effect_signature(board, state, e)));
     }
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut last_writes = BoardFieldsMask::empty();
+    let mut last: Option<usize> = None;
 
-    for step in 0..n {
-        if step > 0 {
+    for _ in 0..n {
+        if let Some(last) = last {
+            let done = sig_base[last].take();
+            let on = done.as_ref().map_or(&[][..], |s| &s.targets);
             for j in 0..n {
-                if applied[j] {
-                    sig_base[j] = None;
-                } else if reads[j].intersects(last_writes) {
+                if !applied[j] && reads[j].sees(writes[last], on) {
                     sig_base[j] = Some(effect_signature(board, state, &effects[j]));
                 }
                 adj[j].clear();
             }
+        }
+        // Whether `j` could come out another way once `i` applies. Mostly nothing could, and then
+        // nothing has to be tried: a board full of tokens with abilities of their own is one effect
+        // for each of them.
+        let could_matter = |i: usize, j: usize| {
+            let on = sig_base[i].as_ref().map_or(&[][..], |s| &s.targets);
+            i != j
+                && !applied[i]
+                && !applied[j]
+                // CR 613.8a(c): CDAs and non-CDAs do not depend on each other in the same sublayer.
+                && effects[i].is_cda == effects[j].is_cda
+                && reads[j].sees(writes[i], on)
+        };
+        if !(0..n).any(|i| (0..n).any(|j| could_matter(i, j))) {
+            let mut left: Vec<usize> = (0..n).filter(|&i| !applied[i]).collect();
+            left.sort_by_key(|&i| (effects[i].timestamp, effects[i].order));
+            for i in left {
+                extra_layer_mask |=
+                    apply_layer_effect(board, state, subtype_table, &effects[i], collect_notes);
+            }
+            return extra_layer_mask;
         }
 
         for i in 0..n {
@@ -3056,26 +3089,13 @@ pub fn apply_layer_with_deps<'a>(
             if wi.is_empty() {
                 continue;
             }
-            let any_dep_cand = (0..n).any(|j| {
-                i != j
-                    && !applied[j]
-                    && effects[i].is_cda == effects[j].is_cda
-                    && reads[j].intersects(wi)
-            });
-            if !any_dep_cand {
+            if !(0..n).any(|j| could_matter(i, j)) {
                 continue;
             }
             let mut probe = board.clone();
             apply_layer_effect(&mut probe, state, subtype_table, &effects[i], false);
             for j in 0..n {
-                if i == j || applied[j] {
-                    continue;
-                }
-                // CR 613.8a(c): CDAs and non-CDAs do not depend on each other in the same sublayer.
-                if effects[i].is_cda != effects[j].is_cda {
-                    continue;
-                }
-                if !reads[j].intersects(wi) {
+                if !could_matter(i, j) {
                     continue;
                 }
                 let sig_after = effect_signature(&probe, state, &effects[j]);
@@ -3090,9 +3110,47 @@ pub fn apply_layer_with_deps<'a>(
         extra_layer_mask |=
             apply_layer_effect(board, state, subtype_table, &effects[best], collect_notes);
         applied[best] = true;
-        last_writes = writes[best];
+        last = Some(best);
     }
     extra_layer_mask
+}
+
+/// What an effect reads, and where.
+struct Reads {
+    of_its_source: BoardFieldsMask,
+    source: [Option<ObjectId>; 2],
+    of_the_board: BoardFieldsMask,
+}
+
+impl Reads {
+    fn of(layer: Layer, item: &LayerEffectItem<'_>) -> Self {
+        let host = match item.origin {
+            EffectOrigin::PermanentStatic { source, .. } => Some(source),
+            EffectOrigin::GrantedStatic { host, .. } | EffectOrigin::Reconfigure { host } => {
+                Some(host)
+            }
+            _ => None,
+        };
+        let (of_its_source, of_the_board) = match layer {
+            // A copy changes everything, and what it reads isn't told apart.
+            Layer::Layer1 => (BoardFieldsMask::empty(), reads_for_effect(item)),
+            _ => (reads_of_its_source(item), reads_of_the_board(item)),
+        };
+        Self {
+            of_its_source,
+            source: [item.source_id, host],
+            of_the_board,
+        }
+    }
+
+    /// Whether something else that writes this on these permanents could change it. "Food 7 has
+    /// '{2}, {T}, Sacrifice: ...'" matters to an effect that comes from Food 7, or that asks who has
+    /// abilities.
+    fn sees(&self, written: BoardFieldsMask, on: &[ObjectId]) -> bool {
+        let from_one_of_them = || on.iter().any(|id| self.source.contains(&Some(*id)));
+        self.of_the_board.intersects(written)
+            || (self.of_its_source.intersects(written) && from_one_of_them())
+    }
 }
 
 /// Tarjan's Strongly Connected Components over unapplied nodes (`0..n`), selecting the single
