@@ -516,6 +516,34 @@ fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
     }
 }
 
+/// CR 715.3b: "As this Saga enters, choose a number between one and its final chapter number."
+pub(super) fn where_to_start(chapters: &[AbilityDef]) -> Option<AbilityDef> {
+    let numbers = chapters.iter().flat_map(|a| match a {
+        AbilityDef::Triggered(t) => t.trigger.chapter_numbers.as_slice(),
+        _ => &[],
+    });
+    let last = i32::from(*numbers.max()?);
+    let choice = EtbChoiceSpec::Number {
+        min: Some(1),
+        max: Some(last),
+    };
+    let mod_spec = Box::new(ZoneChangeMod {
+        etb_choices: vec![choice],
+        ..Default::default()
+    });
+    let with = ReplacementWith::ZoneChange { mod_spec };
+    let enters = make_zone_change_pattern(
+        Some(TriggerSubject::SelfObj),
+        ZoneMask::empty(),
+        Some(Zone::Battlefield),
+        false,
+    );
+    Some(AbilityDef::Replacement(magic_ir::ReplacementAbility {
+        replacement: make_replacement(enters, with, true, None, None),
+        span: Span::default(),
+    }))
+}
+
 fn make_replacement(
     replaces: EventPattern,
     with: ReplacementWith,

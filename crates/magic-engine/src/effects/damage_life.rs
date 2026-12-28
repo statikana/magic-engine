@@ -428,7 +428,19 @@ pub(crate) fn exec_damage(
             }
         }
     } else {
-        let mut targets = resolve_selector_targets(state, &step.subject);
+        // "It deals damage to each other creature": other than the one that deals it.
+        let mut to = step.subject.clone();
+        let mut others = false;
+        if let (Some(_), Selector::All { filter }) = (source_sel, &mut to) {
+            others = filter.flags.contains(magic_ir::FilterFlags::OTHER);
+            filter.flags.remove(magic_ir::FilterFlags::OTHER);
+        }
+        let mut targets = resolve_selector_targets(state, &to);
+        let deals = |t: &TargetRef| match t {
+            TargetRef::Object { id } => sources.contains(&Some(*id)),
+            _ => false,
+        };
+        targets.retain(|t| !(others && deals(t)));
         if targets.is_empty()
             && damage_attacked_target_by_self
             && let Some(src) = dmg_source

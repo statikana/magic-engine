@@ -687,6 +687,37 @@ fn parse_object_filter_depth(
     }
 }
 
+/// "creature or planeswalker an opponent controls that was dealt damage this turn": what comes after
+/// whose they are is said of all of them, like that is.
+fn said_after_the_controller(
+    tokens: &[Token<'_>],
+    whole: &ObjectFilter,
+    mut parse: impl FnMut(&[Token<'_>]) -> Option<(ObjectFilter, usize)>,
+) -> (FilterFlags, Vec<ObjectPredicate>) {
+    let nothing = (FilterFlags::empty(), Vec::new());
+    let Some(at) = tokens
+        .iter()
+        .position(|t| t.eq_ci("control") || t.eq_ci("controls"))
+    else {
+        return nothing;
+    };
+    // "Equipped creature or a creature you control named Vecna", "creatures you control with menace":
+    // that's only said of the last.
+    let mut rest = tokens[at + 1..].iter();
+    let of_all = tokens
+        .get(at + 1)
+        .is_some_and(|t| t.eq_ci("that") || t.eq_ci("other"))
+        || rest.any(|t| t.eq_ci("counter") || t.eq_ci("counters"));
+    match parse(&tokens[..=at]) {
+        Some((without, used)) if of_all && used == at + 1 => {
+            let mut more = whole.extra.clone();
+            more.retain(|p| !without.extra.contains(p));
+            (whole.flags - without.flags, more)
+        }
+        _ => nothing,
+    }
+}
+
 fn try_parse_top_level_disjunction(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
@@ -869,6 +900,14 @@ fn try_parse_top_level_disjunction(
     }
     let total_used = last_sep_end + last_used;
 
+    let (flags_of_all, said_of_all) =
+        said_after_the_controller(&tail_tokens[..last_used], &last_branch, |t| {
+            let mark = ctx.interner.checkpoint();
+            let without = parse_single_object_filter(t, ctx, no_default_opts, scope);
+            ctx.interner.rollback(mark);
+            without
+        });
+
     // Now extract all preceding branches
     let mut branch_slices: Vec<&[Token<'_>]> = Vec::with_capacity(split_points.len() + 1);
     let mut prev_start = 0usize;
@@ -895,7 +934,10 @@ fn try_parse_top_level_disjunction(
             ctx.interner.rollback(cp);
             return None;
         }
-        parsed_branches.push(bf);
+        parsed_branches.push(ObjectFilter {
+            flags: bf.flags | flags_of_all,
+            ..bf
+        });
         branch_has_noun.push(has_noun);
     }
 
@@ -946,7 +988,7 @@ fn try_parse_top_level_disjunction(
                     | ObjectPredicate::ManaValueLteTotalCounters
                     | ObjectPredicate::ManaValueParity { .. }
                     | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
-            )
+            ) || said_of_all.contains(p)
         })
         .cloned()
         .collect();
@@ -1002,7 +1044,7 @@ fn try_parse_top_level_disjunction(
     let leading_flags = parsed_branches[0].flags;
     let compatible_leading_flags = parsed_branches[1..]
         .iter()
-        .all(|b| b.flags.is_empty() || b.flags == leading_flags);
+        .all(|b| b.flags == flags_of_all || b.flags == leading_flags);
 
     if compatible_leading_flags {
         let all_pure_types = parsed_branches

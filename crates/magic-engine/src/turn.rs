@@ -1548,6 +1548,13 @@ fn finish_cleanup_effects_and_advance_turn(
     state: &mut GameState,
 ) -> Result<TurnAdvanceOutcome, EngineError> {
     // CR 514.2: Simultaneously remove all damage marked on permanents and end "until end of turn" effects.
+    // Foretold cards can be cast from the next turn on (CR 702.143a).
+    let in_exile = state.players().iter().flat_map(|p| p.exile.iter().copied());
+    for id in in_exile.collect::<Vec<_>>() {
+        if let Some(obj) = state.object_mut(id) {
+            obj.flags.remove(ObjectFlags::ENTERED_THIS_TURN);
+        }
+    }
     let all_bf: Vec<ObjectId> = state
         .players()
         .iter()

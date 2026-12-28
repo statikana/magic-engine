@@ -347,7 +347,6 @@ pub struct RareObjectState {
     pub fused: bool,
     pub is_single_face_copy: bool,
     pub prototyped_face: Option<u8>,
-    pub read_ahead_chapter: Option<u8>,
     pub melded_components: Option<[CardDefId; 2]>,
     pub merged_components: Vec<MergedComponent>,
     #[serde(with = "opt_arc_serde")]
@@ -412,7 +411,6 @@ impl RareObjectState {
             && !self.fused
             && !self.is_single_face_copy
             && self.prototyped_face.is_none()
-            && self.read_ahead_chapter.is_none()
             && self.melded_components.is_none()
             && self.merged_components.is_empty()
             && self.token_spec.is_none()

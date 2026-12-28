@@ -3660,6 +3660,38 @@ fn split_where_x_is(t: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// "a 1/1 Snake token, a 2/2 Wolf token, and create a Food token": each of them.
+fn each_token(body: &str) -> Vec<&str> {
+    let counted = |s: &str| {
+        let first = s.split_whitespace().next().unwrap_or("");
+        ["a", "an", "x"].iter().any(|w| eq_ci(first, w)) || parse_small_number(first).is_some()
+    };
+    let (mut out, mut from, mut quoted) = (Vec::new(), 0, false);
+    for (i, c) in body.char_indices() {
+        quoted = match c {
+            '"' => !quoted,
+            '“' => true,
+            '”' => false,
+            _ => quoted,
+        };
+        let is_token = |s: &str| contains_word_ci(s, "token") || contains_word_ci(s, "tokens");
+        if quoted || i < from || !is_token(&body[from..i]) {
+            continue;
+        }
+        let next = [", and ", ", ", " and "].iter().find_map(|sep| {
+            let rest = body[i..].strip_prefix(sep)?;
+            let rest = strip_prefix_word_ci(rest, "create").unwrap_or(rest);
+            counted(rest).then_some(rest)
+        });
+        if let Some(rest) = next {
+            out.push(body[from..i].trim());
+            from = body.len() - rest.len();
+        }
+    }
+    out.push(body[from..].trim());
+    out
+}
+
 fn parse_token_creation_clause(
     raw: &str,
     span: Span,
@@ -3681,26 +3713,20 @@ fn parse_token_creation_clause(
         return true;
     }
 
-    // 1. Compound token creation: "create <A tokens> and <B tokens>"
+    // 1. "create <A tokens>, <B tokens>, and <C tokens>"
     if let Some(after_create) =
         strip_prefix_word_ci(t, "create").or_else(|| strip_prefix_word_ci(t, "you create"))
-        && let Some(and_pos) = find_word_ci(after_create, " and ")
+        && let all = each_token(after_create)
+        && all.len() > 1
     {
-        let left = after_create[..and_pos].trim();
-        let right = after_create[and_pos + 5..].trim();
-        if (contains_word_ci(left, "token") || contains_word_ci(left, "tokens"))
-            && (contains_word_ci(right, "token") || contains_word_ci(right, "tokens"))
-            && !starts_with_word_ci(right, "that")
-            && !contains_word_ci(left, " and ")
-        {
-            let mark = state.mark(ctx);
-            if parse_token_creation_clause(&format!("create {left}"), span, ctx, state)
-                && parse_token_creation_clause(&format!("create {right}"), span, ctx, state)
-            {
-                return true;
-            }
-            state.rollback(mark, ctx);
+        let mark = state.mark(ctx);
+        let mut one = |token: &&str| {
+            parse_token_creation_clause(&format!("create {token}"), span, ctx, state)
+        };
+        if all.iter().all(&mut one) {
+            return true;
         }
+        state.rollback(mark, ctx);
     }
 
     // 2. "create [tapped] <body...>, where X is <expr>"
@@ -3976,6 +4002,17 @@ fn parse_token_creation_clause(
     };
 
     if !plain_kw_with.trim().is_empty() && parse_keyword_list_ids(plain_kw_with, ctx).is_none() {
+        return false;
+    }
+    // That's more than a token.
+    let types = desc_after_pt.split_whitespace();
+    let no_type =
+        |w: &str| w.contains('/') || ["token", "tokens", "create"].iter().any(|n| eq_ci(w, n));
+    let goes_on = |name: &str| {
+        let more = [" at the beginning of ", ", then ", " token"];
+        more.iter().any(|m| find_word_ci(name, m).is_some())
+    };
+    if types.into_iter().any(no_type) || explicit_name.is_some_and(goes_on) {
         return false;
     }
     // "... named Ballistic Boulder that's tapped and attacking".
