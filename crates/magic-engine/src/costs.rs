@@ -3767,9 +3767,48 @@ pub(crate) fn can_pay_non_mana_costs_with_ctx_cached(
     cache: &LayerCache,
 ) -> bool {
     let self_ctx = outer_self_ctx.merged(CostListSelfContext::from_costs(state, source, costs));
-    costs.iter().all(|c| {
+    let mut ctx = EvalContext::for_source(payer, source).with_board(BoardView::Cached(cache));
+    ctx.x_value = x_value;
+    costs.iter().enumerate().all(|(i, c)| {
+        let several = as_often_as_its_there(state, costs, i, &ctx);
+        let c = several.as_ref().unwrap_or(c);
         can_pay_single_cost_with_ctx_cached(state, payer, source, c, x_value, self_ctx, cache)
     })
+}
+
+/// A cost that's there several times takes as many things together: with "escalate—tap an untapped
+/// creature you control", two modes more are two creatures (CR 702.120a, CR 601.2h).
+fn as_often_as_its_there(
+    state: &GameState,
+    costs: &[CostDef],
+    at: usize,
+    ctx: &EvalContext<'_>,
+) -> Option<CostDef> {
+    let times = costs.iter().filter(|c| **c == costs[at]).count();
+    if times < 2 {
+        return None;
+    }
+    let mut together = costs[at].clone();
+    let (CostDef::TapOthers { count, .. }
+    | CostDef::UntapOthers { count, .. }
+    | CostDef::Sacrifice { count, .. }
+    | CostDef::Discard { count, .. }
+    | CostDef::PayLife { amount: count, .. }
+    | CostDef::RemoveCounters { count, .. }
+    | CostDef::ExileFrom { count, .. }
+    | CostDef::PayEnergy { count }
+    | CostDef::ReturnToHand { count, .. }
+    | CostDef::Mill { count }
+    | CostDef::PutFromHandOnTopOfLibrary { count, .. }
+    | CostDef::PutOnBottomOfLibrary { count, .. }) = &mut together
+    else {
+        return None;
+    };
+    let once = evaluate_amount(state, count, ctx).max(0);
+    **count = Amount::Const {
+        n: once.saturating_mul(times as i32),
+    };
+    Some(together)
 }
 
 fn push_unique_oid(list: &mut SmallVec<[ObjectId; 4]>, id: ObjectId) {
