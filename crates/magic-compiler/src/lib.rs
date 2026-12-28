@@ -1,4 +1,5 @@
 pub mod error;
+pub mod in_words;
 pub mod input;
 pub mod intern;
 pub mod lexer;

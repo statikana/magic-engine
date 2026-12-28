@@ -1,5 +1,7 @@
 //! `magic-cli`: Build and inspect `cards.bin`.
 
+mod in_words;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -62,6 +64,20 @@ enum Command {
     PointsAtNothing {
         /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
         input: PathBuf,
+    },
+    /// Write compiled cards back in English, from what the engine will do with them, under their own
+    /// text. ⟨⟩ says what "it" is, and ⟦⟧ is a part without words yet.
+    InWords {
+        /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
+        input: PathBuf,
+        /// Only these cards.
+        names: Vec<String>,
+        /// Only automatic cards where a word that matters is on one side and not on the other.
+        #[arg(long)]
+        differs: bool,
+        /// How often each of those words is on one side only, instead of the cards.
+        #[arg(long)]
+        count: bool,
     },
     /// Load a `cards.bin` database and report load latency, coverage, and precon integrity.
     InspectDb {
@@ -167,6 +183,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Command::InWords {
+            input,
+            names,
+            differs,
+            count,
+        } => in_words::print(&input, &names, differs, count)?,
         Command::InspectDb {
             db: path,
             verify_precons,
