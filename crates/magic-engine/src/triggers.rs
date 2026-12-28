@@ -217,6 +217,8 @@ pub struct BatchTriggerKey {
     pub ability_idx: usize,
     pub origin: TriggerAbilityOrigin,
     pub qualifier: u32,
+    /// The one that dealt the damage, or was dealt it. Only counts until more damage is dealt.
+    pub damage: Option<TargetRef>,
 }
 
 /// A matched trigger queued prior to APNAP stack placement (`CR 603.2` / `CR 603.3`).
@@ -1122,8 +1124,14 @@ fn collect_lookback_abilities_from_lki(
     if lki.face_down {
         return;
     }
-    if let Some(card) = state.db().get(lki.card_def)
-        && let Some(face) = card.faces.get(usize::from(lki.active_face_index))
+    // A copy had the abilities of what it copied.
+    let copied = lki.copiable.as_deref();
+    let card = copied.map_or(lki.card_def, |c| c.card_def);
+    let side = copied
+        .and_then(|c| c.face_index)
+        .unwrap_or(lki.active_face_index);
+    if let Some(card) = state.db().get(card)
+        && let Some(face) = card.faces.get(usize::from(side))
     {
         let ctx = EvalContext {
             lki_override: Some(lki.as_ref()),
@@ -1143,7 +1151,7 @@ fn collect_lookback_abilities_from_lki(
                     lki.controller,
                     Arc::clone(lki),
                     ActiveAbilityRef {
-                        face_index: lki.active_face_index,
+                        face_index: side,
                         ability_index: ai,
                         ability: ab,
                     },
@@ -2764,6 +2772,43 @@ fn extract_matching_subevents(
 }
 
 /// "Whenever this deals combat damage to a creature, destroy that creature": not the one that dealt it.
+/// Whose damage counts together: "whenever this deals damage" is once however many it's dealt to,
+/// and "whenever this is dealt damage" once however many deal it at the same time (CR 603.2c). "Deals
+/// damage to a creature" is about each of them.
+fn damage_together(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<TargetRef> {
+    let to = match &trigger.filter.detail {
+        Some(EventDetail::Damage {
+            single_source_damage_min: Some(_),
+            ..
+        }) => return None,
+        Some(EventDetail::Damage {
+            damage_to,
+            damage_target_kind: None,
+            damage_target_filter: None,
+            ..
+        }) => *damage_to,
+        Some(EventDetail::Damage { .. }) => Some(magic_ir::DamageRecipient::Creature),
+        _ => None,
+    };
+    let anything = matches!(to, None | Some(magic_ir::DamageRecipient::Any));
+    match trigger.event {
+        EventKind::DealsDamage if anything => sub.event_object.map(|id| TargetRef::Object { id }),
+        EventKind::DealtDamage => sub.damage_target,
+        _ => None,
+    }
+}
+
+/// Damage is about to be dealt, all of it at once. What earlier damage triggered stands by itself.
+pub(crate) fn damage_begins(state: &mut GameState) {
+    let of_damage = |k: &BatchTriggerKey| k.damage.is_some();
+    state.batch_triggered_keys_mut().retain(|k| !of_damage(k));
+    for p in state.pending_triggers_mut() {
+        if p.batch.as_ref().is_some_and(of_damage) {
+            p.batch = None;
+        }
+    }
+}
+
 fn dealt_damage_to(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<ObjectId> {
     let to_a_creature = match &trigger.filter.detail {
         Some(magic_ir::EventDetail::Damage {
@@ -4264,13 +4309,16 @@ fn record_pending_trigger(
     let origin = trigger_ability_origin(&cand.kind);
 
     // One or more of them have been noted already: this is one more of those (CR 603.2c).
-    let batch = (alt.filter.one_or_more && state.defer_flush() > 0).then_some(BatchTriggerKey {
+    let damage = damage_together(alt, sub);
+    let together = damage.is_some() || (alt.filter.one_or_more && state.defer_flush() > 0);
+    let batch = together.then_some(BatchTriggerKey {
         object: cand.source_id,
         zone: cand.source_zone,
         face_index: cand.face_index,
         ability_idx: cand.ability_idx,
         origin,
         qualifier: sub.batch_qualifier,
+        damage,
     });
     if let Some(key) = batch
         && state.batch_triggered_keys().contains(&key)

@@ -725,12 +725,20 @@ pub fn resolve_player_ref(
                     .find(|s| s.id == id)
                     .map(|s| s.controller);
             }
-            if let Some(id) = resolve_ref(state, of, ctx)
-                && let Some(ctrl) = effective_controller_for_object(state, id, ctx)
-            {
-                return Some(ctrl);
+            let id = resolve_ref(state, of, ctx);
+            let now = id.and_then(|id| effective_controller_for_object(state, id, ctx));
+            // A card in a graveyard or in exile has none (CR 109.4): it's who had it last.
+            let in_play = |id| {
+                let zone = state
+                    .object(id)
+                    .map(|o| ctx.zone_override.unwrap_or(o.zone));
+                matches!(zone, Some(Zone::Battlefield | Zone::Stack))
+            };
+            if id.is_some_and(in_play) && now.is_some() {
+                return now;
             }
-            resolve_ref_lki(state, of, true, ctx).map(|l| l.controller)
+            let last = resolve_ref_lki(state, of, true, ctx).map(|l| l.controller);
+            last.or(now)
         }
         PlayerRef::OwnerOf { of } => {
             if let Ref::Target { index } = &**of
@@ -5621,9 +5629,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .record_read(DirtyMask::COMBAT | DirtyMask::TURN_HISTORY);
             let target_id = resolve_ref(state, of, &child_ctx);
             target_id.is_some_and(|id| {
-                state
-                    .object(id)
-                    .is_some_and(|o| !o.flags.contains(ObjectFlags::DEALT_DAMAGE_THIS_TURN))
+                state.object(id).is_some() && state.rare(id).is_none_or(|r| !r.has_dealt_damage)
             })
         }
         Condition::YourTurnsTakenAtLeast {
@@ -7490,6 +7496,7 @@ mod tests {
         ));
         // LKI fallback for EvolveCompare (0/4 beats 2/3 via toughness)
         let ev_lki = LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: ObjectId {

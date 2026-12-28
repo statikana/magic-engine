@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use magic_engine::ask::Kind;
 use magic_engine::legality::{enumerate_cast_options, resolve_activated_abilities};
-use magic_engine::state::{CastingPromptKind, PromptOwner, StackEntryKind};
+use magic_engine::state::{
+    CastingPromptKind, EtbInteractiveStep, PendingReplacementPrompt, PromptOwner, StackEntryKind,
+};
 use magic_engine::{
     Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameState, MatchSession,
     ObjectId, PlayerId, TargetRef,
@@ -836,7 +838,45 @@ fn words(state: &GameState) -> Vec<String> {
             _ => vec![],
         };
     }
-    vec![]
+    let db = state.db();
+    let color = |c: &ManaColor| {
+        let name = match c {
+            ManaColor::W => "White",
+            ManaColor::U => "Blue",
+            ManaColor::B => "Black",
+            ManaColor::R => "Red",
+            ManaColor::G => "Green",
+            ManaColor::C => "Colorless",
+        };
+        name.to_string()
+    };
+    if let Some(PromptOwner::ManaAbility(m)) = state.pending_prompt().map(|p| &p.owner) {
+        return m.single_colors.iter().map(color).collect();
+    }
+    let step = match state.pending_replacement().map(|r| &r.prompt_kind) {
+        Some(PendingReplacementPrompt::EtbChoice { step, .. }) => step,
+        _ => return vec![],
+    };
+    match step {
+        EtbInteractiveStep::ChooseSubType { options } => options
+            .iter()
+            .map(|s| db.subtype_name(*s).unwrap_or("").to_string())
+            .collect(),
+        EtbInteractiveStep::ChooseColor { colors }
+        | EtbInteractiveStep::ChooseTwoColors { colors, .. } => colors.iter().map(color).collect(),
+        EtbInteractiveStep::ChooseCardName { candidates } => candidates.clone(),
+        EtbInteractiveStep::ChooseAnchorWord { words } => words.to_vec(),
+        EtbInteractiveStep::ChooseCounter { options } => options
+            .iter()
+            .map(|c| db.counter_name(*c).unwrap_or("").to_string())
+            .collect(),
+        EtbInteractiveStep::ChoosePlayer { candidates }
+        | EtbInteractiveStep::ChooseTwoPlayers { candidates, .. } => candidates
+            .iter()
+            .map(|p| format!("Player{}", char::from(b'A' + p.0)))
+            .collect(),
+        _ => vec![],
+    }
 }
 
 fn asked(mut way: Way, who: PlayerId, legal: &[Action], request: &ChoiceRequest) -> Next {

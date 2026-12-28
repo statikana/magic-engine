@@ -1562,6 +1562,20 @@ impl MatchSession {
         }
     }
 
+    /// For a position to try something on: this has its other side up.
+    pub fn arrange_turned(&mut self, id: ObjectId) {
+        if let Some(o) = self.state.object_mut(id) {
+            o.flags.insert(ObjectFlags::TRANSFORMED);
+            o.active_face_index = 1;
+        }
+        self.state.mark_dirty(crate::state::DirtyMask::all());
+    }
+
+    /// For a position to try something on: this has these counters.
+    pub fn arrange_with(&mut self, id: ObjectId, counter: magic_ir::CounterId, n: u32) {
+        self.state.add_counter(id, counter, n);
+    }
+
     /// For a position to try something on: this is tapped.
     pub fn arrange_tapped(&mut self, id: ObjectId) {
         if let Some(o) = self.state.object_mut(id) {

@@ -1145,8 +1145,14 @@ pub fn has_keyword_id(state: &GameState, id: ObjectId, kw: KeywordId) -> bool {
 
 /// Returns `true` if `id` currently has the named keyword (case-insensitive, honoring Layer 6 & `cant_have_keywords`).
 pub fn has_keyword(state: &GameState, id: ObjectId, name: &str) -> bool {
-    let db = state.db();
     let cache = state.evaluate_board();
+    let spell = state.object(id).filter(|o| o.zone == Zone::Stack);
+    has_itself(state, cache, id, name)
+        || spell.is_some_and(|o| given_to_spells(state, cache, id, o.controller, name))
+}
+
+fn has_itself(state: &GameState, cache: &LayerCache, id: ObjectId, name: &str) -> bool {
+    let db = state.db();
     if let Some(kw) = keyword_id_ci(db, name)
         && cache.get(id).is_some()
     {
@@ -1169,6 +1175,52 @@ pub fn has_keyword(state: &GameState, id: ObjectId, name: &str) -> bool {
     off.keywords.iter().any(|&kid| {
         db.keyword_name(kid)
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    })
+}
+
+/// "Instant and sorcery spells you control have lifelink".
+fn given_to_spells(
+    state: &GameState,
+    cache: &LayerCache,
+    spell: ObjectId,
+    caster: PlayerId,
+    name: &str,
+) -> bool {
+    let Some(p) = state.player(caster) else {
+        return false;
+    };
+    let there = |id: &&ObjectId| {
+        let here = state.object(**id).is_some_and(|o| !o.is_phased_out());
+        here && cache.get(**id).is_some_and(|e| !e.lost_all_abilities)
+    };
+    p.battlefield.iter().filter(there).any(|&source| {
+        let ctx = EvalContext {
+            zone_override: Some(Zone::Stack),
+            ..EvalContext::for_source(caster, source).with_board(BoardView::Cached(cache))
+        };
+        let own = EvalContext {
+            zone_override: None,
+            ..ctx
+        };
+        let abilities = crate::faces::active_abilities_for_object(state, source, &own);
+        abilities.iter().any(|a| match a.ability {
+            AbilityDef::Static(st) => match &st.static_def.body {
+                StaticBody::SpellGrantKeyword {
+                    filter, keywords, ..
+                } => {
+                    let named = |k: &KeywordId| {
+                        let n = state.db().keyword_name(*k);
+                        n.is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    };
+                    let when = st.static_def.condition.as_deref();
+                    keywords.iter().any(named)
+                        && when.is_none_or(|c| evaluate_condition(state, c, &own))
+                        && matches_object_filter(state, spell, filter, &ctx)
+                }
+                _ => false,
+            },
+            _ => false,
+        })
     })
 }
 

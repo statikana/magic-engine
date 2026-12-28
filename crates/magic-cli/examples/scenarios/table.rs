@@ -7,7 +7,8 @@ use magic_engine::{
     PlayerId, TargetRef,
 };
 use magic_ir::{
-    AbilityDef, CardDatabase, CardDefId, CardTypeMask, ColorMask, ReplacementWith, Zone,
+    AbilityDef, Amount, CardDatabase, CardDefId, CardLayout, CardTypeMask, ColorMask, CounterId,
+    ReplacementAbility, ReplacementWith, TriggerSubject, Zone,
 };
 
 use crate::script::{Expect, Scenario};
@@ -52,6 +53,15 @@ fn find(db: &CardDatabase, name: &str) -> Option<CardDefId> {
     db.id_by_name(name).or_else(one_side)
 }
 
+/// Whether a card that turns over is meant by its other side.
+fn names_the_back(card: &magic_ir::CardDef, name: &str) -> bool {
+    matches!(card.layout, CardLayout::Transform | CardLayout::ModalDfc)
+        && card
+            .faces
+            .get(1)
+            .is_some_and(|back| plain(&back.name) == plain(name))
+}
+
 /// Whether it's put there with a choice or counters that only entering brings.
 fn enters_with_something(db: &CardDatabase, card: CardDefId) -> bool {
     let Some(face) = db.get(card).and_then(|c| c.faces.first()) else {
@@ -83,7 +93,26 @@ fn enters_with_something(db: &CardDatabase, card: CardDefId) -> bool {
             }
             _ => false,
         },
+        AbilityDef::Replacement(r) => {
+            matches!(own_counters(r), Some(None))
+        }
         _ => false,
+    })
+}
+
+/// "This enters with three counters on it": which and how many. `Some(None)`: not a plain number.
+fn own_counters(r: &ReplacementAbility) -> Option<Option<(CounterId, u32)>> {
+    let r = &r.replacement;
+    let itself = r.replaces.filter.object == Some(TriggerSubject::SelfObj);
+    let ReplacementWith::ZoneChange { mod_spec } = &r.with else {
+        return None;
+    };
+    let (counter, n) = mod_spec.counters.as_ref().filter(|_| itself)?;
+    Some(match &**n {
+        Amount::Const { n } if r.condition.is_none() => {
+            u32::try_from(*n).ok().map(|n| (*counter, n))
+        }
+        _ => None,
     })
 }
 
@@ -107,6 +136,7 @@ pub fn set_up(
         .map_err(|e| ("can't start", format!("{e:?}")))?;
     let mut cards: Vec<(PlayerId, Zone, CardDefId)> = Vec::new();
     let mut tapped = Vec::new();
+    let mut turned = Vec::new();
     // The last one put on a library is its top card, and a list goes down from the top.
     let (library, rest): (Vec<_>, Vec<_>) = s.setup.iter().partition(|p| p.zone == "library");
     for p in library.into_iter().rev().chain(rest) {
@@ -139,6 +169,7 @@ pub fn set_up(
         for _ in 0..p.n {
             cards.push((seat(&p.who), zone, card));
             tapped.push(p.tapped && zone == Zone::Battlefield);
+            turned.push(zone == Zone::Battlefield && names_the_back(def, &p.card));
         }
     }
     for i in 0..s.players {
@@ -149,15 +180,30 @@ pub fn set_up(
         }
     }
     game.arrange(&cards, 0);
-    game.arrange_counters();
-    // Which one of a player's permanents this is, in the order they were put there.
-    for (i, _) in tapped.iter().enumerate().filter(|(_, t)| **t) {
-        let (who, _, _) = cards[i];
+    for i in 0..tapped.len() {
+        let (who, zone, card) = cards[i];
+        if zone != Zone::Battlefield {
+            continue;
+        }
+        // Which one of a player's permanents this is, in the order they were put there.
         let on_table = |c: &(PlayerId, Zone, CardDefId)| c.0 == who && c.1 == Zone::Battlefield;
         let nth = cards[..i].iter().filter(|c| on_table(c)).count();
         let id = game.state().player(who).unwrap().battlefield[nth];
-        game.arrange_tapped(id);
+        if tapped[i] {
+            game.arrange_tapped(id);
+        }
+        if turned[i] {
+            game.arrange_turned(id);
+        }
+        for a in &db.get(card).unwrap().faces[usize::from(turned[i])].abilities {
+            if let AbilityDef::Replacement(r) = a
+                && let Some(Some((counter, n))) = own_counters(r)
+            {
+                game.arrange_with(id, counter, n);
+            }
+        }
     }
+    game.arrange_counters();
     for (who, life) in &s.life {
         game.arrange_life(seat(who), *life);
     }
@@ -205,8 +251,12 @@ pub fn names(state: &GameState, id: ObjectId) -> Vec<String> {
 
 pub fn is_called(state: &GameState, id: ObjectId, name: &str) -> bool {
     // "Silvercoat Lion:1", "Silvercoat Lion[no copy]".
+    let copy = name
+        .rsplit_once(':')
+        .filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()));
+    let name = copy.map_or(name, |(name, _)| name);
     let name = name
-        .split(['[', ':'])
+        .split('[')
         .next()
         .filter(|n| !n.is_empty())
         .unwrap_or(name);
@@ -525,7 +575,7 @@ pub fn wrong(game: &MatchSession, e: &Expect) -> Option<String> {
             let is = if *won {
                 winner == Some(seat(who))
             } else {
-                lost
+                lost || winner.is_some_and(|w| w != seat(who))
             };
             let word = if *won { "won" } else { "lost" };
             differ(format!("{who} has {word}"), has.to_string(), is.to_string())

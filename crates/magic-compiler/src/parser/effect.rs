@@ -26283,51 +26283,6 @@ fn parse_sentences_into(
         if sent_idx + 1 < sentences.len() {
             let s0_clean = trim_trailing_period(s_text);
             let s1_clean = trim_trailing_period(sentences[sent_idx + 1].text.trim());
-            if (eq_ci(s0_clean, "choose a creature or planeswalker you control")
-                || eq_ci(s0_clean, "choose a creature you control")
-                || eq_ci(s0_clean, "choose a permanent you control"))
-                && starts_with_word_ci(
-                    s1_clean,
-                    "all damage that would be dealt this turn to you and permanents you control is dealt to the chosen permanent instead",
-                )
-            {
-                state.push_step(
-                    make_step(
-                        EffectOp::PreventDamage {
-                            spec: Box::new(DamagePreventionSpec {
-                                mode: PreventMode::All,
-                                combat_only: false,
-                                scope: PreventScope::Subject,
-                                from_source: None,
-                                also_prevent_dealt_by_subject: false,
-                                choose_source: false,
-                                next_damage_event_only: false,
-                                on_prevented: None,
-                                redirect_to: Some(PreventRedirectTo::ChosenPermanent),
-                                redirect_source_color_filter: ColorMask::empty(),
-                                redirect_source_kind: None,
-                                min_life_floor: None,
-                                all_damage_to_you_and_perms: true,
-                                you_and_planeswalkers_you_control: false,
-                                from_sources_you_dont_control: false,
-                                from_source_colors: ColorMask::empty(),
-                                from_source_not_subtypes: SmallVec::new(),
-                                on_prevented_creature: None,
-                                on_prevented_noncreature: None,
-                                on_prevented_to_damage_source_controller: false,
-                            }),
-                        },
-                        Selector::None,
-                        Span {
-                            start: sent.span.start,
-                            end: sentences[sent_idx + 1].span.end,
-                        },
-                    ),
-                    false,
-                );
-                sent_idx += 2;
-                continue;
-            }
             if let Some(after_next) = strip_prefix_word_ci(
                 s0_clean,
                 "the next time a source of your choice would deal damage to",

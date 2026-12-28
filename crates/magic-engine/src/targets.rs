@@ -4927,6 +4927,7 @@ mod tests {
 
         // 4. divide_total: Stat(EventObject, Power, lki=true) (power = 3 -> (0, 3))
         let lki_snap = LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             // Gone: while it's there, how it is now would count (CR 608.2h).

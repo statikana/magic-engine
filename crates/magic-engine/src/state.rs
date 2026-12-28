@@ -198,6 +198,7 @@ bitflags! {
         const IS_EMBLEM              = 1 << 28;
         const IS_DUNGEON             = 1 << 29;
         const ENTERED_THIS_TURN      = 1 << 30;
+        /// It was dealt some.
         const DEALT_DAMAGE_THIS_TURN = 1 << 31;
     }
 }
@@ -425,6 +426,9 @@ pub struct RareObjectState {
     pub chosen_anchor_word: Option<String>,
     pub chosen_odd_parity: Option<bool>,
     pub dealt_damage_exile_sources: SmallVec<[ObjectId; 2]>,
+    /// Whether it ever dealt any.
+    #[serde(default)]
+    pub has_dealt_damage: bool,
     pub exile_instead_of_dying_this_turn: bool,
     pub on_an_adventure: bool,
     pub bargained: bool,
@@ -482,6 +486,7 @@ impl RareObjectState {
             && self.chosen_anchor_word.is_none()
             && self.chosen_odd_parity.is_none()
             && self.dealt_damage_exile_sources.is_empty()
+            && !self.has_dealt_damage
             && !self.exile_instead_of_dying_this_turn
             && !self.on_an_adventure
             && !self.bargained
@@ -711,6 +716,9 @@ pub struct LkiSnapshot {
     /// What it was on.
     #[serde(default)]
     pub attached_to: Option<ObjectId>,
+    /// Attacking, blocking, goaded, dealt damage this turn and so on (`filter::flags_now`).
+    #[serde(default)]
+    pub flags: magic_ir::FilterFlags,
     pub chosen_color: Option<ColorMask>,
     pub chosen_subtype: Option<SubtypeId>,
     pub chosen_card_name: Option<String>,
@@ -986,6 +994,8 @@ pub enum ShieldTarget {
         types: CardTypeMask,
     },
     YouAndPlaneswalkersYouControl(PlayerId),
+    /// Whatever fits `to_filter` when it would be dealt damage (CR 611.2c).
+    Matching,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -999,6 +1009,14 @@ pub struct DamagePreventionShield {
     pub also_prevent_dealt_by_target: bool,
     pub from_source_object: Option<ObjectId>,
     pub from_source_stack_item: Option<StackItemId>,
+    /// "By attacking creatures without flying".
+    #[serde(default)]
+    pub from_filter: Option<Box<magic_ir::ObjectFilter>>,
+    #[serde(default)]
+    pub to_filter: Option<Box<magic_ir::ObjectFilter>>,
+    /// Whose ability it is, for "other creatures" in those.
+    #[serde(default)]
+    pub made_by: Option<ObjectId>,
     pub from_attacking_only: bool,
     pub from_source_types: CardTypeMask,
     pub from_source_colors: ColorMask,
@@ -5040,6 +5058,7 @@ mod tests {
         }
 
         let snap_lki = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: obj_id,
@@ -5499,6 +5518,7 @@ mod tests {
         state.pending_sba_in_cleanup = true;
 
         let lki_snap = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: obj_id,
@@ -5604,6 +5624,7 @@ mod tests {
 
         let make_lki = |id: ObjectId, name: &str, attached_ids: SmallVec<[ObjectId; 2]>| {
             Arc::new(LkiSnapshot {
+                flags: magic_ir::FilterFlags::empty(),
                 copiable: None,
                 token_spec: None,
                 object_id: id,

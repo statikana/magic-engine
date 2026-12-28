@@ -390,6 +390,32 @@ fn lki_matches_name(lki: &LkiSnapshot, target: &str) -> bool {
 }
 
 /// Evaluates whether a captured [`LkiSnapshot`] matches `filter` (CR 608.2h).
+/// What's true of a permanent only for a while, and is still known of it once it's gone (CR 603.10).
+const KNOWN_WHEN_GONE: FilterFlags = FilterFlags::from_bits_truncate(
+    FilterFlags::ATTACKING.bits()
+        | FilterFlags::BLOCKING.bits()
+        | FilterFlags::ATTACKING_OR_BLOCKING.bits()
+        | FilterFlags::UNBLOCKED_ATTACKER.bits()
+        | FilterFlags::ENTERED_THIS_TURN.bits()
+        | FilterFlags::DEALT_DAMAGE_THIS_TURN.bits()
+        | FilterFlags::SADDLED.bits()
+        | FilterFlags::MONSTROUS.bits()
+        | FilterFlags::SUSPECTED.bits()
+        | FilterFlags::PREPARED.bits()
+        | FilterFlags::RENOWNED.bits()
+        | FilterFlags::GOADED.bits(),
+);
+
+/// Which of those are true of this permanent now.
+pub(crate) fn flags_now(state: &GameState, id: ObjectId) -> FilterFlags {
+    let Some(obj) = state.object(id) else {
+        return FilterFlags::empty();
+    };
+    let ctx = EvalContext::new(obj.controller).with_board(BoardView::BaseOnly);
+    let is = |f: &FilterFlags| check_simple_object_flags(state, id, obj, obj.zone, None, *f, &ctx);
+    KNOWN_WHEN_GONE.iter().filter(is).collect()
+}
+
 pub fn matches_lki_filter(
     state: &GameState,
     lki: &LkiSnapshot,
@@ -405,25 +431,25 @@ pub fn matches_lki_filter(
     if !filter.zones.is_empty() && !filter.zones.contains(ZoneMask::from_zone(lki.last_zone)) {
         return false;
     }
-    const LKI_UNSUPPORTED_POSITIVE_FLAGS: FilterFlags = FilterFlags::from_bits_truncate(
+    let flags = filter.flags;
+    if flags.intersects(FilterFlags::from_bits_truncate(
         FilterFlags::BARGAINED_SPELL.bits()
             | FilterFlags::KICKED_SPELL.bits()
-            | FilterFlags::CAST_OUTSIDE_HAND.bits()
-            | FilterFlags::ATTACKING.bits()
-            | FilterFlags::BLOCKING.bits()
-            | FilterFlags::ATTACKING_OR_BLOCKING.bits()
-            | FilterFlags::UNBLOCKED_ATTACKER.bits()
-            | FilterFlags::ENTERED_THIS_TURN.bits()
-            | FilterFlags::DEALT_DAMAGE_THIS_TURN.bits()
-            | FilterFlags::SADDLED.bits()
-            | FilterFlags::MONSTROUS.bits()
-            | FilterFlags::SUSPECTED.bits()
-            | FilterFlags::PREPARED.bits()
-            | FilterFlags::RENOWNED.bits()
-            | FilterFlags::GOADED.bits(),
-    );
-    let flags = filter.flags;
-    if flags.intersects(LKI_UNSUPPORTED_POSITIVE_FLAGS) {
+            | FilterFlags::CAST_OUTSIDE_HAND.bits(),
+    )) {
+        return false;
+    }
+    if !lki.flags.contains(flags & KNOWN_WHEN_GONE) {
+        return false;
+    }
+    let not = |no, yes| flags.contains(no) && lki.flags.contains(yes);
+    if not(FilterFlags::NOT_ATTACKING, FilterFlags::ATTACKING)
+        || not(FilterFlags::NOT_BLOCKING, FilterFlags::BLOCKING)
+        || not(
+            FilterFlags::NOT_ENTERED_THIS_TURN,
+            FilterFlags::ENTERED_THIS_TURN,
+        )
+    {
         return false;
     }
     if flags.contains(FilterFlags::OTHER) && child_ctx.source == Some(lki.object_id) {
@@ -2974,6 +3000,7 @@ mod tests {
 
         // StackEntry matching for ability entry
         let lki = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: elf,
@@ -3136,6 +3163,7 @@ mod tests {
 
         // Hydra (CardDefId(2)): Legendary, Pirate (outlaw), Saga (historic), Enchantment Creature, {X}{U}{R}
         let hydra_lki = LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: ObjectId {
@@ -3174,6 +3202,7 @@ mod tests {
             active_face_index: 0,
         };
         let adv_lki = LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: ObjectId {
@@ -3212,6 +3241,7 @@ mod tests {
             active_face_index: 0,
         };
         let elf_lki = LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: elf,
@@ -3367,6 +3397,7 @@ mod tests {
         .new_id
         .unwrap();
         let lki = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: other,

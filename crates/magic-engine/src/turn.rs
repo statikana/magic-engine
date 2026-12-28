@@ -294,6 +294,8 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
     state.set_turn_number(1);
     state.set_turn_serial(1);
     state.set_last_normal_turn_player(Some(active));
+    // Nothing triggers while hands are being chosen, and that's over: there's a first upkeep.
+    state.set_decision(DecisionState::Priority);
     // A turn like any other. Only the draw is special (CR 103.8a), see `execute_draw_step`.
     let _ = enter_phase(state, GamePhase::Untap)?;
     Ok(true)

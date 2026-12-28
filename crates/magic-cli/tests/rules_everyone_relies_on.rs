@@ -367,3 +367,221 @@ fn an_answer_can_be_answered() {
         assert_eq!(t.size(it), (5, 5), "turn {turn}");
     }
 }
+
+/// CR 508.1g: attacking someone who asks for it costs mana, and nobody has to pay for a creature that
+/// has to attack (CR 508.1d).
+#[test]
+fn attacking_can_cost_mana() {
+    let tax = card(
+        "t_tax",
+        "Test Tax",
+        "{0}",
+        "Enchantment",
+        "Creatures can't attack you unless their controller pays {2} for each creature they control \
+         that's attacking you.",
+    );
+    let must = creature(
+        "t_must",
+        "Test Must",
+        "3",
+        "Test Must attacks each combat if able.",
+    );
+    let table = |mine: &[&str]| {
+        let cards = [bear(), tax.clone(), must.clone(), mana()];
+        let mut t = Table::new(&cards, &[mine, &["t_tax"]]);
+        t.main(1);
+        for id in mine.iter().filter(|id| **id != "t_mana") {
+            t.play(ME, id, vec![]);
+        }
+        t.main(2);
+        t.play(THEM, "t_tax", vec![]);
+        t.main(3);
+        t
+    };
+    let confirm = |t: &Table| {
+        t.drv
+            .session
+            .legal_actions(ME)
+            .contains(&Action::ConfirmAttackers)
+    };
+    let to_attackers = |t: &mut Table| {
+        while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+            t.drv.pass_priority();
+        }
+    };
+    let assign = |t: &mut Table, attacker| {
+        let target = magic_engine::AttackTarget::Player { id: THEM };
+        t.drv
+            .step(ME, Action::AssignAttacker { attacker, target })
+            .unwrap();
+    };
+
+    let mut t = table(&["t_bear", "t_must"]);
+    to_attackers(&mut t);
+    assert!(confirm(&t), "it would have to attack, and that costs");
+    let it = t.on_table(ME, "t_bear").unwrap();
+    assign(&mut t, it);
+    assert!(!confirm(&t), "there's no mana");
+
+    let mut t = table(&["t_bear", "t_bear", "t_mana"]);
+    t.play(ME, "t_mana", vec![]);
+    to_attackers(&mut t);
+    let bears = t.all(ME, "t_bear");
+    assign(&mut t, bears[0]);
+    assign(&mut t, bears[1]);
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    let source = t.on_table(ME, "t_mana").unwrap();
+    assert!(t.tapped(source), "four mana for two");
+    t.block(&[]);
+    t.drv.advance_to(3, GamePhase::Main2, 64);
+    assert_eq!(t.life(THEM), 16);
+}
+
+/// CR 603.10a: a copy that dies had the abilities of what it copied, and an attacking creature that
+/// dies was attacking.
+#[test]
+fn it_dies_as_what_it_was() {
+    let cards = [
+        creature(
+            "t_martyr",
+            "Test Martyr",
+            "2",
+            "When Test Martyr dies, you gain 5 life.",
+        ),
+        creature(
+            "t_clone",
+            "Test Clone",
+            "1",
+            "You may have Test Clone enter as a copy of any creature on the battlefield.",
+        ),
+        creature(
+            "t_mourner",
+            "Test Mourner",
+            "7",
+            "Whenever an attacking creature dies, you gain 1 life.",
+        ),
+        bear(),
+        kill(),
+    ];
+    let mut t = Table::new(&cards, &[&["t_clone", "t_kill"], &["t_martyr"]]);
+    t.main(2);
+    t.play(THEM, "t_martyr", vec![]);
+    t.main(3);
+    t.play(ME, "t_clone", vec![]);
+    t.finish();
+    let copy = t.on_table(ME, "t_clone").unwrap();
+    assert_eq!(t.size(copy), (2, 2));
+    t.play(ME, "t_kill", vec![object(copy)]);
+    t.finish();
+    assert_eq!(t.life(ME), 25);
+
+    let mine = ["t_mourner", "t_bear", "t_kill"];
+    let mut t = Table::new(&cards, &[&mine, &["t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_mourner", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.main(3);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    t.attack(&[it]);
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.finish();
+    assert_eq!(t.life(ME), 21);
+}
+
+/// CR 109.4, 608.2h: a card in exile has no controller. "Its controller" is who had it last.
+#[test]
+fn its_controller_is_who_had_it_last() {
+    let mut cards = vec![bear()];
+    cards.push(spell(
+        "t_treason",
+        "Gain control of target creature until end of turn.",
+    ));
+    cards.push(spell(
+        "t_exile",
+        "Exile target creature. Its controller gains 4 life.",
+    ));
+    let mut t = Table::new(&cards, &[&["t_treason", "t_exile"], &["t_bear"]]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let it = t.on_table(THEM, "t_bear").unwrap();
+    t.play(ME, "t_treason", vec![object(it)]);
+    t.play(ME, "t_exile", vec![object(it)]);
+    assert_eq!((t.life(ME), t.life(THEM)), (24, 20));
+}
+
+/// The first turn has an upkeep, and what's on the table by then can trigger.
+#[test]
+fn the_first_upkeep_counts() {
+    let ley = card(
+        "t_ley",
+        "Test Ley",
+        "{0}",
+        "Enchantment",
+        "If this card is in your opening hand, you may begin the game with it on the battlefield.\n\
+         At the beginning of your upkeep, you gain 1 life.",
+    );
+    let mut t = Table::new(&[ley], &[&["t_ley"], &["t_ley"]]);
+    t.main(1);
+    assert_eq!(t.life(ME), 21);
+}
+
+/// "Can't draw more than one card each turn": the first of three is drawn, on any turn.
+#[test]
+fn one_card_is_still_drawn() {
+    let mut cards = vec![card(
+        "t_limit",
+        "Test Limit",
+        "{0}",
+        "Enchantment",
+        "Each player can't draw more than one card each turn.",
+    )];
+    cards.push(spell("t_three", "Draw three cards."));
+    let mut t = Table::new(&cards, &[&["t_limit", "t_three"], &["t_three"]]);
+    t.main(1);
+    t.play(ME, "t_limit", vec![]);
+    let before = t.hand(ME);
+    t.play(ME, "t_three", vec![]);
+    assert_eq!(t.hand(ME), before, "one for the spell");
+    // They have drawn theirs for the turn.
+    t.main(2);
+    let before = t.hand(THEM);
+    t.play(THEM, "t_three", vec![]);
+    assert_eq!(t.hand(THEM), before - 1);
+}
+
+/// CR 608.2h: how big it becomes is decided once. X was forgotten, and it was 0/0.
+#[test]
+fn it_becomes_x_x() {
+    let cards = [
+        bear(),
+        mana(),
+        card(
+            "t_grow",
+            "Test Grow",
+            "{X}",
+            "Sorcery",
+            "Creatures you control have base power and toughness X/X until end of turn.",
+        ),
+        card(
+            "t_staff",
+            "Test Staff",
+            "{0}",
+            "Artifact",
+            "{0}: Test Staff becomes an X/X Construct artifact creature until end of turn, where X is \
+             the number of cards in your hand.",
+        ),
+    ];
+    let hand = ["t_bear", "t_staff", "t_grow", "t_mana"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_staff", vec![]);
+    let staff = t.on_table(ME, "t_staff").unwrap();
+    let n = t.hand(ME) as i32;
+    t.activate(ME, staff, &[]);
+    t.finish();
+    assert_eq!(t.size(staff), (n, n));
+    t.mana(ME);
+    assert_eq!(t.size(staff), (n, n), "one card fewer by now");
+}
