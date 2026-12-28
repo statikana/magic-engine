@@ -364,6 +364,10 @@ pub struct PlainManaFilter {
     #[serde(default)]
     pub of_chosen_type: bool,
     #[serde(default)]
+    pub kicked: bool,
+    #[serde(default)]
+    pub not_from_hand: bool,
+    #[serde(default)]
     pub any_of: Vec<PlainManaFilter>,
 }
 

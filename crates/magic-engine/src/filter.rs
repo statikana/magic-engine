@@ -1094,7 +1094,18 @@ pub fn matches_plain_mana_filter(
         return false;
     }
 
+    if filter.not_from_hand && from_zone == Zone::Hand {
+        return false;
+    }
     let rare = state.rare(id);
+    if filter.kicked {
+        // Said before anything is paid (CR 601.2b).
+        let casting = state.casting().filter(|c| c.object == id);
+        let now = casting.is_some_and(|c| !c.kicked_indices.is_empty());
+        if !now && rare.is_none_or(|r| r.kicked_count == 0) {
+            return false;
+        }
+    }
     let stack_entry = if from_zone == Zone::Stack {
         stack_entry_for_object(state, id)
     } else {

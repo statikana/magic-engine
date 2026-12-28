@@ -755,9 +755,10 @@ pub(super) fn parse_type_description(raw: &str, ctx: &mut ParseCtx<'_>) -> Optio
             i += 1;
             continue;
         }
+        // "Is a legendary Soldier": nothing gives that yet.
         if parse_supertype_word(w).is_some() {
-            i += 1;
-            continue;
+            ctx.interner.rollback(cp);
+            return None;
         }
         if let Some(ct) = parse_card_type_word(w) {
             res.types |= ct;
@@ -1327,8 +1328,13 @@ fn parse_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
 
     if let Some(rest) = strip_prefix_ci(t, "the number of ") {
         let rest_trim = rest.trim();
+        // "Each creature you control gets +2/+0 for each Equipment attached to it".
+        let it = match ctx.is_attachment() {
+            true => magic_ir::Ref::AttachedTo,
+            false => magic_ir::Ref::Affected,
+        };
         for (suf, target) in [
-            (" attached to it", magic_ir::Ref::AttachedTo),
+            (" attached to it", it),
             (" attached to equipped creature", magic_ir::Ref::AttachedTo),
             (" attached to enchanted creature", magic_ir::Ref::AttachedTo),
             (" attached to ~", magic_ir::Ref::SelfObj),
