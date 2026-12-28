@@ -6024,7 +6024,7 @@ fn parse_core_imperative_inner(
                 state.push_step(st, true);
                 return true;
             }
-            if starts_with_word_ci(t, "manifest the top card of your library") {
+            if eq_ci(t, "manifest the top card of your library") {
                 let mut st = make_step(
                     EffectOp::Manifest,
                     Selector::LibraryTop { player: None },
@@ -22306,19 +22306,28 @@ fn parse_extra_precon_ops(
         state.rollback(mark, ctx);
     }
     if let Some(rest) = strip_prefix_word_ci(t, "cloak") {
-        let amt = if starts_with_word_ci(rest, "the top card") {
-            Amount::Const { n: 1 }
-        } else if let Some(after_top) = strip_prefix_word_ci(rest, "the top") {
-            let num_w = after_top.split_whitespace().next().unwrap_or("");
-            let Some(n) = parse_count_word(num_w) else {
-                return false;
-            };
-            n
-        } else {
-            Amount::Const { n: 1 }
+        // "the top card of your library", "the top two cards of your library"
+        let top = strip_prefix_word_ci(rest, "the top").and_then(|after| {
+            let n = strip_suffix_word_ci(after, "of your library")?.trim();
+            if eq_ci(n, "card") {
+                return Some(Amount::Const { n: 1 });
+            }
+            parse_count_word(strip_suffix_word_ci(n, "cards")?.trim())
+        });
+        let mark = state.mark(ctx);
+        let (what, n) = match top {
+            Some(n) => (Selector::LibraryTop { player: None }, n),
+            None => match parse_object_selector(rest, ZoneMask::HAND, ctx, state) {
+                Some(cards) => (cards.into_selector(), Amount::Const { n: 1 }),
+                None => {
+                    state.rollback(mark, ctx);
+                    return false;
+                }
+            },
         };
-        let mut st = make_step(EffectOp::Cloak, you_sel(), span);
-        st.amount = Some(Box::new(amt));
+        let mut st = make_step(EffectOp::Cloak, what, span);
+        st.amount = Some(Box::new(n));
+        st.bind_as = Some(state.alloc_bind_name("cloaked"));
         state.push_step(st, true);
         return true;
     }

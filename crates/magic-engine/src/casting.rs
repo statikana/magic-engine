@@ -2360,6 +2360,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             | AltCastKind::JumpStart
             | AltCastKind::Harmonize
             | AltCastKind::Encore
+            | AltCastKind::Aftermath
     );
     let x_val = cs.x_value.unwrap_or(0);
 
