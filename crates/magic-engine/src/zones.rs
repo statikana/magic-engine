@@ -70,6 +70,18 @@ pub struct CreateTokenOptions {
     pub owner: Option<PlayerId>,
 }
 
+/// "You may cast a spell from among them", and this was it.
+fn only_that_one(state: &mut GameState, group: u64) {
+    let exiled = state.players().iter().flat_map(|p| &p.exile);
+    let exiled: Vec<ObjectId> = exiled.copied().collect();
+    for id in exiled {
+        if let Some(r) = state.rare_mut(id) {
+            r.playable_from_exile_by
+                .take_if(|m| m.one_of == Some(group));
+        }
+    }
+}
+
 /// Low-level `CR 400.7` zone funnel across all 7 zones (including `Zone::Stack`).
 ///
 /// M4 wraps this in [`move_object`] with `CR 614–616` replacements and `CR 603` atomic events.
@@ -280,6 +292,12 @@ pub fn move_object_raw(
             if clear_face_down {
                 obj.flags.remove(ObjectFlags::FACE_DOWN);
             }
+        }
+        let may = state
+            .rare(id)
+            .and_then(|r| r.playable_from_exile_by.as_ref());
+        if let Some(group) = may.and_then(|m| m.one_of).filter(|_| dest == Zone::Stack) {
+            only_that_one(state, group);
         }
         if let Some(rare) = state.rare_mut(id) {
             rare.exiled_by = None;

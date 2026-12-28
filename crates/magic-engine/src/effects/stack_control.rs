@@ -804,12 +804,9 @@ pub(crate) fn exec_grant_play_from_exile(
     let actor = resolve_step_actor(state, step);
     let all = resolve_selector_objects(state, &step.subject);
     let ids = choose(state, all, select, (actor, About::Play), ZoneMask::EXILE)?;
-    let expires_turn = match spec.duration {
-        PlayFromExileDuration::ThisTurn => Some(state.turn_number()),
-        PlayFromExileDuration::UntilEndOfYourNextTurn
-        | PlayFromExileDuration::UntilYourNextEndStep => Some(state.turn_number() + 1),
-        PlayFromExileDuration::AsLongAsExiled => None,
-    };
+    let turn = state.turn_number();
+    let (expires_turn, until) = crate::state::PlayableUntil::of(spec.duration, turn);
+    let one_of = spec.one_of_them.then(|| state.allocate_timestamp());
     let alt_cost = if spec.without_paying_mana_cost || spec.pay_life_equal_mana_value {
         Some(magic_ir::ManaCost::default())
     } else {
@@ -822,6 +819,8 @@ pub(crate) fn exec_grant_play_from_exile(
             r.playable_from_exile_by = Some(PlayableFromExileState {
                 player: actor,
                 expires_turn,
+                until,
+                one_of,
                 cast_with_mana_cost: alt_cost.clone(),
                 spells_only: spec.spells_only,
                 for_life: spec.pay_life_equal_mana_value,
@@ -839,11 +838,11 @@ pub(crate) fn exec_grant_graveyard_cast(
 ) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
     let targets = resolve_selector_objects(state, &step.subject);
-    let exp = if spec.is_some_and(|s| s.until_end_of_next_turn) {
-        Some(state.turn_number() + 1)
-    } else {
-        Some(state.turn_number())
+    let how_long = match spec.is_some_and(|s| s.until_end_of_next_turn) {
+        true => PlayFromExileDuration::UntilEndOfYourNextTurn,
+        false => PlayFromExileDuration::ThisTurn,
     };
+    let (exp, until) = crate::state::PlayableUntil::of(how_long, state.turn_number());
     let alt = spec.and_then(|s| {
         if s.without_paying_mana_cost {
             Some(magic_ir::ManaCost::default())
@@ -858,6 +857,8 @@ pub(crate) fn exec_grant_graveyard_cast(
             r.playable_from_exile_by = Some(PlayableFromExileState {
                 player: actor,
                 expires_turn: exp,
+                until,
+                one_of: None,
                 cast_with_mana_cost: alt.clone(),
                 spells_only: false,
                 for_life: false,

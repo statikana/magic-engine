@@ -4367,6 +4367,7 @@ mod tests {
         // 5) GrantPlayFromExile with SelectionMod
         let mut gp_step = make_step(EffectOp::GrantPlayFromExile {
             spec: magic_ir::PlayFromExileSpec {
+                one_of_them: false,
                 duration: magic_ir::PlayFromExileDuration::ThisTurn,
                 spend_mana_as_any_color: false,
                 spells_only: false,

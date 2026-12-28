@@ -581,21 +581,24 @@ fn wherever(state: &GameState, id: ObjectId, to: Zone, player: PlayerId) -> Move
     }
 }
 
-/// `player` may play it from exile, until the end of this turn or for as long as it's there.
+/// `player` may play it from exile for this long.
 fn may_play(
     state: &mut GameState,
     id: ObjectId,
     player: PlayerId,
-    expires_turn: Option<u32>,
+    how_long: PlayFromExileDuration,
     cost: Option<magic_ir::ManaCost>,
 ) {
     if state.object(id).is_none_or(|o| o.zone != Zone::Exile) {
         return;
     }
+    let (expires_turn, until) = crate::state::PlayableUntil::of(how_long, state.turn_number());
     if let Some(r) = state.rare_or_default(id) {
         r.playable_from_exile_by = Some(PlayableFromExileState {
             player,
             expires_turn,
+            until,
+            one_of: None,
             cast_with_mana_cost: cost,
             spells_only: false,
             for_life: false,
@@ -669,7 +672,6 @@ pub(crate) fn exec_dig(
             append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
     } else {
-        let turn = state.turn_number();
         for id in kept {
             let opts = MoveRawOptions {
                 enter_tapped: spec.keep_tapped,
@@ -677,14 +679,8 @@ pub(crate) fn exec_dig(
             };
             let now = put(state, step, id, to, opts)?;
             if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
-                let until = match play.duration {
-                    PlayFromExileDuration::ThisTurn => Some(turn),
-                    PlayFromExileDuration::UntilEndOfYourNextTurn
-                    | PlayFromExileDuration::UntilYourNextEndStep => Some(turn + 1),
-                    PlayFromExileDuration::AsLongAsExiled => None,
-                };
                 let cost = play.alternative_mana_cost.clone();
-                may_play(state, now, player, until, cost);
+                may_play(state, now, player, play.duration, cost);
             }
         }
     }
@@ -783,8 +779,7 @@ fn deal_out(
             let opts = wherever(state, id, to, player);
             let now = put(state, step, id, to, opts)?;
             if let (Some(now), true) = (now, part.playable_this_turn) {
-                let turn = state.turn_number();
-                may_play(state, now, player, Some(turn), None);
+                may_play(state, now, player, PlayFromExileDuration::ThisTurn, None);
             }
         }
     }
@@ -856,7 +851,6 @@ pub(crate) fn exec_exile_until(
     }
 
     if let Some(id) = hit {
-        let turn = state.turn_number();
         let to = match spec.hit_action {
             ExileUntilHitAction::Hand => Some(Zone::Hand),
             ExileUntilHitAction::Battlefield => Some(Zone::Battlefield),
@@ -869,8 +863,10 @@ pub(crate) fn exec_exile_until(
             _ => None,
         };
         let play = match spec.hit_action {
-            ExileUntilHitAction::PlayThisTurn => Some((turn, None)),
-            ExileUntilHitAction::PlayUntilEndOfNextTurn => Some((turn + 1, None)),
+            ExileUntilHitAction::PlayThisTurn => Some(PlayFromExileDuration::ThisTurn),
+            ExileUntilHitAction::PlayUntilEndOfNextTurn => {
+                Some(PlayFromExileDuration::UntilEndOfYourNextTurn)
+            }
             _ => None,
         };
         if let Some(to) = to {
@@ -882,8 +878,8 @@ pub(crate) fn exec_exile_until(
         } else {
             append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
-        if let Some((until, cost)) = play {
-            may_play(state, id, actor, Some(until), cost);
+        if let Some(how_long) = play {
+            may_play(state, id, actor, how_long, None);
         }
     }
 
