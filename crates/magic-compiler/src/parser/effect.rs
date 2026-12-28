@@ -1,6 +1,8 @@
 //! Effect step, modal, reflexive/delayed trigger, and interpretability compilation
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
+mod cast;
+
 use std::collections::HashMap;
 
 use magic_ir::{
@@ -20950,6 +20952,15 @@ fn parse_wave10_11_sentence(
             PlayFromExileDuration::ThisTurn
         };
 
+        let mark = state.mark(ctx);
+        if let Some(mut st) = cast::parse(main_t, span, ctx, state) {
+            if let Some(c) = gate_cond {
+                attach_gate_condition(&mut st.gate, c);
+            }
+            state.push_step(st, false);
+            return true;
+        }
+        state.rollback(mark, ctx);
         // CastFree from hand / command zone / graveyard target
         if free
             && !contains_ascii_ci(main_t.as_bytes(), b"exiled")
@@ -27110,6 +27121,10 @@ fn parse_sentences_into(
                 sent_idx += 1;
                 continue;
             }
+        }
+        if cast::the_rest(s_clean_choose, sent.span, state) {
+            sent_idx += 1;
+            continue;
         }
         if let Some(last_step) = state.steps.last_mut()
             && let EffectOp::ExileUntil { spec } = &mut last_step.op

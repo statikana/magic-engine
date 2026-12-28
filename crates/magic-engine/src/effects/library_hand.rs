@@ -944,7 +944,7 @@ fn cast_what_was_hit(
         ..Default::default()
     };
     let cards: Vec<ObjectId> = hit.into_iter().collect();
-    let outcome = super::cast_now::offer(state, who, &cards, &how, false)?;
+    let outcome = super::cast_now::offer(state, who, &cards, &how, None, false)?;
     if matches!(outcome, StepExecOutcome::Casting) {
         return Ok(outcome);
     }

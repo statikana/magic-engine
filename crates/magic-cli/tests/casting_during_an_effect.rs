@@ -5,7 +5,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId};
+use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId, TargetRef};
 use table::*;
 
 /// The other player's end of turn, a land to look for, and something that can be found.
@@ -165,38 +165,32 @@ fn the_card_that_was_exiled() {
     assert!(t.offered(ME, exiled(&t)).is_empty(), "not later");
 }
 
-/// "Up to two", and "with total mana value 6 or less".
+/// One after the other, as long as the total allows it, and the rest goes to the bottom.
 #[test]
-fn more_than_one() {
-    let four = card(
-        "t_found",
-        "Test Four",
-        "{4}",
-        "Sorcery",
-        "You gain 10 life.",
-    );
-    let two = card("t_two", "Test Two", "{2}", "Sorcery", "You gain 100 life.");
-    let it = card(
-        "t_it",
-        "Test It",
-        "{0}",
-        "Sorcery",
-        "You may cast up to two sorcery spells from your hand without paying their mana costs.",
-    );
-    let made = std::panic::catch_unwind(|| {
-        Table::new(
-            &[bear(), four, two, it],
-            &[&["t_found", "t_two", "t_two", "t_it"], &["t_bear"]],
-        )
-    });
-    let Ok(mut t) = made else {
-        return;
-    };
-    t.main(1);
-    let life = t.life(ME);
-    t.play(ME, "t_it", vec![]);
-    t.finish();
-    assert!(t.life(ME) > life + 11);
+fn from_among_them() {
+    let rest = "Put the rest on the bottom of your library in a random order.";
+    // On top: a land, a spell for five that gains 100 and one for two that gains 10.
+    for (what, gained) in [
+        ("any number of spells with total mana value 7 or less", 110),
+        ("any number of spells with total mana value 6 or less", 100),
+        ("any number of spells with mana value 4 or less", 10),
+        ("up to two spells", 110),
+        ("a spell", 100),
+        ("an instant spell", 0),
+    ] {
+        let text = format!(
+            "When ~ enters, exile the top three cards of your library. You may cast {what} from among them without paying their mana costs. {rest}"
+        );
+        let mut t = digging(&text, "Creature — Bear", "{0}");
+        let (life, cards) = (t.life(ME), library(&t));
+        t.play(ME, "t_it", vec![]);
+        t.finish();
+        assert_eq!(t.life(ME) - life, gained, "{what}");
+        let cast = [0, 10, 100, 110].iter().position(|g| *g == gained).unwrap();
+        let cast = [0, 1, 1, 2][cast];
+        assert_eq!(library(&t), cards - cast, "{what}");
+        assert!(t.drv.session.state().player(ME).unwrap().exile.is_empty());
+    }
 }
 
 /// Somebody else's card, on their turn, and what "if you do" makes of it.
@@ -454,4 +448,29 @@ fn spells_that_have_cascade() {
         // Each of them casts the first card that costs less.
         assert_eq!(library(&t), before - times, "{text}");
     }
+}
+
+/// From the hand of whoever shows it.
+#[test]
+fn from_a_hand_that_is_shown() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Sorcery",
+        "Target opponent reveals their hand. You may cast an instant or sorcery spell from among those cards without paying its mana cost.",
+    );
+    let theirs = card(
+        "t_theirs",
+        "Test Theirs",
+        "{9}",
+        "Sorcery",
+        "You gain 10 life.",
+    );
+    let mut t = Table::new(&[bear(), it, theirs], &[&["t_it"], &["t_theirs", "t_bear"]]);
+    t.main(1);
+    let life = t.life(ME);
+    t.play(ME, "t_it", vec![TargetRef::Player { id: THEM }]);
+    t.finish();
+    assert_eq!(t.life(ME), life + 10);
 }
