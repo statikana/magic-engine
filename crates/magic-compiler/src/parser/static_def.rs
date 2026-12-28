@@ -61,7 +61,44 @@ pub struct StaticParse {
 /// Parses a static/replacement ability line or multi-sentence block (`offset` is the byte
 /// position of `text` in the caller's normalized text).
 pub fn parse_statics(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> StaticParse {
-    parse_statics_impl(text, offset, ctx)
+    let mut out = parse_statics_impl(text, offset, ctx);
+    for item in &mut out.items {
+        if let StaticItem::Static(def) = item {
+            about_spells(def);
+        }
+    }
+    out
+}
+
+/// "Instant and sorcery spells you control have lifelink" is about spells. No permanent is one.
+fn about_spells(def: &mut StaticDef) {
+    let StaticBody::Continuous {
+        affected: Affected::Filter { filter },
+        modifier: LayerMod::AddKeywords { keywords, .. },
+        ..
+    } = &def.body
+    else {
+        return;
+    };
+    let types = filter.types_any | filter.types_all;
+    let spells = CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+    if types.is_empty()
+        || !spells.contains(types)
+        || filter.controller != Some(RelativeControl::You)
+        || !(filter.zones.is_empty() || filter.zones == ZoneMask::STACK)
+    {
+        return;
+    }
+    let mut filter = filter.clone();
+    filter.controller = None;
+    filter.zones = ZoneMask::empty();
+    def.body = StaticBody::SpellGrantKeyword {
+        filter,
+        keywords: keywords.iter().copied().collect(),
+        evoke_cost: None,
+        cascade_count: None,
+        param_n: None,
+    };
 }
 
 /// Alias entry point for `parse_statics` matching `PROJECT.md` / cross-module naming.
@@ -5396,7 +5433,7 @@ fn parse_damage_prevention_sentence(
                         amount: StaticDamageAmount::All,
                         combat_only,
                         noncombat_only,
-                        target: StaticDamageTarget::SelfObj,
+                        target: StaticDamageTarget::Any,
                         also_prevent_dealt_by: false,
                         dealt_by_only: Some(aff),
                         dealt_by_target_filter: None,

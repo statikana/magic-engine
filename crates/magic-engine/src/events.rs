@@ -1191,6 +1191,21 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             is_combat,
             ..
         } => {
+            if let Some(dealt) = source.and_then(|s| state.rare_or_default(s)) {
+                dealt.has_dealt_damage = true;
+            }
+            if let TargetRef::Object { id: victim } = *target {
+                if let Some(o) = state.object_mut(victim) {
+                    o.flags
+                        .insert(crate::state::ObjectFlags::DEALT_DAMAGE_THIS_TURN);
+                }
+                if let Some(src) = *source
+                    && let Some(rare) = state.rare_or_default(victim)
+                    && !rare.dealt_damage_exile_sources.contains(&src)
+                {
+                    rare.dealt_damage_exile_sources.push(src);
+                }
+            }
             let th = state.turn_history_mut();
             match *target {
                 TargetRef::Object { id: victim } => {

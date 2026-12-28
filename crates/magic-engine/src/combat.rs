@@ -296,16 +296,13 @@ pub fn legal_combat_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
             // that costs mana isn't asked for (CR 508.1d).
             if let Some(turn) = state.rare_turn_state() {
                 for &(id, whom) in &turn.must_attack_player_this_turn {
-                    if ctx.has_any_attack_tax
-                        && !mana_cost_is_zero(&single_attacker_tax_with_defender(
-                            state, cache, ctx.active, id, whom,
-                        ))
-                    {
+                    let whom = AttackTarget::Player { id: whom };
+                    if !ctx.free_to_attack(state, cache, id, whom) {
                         continue;
                     }
                     let wanted = Action::AssignAttacker {
                         attacker: id,
-                        target: AttackTarget::Player { id: whom },
+                        target: whom,
                     };
                     if actions.contains(&wanted) {
                         let other = |a: &Action| matches!(a, Action::AssignAttacker { attacker, .. } if *attacker == id);
@@ -1469,6 +1466,9 @@ fn resolve_and_apply_damage_packets(
     state: &mut GameState,
     mut pending: PendingCombatDamageState,
 ) -> Result<CombatOutcome, EngineError> {
+    if pending.packet_idx == 0 {
+        crate::triggers::damage_begins(state);
+    }
     while pending.packet_idx < pending.packets.len() {
         let pkt = pending.packets[pending.packet_idx].clone();
         // Check protection / player prevent_all_combat_damage_this_turn unless unpreventable.
@@ -1785,11 +1785,6 @@ fn apply_resolved_combat_damage_packet(
             TargetRef::Stack { .. } => {}
         }
 
-        if let Some(src_id) = source
-            && let Some(src_obj) = state.object_mut(src_id)
-        {
-            src_obj.flags.insert(ObjectFlags::DEALT_DAMAGE_THIS_TURN);
-        }
         emit_event(
             state,
             AtomicEventKind::DamageDealt {
@@ -2032,10 +2027,12 @@ impl<'a> AttackerDeclContext<'a> {
         let db = state.db();
         let haste_kw = resolve_keyword_id_ci(db, "haste");
         let defender_kw = resolve_keyword_id_ci(db, "defender");
-        let has_any_attack_tax = cache.player(active).is_some_and(|pe| {
-            pe.active_rule_mods
-                .iter()
-                .any(|rm| matches!(rm.rule, RuleMod::AttackTax { .. }))
+        let has_any_attack_tax = state.players().iter().any(|p| {
+            cache.player(p.id).is_some_and(|pe| {
+                pe.active_rule_mods
+                    .iter()
+                    .any(|rm| matches!(rm.rule, RuleMod::AttackTax { .. }))
+            })
         });
         let has_rts_forced = state.rare_turn_state().is_some_and(|rts| {
             !rts.must_attack_next_combat.is_empty() || !rts.must_attack_player_this_turn.is_empty()
@@ -2383,6 +2380,17 @@ impl<'a> AttackerDeclContext<'a> {
     }
 
     #[inline]
+    /// A creature that has to attack doesn't have to pay for it (CR 508.1d).
+    fn free_to_attack(
+        &self,
+        state: &GameState,
+        cache: &LayerCache,
+        id: ObjectId,
+        target: AttackTarget,
+    ) -> bool {
+        !self.has_any_attack_tax || mana_cost_is_zero(&attack_tax_for(state, cache, id, target))
+    }
+
     fn has_cant_attack_alone(&self, state: &GameState, cache: &LayerCache, id: ObjectId) -> bool {
         !self.cant_attack_alone_statics.is_empty()
             && Self::entries_match(state, cache, &self.cant_attack_alone_statics, id)
@@ -2519,13 +2527,30 @@ pub fn attackers_that_must(state: &GameState) -> Vec<ObjectId> {
                                     && ctx.can_creature_attack_target_with_precheck(
                                         state, cache, id, ev, &goaders, t, def_p,
                                     )
-                                    && (!ctx.has_any_attack_tax
-                                        || mana_cost_is_zero(&single_attacker_tax_with_defender(
-                                            state, cache, ctx.active, id, def_p,
-                                        )))
+                                    && ctx.free_to_attack(state, cache, id, t)
                             })
                     })
         })
+        .collect()
+}
+
+/// What each creature that can attack would have to pay for it, and where. Only where it isn't free.
+pub fn attack_costs(state: &GameState) -> Vec<(ObjectId, AttackTarget, ManaCost)> {
+    let cache = state.evaluate_board();
+    let ctx = AttackerDeclContext::build(state, cache, state.active_player());
+    let Some(p) = state.player(ctx.active).filter(|_| ctx.has_any_attack_tax) else {
+        return Vec::new();
+    };
+    let can = |id: &&ObjectId| {
+        ctx.can_creature_attack_precheck(state, cache, **id)
+            .is_some()
+    };
+    p.battlefield
+        .iter()
+        .filter(can)
+        .flat_map(|&id| ctx.targets.iter().map(move |&t| (id, t)))
+        .map(|(id, t)| (id, t, attack_tax_for(state, cache, id, t)))
+        .filter(|(_, _, cost)| !mana_cost_is_zero(cost))
         .collect()
 }
 
@@ -2656,10 +2681,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
                         && ctx.can_creature_attack_target_with_precheck(
                             state, cache, cid, ev, &goaders, t, def_p,
                         )
-                        && (!ctx.has_any_attack_tax
-                            || mana_cost_is_zero(&single_attacker_tax_with_defender(
-                                state, cache, ctx.active, cid, def_p,
-                            )))
+                        && ctx.free_to_attack(state, cache, cid, t)
                 });
                 if any_tax_free_legal && ctx.has_cant_attack_alone(state, cache, cid) {
                     if ctx.global_max == Some(1) {
@@ -2681,12 +2703,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
                                         && ctx.can_creature_attack_target_with_precheck(
                                             state, cache, cid2, ev2, &goaders2, t2, def_p2,
                                         )
-                                        && (!ctx.has_any_attack_tax
-                                            || mana_cost_is_zero(
-                                                &single_attacker_tax_with_defender(
-                                                    state, cache, ctx.active, cid2, def_p2,
-                                                ),
-                                            ))
+                                        && ctx.free_to_attack(state, cache, cid2, t2)
                                 })
                             });
                         if !has_partner {
@@ -2740,10 +2757,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
                                         state, cache, e.attacker, ev, &goaders, req_target, req_pid,
                                     )
                                 })
-                            && (!ctx.has_any_attack_tax
-                                || mana_cost_is_zero(&single_attacker_tax_with_defender(
-                                    state, cache, ctx.active, e.attacker, req_pid,
-                                )))
+                            && ctx.free_to_attack(state, cache, e.attacker, req_target)
                         {
                             return Err(EngineError::IllegalAction(
                                 "creature must attack designated player this combat if able".into(),
@@ -2756,7 +2770,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
     }
 
     let tax = if ctx.has_any_attack_tax && !attackers.is_empty() {
-        compute_attack_tax(state, cache, ctx.active, attackers)
+        compute_attack_tax(state, cache, attackers)
     } else {
         ManaCost::default()
     };
@@ -4178,51 +4192,45 @@ fn pay_combat_tax_mana(
 fn compute_attack_tax(
     state: &GameState,
     cache: &LayerCache,
-    attacker_owner: PlayerId,
     attackers: &[AttackerEntry],
 ) -> ManaCost {
     let mut total = ManaCost::default();
     for entry in attackers {
-        let defender = attack_target_defender_with_cache(state, cache, entry.target);
-        let single = single_attacker_tax_with_defender(
-            state,
-            cache,
-            attacker_owner,
-            entry.attacker,
-            defender,
+        add_mana_cost(
+            &mut total,
+            &attack_tax_for(state, cache, entry.attacker, entry.target),
         );
-        add_mana_cost(&mut total, &single);
     }
     total
 }
 
-fn single_attacker_tax_with_defender(
+/// CR 508.1g: what has to be paid for this one to attack there. It's a rule of whoever is attacked,
+/// and it counts for their planeswalkers only if it says so.
+fn attack_tax_for(
     state: &GameState,
     cache: &LayerCache,
-    attacker_owner: PlayerId,
     attacker: ObjectId,
-    defender: PlayerId,
+    target: AttackTarget,
 ) -> ManaCost {
     let mut total = ManaCost::default();
-    let Some(pe) = cache.player(attacker_owner) else {
+    let defender = attack_target_defender_with_cache(state, cache, target);
+    let Some(pe) = cache.player(defender) else {
         return total;
     };
     for rm in &pe.active_rule_mods {
         if let RuleMod::AttackTax {
             generic,
             cost,
-            mana_symbol,
+            mana_symbol: _,
             dynamic_amount,
             affected,
             defending,
         } = &rm.rule
         {
-            let _ = mana_symbol;
-            let def_matches = match defending.as_deref() {
-                Some("controller" | "you") => defender == rm.controller,
-                _ => defender == rm.controller,
-            };
-            if !def_matches {
+            let covered = matches!(target, AttackTarget::Player { .. })
+                || (matches!(target, AttackTarget::Planeswalker { .. })
+                    && defending.as_deref() == Some("youOrPlaneswalkersYouControl"));
+            if rm.controller != defender || !covered {
                 continue;
             }
             if let Some(aff) = affected
@@ -6815,7 +6823,7 @@ mod tests {
                                     defending: None,
                                 },
                                 who: magic_ir::PlayerFilter {
-                                    relation: magic_ir::PlayerRelation::Opponent,
+                                    relation: magic_ir::PlayerRelation::You,
                                 },
                             },
                         },

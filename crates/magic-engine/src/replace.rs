@@ -1138,22 +1138,35 @@ pub fn is_damage_unpreventable(
     false
 }
 
-/// Creates a `DamagePreventionShield` from `spec` and pushes it onto `GameState`, returning its id.
+/// What a prevention is about, as it resolves.
+#[derive(Debug, Clone, Default)]
+pub struct Prevention {
+    /// Of a "next 3 damage".
+    pub amount: u32,
+    pub stack_item: Option<StackItemId>,
+    pub made_by: Option<ObjectId>,
+    /// The one whose damage it is, and what kind of thing.
+    pub from_object: Option<ObjectId>,
+    pub from_filter: Option<Box<magic_ir::ObjectFilter>>,
+    pub to_filter: Option<Box<magic_ir::ObjectFilter>>,
+}
+
+/// Creates a `DamagePreventionShield` from `spec` for one that would be dealt damage, and returns its
+/// id.
 pub fn create_prevention_shield(
     state: &mut GameState,
     controller: PlayerId,
     spec: &DamagePreventionSpec,
-    targets: &[TargetRef],
-    amount: u32,
-    source_stack_item: Option<StackItemId>,
+    whom: Option<TargetRef>,
+    about: Prevention,
 ) -> Option<u32> {
     let remaining = match spec.mode {
         PreventMode::All => ShieldRemaining::Infinite,
         PreventMode::Next => {
-            if amount == 0 {
+            if about.amount == 0 {
                 return None;
             }
-            ShieldRemaining::Finite(amount)
+            ShieldRemaining::Finite(about.amount)
         }
     };
 
@@ -1173,7 +1186,8 @@ pub fn create_prevention_shield(
                     types: CardTypeMask::CREATURE,
                 }
             }
-            PreventScope::Subject => match targets.first().copied() {
+            PreventScope::Subject => match whom {
+                _ if about.to_filter.is_some() => ShieldTarget::Matching,
                 Some(TargetRef::Player { id }) => ShieldTarget::Player(id),
                 Some(TargetRef::Object { id }) => ShieldTarget::Permanent(id),
                 Some(TargetRef::Stack { .. }) | None => ShieldTarget::Player(controller),
@@ -1181,20 +1195,13 @@ pub fn create_prevention_shield(
         }
     };
 
-    let from_source_object = match spec.from_source.as_deref() {
-        Some(magic_ir::Selector::Target { .. }) => targets.iter().find_map(|t| match t {
-            TargetRef::Object { id } => Some(*id),
-            _ => None,
-        }),
-        _ => None,
-    };
-
     let redirect_to = match spec.redirect_to {
-        Some(PreventRedirectTo::SourceController) => Some(TargetRef::Player { id: controller }),
-        Some(PreventRedirectTo::ChosenPermanent) => targets.iter().find_map(|t| match t {
-            TargetRef::Object { id } => Some(TargetRef::Object { id: *id }),
-            _ => None,
-        }),
+        // "Is dealt to its controller instead".
+        Some(PreventRedirectTo::SourceController) => {
+            let by = about.from_object.and_then(|id| state.object(id));
+            by.map(|o| TargetRef::Player { id: o.controller })
+        }
+        Some(PreventRedirectTo::ChosenPermanent) => whom,
         None => None,
     };
 
@@ -1207,8 +1214,11 @@ pub fn create_prevention_shield(
         combat_only: spec.combat_only,
         next_event_only: spec.next_damage_event_only,
         also_prevent_dealt_by_target: spec.also_prevent_dealt_by_subject,
-        from_source_object,
-        from_source_stack_item: source_stack_item,
+        from_source_object: about.from_object,
+        from_source_stack_item: about.stack_item,
+        from_filter: about.from_filter,
+        to_filter: about.to_filter,
+        made_by: about.made_by,
         from_attacking_only: false,
         from_source_types: match spec.redirect_source_kind {
             Some(SourceKindFilter::Creature) => CardTypeMask::CREATURE,
@@ -3338,8 +3348,27 @@ fn shield_matches_damage(
     if shield.combat_only && !is_combat {
         return false;
     }
+    let about = EvalContext {
+        source: shield.made_by,
+        ..EvalContext::new(shield.controller).with_board(BoardView::Cached(cache))
+    };
+    let fits = |id: ObjectId, filter: &magic_ir::ObjectFilter| match state.lki(id) {
+        Some(gone) if cache.get(id).is_none() => {
+            crate::filter::matches_lki_filter(state, gone, filter, &about)
+        }
+        _ => matches_object_filter(state, id, filter, &about),
+    };
+    if let Some(filter) = shield.from_filter.as_deref()
+        && !source.is_some_and(|id| fits(id, filter))
+    {
+        return false;
+    }
     let target_ok = match shield.target {
         ShieldTarget::Any => true,
+        ShieldTarget::Matching => match (target, shield.to_filter.as_deref()) {
+            (TargetRef::Object { id }, Some(filter)) => fits(id, filter),
+            _ => false,
+        },
         ShieldTarget::Player(p) => target == TargetRef::Player { id: p },
         ShieldTarget::Permanent(oid) => {
             target == TargetRef::Object { id: oid }
@@ -6789,9 +6818,11 @@ mod tests {
             &mut state,
             PlayerId(1),
             &prev_spec,
-            &[TargetRef::Player { id: PlayerId(1) }],
-            2,
-            None,
+            Some(TargetRef::Player { id: PlayerId(1) }),
+            Prevention {
+                amount: 2,
+                ..Prevention::default()
+            },
         )
         .unwrap();
 

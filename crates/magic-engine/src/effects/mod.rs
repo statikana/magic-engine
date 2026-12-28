@@ -5766,6 +5766,7 @@ mod tests {
             generation: 5,
         };
         let synth_elemental_lki = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: dead_id,

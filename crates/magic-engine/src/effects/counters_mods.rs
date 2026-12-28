@@ -1148,48 +1148,29 @@ pub(crate) fn exec_animate(
             dur,
         );
     }
-    match (set_power, set_toughness) {
-        (Some(p), Some(t)) => {
-            register_timed_effect(
-                state,
-                ctrl,
-                src,
-                Layer::Layer7b,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::SetBasePt {
-                    power: Box::new(p.clone()),
-                    toughness: Box::new(t.clone()),
-                },
-                dur,
-            );
-        }
-        (Some(p), None) => {
-            register_timed_effect(
-                state,
-                ctrl,
-                src,
-                Layer::Layer7b,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::SetBasePower {
-                    power: Box::new(p.clone()),
-                },
-                dur,
-            );
-        }
-        (None, Some(t)) => {
-            register_timed_effect(
-                state,
-                ctrl,
-                src,
-                Layer::Layer7b,
-                ContinuousTarget::Objects(targets.clone()),
-                LayerMod::SetBaseToughness {
-                    toughness: Box::new(t.clone()),
-                },
-                dur,
-            );
-        }
-        (None, None) => {}
+    // How big is decided now, once and for all (CR 608.2h). "Equal to its mana value" is about each.
+    for &id in targets
+        .iter()
+        .filter(|_| set_power.is_some() || set_toughness.is_some())
+    {
+        let is = |amount: Option<&Amount>| {
+            let n = amount.map(|a| {
+                with_vm_eval(state, |ctx, _| {
+                    let mut ctx = *ctx;
+                    ctx.affected = Some(id);
+                    evaluate_amount(state, a, &ctx)
+                })
+            });
+            n.map(|n| Box::new(Amount::Const { n }))
+        };
+        let size = match (is(set_power), is(set_toughness)) {
+            (Some(power), Some(toughness)) => LayerMod::SetBasePt { power, toughness },
+            (Some(power), None) => LayerMod::SetBasePower { power },
+            (None, Some(toughness)) => LayerMod::SetBaseToughness { toughness },
+            (None, None) => continue,
+        };
+        let on = ContinuousTarget::Objects(smallvec::smallvec![id]);
+        register_timed_effect(state, ctrl, src, Layer::Layer7b, on, size, dur);
     }
     let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);

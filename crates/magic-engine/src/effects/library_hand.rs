@@ -123,11 +123,7 @@ fn apply_resolved_draw(
     let max_allowed = if cant_draw {
         0
     } else if cant_draw_extra {
-        if cards_drawn_so_far == 0 && state.phase() == magic_ir::GamePhase::Draw {
-            1
-        } else {
-            0
-        }
+        count.min(1u32.saturating_sub(cards_drawn_so_far))
     } else {
         count
     };

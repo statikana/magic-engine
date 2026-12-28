@@ -96,6 +96,7 @@ pub(crate) fn nothing(object_id: ObjectId, controller: PlayerId) -> LkiSnapshot 
         has_all_creature_types: false,
         attached_ids: SmallVec::new(),
         attached_to: None,
+        flags: magic_ir::FilterFlags::empty(),
         chosen_color: None,
         chosen_subtype: None,
         chosen_card_name: None,
@@ -138,6 +139,7 @@ pub(crate) fn on_the_battlefield(
     out.mana_value = seen.mana_value;
     out.keywords = seen.keywords.clone();
     out.lost_all_abilities = seen.lost_all_abilities;
+    out.flags = crate::filter::flags_now(state, id);
     out.has_all_creature_types = seen.has_all_creature_types;
     Some(out)
 }

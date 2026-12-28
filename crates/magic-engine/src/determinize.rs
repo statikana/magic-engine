@@ -946,6 +946,7 @@ mod tests {
         .unwrap();
 
         let secret_lki = Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id: bf_morph,
@@ -1108,6 +1109,7 @@ mod tests {
         face_down: bool,
     ) -> Arc<LkiSnapshot> {
         Arc::new(LkiSnapshot {
+            flags: magic_ir::FilterFlags::empty(),
             copiable: None,
             token_spec: None,
             object_id,

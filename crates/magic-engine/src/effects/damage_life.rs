@@ -13,9 +13,7 @@ use crate::filter::{find_objects, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{has_deathtouch, has_infect, has_lifelink, has_trample, has_wither};
 use crate::replace::{self, ReplacementOutcome};
-use crate::state::{
-    DamagePreventionShield, DirtyMask, EngineError, GameState, ObjectFlags, ShieldRemaining,
-};
+use crate::state::{DamagePreventionShield, DirtyMask, EngineError, GameState, ShieldRemaining};
 
 use super::library_hand::draw;
 use super::vm::{
@@ -285,7 +283,6 @@ fn apply_single_damage_packet(
                         if src_deathtouch {
                             obj.deathtouch_damage_marked = true;
                         }
-                        obj.flags.insert(ObjectFlags::DEALT_DAMAGE_THIS_TURN);
                     }
                     state.mark_dirty(DirtyMask::COMBAT);
                 }
@@ -323,12 +320,6 @@ fn apply_single_damage_packet(
                         },
                     );
                 }
-            }
-            if let Some(src_id) = source
-                && let Some(rare) = state.rare_or_default(oid)
-                && !rare.dealt_damage_exile_sources.contains(&src_id)
-            {
-                rare.dealt_damage_exile_sources.push(src_id);
             }
             total_dealt = amount;
         }
@@ -515,6 +506,7 @@ pub(crate) fn deal(
     hits: Vec<Hit>,
     excess_to_controller: bool,
 ) -> Result<StepExecOutcome, Stop> {
+    crate::triggers::damage_begins(state);
     for one in hits {
         hit(state, one)?;
         let (source, target, _) = one;
@@ -656,16 +648,39 @@ pub(crate) fn exec_prevent_damage(
     spec: &DamagePreventionSpec,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
-    let amt = resolve_step_amount(state, step, 0).max(0) as u32;
-    let targets = resolve_selector_targets(state, &step.subject);
-    let sid = vm_stack_item(state);
-    let _ = replace::create_prevention_shield(state, ctrl, spec, &targets, amt, sid);
-    if spec.scope == magic_ir::PreventScope::Any
-        && spec.mode == magic_ir::PreventMode::All
-        && !spec.combat_only
-        && spec.from_source.is_none()
-    {
-        // Global Fog-like shields still need explicit expiry at EOT (handled by `clear_eot_prevention_state`).
+    let mut about = replace::Prevention {
+        amount: resolve_step_amount(state, step, 0).max(0) as u32,
+        stack_item: vm_stack_item(state),
+        made_by: vm_source(state),
+        ..replace::Prevention::default()
+    };
+    match spec.from_source.as_deref() {
+        None => {}
+        Some(Selector::All { filter }) => about.from_filter = Some(filter.clone()),
+        Some(one) => {
+            about.from_object = resolve_selector_objects(state, one).first().copied();
+            if about.from_object.is_none() {
+                return Ok(StepExecOutcome::Done);
+            }
+        }
+    }
+    let each = spec.scope == magic_ir::PreventScope::Subject
+        && !spec.you_and_planeswalkers_you_control
+        && !spec.all_damage_to_you_and_perms;
+    let whom: Vec<Option<TargetRef>> = match &step.subject {
+        _ if !each => vec![None],
+        Selector::None => vec![None],
+        Selector::All { filter } if spec.mode == magic_ir::PreventMode::All => {
+            about.to_filter = Some(filter.clone());
+            vec![None]
+        }
+        who => {
+            let all = resolve_selector_targets(state, who).into_iter();
+            all.map(Some).collect()
+        }
+    };
+    for one in whom {
+        replace::create_prevention_shield(state, ctrl, spec, one, about.clone());
     }
     Ok(StepExecOutcome::Done)
 }
