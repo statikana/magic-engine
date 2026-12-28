@@ -115,6 +115,7 @@ pub struct ConditionalCostReduction {
 #[serde(deny_unknown_fields)]
 pub struct KeywordDef {
     pub keyword: KeywordId,
+    /// The mana of its price. The rest of the price is in `cost_defs`, and only there.
     #[serde(default)]
     pub cost: Option<ManaCost>,
     #[serde(default)]
@@ -173,6 +174,43 @@ pub struct KeywordDef {
     pub equip_cost_reduction: Option<ConditionalCostReduction>,
     #[serde(default)]
     pub dynamic_amount: Option<Box<Amount>>,
+}
+
+impl KeywordDef {
+    /// How much mana its price is: none for one without ("Flashback—Sacrifice a creature"), and
+    /// `None` where there's no price.
+    pub fn mana_price(&self) -> Option<ManaCost> {
+        let free = || (!self.cost_defs.is_empty()).then(ManaCost::default);
+        self.cost.clone().or_else(free)
+    }
+
+    /// The whole price, mana first.
+    pub fn whole_price(&self) -> Vec<CostDef> {
+        let something = |c: &&ManaCost| c.generic > 0 || c.x_count > 0 || !c.pips.is_empty();
+        let mana = self.cost.as_ref().filter(something).map(|c| CostDef::Mana {
+            cost: c.clone(),
+            x_spend_colors: ColorMask::empty(),
+            x_colored_only: false,
+            x_max_one_per_color: false,
+        });
+        mana.into_iter()
+            .chain(self.cost_defs.iter().cloned())
+            .collect()
+    }
+
+    /// Puts the mana of a price that was read as one list where it belongs.
+    pub fn with_mana_apart(mut self) -> Self {
+        let is_mana = |c: &CostDef| matches!(c, CostDef::Mana { .. });
+        let mana = self.cost_defs.iter().find_map(|c| match c {
+            CostDef::Mana { cost, .. } => Some(cost.clone()),
+            _ => None,
+        });
+        if mana.is_some() {
+            self.cost = mana;
+            self.cost_defs.retain(|c| !is_mana(c));
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

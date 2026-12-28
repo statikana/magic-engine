@@ -672,3 +672,78 @@ fn rad_counters_wear_off() {
     let rad = |t: &Table| t.drv.session.state().player(THEM).unwrap().rad;
     assert_eq!((t.life(THEM), gone(&t), rad(&t)), (life - 2, 2, 0));
 }
+
+/// "Each other creature" in a spell: all but the one that deals the damage.
+#[test]
+fn it_hits_each_other_creature() {
+    let big = creature("t_big", "Test Big", "4", "");
+    for text in [
+        "Target creature you control deals damage equal to its power to each other creature.",
+        "Choose target creature you control. It deals damage equal to its power to each other creature.",
+    ] {
+        let brawl = card("t_brawl", "Test Brawl", "{0}", "Sorcery", text);
+        let mut t = Table::new(
+            &[bear(), big.clone(), brawl],
+            &[&["t_big", "t_bear", "t_brawl"], &["t_bear"]],
+        );
+        t.main(1);
+        t.play(ME, "t_big", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let it = t.on_table(ME, "t_big").unwrap();
+        t.play(ME, "t_brawl", vec![object(it)]);
+        t.finish();
+        assert!(t.on_table(ME, "t_big").is_some(), "{text}");
+        assert!(t.on_table(ME, "t_bear").is_none(), "{text}");
+    }
+}
+
+/// What's said after "creature or planeswalker" is said of both.
+#[test]
+fn a_creature_or_planeswalker_that_was_hit() {
+    let finish = card(
+        "t_finish",
+        "Test Finish",
+        "{0}",
+        "Sorcery",
+        "Destroy target creature or planeswalker an opponent controls that was dealt damage this turn.",
+    );
+    let sting = card(
+        "t_sting",
+        "Test Sting",
+        "{0}",
+        "Sorcery",
+        "~ deals 1 damage to target creature.",
+    );
+    let mut t = Table::new(
+        &[bear(), finish, sting],
+        &[&["t_finish", "t_sting"], &["t_bear"]],
+    );
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let it = t.on_table(THEM, "t_bear").unwrap();
+    let finish = t.in_hand(ME, "t_finish");
+    assert!(t.offered(ME, finish).is_empty(), "nothing was hit yet");
+    t.play(ME, "t_sting", vec![object(it)]);
+    t.play(ME, "t_finish", vec![object(it)]);
+    assert!(t.on_table(THEM, "t_bear").is_none());
+}
+
+/// Two kinds of tokens, each with its own "create".
+#[test]
+fn create_and_create() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Sorcery",
+        "Create two 1/1 blue Fish creature tokens and create two tapped Treasure tokens.",
+    );
+    let mut t = Table::new(&[bear(), it], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let state = t.drv.session.state();
+    let mine = &state.player(ME).unwrap().battlefield;
+    let tapped = mine.iter().filter(|id| t.tapped(**id)).count();
+    assert_eq!((mine.len(), tapped), (4, 2));
+}

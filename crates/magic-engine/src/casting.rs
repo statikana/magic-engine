@@ -1178,19 +1178,7 @@ pub fn begin_cast_spell(
             )
         };
         let turn_up_mana_cost = kw.and_then(|k| k.cost.clone());
-        let turn_up_cost_defs = kw
-            .map(|k| {
-                if turn_up_mana_cost.is_some() {
-                    k.cost_defs
-                        .iter()
-                        .filter(|c| !matches!(c, CostDef::Mana { .. }))
-                        .cloned()
-                        .collect()
-                } else {
-                    k.cost_defs.clone()
-                }
-            })
-            .unwrap_or_default();
+        let turn_up_cost_defs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
         mv_opts.enter_face_down = Some(FaceDownSpec {
             kind,
             turn_up_mana_cost,
@@ -2120,7 +2108,9 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
 
                 // Step 1: Mana payment (wait for PayFromPool / TapMana / AutoPayMana / SelectCostAid)
                 let needs_mana = cs.payment_plan.as_ref().is_some_and(|p| {
-                    p.remaining_mana.generic > 0 || !p.remaining_mana.pips.is_empty()
+                    p.remaining_mana.generic > 0
+                        || !p.remaining_mana.pips.is_empty()
+                        || must_emerge(&cs, p)
                 });
                 if needs_mana {
                     let caster = cs.caster;
@@ -3057,6 +3047,13 @@ fn current_divided_spec_cached(
 }
 
 /// Enumerates legal actions when `DecisionState::CastingSequence` is active.
+/// The creature is part of the emerge cost, and is chosen before any mana is paid (CR 702.119c).
+fn must_emerge(cs: &CastingState, plan: &crate::state::PendingCostPaymentPlan) -> bool {
+    cs.kind == CastKind::Spell
+        && cs.alt_kind == AltCastKind::Emerge
+        && plan.emerge_sacrificed.is_none()
+}
+
 pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
     let mut actions = Vec::new();
     let Some(cs) = state.casting() else {
@@ -3143,22 +3140,24 @@ pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action>
                         constraints.reserved_life,
                         cache,
                     );
-                    if can_pay_pool {
+                    let first_emerge = must_emerge(cs, plan);
+                    if can_pay_pool && !first_emerge {
                         actions.push(Action::PayFromPool);
                         for color in colors_to_spend(state, cs, plan, &spend_ctx, cache) {
                             actions.push(Action::SpendMana { color });
                         }
                     } else {
-                        if plan_auto_tap_with_constraints_cached(
-                            state,
-                            player,
-                            &plan.remaining_mana,
-                            &spend_ctx,
-                            AutoTapPolicy::default(),
-                            &constraints,
-                            cache,
-                        )
-                        .can_pay
+                        if !first_emerge
+                            && plan_auto_tap_with_constraints_cached(
+                                state,
+                                player,
+                                &plan.remaining_mana,
+                                &spend_ctx,
+                                AutoTapPolicy::default(),
+                                &constraints,
+                                cache,
+                            )
+                            .can_pay
                         {
                             actions.push(Action::AutoPayMana);
                         }
@@ -3459,9 +3458,7 @@ fn cost_aid_enabled_cached(
                 casting_object_has_keyword_cached(state, cs, "delve", cache)
                     && plan.remaining_mana.generic > 0
             }
-            CostAidKind::Emerge => {
-                cs.alt_kind == AltCastKind::Emerge && plan.emerge_sacrificed.is_none()
-            }
+            CostAidKind::Emerge => must_emerge(cs, plan),
             CostAidKind::Waterbend => {
                 (casting_object_has_keyword_cached(state, cs, "waterbend", cache)
                     || plan
@@ -3919,6 +3916,16 @@ pub fn apply_casting_action(
                 .pips
                 .push(ManaPip::Colored { color: *color });
             Ok(())
+        }
+        Action::PayFromPool | Action::AutoPayMana
+            if cs_ref
+                .payment_plan
+                .as_deref()
+                .is_some_and(|p| must_emerge(cs_ref, p)) =>
+        {
+            Err(EngineError::IllegalAction(
+                "emerge needs a creature first".into(),
+            ))
         }
         Action::PayFromPool => {
             let Some(mut cs) = state.take_casting() else {

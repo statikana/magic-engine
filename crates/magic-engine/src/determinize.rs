@@ -51,19 +51,7 @@ fn keyword_turn_up_costs(
 ) -> (Option<ManaCost>, Vec<CostDef>) {
     let kw = find_card_keyword(db, card_def, kw_name);
     let mana_cost = kw.and_then(|k| k.cost.clone());
-    let cost_defs = kw
-        .map(|k| {
-            if mana_cost.is_some() {
-                k.cost_defs
-                    .iter()
-                    .filter(|c| !matches!(c, CostDef::Mana { .. }))
-                    .cloned()
-                    .collect()
-            } else {
-                k.cost_defs.clone()
-            }
-        })
-        .unwrap_or_default();
+    let cost_defs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
     (mana_cost, cost_defs)
 }
 

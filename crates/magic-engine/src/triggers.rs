@@ -1553,6 +1553,9 @@ fn extract_matching_subevents(
                     event_player: (*to_player).or(*from_player),
                     from_zone: *from,
                     to_zone: Some(*to),
+                    event_x: new_id
+                        .filter(|_| *to == Zone::Battlefield)
+                        .and_then(|id| state.rare(id)?.entered_with_x),
                     ceased_to_exist: *ceased_to_exist,
                     ..Default::default()
                 });
@@ -2779,6 +2782,14 @@ fn dealt_damage_to(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<Object
     }
 }
 
+/// What X is for this ability. As something enters, that's what was chosen for the spell it was, but
+/// only for its own abilities (CR 107.3m).
+fn x_for(cand: &TriggerCandidate, sub: &MatchedSubEvent) -> u32 {
+    let entered = sub.event_new_id.or(sub.event_object);
+    let own = sub.to_zone != Some(Zone::Battlefield) || entered == Some(cand.source_id);
+    sub.event_x.filter(|_| own).unwrap_or(cand.x_value)
+}
+
 fn build_trigger_eval_ctx<'a>(
     cand: &'a TriggerCandidate,
     sub: &'a MatchedSubEvent,
@@ -2790,11 +2801,22 @@ fn build_trigger_eval_ctx<'a>(
         event_lki: sub.event_lki.as_deref(),
         event_player: sub.event_player,
         event_amount: sub.event_amount,
+        x_value: Some(x_for(cand, sub)),
         defending_player: sub.defending_player,
         lki_override: cand.is_look_back.then_some(cand.source_lki.as_ref()),
         board: BoardView::Default,
         ..EvalContext::new(cand.source_ctrl)
     }
+}
+
+/// A Saga with read ahead, the turn it entered: the chapters before the chosen one don't trigger
+/// (CR 702.155a).
+fn starts_ahead(state: &GameState, cand: &TriggerCandidate) -> bool {
+    let saga = state.object(cand.source_id);
+    saga.is_some_and(|o| {
+        o.flags.contains(ObjectFlags::ENTERED_THIS_TURN)
+            && crate::faces::saga_has_read_ahead(state.db(), o.card_def, cand.face_index)
+    })
 }
 
 fn matches_event_filter_and_detail(
@@ -2809,8 +2831,12 @@ fn matches_event_filter_and_detail(
 
     // 1. A chapter: the lore counters were fewer than its number, and aren't any more (CR 714.2b).
     if alt.is_chapter_ability {
+        let skips = starts_ahead(state, cand);
         let crossed = |ch: &u8| {
-            sub.prev_counter_count < u32::from(*ch) && u32::from(*ch) <= sub.new_counter_count
+            let ch = u32::from(*ch);
+            sub.prev_counter_count < ch
+                && ch <= sub.new_counter_count
+                && (!skips || ch == sub.new_counter_count)
         };
         if sub.event_object != Some(cand.source_id) || !alt.chapter_numbers.iter().any(crossed) {
             return false;
@@ -4357,7 +4383,7 @@ fn record_pending_trigger(
             last_tapped_mana_colors: sub.last_tapped_mana_colors.clone(),
             is_look_back: cand.is_look_back,
             // "When it's turned face up, all creatures get -X/-X": what was paid for that.
-            x_value: sub.event_x.unwrap_or(cand.x_value),
+            x_value: x_for(cand, sub),
             bindings: cand.bindings.clone(),
             batch,
             became: first.became.clone(),

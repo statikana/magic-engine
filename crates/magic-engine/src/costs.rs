@@ -529,9 +529,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             for ab in &face.abilities {
                 if let AbilityDef::Keyword(kw) = ab
                     && check_alt_keyword_matches(state.db(), kw.keyword.keyword, option.alt_kind)
-                    && let Some(alt_mc) = &kw.keyword.cost
+                    && let Some(alt_mc) = kw.keyword.mana_price()
                 {
-                    alt_kw_cost = Some(alt_mc.clone());
+                    alt_kw_cost = Some(alt_mc);
                     break;
                 }
             }
@@ -2797,7 +2797,11 @@ fn can_pay_mana_with_cost_aids_cached(
     self_ctx: CostListSelfContext,
     cache: &LayerCache,
 ) -> bool {
-    if can_pay_mana_directly_cached(state, player, cost, spend_ctx, constraints, cache) {
+    // The creature is part of the emerge cost (CR 702.119a).
+    let must_emerge = aids.allows_emerge;
+    if !must_emerge
+        && can_pay_mana_directly_cached(state, player, cost, spend_ctx, constraints, cache)
+    {
         return true;
     }
     if !aids.any() {
@@ -2819,6 +2823,7 @@ fn can_pay_mana_with_cost_aids_cached(
         let delve_avail = gy_len.saturating_sub(reserved_gy) as u32;
         cost_after_delve.generic = cost_after_delve.generic.saturating_sub(delve_avail);
         if delve_avail > 0
+            && !must_emerge
             && can_pay_mana_directly_cached(
                 state,
                 player,
@@ -2833,10 +2838,10 @@ fn can_pay_mana_with_cost_aids_cached(
     }
 
     let mut emerge_choices: SmallVec<[Option<(ObjectId, u32)>; 8]> = SmallVec::new();
-    emerge_choices.push(None);
-    if aids.allows_emerge
-        && let Some(p) = state.player(player)
-    {
+    if !must_emerge {
+        emerge_choices.push(None);
+    }
+    if must_emerge && let Some(p) = state.player(player) {
         let mut seen_plain_mv: SmallVec<[u32; 8]> = SmallVec::new();
         for &id in &p.battlefield {
             if !constraints.allows_leave_battlefield(id)

@@ -731,7 +731,7 @@ fn enumerate_cast_options_with_perms_cached(
                         cleaved: true,
                         spree_required: false,
                         optional_cost_indices: SmallVec::new(),
-                        mana_cost_override: ck.cost.clone(),
+                        mana_cost_override: ck.mana_price(),
                         extra_costs: ck.cost_defs.clone(),
                         permission_source: base_perm_source,
                     },
@@ -782,7 +782,7 @@ fn enumerate_cast_options_with_perms_cached(
                             cleaved: kind == AltCastKind::Overload,
                             spree_required: false,
                             optional_cost_indices: SmallVec::new(),
-                            mana_cost_override: kw.cost.clone(),
+                            mana_cost_override: kw.mana_price(),
                             extra_costs: kw.cost_defs.clone(),
                             permission_source: base_perm_source,
                         },
@@ -820,7 +820,7 @@ fn enumerate_cast_options_with_perms_cached(
                     spree_required: false,
                     optional_cost_indices: SmallVec::new(),
                     mana_cost_override: innate_fk
-                        .map_or_else(|| granted_fd_cost.cloned(), |fk| fk.cost.clone()),
+                        .map_or_else(|| granted_fd_cost.cloned(), |fk| fk.mana_price()),
                     extra_costs: innate_fk.map(|fk| fk.cost_defs.clone()).unwrap_or_default(),
                     permission_source: None,
                 },
@@ -873,13 +873,12 @@ fn enumerate_cast_options_with_perms_cached(
             ("harmonize", AltCastKind::Harmonize, 0u8),
         ] {
             if let Some(kw) = find_keyword(f0, db, kw_name) {
-                let cost_override = kw.cost.clone().or_else(|| {
-                    if kw_name == "jump-start" || kw_name == "harmonize" {
-                        Some(f0.characteristics.mana_cost.clone())
-                    } else {
-                        None
-                    }
-                });
+                // What jump-start costs is on top of the mana cost (CR 702.133a).
+                let cost_override = if kw_name == "jump-start" {
+                    Some(f0.characteristics.mana_cost.clone())
+                } else {
+                    kw.mana_price()
+                };
                 push_opt(
                     &mut out,
                     CastOption {
@@ -917,7 +916,7 @@ fn enumerate_cast_options_with_perms_cached(
                     cleaved: false,
                     spree_required: false,
                     optional_cost_indices: SmallVec::new(),
-                    mana_cost_override: dk.cost.clone(),
+                    mana_cost_override: dk.mana_price(),
                     extra_costs: dk.cost_defs.clone(),
                     permission_source: None,
                 },

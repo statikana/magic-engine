@@ -1800,6 +1800,10 @@ fn compile_single_face_with_quoted(
         }
     }
 
+    if ctx.has_read_ahead {
+        abilities.extend(super::static_def::where_to_start(&abilities));
+    }
+
     Ok(FaceDef {
         name: raw_face.name.clone(),
         characteristics,

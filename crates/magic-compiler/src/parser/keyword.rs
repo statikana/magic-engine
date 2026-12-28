@@ -3811,7 +3811,7 @@ pub fn parse_keyword_line(
         let ab_id = format!("{}_{raw_idx}_{i}", kw_name.replace(' ', "_"));
         let stands_for = shorthand::abilities_for(ctx, &kw_name, &kd, &cost, &ab_id, span);
         out.push(AbilityDef::Keyword(KeywordAbility {
-            keyword: kd,
+            keyword: kd.with_mana_apart(),
             id,
             span,
         }));

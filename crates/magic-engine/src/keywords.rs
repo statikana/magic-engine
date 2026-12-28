@@ -1,8 +1,8 @@
 use magic_ir::{
     AbilityDef, ActivatedAbility, ActivatorWho, Affected, CardDatabase, CardTypeMask, ColorMask,
-    CombatRuleSpec, CostDef, EffectOp, EffectStep, KeywordAbility, KeywordDef, KeywordId,
-    ObjectFilter, ProtectionAttachmentExemption, RelativeControl, RestrictionKind, SelectionMod,
-    Selector, StaticBody, SupertypeMask, TargetKind, TargetSpec, Timing, Zone, ZoneMask,
+    CombatRuleSpec, EffectOp, EffectStep, KeywordAbility, KeywordDef, KeywordId, ObjectFilter,
+    ProtectionAttachmentExemption, RelativeControl, RestrictionKind, SelectionMod, Selector,
+    StaticBody, SupertypeMask, TargetKind, TargetSpec, Timing, Zone, ZoneMask,
 };
 
 use crate::action::TargetRef;
@@ -1026,18 +1026,7 @@ pub(crate) fn synthesize_keyword_activated_ability(
         .clone()
         .unwrap_or_else(|| format!("{canonical_name}_{fallback_idx}"));
 
-    let mut cost = kw_ab.keyword.cost_defs.clone();
-    if cost.is_empty()
-        && let Some(mc) = &kw_ab.keyword.cost
-        && (mc.generic > 0 || mc.x_count > 0 || !mc.pips.is_empty())
-    {
-        cost.push(CostDef::Mana {
-            cost: mc.clone(),
-            x_spend_colors: ColorMask::empty(),
-            x_colored_only: false,
-            x_max_one_per_color: false,
-        });
-    }
+    let cost = kw_ab.keyword.whole_price();
 
     let mut filter = if !is_fortify {
         kw_ab

@@ -667,8 +667,11 @@ pub(crate) fn compute_intrinsic_etb_counters(
     if crate::faces::is_saga_card(state.db(), eff_def, fi)
         && let Some(lore_cid) = state.db().counter_id("lore")
     {
-        let read_ahead = state.rare(id).and_then(|r| r.read_ahead_chapter);
-        push_etb_counter(&mut out, lore_cid, u32::from(read_ahead.unwrap_or(1)));
+        // CR 715.3b: with read ahead, as many as chosen.
+        let ahead = crate::faces::saga_has_read_ahead(state.db(), eff_def, fi);
+        let chosen = state.rare(id).and_then(|r| r.chosen_number);
+        let chosen = chosen.filter(|_| ahead).map_or(1, i32::unsigned_abs);
+        push_etb_counter(&mut out, lore_cid, chosen);
     }
     if view.types.contains(CardTypeMask::PLANESWALKER)
         && let Some(loy) = view.loyalty.and_then(|n| u32::try_from(n).ok())
@@ -1639,7 +1642,6 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.fused = false;
     rare.is_single_face_copy = false;
     rare.prototyped_face = None;
-    rare.read_ahead_chapter = None;
     rare.melded_components = None;
     rare.merged_components.clear();
     rare.copiable = None;
