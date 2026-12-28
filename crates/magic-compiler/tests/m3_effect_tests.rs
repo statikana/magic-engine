@@ -998,7 +998,7 @@ fn test_round2_batch1_to_4_effect_parity() {
             if spec.without_paying_mana_cost && spec.exile_if_put_into_graveyard
     ));
 
-    let chainer_like = parse_ok("You may cast a creature spell from your graveyard this turn.");
+    let chainer_like = parse_ok("You may cast creature spells from your graveyard this turn.");
     match &chainer_like.steps[0].op {
         EffectOp::GrantGraveyardCast { spec: Some(_), .. } => {
             assert!(matches!(

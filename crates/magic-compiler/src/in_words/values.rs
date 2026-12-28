@@ -241,7 +241,8 @@ impl Words<'_> {
             Amount::SpellsCastThisTurnCount { filter, who } => {
                 let what = filter.as_ref().map_or("spells".into(), |f| among(f));
                 match who {
-                    None | Some(SpellsCastWho::You) => {
+                    None => format!("the number of {what} cast this turn"),
+                    Some(SpellsCastWho::You) => {
                         format!("the number of {what} you've cast this turn")
                     }
                     Some(SpellsCastWho::ActivePlayer) => {

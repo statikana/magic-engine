@@ -1688,6 +1688,8 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
             | ObjectPredicate::AssimilatedWithSelf
             | ObjectPredicate::PairedWithSource
             | ObjectPredicate::AttachedToRef { .. }
+            | ObjectPredicate::AttackingYou
+            | ObjectPredicate::AttackingAnOpponent
             | ObjectPredicate::OfChosenType
             | ObjectPredicate::OfChosenColor
             | ObjectPredicate::OfChosenName

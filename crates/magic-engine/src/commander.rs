@@ -2920,7 +2920,7 @@ mod tests {
                             ],
                             choose_keyword_options: SmallVec::new(),
                             choose_lose_keyword_options: SmallVec::new(),
-                            choose_protection_color: false,
+                            protection_color: None,
                             remove_all_abilities: false,
                             can_attack_no_defender: false,
                             must_attack_this_turn: false,

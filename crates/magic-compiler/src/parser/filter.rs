@@ -2257,6 +2257,7 @@ fn parse_trailing_qualifiers(
         if cur.eat_words(&["attacking", "you"]) {
             filter.flags |= FilterFlags::ATTACKING;
             filter.controller = Some(RelativeControl::Opponent);
+            filter.extra.push(ObjectPredicate::AttackingYou);
             continue;
         }
         if cur.eat_words(&["that's", "attacking", "one", "of", "your", "opponents"])
@@ -2265,6 +2266,7 @@ fn parse_trailing_qualifiers(
             || cur.eat_words(&["attacking", "an", "opponent"])
         {
             filter.flags |= FilterFlags::ATTACKING;
+            filter.extra.push(ObjectPredicate::AttackingAnOpponent);
             continue;
         }
         if cur.eat_words(&["you", "own"]) || cur.eat_words(&["owned", "by", "you"]) {

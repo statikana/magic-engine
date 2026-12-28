@@ -540,10 +540,11 @@ fn test_precon_tokens_dig_protection_and_prevention() {
             AbilityDef::Activated(act)
                 if act.effect.iter().any(|s| matches!(
                     &s.op,
+                    // Colorless, and each of the five colors.
                     EffectOp::Grant {
-                        choose_protection_color: true,
+                        choose_keyword_options,
                         ..
-                    }
+                    } if choose_keyword_options.len() == 6
                 ))
         )
     }));

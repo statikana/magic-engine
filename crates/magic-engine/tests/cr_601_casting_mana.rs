@@ -1077,7 +1077,7 @@ fn synth_cr115_target_legality_flagbearer_ward_and_resolution_recheck() {
                         granted_ability_texts: vec![],
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
-                        choose_protection_color: false,
+                        protection_color: None,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,

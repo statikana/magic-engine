@@ -474,3 +474,29 @@ fn what_a_copy_has_ends_with_it() {
     use_last(&mut t, copy, bear);
     assert_eq!(life(&t, ME), life_now, "that's becoming a copy again");
 }
+
+/// "And equip {0}", given to something that isn't an Equipment by itself. It could be used, and
+/// nothing happened.
+#[test]
+fn equip_attaches_it() {
+    let text = "Noncreature artifacts you control are Equipment in addition to their other types and \
+                have \"Equipped creature gets +2/+0\" and equip {0}.";
+    let it = card("t_it", "Test It", "{0}", "Enchantment", text);
+    let rock = card("t_rock", "Test Rock", "{0}", "Artifact", "");
+    let mut t = Table::new(
+        &[it, rock, bear()],
+        &[&["t_it", "t_rock", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    for id in ["t_it", "t_rock", "t_bear"] {
+        t.play(ME, id, vec![]);
+    }
+    let (rock, bear) = (
+        t.on_table(ME, "t_rock").unwrap(),
+        t.on_table(ME, "t_bear").unwrap(),
+    );
+    t.activate(ME, rock, &[object(bear)]);
+    t.finish();
+    assert_eq!(t.attached_to(rock), Some(bear));
+    assert_eq!(t.size(bear), (4, 2));
+}

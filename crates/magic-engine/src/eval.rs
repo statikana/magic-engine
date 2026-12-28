@@ -3393,13 +3393,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .combat()
                 .attackers
                 .iter()
-                .filter(|a| match a.target {
-                    crate::action::AttackTarget::Player { id } => id == pid,
-                    crate::action::AttackTarget::Planeswalker { id }
-                    | crate::action::AttackTarget::Battle { id } => {
-                        effective_controller_for_object(state, id, &child_ctx) == Some(pid)
-                    }
-                })
+                .filter(|a| a.target == crate::action::AttackTarget::Player { id: pid })
                 .count() as i32
         }
         Amount::HandSizeDifference { target_player, cap } => {
@@ -3674,11 +3668,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
         }
         Amount::SpellsCastThisTurnCount { filter, who } => {
-            let whose = match who {
-                None | Some(SpellsCastWho::You) => child_ctx.controller,
-                Some(SpellsCastWho::ActivePlayer) => state.active_player(),
+            let theirs = |p| match who {
+                None => true,
+                Some(SpellsCastWho::You) => p == child_ctx.controller,
+                Some(SpellsCastWho::ActivePlayer) => p == state.active_player(),
             };
-            let cast = spells_this_turn(state, &child_ctx, |p| p == whose, filter.as_deref(), None);
+            let cast = spells_this_turn(state, &child_ctx, theirs, filter.as_deref(), None);
             cast as i32
         }
         Amount::CardsDiscardedThisTurn => {

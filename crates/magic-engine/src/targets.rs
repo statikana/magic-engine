@@ -362,6 +362,7 @@ fn keyword_name_matches(
 fn source_has_protection_quality(
     state: &GameState,
     quality: &str,
+    (its_controller, its_colors): (PlayerId, ColorMask),
     info: &TargetSourceInfo<'_>,
     cache: &LayerCache,
 ) -> bool {
@@ -442,6 +443,8 @@ fn source_has_protection_quality(
         was_cast_this_turn,
         is_on_battlefield,
         counters,
+        is_an_opponents: info.caster != its_controller,
+        its_colors,
     };
     crate::keywords::source_matches_protection_quality_ctx(state.db(), quality, &prot_ctx)
 }
@@ -653,6 +656,7 @@ fn object_blocked_by_hexproof_shroud_protection_cached(
     let Some(eval) = cache.get(target_id) else {
         return false;
     };
+    let its = (eval.controller, eval.colors);
     let caster_ignores_hexproof = cache
         .player(info.caster)
         .is_some_and(|ep| ep.ignore_hexproof);
@@ -681,11 +685,11 @@ fn object_blocked_by_hexproof_shroud_protection_cached(
             && eval.controller != info.caster
             && !caster_ignores_hexproof
             && !cant_have_hexproof
-            && source_has_protection_quality(state, qual, info, cache)
+            && source_has_protection_quality(state, qual, its, info, cache)
         {
             return true;
         } else if let Some(qual) = lower.strip_prefix("protection from ")
-            && source_has_protection_quality(state, qual, info, cache)
+            && source_has_protection_quality(state, qual, its, info, cache)
         {
             return true;
         }
@@ -700,14 +704,14 @@ fn object_blocked_by_hexproof_shroud_protection_cached(
                 continue;
             };
             if name.eq_ignore_ascii_case("protection") {
-                if source_has_protection_quality(state, param, info, cache) {
+                if source_has_protection_quality(state, param, its, info, cache) {
                     return true;
                 }
             } else if name.eq_ignore_ascii_case("hexproof")
                 && eval.controller != info.caster
                 && !caster_ignores_hexproof
                 && !cant_have_hexproof
-                && source_has_protection_quality(state, param, info, cache)
+                && source_has_protection_quality(state, param, its, info, cache)
             {
                 return true;
             }

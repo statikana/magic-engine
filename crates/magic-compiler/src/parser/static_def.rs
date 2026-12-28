@@ -518,6 +518,54 @@ fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
 
 /// "As this enters, choose an opponent. It enters with a -1/-1 counter for each creature that player
 /// controls": the chosen one, not whoever it enters under.
+/// "Protection from the chosen color" and "from the chosen player": what was chosen as this entered,
+/// not a quality with that name.
+pub(super) fn protection_from_the_chosen(abilities: &mut Vec<AbilityDef>, ctx: &ParseCtx<'_>) {
+    let mut more = Vec::new();
+    for ability in abilities.iter_mut() {
+        let AbilityDef::Static(st) = ability else {
+            continue;
+        };
+        let whole = st.clone();
+        let StaticBody::Continuous { modifier, .. } = &mut st.static_def.body else {
+            continue;
+        };
+        let LayerMod::AddKeywords {
+            keywords,
+            protection_attachment_exemption,
+        } = modifier
+        else {
+            continue;
+        };
+        let chosen = |k: &KeywordId| match ctx.interner.keyword_name(*k)? {
+            "protection from the chosen color" => Some(LayerMod::ProtectionFromChosenColor {
+                protection_attachment_exemption: *protection_attachment_exemption,
+            }),
+            "protection from the chosen player" => Some(LayerMod::ProtectionFromChosenPlayer),
+            _ => None,
+        };
+        let Some(protection) = keywords.iter().find_map(chosen) else {
+            continue;
+        };
+        let others: SmallVec<_> = keywords
+            .iter()
+            .copied()
+            .filter(|k| chosen(k).is_none())
+            .collect();
+        if others.is_empty() {
+            *modifier = protection;
+            continue;
+        }
+        *keywords = others;
+        let mut and = whole;
+        if let StaticBody::Continuous { modifier, .. } = &mut and.static_def.body {
+            *modifier = protection;
+        }
+        more.push(AbilityDef::Static(and));
+    }
+    abilities.extend(more);
+}
+
 pub(super) fn that_player_is_chosen(abilities: &mut [AbilityDef]) {
     let with = |a: &AbilityDef| match a {
         AbilityDef::Replacement(r) => match &r.replacement.with {
@@ -2164,11 +2212,28 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                         }]
                     })
             };
+            // CR 702.6a.
+            let attach = EffectStep {
+                op: EffectOp::Attach {
+                    attach_object: None,
+                    select: SelectionMod::default(),
+                    attach_equipment_from_self_lki: false,
+                },
+                subject: Selector::Target { index: 0 },
+                actor: None,
+                amount: None,
+                optional: None,
+                gate: None,
+                bind_as: None,
+                do_this_once_per_turn: false,
+                reflexive_trigger: None,
+                span: Span::default(),
+            };
             let ab = ActivatedAbility {
                 id: String::new(),
                 cost: cparse.defs,
                 targets: equip_targets,
-                effect: Vec::new(),
+                effect: vec![attach],
                 modal: None,
                 timing: Timing::Sorcery,
                 is_mana: false,
@@ -10444,16 +10509,21 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         if rewrite_it_to_attached {
             mean_the_host(&mut items);
         }
+        let mut works_there = true;
         if let Some(az) = active_zone {
             for it in &mut items {
                 if let StaticItem::Static(st) = it
                     && let StaticBody::Continuous { active_in_zone, .. } = &mut st.body
                 {
                     *active_in_zone = Some(az);
+                } else {
+                    works_there = false;
                 }
             }
         }
-        return Some(items);
+        if works_there {
+            return Some(items);
+        }
     }
 
     ctx.interner.rollback(cp);

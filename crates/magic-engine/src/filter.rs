@@ -1851,6 +1851,15 @@ fn attachment_status(
     (equipped, enchanted, enchanted_by_ctrl)
 }
 
+/// The player this creature attacks, if it isn't a planeswalker or a battle.
+fn attacked_player(state: &GameState, attacker: ObjectId) -> Option<PlayerId> {
+    let of = |a: &&crate::state::AttackerEntry| a.attacker == attacker;
+    match state.combat().attackers.iter().find(of)?.target {
+        crate::action::AttackTarget::Player { id } => Some(id),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn matches_object_predicate(
     state: &GameState,
@@ -1960,6 +1969,14 @@ fn matches_object_predicate(
                             .is_some_and(|r| r.created_by_source == ctx.source)
                 }
             }
+        }
+        ObjectPredicate::AttackingYou => {
+            ctx.board.record_read(DirtyMask::COMBAT);
+            attacked_player(state, id) == Some(ctx.controller)
+        }
+        ObjectPredicate::AttackingAnOpponent => {
+            ctx.board.record_read(DirtyMask::COMBAT);
+            attacked_player(state, id).is_some_and(|p| p != ctx.controller)
         }
         ObjectPredicate::HasAnotherAuraAttached => {
             if eff_zone != Zone::Battlefield {

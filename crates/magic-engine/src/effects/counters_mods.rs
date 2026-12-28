@@ -2,9 +2,9 @@ use magic_ir::{
     AbilityDef, Affected, Amount, CardTypeMask, ColorMask, CombatRuleSpec, Compare, CompareOp,
     CounterId, CounterTarget, DesignationKind, DoubleOrTripleSpec, DoubleTarget, Duration,
     EffectOp, EffectStep, KeywordId, Layer, LayerMod, MoveCounterSpec, ObjectFilter,
-    ObjectPredicate, ParityFilter, PlayerCounterKind, PlayerRef, RelativeControl, RestrictionKind,
-    SelectionMod, Selector, Span, StaticAbility, StaticBody, StaticDef, TimedCombatRestrictionKind,
-    TimedCombatRestrictionSpec, Zone, ZoneMask,
+    ObjectPredicate, ParityFilter, PlayerCounterKind, PlayerRef, ProtectionColor, RelativeControl,
+    RestrictionKind, SelectionMod, Selector, Span, StaticAbility, StaticBody, StaticDef,
+    TimedCombatRestrictionKind, TimedCombatRestrictionSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -914,7 +914,7 @@ pub(crate) fn exec_grant(
     duration: Option<Duration>,
     choose_keyword_options: &[KeywordId],
     choose_lose_keyword_options: &[KeywordId],
-    choose_protection_color: bool,
+    protection_color: Option<ProtectionColor>,
     remove_all_abilities: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
@@ -933,8 +933,12 @@ pub(crate) fn exec_grant(
 
     let src = vm_source(state);
     let affected = ContinuousTarget::Objects(targets.clone());
-    if choose_protection_color {
-        let color = choose_color(state, ctrl)?;
+    let color = match protection_color {
+        Some(ProtectionColor::Asked) => Some(choose_color(state, ctrl)?),
+        Some(ProtectionColor::Chosen) => src.and_then(|s| state.rare(s)?.chosen_color),
+        None => None,
+    };
+    if let Some(color) = color {
         register_timed_effect_with_color(
             state,
             ctrl,

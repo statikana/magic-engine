@@ -1801,6 +1801,7 @@ fn compile_single_face_with_quoted(
     }
 
     super::static_def::that_player_is_chosen(&mut abilities);
+    super::static_def::protection_from_the_chosen(&mut abilities, &ctx);
     super::shorthand::give_cascade(&mut ctx, &mut abilities);
     let is_siege = |&id: &magic_ir::SubtypeId| ctx.interner.subtype_name(id) == Some("Siege");
     if is_battle && characteristics.subtypes.iter().any(is_siege) {

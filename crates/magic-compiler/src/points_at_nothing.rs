@@ -49,11 +49,19 @@ pub(crate) fn why(
         AbilityDef::Activated(a) => serde_json::to_value(a),
         AbilityDef::Triggered(t) => serde_json::to_value(t),
         AbilityDef::Static(s) => serde_json::to_value(s),
+        AbilityDef::Keyword(k) => {
+            let protection = interner.keyword_name(k.keyword.keyword) == Some("protection");
+            let from = k.keyword.param.as_deref().filter(|_| protection)?;
+            return (!is_a_quality(from)).then_some(NO_QUALITY);
+        }
         _ => return None,
     };
     let body = body.ok()?;
     if any(&body, &|v| names_no_counter(v, interner)) {
         return Some("a kind of counter that doesn't exist");
+    }
+    if any(&body, &|v| protects_from_nothing(v, interner)) {
+        return Some(NO_QUALITY);
     }
     if matches!(ability, AbilityDef::Static(_)) {
         return None;
@@ -240,6 +248,11 @@ impl Ability<'_> {
         if named.is_some_and(|n| self.is_a_card_gone(n)) && TO_A_PERMANENT.contains(&op) {
             return Some("does to a card in a graveyard what only a permanent can have");
         }
+        let gone = |c: &Value| c["sacrifice"]["target"] == "selfObj";
+        let paid = self.cost.as_array().is_some_and(|all| all.iter().any(gone));
+        if paid && how["protection_color"] == "chosen" {
+            return Some("a color chosen for something that was sacrificed");
+        }
         if op == "putCounters" && how["copy_counters_from"] == *subject {
             return Some("puts its own counters on itself");
         }
@@ -383,6 +396,76 @@ fn names_no_counter(v: &Value, interner: &Interner) -> bool {
     id.and_then(|n| u16::try_from(n).ok())
         .and_then(|n| interner.counter_name(magic_ir::CounterId(n)))
         .is_some_and(|name| name == "any")
+}
+
+const NO_QUALITY: &str = "protection from something the engine doesn't know";
+
+/// Whether it gives protection from something that's only words to the engine
+/// (`source_matches_single_protection_quality`).
+fn protects_from_nothing(v: &Value, interner: &Interner) -> bool {
+    let given = ["keywords", "add_keywords", "choose_keyword_options"];
+    let ids = given.iter().filter_map(|k| v.get(k)?.as_array()).flatten();
+    ids.filter_map(|id| u16::try_from(id.as_u64()?).ok())
+        .filter_map(|id| interner.keyword_name(magic_ir::KeywordId(id)))
+        .filter_map(|name| {
+            Some(
+                name.to_ascii_lowercase()
+                    .strip_prefix("protection from ")?
+                    .to_string(),
+            )
+        })
+        .any(|from| !is_a_quality(&from))
+}
+
+fn is_a_quality(from: &str) -> bool {
+    const SEVERAL_WORDS: [&str; 13] = [
+        "all colors",
+        "each color",
+        "each of its colors",
+        "each of your opponents",
+        "creatures your opponents control",
+        "activated and triggered abilities",
+        "activated abilities",
+        "enemy-colored multicolored",
+        "spells that are one or more colors",
+        "permanents that were cast this turn",
+        "modified creatures",
+        "legendary creatures",
+        "god creatures",
+    ];
+    // One word is a color, a card type or a creature type, but for these.
+    const NOT_A_TYPE: [&str; 6] = [
+        "common",
+        "ring-bearer",
+        "ring-bearers",
+        "watermarks",
+        "wordy",
+        "nothing",
+    ];
+    let from = from.trim().to_ascii_lowercase();
+    if SEVERAL_WORDS.contains(&from.as_str()) {
+        return true;
+    }
+    for and in [
+        ", and from ",
+        " and from ",
+        ", from ",
+        ", and ",
+        ", ",
+        " and ",
+    ] {
+        if from.contains(and) {
+            return from.split(and).all(is_a_quality);
+        }
+    }
+    let type_of_creature = from.strip_prefix("non-").map(|t| {
+        let t = t.strip_suffix(" creatures").unwrap_or(t);
+        !t.contains(' ')
+    });
+    let counted = from.starts_with("mana value ")
+        || (from.starts_with("permanents with ") && from.ends_with(" counters on them"));
+    type_of_creature.unwrap_or(!from.contains(' ') && !NOT_A_TYPE.contains(&from.as_str()))
+        || counted
 }
 
 /// Whether an ability speaks of a target it never asks for. "You gain life equal to target

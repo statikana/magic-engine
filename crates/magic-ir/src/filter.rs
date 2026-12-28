@@ -195,6 +195,9 @@ pub enum ObjectPredicate {
         host: AttachedHostRef,
     },
     HasAnotherAuraAttached,
+    /// The player themselves, not a planeswalker or battle of theirs (CR 508.1b).
+    AttackingYou,
+    AttackingAnOpponent,
 
     OfChosenType,
     NotOfChosenType,

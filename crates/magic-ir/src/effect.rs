@@ -784,6 +784,16 @@ pub struct ExchangeSpec {
     pub duration: Option<Duration>,
 }
 
+/// "Protection from" a color that isn't on the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProtectionColor {
+    /// "The color of your choice": whoever does it is asked now.
+    Asked,
+    /// "The chosen color": what this ability or its source chose before.
+    Chosen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraveyardCastGrantSpec {
@@ -1280,7 +1290,7 @@ pub enum EffectOp {
         #[serde(default)]
         choose_lose_keyword_options: SmallVec<[KeywordId; 3]>,
         #[serde(default)]
-        choose_protection_color: bool,
+        protection_color: Option<ProtectionColor>,
         #[serde(default)]
         remove_all_abilities: bool,
         #[serde(default)]
