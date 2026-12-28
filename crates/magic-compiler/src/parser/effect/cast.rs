@@ -1,0 +1,244 @@
+//! "You may cast up to two instant and/or sorcery spells with mana value 3 or less from among them
+//! without paying their mana costs."
+//!
+//! Read as pieces that combine: how many, which spells, from where, and what for. Each piece takes
+//! what it knows and hands back the rest. If anything is left over at the end, it isn't read.
+
+use super::*;
+
+/// How many of them, at most. `None` is any number.
+struct HowMany(Option<u16>);
+
+fn how_many(text: &str) -> (HowMany, &str) {
+    if let Some(rest) = strip_prefix_word_ci(text, "any number of") {
+        return (HowMany(None), rest);
+    }
+    if let Some(after) = strip_prefix_word_ci(text, "up to") {
+        let word = after.split_whitespace().next().unwrap_or("");
+        if let Some(n) = parse_small_number(word).and_then(|n| u16::try_from(n).ok()) {
+            return (HowMany(Some(n)), after[word.len()..].trim_start());
+        }
+    }
+    for one in ["a", "an", "one"] {
+        if let Some(rest) = strip_prefix_word_ci(text, one) {
+            return (HowMany(Some(1)), rest);
+        }
+    }
+    // "Instant and sorcery spells from among them": as many as there are.
+    (HowMany(None), text)
+}
+
+enum Price {
+    ItsOwn,
+    Nothing,
+    Life,
+}
+
+fn price(text: &str) -> (Price, &str) {
+    let free = [
+        "without paying its mana cost",
+        "without paying their mana cost",
+        "without paying their mana costs",
+    ];
+    let life = "by paying life equal to its mana value rather than paying its mana cost";
+    if let Some(rest) = free.iter().find_map(|f| strip_suffix_word_ci(text, f)) {
+        return (Price::Nothing, rest);
+    }
+    match strip_suffix_word_ci(text, life) {
+        Some(rest) => (Price::Life, rest),
+        None => (Price::ItsOwn, text),
+    }
+}
+
+/// Where the cards are: the ones the text spoke of, or all in a zone.
+enum Place {
+    These(Selector),
+    In(ZoneMask),
+    ExiledWithThis { own: bool },
+}
+
+/// The place, what was said before it, and what comes after.
+fn place<'t>(
+    text: &'t str,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<(Place, &'t str, &'t str)> {
+    let zones = [
+        (
+            " from your hand or your graveyard",
+            ZoneMask::HAND | ZoneMask::GRAVEYARD,
+        ),
+        (
+            " from your hand or graveyard",
+            ZoneMask::HAND | ZoneMask::GRAVEYARD,
+        ),
+        (" from your graveyard", ZoneMask::GRAVEYARD),
+        (" from your hand", ZoneMask::HAND),
+    ];
+    for (words, zone) in zones {
+        if let Some(at) = find_word_ci(text, words) {
+            let after = &text[at + words.len()..];
+            return Some((Place::In(zone), text[..at].trim(), after.trim()));
+        }
+    }
+    let at = find_word_ci(text, " from among ")?;
+    let (before, after) = (text[..at].trim(), text[at + " from among ".len()..].trim());
+    for (words, own) in [
+        ("cards you own exiled with ~", true),
+        ("cards exiled with ~", false),
+        ("the cards exiled with ~", false),
+    ] {
+        if let Some(rest) = strip_prefix_word_ci(after, words) {
+            return Some((Place::ExiledWithThis { own }, before, rest));
+        }
+    }
+    let these = [
+        "them",
+        "those cards",
+        "those exiled cards",
+        "those nonland cards",
+        "the exiled cards",
+        "cards exiled this way",
+        "the cards exiled this way",
+        "the nonland cards exiled this way",
+    ];
+    let rest = these.iter().find_map(|w| strip_prefix_word_ci(after, w))?;
+    // "That player reveals their hand. You may cast a spell from among those cards."
+    let shown = state
+        .steps
+        .last()
+        .filter(|s| matches!(s.op, EffectOp::Reveal { .. }));
+    let shown = shown.map(|s| s.subject.clone());
+    let them = match shown {
+        Some(cards) => cards,
+        None => parse_object_selector("them", ZoneMask::EXILE, ctx, state)?.into_selector(),
+    };
+    // Several cards are never the one that says this.
+    (them != Selector::SelfObj).then_some((Place::These(them), before, rest))
+}
+
+/// "Instant or sorcery spells with total mana value 6 or less": which cards, and the total.
+fn which(
+    text: &str,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<(ObjectFilter, Option<Amount>)> {
+    let (text, total) = match find_word_ci(text, " with total mana value ") {
+        Some(at) => {
+            let most =
+                strip_suffix_word_ci(&text[at + " with total mana value ".len()..], "or less");
+            let most = parse_amount_str(most?.trim(), ctx, state)?;
+            (text[..at].trim(), Some(most))
+        }
+        None => (text, None),
+    };
+    let tokens = tokenize(text, 0);
+    let opts = FilterOpts {
+        default_zone: ZoneMask::empty(),
+        allow_spell_noun: true,
+        strip_trailing_card: true,
+        allow_plural_and_disjunction: true,
+        ..Default::default()
+    };
+    let mark = ctx.interner.checkpoint();
+    let read = parse_object_filter(&tokens, ctx, opts, state);
+    let Some((mut filter, _)) = read.filter(|(_, used)| *used == tokens.len()) else {
+        ctx.interner.rollback(mark);
+        return None;
+    };
+    let anything = filter.types_any.is_empty() && filter.types_all.is_empty();
+    if anything && contains_word_ci(text, "permanent") {
+        filter.types_any = CardTypeMask::CREATURE
+            | CardTypeMask::ARTIFACT
+            | CardTypeMask::ENCHANTMENT
+            | CardTypeMask::PLANESWALKER
+            | CardTypeMask::BATTLE;
+    }
+    filter.types_none |= CardTypeMask::LAND;
+    Some((filter, total))
+}
+
+pub(super) fn parse(
+    text: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<EffectStep> {
+    let text = strip_prefix_word_ci(text, "you may cast")?;
+    if says_when(text) {
+        return None;
+    }
+    let (price, text) = price(text.trim());
+    let (HowMany(most), text) = how_many(text.trim());
+    let (place, before, after) = place(text, ctx, state)?;
+    // "a spell from among them with mana value 3 or less"
+    let spells = format!("{before} {after}");
+    let (mut filter, total) = which(spells.trim(), ctx, state)?;
+    let subject = match place {
+        Place::These(cards) => cards,
+        Place::In(zone) => {
+            filter.zones = zone;
+            filter.owner = Some(RelativeControl::You);
+            you_sel()
+        }
+        Place::ExiledWithThis { own } => {
+            filter.zones = ZoneMask::EXILE;
+            filter.extra.push(ObjectPredicate::ExiledWithSelf);
+            filter.owner = own.then_some(RelativeControl::You);
+            you_sel()
+        }
+    };
+    let spec = CastFreeSpec {
+        without_paying_mana_cost: matches!(price, Price::Nothing),
+        pay_life_equal_mana_value: matches!(price, Price::Life),
+        filter: Some(Box::new(filter)),
+        up_to_count: most,
+        total_max_mv: total.map(Box::new),
+        ..Default::default()
+    };
+    let op = EffectOp::CastFree {
+        spec: Some(Box::new(spec)),
+        at_random: false,
+        cast_any_number_from_exiled: most.is_none(),
+    };
+    Some(make_step(op, subject, span))
+}
+
+/// "Put the rest on the bottom of your library in a random order", after a cast from among them:
+/// what's still in exile.
+pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) -> bool {
+    let last = state.steps.last();
+    let from = last.filter(|s| matches!(s.op, EffectOp::CastFree { .. }));
+    let Some(Selector::Binding { name }) = from.map(|s| s.subject.clone()) else {
+        return false;
+    };
+    if !says_the_rest_goes_to_the_bottom(sentence) {
+        return false;
+    }
+    let op = EffectOp::Move {
+        from: Some(Zone::Exile),
+        to: Some(Zone::Library),
+        select: SelectionMod::default(),
+        tapped: false,
+        under_your_control: false,
+        topmost_only: false,
+        may_shuffle: false,
+        position: Some(LibraryPosition::Bottom),
+        from_top: None,
+        library_choice_by: None,
+        random_order: true,
+        entered_transformed: false,
+        entered_flipped: false,
+        enters_tapped_and_attacking: false,
+        as_enchantment_only: false,
+        unearth: false,
+        with_counters: None,
+        attached_to: None,
+        condition: None,
+        choose_at_random_from_exiled_with_self: false,
+        leave_chosen_in_graveyard_rest_to_hand: false,
+        split_exiled_cost_cards_to_bottom_and_battlefield: false,
+    };
+    state.push_step(make_step(op, Selector::Binding { name }, span), false);
+    true
+}

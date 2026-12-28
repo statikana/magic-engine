@@ -5,11 +5,14 @@
 //! the engine nor a sentence here covers is in [`NOT_PLAYED`], and then the card says so.
 
 use magic_ir::{
-    AbilityDef, Amount, CardTypeMask, CompareOp, Condition, EffectOp, KeywordDef, Span,
+    AbilityDef, Amount, CardTypeMask, Compare, CompareOp, Condition, EffectOp, EffectStep,
+    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, KeywordDef, KeywordId, ObjectFilter, Ref,
+    Selector, Span, StatKind, StaticBody, TriggerSubject,
 };
 
 use super::ParseCtx;
 use super::card::compile_permanent_group;
+use super::effect::make_step;
 use crate::normalize::normalize_face;
 
 /// Keywords nobody carries out yet, by how many cards have them. A card with one isn't automatic.
@@ -19,7 +22,6 @@ const NOT_PLAYED: &[&str] = &[
     "cumulative upkeep",
     "buyback",
     "start your engines!",
-    "cascade",
     "storm",
     "rebound",
     "entwine",
@@ -275,6 +277,8 @@ fn sentences(
             "~ enters with X +1/+1 counters on it.".into(),
             "When ~ enters, if X is 5 or more, draw a card.".into(),
         ]),
+        // [`adjust`] says the rest.
+        "cascade" => one("When you cast this spell, draw a card.".into()),
         "living weapon" => attacks_with("0/0 black Phyrexian Germ", ""),
         "for mirrodin!" => attacks_with("2/2 red Rebel", ""),
         "job select" => attacks_with("1/1 colorless Hero", ""),
@@ -304,6 +308,7 @@ fn adjust(name: &str, ab: &mut AbilityDef) {
                 }
             }
         }
+        ("cascade", AbilityDef::Triggered(t)) => t.effect = vec![cascade(Ref::SelfObj)],
         ("bloodthirst", AbilityDef::Replacement(r)) => {
             r.replacement.condition = Some(Box::new(Condition::Compare {
                 left: Box::new(Amount::OpponentsDealtDamageThisTurn),
@@ -320,6 +325,83 @@ fn adjust(name: &str, ab: &mut AbilityDef) {
         }
         _ => {}
     }
+}
+
+/// "Sliver spells you cast have cascade": whenever you cast one, as the reminder text says.
+pub(super) fn give_cascade(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<AbilityDef>) {
+    let whenever = says(ctx, "Whenever you cast a spell, draw a card.").pop();
+    let interner = &*ctx.interner;
+    let is_cascade = |k: &KeywordId| interner.keyword_name(*k) == Some("cascade");
+    let given = |a: &AbilityDef| match a {
+        AbilityDef::Static(s) => match &s.static_def.body {
+            StaticBody::SpellGrantKeyword {
+                filter,
+                keywords,
+                cascade_count,
+                ..
+            } if keywords.iter().all(is_cascade) && s.static_def.condition.is_none() => {
+                Some((filter.clone(), cascade_count.unwrap_or(1), s.span))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for ability in abilities.drain(..) {
+        let Some((filter, times, span)) = given(&ability) else {
+            out.push(ability);
+            continue;
+        };
+        let Some(AbilityDef::Triggered(mut one)) = whenever.clone() else {
+            continue;
+        };
+        one.trigger.filter.object = Some(TriggerSubject::Filter { filter });
+        one.effect = vec![cascade(Ref::EventObject)];
+        one.span = span;
+        let one = AbilityDef::Triggered(one);
+        out.extend(std::iter::repeat_n(one, times.into()));
+    }
+    *abilities = out;
+}
+
+/// CR 702.85a
+fn cascade(spell: Ref) -> EffectStep {
+    let less = || {
+        Box::new(Amount::Stat {
+            of: spell.clone(),
+            stat: StatKind::ManaValue,
+            lki: true,
+        })
+    };
+    let filter = ObjectFilter {
+        types_none: CardTypeMask::LAND,
+        mana_value: Some(Compare {
+            op: CompareOp::Lt,
+            value: less(),
+        }),
+        ..Default::default()
+    };
+    let spec = ExileUntilSpec {
+        filter: Box::new(filter),
+        library_owner: None,
+        actor: None,
+        hit_action: ExileUntilHitAction::CastFree,
+        cast_free_condition: Some(Box::new(Condition::Compare {
+            left: less(),
+            op: CompareOp::Lt,
+            right: less(),
+        })),
+        fallback_to_hand: false,
+        spend_mana_as_any_color: false,
+        without_paying_mana_cost: true,
+        spells_only: true,
+        pay_life_equal_mana_value: false,
+        rest_destination: ExileUntilRest::LibraryBottomRandom,
+    };
+    let op = EffectOp::ExileUntil {
+        spec: Box::new(spec),
+    };
+    make_step(op, Selector::None, Span::default())
 }
 
 /// Points every span at the keyword: the sentence isn't in the card's text.
@@ -388,20 +470,23 @@ pub(crate) fn handed(name: &str) -> Handed {
 }
 
 /// What every Siege can do and none of them says (CR 310.12).
-pub(super) fn siege(ctx: &mut ParseCtx<'_>) -> Option<Vec<AbilityDef>> {
+pub(super) fn siege(ctx: &mut ParseCtx<'_>) -> Vec<AbilityDef> {
     let both = [
         "As ~ enters, choose an opponent.",
         "When the last defense counter is removed from ~, exile it, then you may cast it transformed without paying its mana cost.",
     ];
-    let mut out = Vec::new();
-    for text in both {
-        let face = normalize_face(ctx.face_name, text, false);
-        let mut sub = ctx.with_normalized_text(&face.text);
-        for ab in compile_permanent_group(&mut sub, &face.lines) {
-            out.push(at(&ab, Span::default())?);
-        }
-    }
-    Some(out)
+    both.iter().flat_map(|text| says(ctx, text)).collect()
+}
+
+/// The abilities of a sentence that isn't in the card's text.
+fn says(ctx: &mut ParseCtx<'_>, text: &str) -> Vec<AbilityDef> {
+    let face = normalize_face(ctx.face_name, text, false);
+    let mut sub = ctx.with_normalized_text(&face.text);
+    sub.is_spell = false;
+    let all = compile_permanent_group(&mut sub, &face.lines);
+    all.iter()
+        .filter_map(|ab| at(ab, Span::default()))
+        .collect()
 }
 
 pub(super) fn abilities_for(

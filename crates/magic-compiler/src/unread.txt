@@ -7,7 +7,6 @@ AnimateColorChoice::oneOrMore
 AnimateColorChoice::single
 CastFreeSpec.copy_card_first
 CastFreeSpec.exiled_with_self
-CastFreeSpec.pay_life_equal_mana_value
 CombatRuleSpec::cantBlockUnlessMoreCreaturesThanAttacker
 CombatRuleSpec::crewSaddlePowerMod
 CombatRuleSpec::mustAttackAttachedController
@@ -125,7 +124,6 @@ EffectOp::damage.soulfire_exile_damage_per_target
 EffectOp::delayedNextSpellCopy.may_choose_new_targets
 EffectOp::delayedTrigger.return_target_and_sacrificed_at_upkeep
 EffectOp::detain
-EffectOp::discover
 EffectOp::earthbend
 EffectOp::empowerJace
 EffectOp::endure
@@ -207,7 +205,6 @@ EventKind::clash
 EventKind::coinFlipped
 EventKind::crewedVehicle
 EventKind::dieRolled
-EventKind::discover
 EventKind::dungeonCompleted
 EventKind::dungeonRoomEntered
 EventKind::evolved
@@ -228,10 +225,7 @@ ExchangeKind::lifeAndToughness
 ExchangeKind::lifeTotals
 ExchangeKind::swapAllControlledCreatures
 ExchangeSpec.second
-ExileUntilRest::stayExiled
 ExileUntilSpec.actor
-ExileUntilSpec.fallback_to_hand
-ExileUntilSpec.pay_life_equal_mana_value
 ExileUntilSpec.spend_mana_as_any_color
 GiftKind::card
 GiftKind::extraTurn
@@ -289,7 +283,6 @@ OpponentDiscardToBattlefield::plain
 PlanarActionKind::chaos
 PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic
-PlayFromExileSpec.pay_life_equal_mana_value
 PlayFromExileSpec.plotted
 PlayFromExileSpec.spend_mana_as_any_color
 PlayerCounterKind::ticket

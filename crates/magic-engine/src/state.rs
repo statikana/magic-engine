@@ -302,6 +302,8 @@ pub struct PlayableFromExileState {
     pub cast_with_mana_cost: Option<ManaCost>,
     /// No lands.
     pub spells_only: bool,
+    /// Life equal to its mana value instead of its mana cost.
+    pub for_life: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1817,6 +1819,14 @@ pub struct ResolutionVmState {
     /// (`effects/cast_now.rs`).
     pub cast_now: Option<Box<CastNow>>,
     pub cast_so_far: Vec<u32>,
+    /// What this step has exiled so far to cast one of it: the one it stopped at, and the others.
+    pub dug_up: Option<Box<DugUp>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DugUp {
+    pub hit: Option<ObjectId>,
+    pub others: Vec<ObjectId>,
 }
 
 /// A card that a player may cast while an effect resolves.
@@ -1826,6 +1836,8 @@ pub struct CastNow {
     pub card: ObjectId,
     /// Instead of its mana cost.
     pub cost: Option<ManaCost>,
+    /// And life equal to its mana value.
+    pub for_life: bool,
     pub transformed: bool,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_afterwards: bool,

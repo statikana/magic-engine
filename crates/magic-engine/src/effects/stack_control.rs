@@ -810,7 +810,7 @@ pub(crate) fn exec_grant_play_from_exile(
         | PlayFromExileDuration::UntilYourNextEndStep => Some(state.turn_number() + 1),
         PlayFromExileDuration::AsLongAsExiled => None,
     };
-    let alt_cost = if spec.without_paying_mana_cost {
+    let alt_cost = if spec.without_paying_mana_cost || spec.pay_life_equal_mana_value {
         Some(magic_ir::ManaCost::default())
     } else {
         spec.alternative_mana_cost.clone()
@@ -824,6 +824,7 @@ pub(crate) fn exec_grant_play_from_exile(
                 expires_turn,
                 cast_with_mana_cost: alt_cost.clone(),
                 spells_only: spec.spells_only,
+                for_life: spec.pay_life_equal_mana_value,
             });
         }
     }
@@ -859,6 +860,7 @@ pub(crate) fn exec_grant_graveyard_cast(
                 expires_turn: exp,
                 cast_with_mana_cost: alt.clone(),
                 spells_only: false,
+                for_life: false,
             });
         }
     }

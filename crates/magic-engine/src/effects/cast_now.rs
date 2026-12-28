@@ -4,12 +4,13 @@
 //! it like any other spell, with modes, targets and prices, but at any time. Then the same step runs
 //! again: it may offer another card, or it's done. Taking the cast back asks again.
 
-use magic_ir::{CastFreeSpec, EffectStep, ManaCost};
+use magic_ir::{CastFreeSpec, CompareOp, EffectStep, ManaCost};
 
 use crate::ask::{self, About, Stop};
 use crate::casting::begin_cast_spell;
 use crate::effects::vm::{self, StepExecOutcome, with_vm_eval};
-use crate::eval::evaluate_amount;
+use crate::eval::{compare_u32, evaluate_amount};
+use crate::filter::{find_objects, matches_object_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::state::{AltCastKind, CastHow, CastNow, CastOption, EngineError, GameState};
 
@@ -146,21 +147,37 @@ pub(crate) fn exec_cast_free(
     let who = vm::resolve_step_actor(state, step);
     let none = CastFreeSpec::default();
     let spec = spec.unwrap_or(&none);
+    let mut each = None;
     let mut cards = vm::resolve_selector_objects(state, &step.subject);
     if let Some(filter) = spec.filter.as_deref() {
-        if cards.is_empty() {
-            cards = with_vm_eval(state, |ctx, _| {
-                crate::filter::find_objects(state, filter, ctx)
+        // "A spell with mana value 3 or less" can be the smaller half of a card.
+        let mut filter = filter.clone();
+        if let Some(limit) = filter.mana_value.take() {
+            let n = with_vm_eval(state, |ctx, _| evaluate_amount(state, &limit.value, ctx));
+            each = Some((limit.op, n));
+        }
+        if filter.zones.is_empty() {
+            cards.retain(|id| {
+                with_vm_eval(state, |ctx, _| {
+                    matches_object_filter(state, *id, &filter, ctx)
+                })
             });
         } else {
-            let fits = |id: &ObjectId| {
-                with_vm_eval(state, |ctx, _| {
-                    crate::filter::matches_object_filter(state, *id, filter, ctx)
-                })
-            };
-            cards.retain(fits);
+            cards = with_vm_eval(state, |ctx, _| find_objects(state, &filter, ctx));
         }
     }
+    offer(state, who, &cards, spec, each, any_number)
+}
+
+/// Lets this player cast one of these cards, or several one after the other.
+pub(crate) fn offer(
+    state: &mut GameState,
+    who: PlayerId,
+    cards: &[ObjectId],
+    spec: &CastFreeSpec,
+    each: Option<(CompareOp, i32)>,
+    any_number: bool,
+) -> Result<StepExecOutcome, Stop> {
     let so_far = state
         .resolution_vms()
         .last()
@@ -173,46 +190,39 @@ pub(crate) fn exec_cast_free(
     };
     let left = spec.total_max_mv.as_deref().map(|total| {
         let total = with_vm_eval(state, |ctx, _| evaluate_amount(state, total, ctx));
-        u32::try_from(total)
-            .unwrap_or(0)
-            .saturating_sub(so_far.iter().sum())
+        i64::from(total) - so_far.iter().map(|n| i64::from(*n)).sum::<i64>()
     });
-    let offer = |card: ObjectId| CastNow {
+    let now = |card: ObjectId| CastNow {
         who,
         card,
         cost: match &spec.alternative_mana_cost {
-            None if spec.without_paying_mana_cost => Some(ManaCost::default()),
+            None if spec.without_paying_mana_cost || spec.pay_life_equal_mana_value => {
+                Some(ManaCost::default())
+            }
             other => other.clone(),
         },
+        for_life: spec.pay_life_equal_mana_value,
         transformed: spec.transformed,
         exile_afterwards: spec.exile_if_put_into_graveyard,
         option: 0,
         how: CastHow::Asking,
     };
     let mut all: Vec<(ObjectId, Vec<CastOption>)> = Vec::new();
-    if so_far.len() < most {
-        for card in cards {
-            let small = left.is_none_or(|left| {
-                let value = with_vm_eval(state, |ctx, _| {
-                    crate::eval::object_mana_value(state, card, ctx)
-                });
-                value <= left
-            });
-            let ways = if small {
-                ways(state, &offer(card))
-            } else {
-                Vec::new()
-            };
-            if !ways.is_empty() {
-                all.push((card, ways));
-            }
+    for &card in cards.iter().filter(|_| so_far.len() < most) {
+        let mut ways = ways(state, &now(card));
+        ways.retain(|way| {
+            let value = value_of(state, card, way);
+            let fits = |(op, n)| compare_u32(value, op, n);
+            left.is_none_or(|left| i64::from(value) <= left) && each.is_none_or(fits)
+        });
+        if !ways.is_empty() {
+            all.push((card, ways));
         }
     }
     let of = all.iter().map(|(card, _)| *card).collect();
     let picked = ask::which(state, who, About::CastNow, of, 0..=1)?;
-    let picked = picked
-        .first()
-        .and_then(|id| all.iter().find(|(card, _)| card == id));
+    let picked = picked.first();
+    let picked = picked.and_then(|id| all.iter().find(|(card, _)| card == id));
     let Some((card, ways)) = picked else {
         if let Some(vm) = state.resolution_vms_mut().last_mut() {
             vm.cast_so_far.clear();
@@ -232,8 +242,23 @@ pub(crate) fn exec_cast_free(
     let now = CastNow {
         option: ways[way].option_id,
         how: CastHow::Casting,
-        ..offer(*card)
+        ..now(*card)
     };
     set(state, Some(now));
     Ok(StepExecOutcome::Casting)
+}
+
+/// The mana value of the spell it would be, which can be one half of the card.
+fn value_of(state: &GameState, card: ObjectId, way: &CastOption) -> u32 {
+    let def = state.object(card).and_then(|o| state.db().get(o.card_def));
+    let faces = def.map_or(&[][..], |d| d.faces.as_slice());
+    let of = |i: usize| {
+        faces
+            .get(i)
+            .map_or(0, |f| f.characteristics.mana_cost.mana_value())
+    };
+    match way.alt_kind {
+        AltCastKind::Fuse => of(0) + of(1),
+        _ => of(usize::from(way.face_idx)),
+    }
 }
