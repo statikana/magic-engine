@@ -1605,7 +1605,9 @@ fn is_public_cost_selection(kind: CostSelectionKind) -> bool {
         CostSelectionKind::Sacrifice
             | CostSelectionKind::ExileFromGraveyard
             | CostSelectionKind::TapUntapped
+            | CostSelectionKind::Untap
             | CostSelectionKind::RemoveCounters
+            | CostSelectionKind::PutCounters
             | CostSelectionKind::Convoke
             | CostSelectionKind::Improvise
             | CostSelectionKind::Delve

@@ -4789,6 +4789,72 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
             let max = cands.len() as u16;
             Some((CostSelectionKind::TapUntapped, cands, 1, max))
         }
+        CostDef::UntapOthers { count, filter } => {
+            let mut f = (**filter).clone();
+            if f.zones.is_empty() {
+                f.zones = ZoneMask::BATTLEFIELD;
+            }
+            let tapped = |id: &ObjectId| {
+                let o = state.object(*id);
+                o.is_some_and(|o| o.flags.contains(ObjectFlags::TAPPED))
+            };
+            let mut cands = find_objects(state, &f, &ctx);
+            cands.retain(|id| !(self_ctx.untaps_self && *id == source) && tapped(id));
+            let n = evaluate_amount(state, count, &ctx).max(0) as u16;
+            Some((CostSelectionKind::Untap, cands, n, n))
+        }
+        // "Blight 1": which creature gets it.
+        CostDef::PutCounters { count, on, .. } => {
+            if matches!(on, CostObjectTarget::SelfObj) || evaluate_amount(state, count, &ctx) <= 0 {
+                return None;
+            }
+            let there = ZoneMask::BATTLEFIELD;
+            let cands =
+                resolve_cost_object_candidates_cached(state, payer, source, on, there, true, cache);
+            Some((CostSelectionKind::PutCounters, cands, 1, 1))
+        }
+        CostDef::PutFromHandOnTopOfLibrary { count, filter } => {
+            let mut cands = match filter {
+                Some(f) => {
+                    let in_hand = magic_ir::ObjectFilter {
+                        zones: ZoneMask::HAND,
+                        ..(**f).clone()
+                    };
+                    find_objects(state, &in_hand, &ctx)
+                }
+                None => state
+                    .player(payer)
+                    .map_or_else(Vec::new, |p| p.hand.clone()),
+            };
+            cands.retain(|&id| !self_ctx.excludes_object_in_zone(source, Zone::Hand, None, id));
+            let n = evaluate_amount(state, count, &ctx).max(0) as u16;
+            Some((CostSelectionKind::PutOnTopOfLibrary, cands, n, n))
+        }
+        CostDef::PutOnBottomOfLibrary {
+            from,
+            count,
+            target,
+        } => {
+            if matches!(target, Some(CostObjectTarget::SelfObj)) {
+                return None;
+            }
+            let there = ZoneMask::from_zone(*from);
+            let mine = state.player(payer);
+            let mut cands = match (target, from) {
+                (Some(t), _) => resolve_cost_object_candidates_cached(
+                    state, payer, source, t, there, true, cache,
+                ),
+                (None, Zone::Hand) => mine.map_or_else(Vec::new, |p| p.hand.clone()),
+                (None, Zone::Graveyard) => mine.map_or_else(Vec::new, |p| p.graveyard.clone()),
+                (None, Zone::Battlefield) => mine.map_or_else(Vec::new, |p| p.battlefield.clone()),
+                _ => Vec::new(),
+            };
+            cands.retain(|&id| {
+                !self_ctx.excludes_object_in_zone(source, *from, target.as_ref(), id)
+            });
+            let n = evaluate_amount(state, count, &ctx).max(0) as u16;
+            Some((CostSelectionKind::PutOnBottomOfLibrary, cands, n, n))
+        }
         _ => None,
     }
 }
