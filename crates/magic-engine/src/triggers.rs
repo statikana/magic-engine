@@ -2765,13 +2765,20 @@ fn extract_matching_subevents(
 
 /// "Whenever this deals combat damage to a creature, destroy that creature": not the one that dealt it.
 fn dealt_damage_to(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<ObjectId> {
-    let to_a_creature = matches!(
-        trigger.filter.detail,
+    let to_a_creature = match &trigger.filter.detail {
         Some(magic_ir::EventDetail::Damage {
-            damage_to: Some(magic_ir::DamageRecipient::Creature),
+            damage_to,
+            damage_target_kind,
+            damage_target_filter,
             ..
-        })
-    );
+        }) => {
+            // "To a creature", "to a permanent", "to a Vampire".
+            *damage_to == Some(magic_ir::DamageRecipient::Creature)
+                || *damage_target_kind == Some(magic_ir::DamageTargetKind::Permanent)
+                || damage_target_filter.is_some()
+        }
+        _ => false,
+    };
     match sub.damage_target {
         Some(TargetRef::Object { id })
             if to_a_creature && trigger.event == EventKind::DealsDamage =>
@@ -3035,7 +3042,7 @@ fn matches_event_filter_and_detail(
 
     // 8. `EventDetail` (all 18 variants exhaustively handled)
     if let Some(detail) = &f.detail
-        && !matches_event_detail(state, cand, sub, detail, &ctx)
+        && !matches_event_detail(state, cand, sub, detail, kind_of_subject(f), &ctx)
     {
         return false;
     }
@@ -3157,11 +3164,20 @@ fn matches_subject_object_filter(
     false
 }
 
+/// "A noncreature spell".
+fn kind_of_subject(f: &magic_ir::EventFilter) -> Option<&ObjectFilter> {
+    match &f.object {
+        Some(TriggerSubject::Filter { filter }) => Some(filter),
+        _ => None,
+    }
+}
+
 fn matches_event_detail(
     state: &GameState,
     cand: &TriggerCandidate,
     sub: &MatchedSubEvent,
     detail: &EventDetail,
+    kind: Option<&ObjectFilter>,
     ctx: &EvalContext<'_>,
 ) -> bool {
     match detail {
@@ -3262,11 +3278,14 @@ fn matches_event_detail(
             if let Some(ord) = spell_ordinal
                 && let Some(caster) = sub.event_player
             {
-                let count = state
-                    .players()
-                    .get(usize::from(caster.0))
-                    .map_or(0, |p| p.spells_cast_this_turn);
-                if count as i32 != i32::from(*ord) {
+                let by = |p| p == caster;
+                let count = crate::eval::spells_this_turn(state, ctx, by, kind, None);
+                // "Other than their first".
+                let right = match usize::try_from(*ord) {
+                    Ok(nth) => count == nth,
+                    Err(_) => count > 1,
+                };
+                if !right {
                     return false;
                 }
             }

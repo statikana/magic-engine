@@ -421,7 +421,7 @@ pub fn parse_non_standard_pt_counter(name: &str) -> Option<PowerToughness> {
 
 #[inline]
 /// The spells these players have cast this turn, of this kind, without this one.
-fn spells_this_turn(
+pub(crate) fn spells_this_turn(
     state: &GameState,
     ctx: &EvalContext<'_>,
     who: impl Fn(PlayerId) -> bool,
@@ -3769,7 +3769,17 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
 
         Condition::GraveyardAbove { filter, count } => {
             child_ctx.board.record_read(DirtyMask::GRAVEYARDS);
-            find_objects(state, filter, &child_ctx).len() >= usize::from(*count)
+            let you = state.player(child_ctx.controller);
+            let cards = you.map_or(&[][..], |p| &p.graveyard);
+            let at = cards.iter().position(|id| Some(*id) == child_ctx.source);
+            // The last one is on top.
+            let above = at.map_or(&[][..], |at| &cards[at + 1..]);
+            let there = EvalContext {
+                zone_override: Some(Zone::Graveyard),
+                ..child_ctx
+            };
+            let like_this = |id: &&ObjectId| matches_object_filter(state, **id, filter, &there);
+            above.iter().filter(like_this).count() >= usize::from(*count)
         }
         Condition::IsTurnOf { player } => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
@@ -5288,7 +5298,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx
                 .board
                 .record_read(DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY);
-            state.turn_history().permanents_left_bf_this_turn > 0
+            let you = state.player(child_ctx.controller);
+            you.is_some_and(|p| p.permanents_left_bf_this_turn > 0)
         }
         Condition::CardLeftYourGraveyardThisTurn => {
             child_ctx
@@ -5451,7 +5462,12 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .committed_crime_this_turn
                 .contains(&child_ctx.controller)
         }
-        Condition::NoSpellCastFromHandThisTurn | Condition::NoSpellCastThisTurn => {
+        Condition::NoSpellCastFromHandThisTurn => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let mut cast = state.turn_history().spells_this_turn.iter();
+            !cast.any(|s| s.who == child_ctx.controller && s.from_hand)
+        }
+        Condition::NoSpellCastThisTurn => {
             child_ctx
                 .board
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::PLAYER_STATE);
@@ -5574,9 +5590,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx
                 .board
                 .record_read(DirtyMask::COMBAT | DirtyMask::TURN_HISTORY);
-            child_ctx
-                .source
-                .is_some_and(|src| !state.combat().attackers.iter().any(|a| a.attacker == src))
+            let it = child_ctx.event_object.or(child_ctx.source);
+            it.is_some_and(|it| !state.combat().attackers.iter().any(|a| a.attacker == it))
         }
         Condition::SelfDealtDamageToOpponentThisTurn => {
             child_ctx

@@ -497,6 +497,7 @@ pub enum Condition {
         of: Box<Condition>,
     },
 
+    /// Cards like this in your graveyard above the one that asks.
     GraveyardAbove {
         filter: Box<ObjectFilter>,
         count: u16,
@@ -586,6 +587,7 @@ pub enum Condition {
     CreatureDiedUnderYourControlThisTurn,
     AttackedThisTurn,
     AttackedWithCommanderThisTurn,
+    /// One of yours.
     PermanentLeftBattlefieldThisTurn,
     GainedLifeThisTurn {
         #[serde(default)]
@@ -761,6 +763,7 @@ pub enum Condition {
         color: ManaColor,
         allow_tie: bool,
     },
+    /// By you, from your hand.
     NoSpellCastFromHandThisTurn,
     NoSpellCastThisTurn,
     ChoseOtherRingBearer,
@@ -780,6 +783,7 @@ pub enum Condition {
         #[serde(default)]
         mana_cost: Option<String>,
     },
+    /// Of the creature the event is about: "whenever a creature becomes tapped, if it isn't ...".
     NotBeingDeclaredAsAttacker,
     SelfDealtDamageToOpponentThisTurn,
     DamageDealtToSelfThisTurnAtLeast {

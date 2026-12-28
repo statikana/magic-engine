@@ -11699,7 +11699,7 @@ pub fn parse_p12_trigger_header(
                         return Some(TriggerParse {
                             trigger: Some(trig),
                             condition: Some(Condition::Compare {
-                                left: Box::new(Amount::GravestormCount),
+                                left: Box::new(Amount::CreaturesDiedThisTurn { controller: None }),
                                 op: CompareOp::Ge,
                                 right: const_amount(n),
                             }),

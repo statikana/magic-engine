@@ -374,11 +374,11 @@ pub(crate) fn exec_punisher_choice(
     };
     let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
     let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
-    let cost = &spec.unless_cost;
-    let pays = can_pay_cost_list(state, chooser, source, cost, x)
+    let cost = super::vm::priced(state, &spec.unless_cost);
+    let pays = can_pay_cost_list(state, chooser, source, &cost, x)
         && ask::yes(state, chooser, About::Unless(cost.clone()))?;
     if pays && !cost.is_empty() {
-        let payment = Payment::new(chooser, source, cost.clone(), Some(x));
+        let payment = Payment::new(chooser, source, cost, Some(x));
         let payment = ask::pay(state, payment)?;
         note_paid(state, payment)?;
     }

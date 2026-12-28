@@ -417,6 +417,7 @@ pub struct SpellCast {
     pub x: u16,
     pub face_down: bool,
     pub commander: bool,
+    pub from_hand: bool,
 }
 
 impl SpellCast {
@@ -432,6 +433,7 @@ impl SpellCast {
             x: entry.map_or(0, |e| u16::try_from(e.x_value).unwrap_or(u16::MAX)),
             face_down: spell.is_face_down(),
             commander: spell.is_commander(),
+            from_hand: state.rare(id).and_then(|r| r.cast_from_zone) == Some(Zone::Hand),
         })
     }
 }

@@ -3197,6 +3197,8 @@ fn can_pay_single_cost_with_ctx_cached(
 
     match cost {
         CostDef::Mana { .. } => true,
+        // It's in numbers by the time anybody is asked (`effects/vm.rs`, `priced`).
+        CostDef::ThatMuchMana { .. } => false,
         CostDef::TapSelf => {
             let Some(obj) = state.object(source) else {
                 return false;
@@ -4344,6 +4346,7 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
             }
             CostDef::Optional { .. }
             | CostDef::Mana { .. }
+            | CostDef::ThatMuchMana { .. }
             | CostDef::Discard { .. }
             | CostDef::DiscardHand
             | CostDef::DiscardLastDrawnThisTurn
@@ -5079,6 +5082,9 @@ pub fn execute_non_mana_cost_step(
             mana::deduct_mana_for_context(state, payer, &eff, &spend_ctx, &[])?;
             Ok(CostStepOutcome::Paid)
         }
+        CostDef::ThatMuchMana { .. } => Err(EngineError::IllegalAction(
+            "a price that nobody put in numbers".into(),
+        )),
         CostDef::TapSelf => {
             if !can_pay_single_cost_cached(
                 state,

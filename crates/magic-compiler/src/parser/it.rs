@@ -335,6 +335,14 @@ impl Mentions {
 
     /// "If enchanted creature is untapped, tap it".
     pub(super) fn spoken_of_in(&mut self, cond: &Condition) {
+        // "If ~ is in your graveyard, you may return it".
+        fn whereabouts(cond: &Condition) -> Option<Zone> {
+            match cond {
+                Condition::SelfInZone { zone } => Some(*zone),
+                Condition::And { of } => of.iter().find_map(whereabouts),
+                _ => None,
+            }
+        }
         fn find(v: &serde_json::Value, last: &mut Option<Ref>) {
             use serde_json::Value;
             match v {
@@ -352,9 +360,11 @@ impl Mentions {
         if let Ok(v) = serde_json::to_value(cond) {
             find(&v, &mut last);
         }
+        let elsewhere = whereabouts(cond);
+        let last = last.or(elsewhere.map(|_| Ref::SelfObj));
         if let Some(of) = last {
             let here = Is {
-                zone: Some(Zone::Battlefield),
+                zone: Some(elsewhere.unwrap_or(Zone::Battlefield)),
                 ..self.what_is(&of)
             };
             self.before.push(Mention {

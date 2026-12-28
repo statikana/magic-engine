@@ -6656,8 +6656,8 @@ fn parse_rule_modifier_sentence(
             return Some(make_static(
                 StaticBody::RuleModifier {
                     rule: RuleMod::AttackTax {
-                        generic: Some(cost.generic as u16),
-                        cost: None,
+                        generic: None,
+                        cost: Some(cost.clone()),
                         mana_symbol: None,
                         dynamic_amount: None,
                         affected: None,
