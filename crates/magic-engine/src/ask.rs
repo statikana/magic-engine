@@ -74,6 +74,9 @@ pub enum About {
     PhaseOut,
     Reveal,
     Play,
+    /// "You may cast it": which card, and then in which way.
+    CastNow,
+    CastHow,
     /// What this token goes on (CR 303.4f).
     Enchant(ObjectId),
     /// What goes on the first of two piles.
@@ -193,6 +196,7 @@ impl Question {
             About::PhaseOut => "to phase out",
             About::Reveal => "to reveal",
             About::Play => "to play",
+            About::CastNow => "to cast now",
             About::FirstPile => "for the first pile. The rest is the second one",
             About::Counters(_, ref kind) => return format!("Take how many {kind} counters?"),
             _ => return self.about.in_words().into(),
@@ -221,6 +225,7 @@ impl About {
             Self::Piles(..) => "Choose a pile.",
             Self::Opponent => "Choose an opponent.",
             Self::Mode | Self::PowerToughness => "Choose one.",
+            Self::CastHow => "Cast it how?",
             Self::Color => "Choose a color.",
             Self::CreatureType => "Choose a creature type.",
             Self::CardName => "Choose a card name.",

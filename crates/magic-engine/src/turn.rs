@@ -12,6 +12,7 @@ use crate::combat::{
     execute_combat_damage_step,
 };
 use crate::config::MulliganRule;
+use crate::effects::cast_now;
 use crate::eval::{BoardView, EvalContext, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
@@ -29,6 +30,7 @@ use crate::replace::{
 };
 use crate::sba::{SbaOutcome, check_sbas, check_sbas_with_cleanup, cleanup_eliminated_player};
 use crate::stack::resolve_top_of_stack;
+use crate::state::CastHow;
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, ObjectFlags, PendingPromptContext, PromptOwner,
     ReplaceableEventKind, ReplacementResumeHook, TimedCopiableBackup, TurnPromptKind,
@@ -425,11 +427,18 @@ pub fn apply_concede(
         return Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued));
     }
 
-    if state.casting().is_some_and(|c| c.caster == player) {
+    let casts = state.casting().filter(|c| c.caster == player);
+    if let Some(spell) = casts.map(|c| c.object) {
         state.set_casting(None);
         state.clear_pending_mana_delayed_riders();
         if matches!(state.decision(), DecisionState::CastingSequence) {
             state.set_decision(DecisionState::Priority);
+        }
+        if cast_now::over(state, spell, CastHow::TakenBack) {
+            cast_now::note(state);
+            let outcome = crate::effects::go_on_without(state, player)?;
+            crate::choices::after_resolution(state, outcome)?;
+            return Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued));
         }
     }
 

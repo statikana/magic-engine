@@ -3660,6 +3660,23 @@ fn split_where_x_is(t: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// "You may cast it this turn", "for as long as it remains exiled". Without a time it's now, while the
+/// effect resolves (CR 608.2g).
+fn says_when(text: &str) -> bool {
+    let times = [
+        "this turn",
+        "that turn",
+        "next turn",
+        "each turn",
+        "each of your turns",
+        "end of turn",
+        "until",
+        "as long as",
+        "during",
+    ];
+    times.iter().any(|time| contains_word_ci(text, time))
+}
+
 /// "a 1/1 Snake token, a 2/2 Wolf token, and create a Food token": each of them.
 fn each_token(body: &str) -> Vec<&str> {
     let counted = |s: &str| {
@@ -20809,6 +20826,12 @@ fn parse_wave10_11_sentence(
         && !contains_word_ci(t, ", then ")
         && !starts_with_word_ci(t, "exile ")
     {
+        let without = find_word_ci(t, "cast it transformed").map(|at| {
+            let (before, after) = t.split_at(at + "cast it".len());
+            format!("{before}{}", &after[" transformed".len()..])
+        });
+        let transformed = without.is_some();
+        let t = without.as_deref().unwrap_or(t);
         let is_owner_actor = contains_word_ci(t, "its owner may");
         let (main_t, gate_cond) = if let Some(after_cmdr) =
             strip_prefix_word_ci(t, "during any turn you attacked with a commander,")
@@ -20881,6 +20904,7 @@ fn parse_wave10_11_sentence(
                             pay_life_equal_mana_value: pay_life_mv,
                             total_max_mv: None,
                             exiled_with_self: false,
+                            transformed: false,
                         })),
                         at_random: false,
                         cast_any_number_from_exiled: false,
@@ -20960,6 +20984,7 @@ fn parse_wave10_11_sentence(
                                 pay_life_equal_mana_value: pay_life_mv,
                                 total_max_mv,
                                 exiled_with_self: false,
+                                transformed: false,
                             })),
                             at_random: false,
                             cast_any_number_from_exiled: false,
@@ -21160,6 +21185,7 @@ fn parse_wave10_11_sentence(
                             pay_life_equal_mana_value: pay_life_mv,
                             total_max_mv,
                             exiled_with_self: is_exiled_with_self,
+                            transformed: false,
                         })),
                         at_random: false,
                         cast_any_number_from_exiled: contains_ascii_ci(
@@ -21179,6 +21205,30 @@ fn parse_wave10_11_sentence(
                         mode: OptionalMode::DoIfPaid,
                     });
                 }
+                if let Some(c) = gate_cond {
+                    attach_gate_condition(&mut st.gate, c);
+                }
+                state.push_step(st, false);
+                return true;
+            }
+            // Without a time, it's now, while this resolves (CR 608.2g).
+            let now = contains_word_ci(main_t, "you may cast")
+                && !any_color
+                && !is_owner_actor
+                && !says_when(main_t);
+            if now {
+                let spec = CastFreeSpec {
+                    without_paying_mana_cost: free,
+                    pay_life_equal_mana_value: pay_life_mv,
+                    transformed,
+                    ..Default::default()
+                };
+                let op = EffectOp::CastFree {
+                    spec: Some(Box::new(spec)),
+                    at_random: false,
+                    cast_any_number_from_exiled: false,
+                };
+                let mut st = make_step(op, subj, span);
                 if let Some(c) = gate_cond {
                     attach_gate_condition(&mut st.gate, c);
                 }
@@ -23153,6 +23203,7 @@ fn parse_extra_precon_ops(
                         pay_life_equal_mana_value: false,
                         total_max_mv: None,
                         exiled_with_self: false,
+                        transformed: false,
                     })),
                     at_random: false,
                     cast_any_number_from_exiled: false,
@@ -23168,6 +23219,20 @@ fn parse_extra_precon_ops(
                 });
             }
             state.push_step(st, false);
+            return true;
+        }
+        if starts_with_word_ci(t, "you may cast") && !says_when(t) {
+            let spec = CastFreeSpec {
+                without_paying_mana_cost: gy_low.contains("without paying"),
+                exile_if_put_into_graveyard: gy_low.contains("exile it instead"),
+                ..Default::default()
+            };
+            let op = EffectOp::CastFree {
+                spec: Some(Box::new(spec)),
+                at_random: false,
+                cast_any_number_from_exiled: false,
+            };
+            state.push_step(make_step(op, subj, span), false);
             return true;
         }
         let mut st = make_step(
@@ -26110,6 +26175,7 @@ fn parse_sentences_into(
                             pay_life_equal_mana_value: false,
                             total_max_mv: None,
                             exiled_with_self: false,
+                            transformed: false,
                         })),
                         at_random: true,
                         cast_any_number_from_exiled: false,

@@ -547,7 +547,21 @@ fn enumerate_cast_options_with_perms_cached(
         out.push(opt);
     };
 
-    let face_opts = castable_faces(db, eff_def, zone);
+    let now = crate::effects::cast_now::allowed(state, player, object);
+    if let Some(now) = now {
+        base_zone_allowed = true;
+        base_cost_override = now.cost.clone();
+        base_extra_costs.clear();
+        base_perm_source = None;
+    }
+
+    let mut face_opts = castable_faces(db, eff_def, zone);
+    if now.is_some_and(|now| now.transformed) {
+        face_opts.truncate(1);
+        for face in &mut face_opts {
+            face.face_index = 1;
+        }
+    }
 
     // 1. Primary / secondary / aftermath / fuse options from castable_faces
     for fopt in &face_opts {
@@ -1742,7 +1756,9 @@ fn can_cast_spell_option_with_bound(
     );
     let sorcery_only =
         opt.alt_kind == AltCastKind::PlotCast || ep.is_some_and(|e| e.cast_only_sorcery_speed);
+    let now = crate::effects::cast_now::allowed(state, player, object).is_some();
     if (sorcery_only || !has_flash)
+        && !now
         && (!is_main_phase(state.phase())
             || state.active_player() != player
             || !state.stack().is_empty())
@@ -2581,7 +2597,9 @@ pub(crate) fn can_play_land_cached(
                 .rare(object)
                 .and_then(|r| r.playable_from_exile_by.as_ref())
                 .is_some_and(|pe| {
-                    pe.player == player && pe.expires_turn.is_none_or(|t| t >= state.turn_number())
+                    pe.player == player
+                        && !pe.spells_only
+                        && pe.expires_turn.is_none_or(|t| t >= state.turn_number())
                 });
             pe_ok
                 || !matching_zone_play_permissions_cached(
@@ -2933,6 +2951,27 @@ fn might_have_non_mana_activated_ability(
     })
 }
 
+/// Cards of other players that this one may play: "you may cast that card for as long as it remains
+/// exiled".
+fn cards_of_others(
+    state: &GameState,
+    player: PlayerId,
+    cache: &LayerCache,
+) -> Vec<(ObjectId, Zone)> {
+    let any = StaticPresenceFlags::ZONE_PLAY_PERMISSION;
+    let any = cache.static_presence.contains(any);
+    let mine = |id: &ObjectId| {
+        let given = state
+            .rare(*id)
+            .and_then(|r| r.playable_from_exile_by.as_ref());
+        any || given.is_some_and(|p| p.player == player)
+    };
+    let others = state.players().iter().filter(|p| p.id != player && !p.lost);
+    let both = others.flat_map(|p| [(&p.exile, Zone::Exile), (&p.graveyard, Zone::Graveyard)]);
+    let all = both.flat_map(|(ids, zone)| ids.iter().map(move |id| (*id, zone)));
+    all.filter(|(id, _)| mine(id)).collect()
+}
+
 /// Enumerates all legal [`Action`]s for `player` when `DecisionState::Priority` is active.
 pub fn collect_priority_actions(state: &GameState, player: PlayerId) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -2958,6 +2997,8 @@ pub fn collect_priority_actions(state: &GameState, player: PlayerId) -> Vec<Acti
     if let Some(&top) = p.library.last() {
         land_candidates.push((top, Zone::Library));
     }
+    let of_others = cards_of_others(state, player, cache);
+    land_candidates.extend(&of_others);
     for (oid, zone) in land_candidates {
         if let Some(obj) = state.object(oid) {
             let eff_def = state
@@ -3008,6 +3049,7 @@ pub fn collect_priority_actions(state: &GameState, player: PlayerId) -> Vec<Acti
     if let Some(&top) = p.library.last() {
         cast_candidates.push((top, Zone::Library));
     }
+    cast_candidates.extend(of_others);
     for (oid, from_zone) in cast_candidates {
         let (opts, reused_perms) =
             enumerate_cast_options_with_perms_cached(state, player, oid, cache);

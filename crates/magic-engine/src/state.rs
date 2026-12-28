@@ -300,6 +300,8 @@ pub struct PlayableFromExileState {
     pub player: PlayerId,
     pub expires_turn: Option<u32>,
     pub cast_with_mana_cost: Option<ManaCost>,
+    /// No lands.
+    pub spells_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -375,7 +377,6 @@ pub struct RareObjectState {
     pub exiled_by: Option<ObjectId>,
     pub until_source_leaves_return: Option<UntilSourceLeavesReturn>,
     pub commander_sba_declined_gen: Option<u32>,
-    pub protector: Option<PlayerId>,
     pub default_controller: Option<PlayerId>,
     pub temp_power_mod: i32,
     pub temp_toughness_mod: i32,
@@ -432,7 +433,6 @@ impl RareObjectState {
             && self.exiled_by.is_none()
             && self.until_source_leaves_return.is_none()
             && self.commander_sba_declined_gen.is_none()
-            && self.protector.is_none()
             && self.default_controller.is_none()
             && self.temp_power_mod == 0
             && self.temp_toughness_mod == 0
@@ -1813,6 +1813,33 @@ pub struct ResolutionVmState {
     pub paid_with: Vec<Arc<LkiSnapshot>>,
     /// What its event, its cost or a step of it moved, and what that is now (`became.rs`).
     pub became: Vec<(ObjectId, ObjectId)>,
+    /// What a player casts while it waits, and the mana values of what this step has had cast
+    /// (`effects/cast_now.rs`).
+    pub cast_now: Option<Box<CastNow>>,
+    pub cast_so_far: Vec<u32>,
+}
+
+/// A card that a player may cast while an effect resolves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CastNow {
+    pub who: PlayerId,
+    pub card: ObjectId,
+    /// Instead of its mana cost.
+    pub cost: Option<ManaCost>,
+    pub transformed: bool,
+    /// "If that spell would be put into a graveyard, exile it instead."
+    pub exile_afterwards: bool,
+    /// Which of the ways to cast it.
+    pub option: u16,
+    pub how: CastHow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CastHow {
+    Asking,
+    Casting,
+    Done,
+    TakenBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

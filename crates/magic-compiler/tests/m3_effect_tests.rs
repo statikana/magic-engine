@@ -994,10 +994,8 @@ fn test_round2_batch1_to_4_effect_parity() {
     );
     assert!(matches!(
         &impulsivity.steps[0].op,
-        EffectOp::GrantGraveyardCast {
-            spec: Some(spec),
-            ..
-        } if spec.without_paying_mana_cost && spec.exile_if_would_enter_graveyard
+        EffectOp::CastFree { spec: Some(spec), .. }
+            if spec.without_paying_mana_cost && spec.exile_if_put_into_graveyard
     ));
 
     let chainer_like = parse_ok("You may cast a creature spell from your graveyard this turn.");

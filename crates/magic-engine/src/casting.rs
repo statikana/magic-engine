@@ -26,6 +26,7 @@ use crate::costs::{
     resume_cost_prompt, resume_paused_non_mana_cost_effect_step,
     resume_paused_non_mana_cost_zone_step,
 };
+use crate::effects::cast_now;
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{can_turn_face_up, is_room_card, turn_face_up, unlock_room_door};
@@ -43,6 +44,7 @@ use crate::mana::{
 };
 use crate::payment::{After, Outcome, Payment};
 use crate::replace::ReplacementOutcome;
+use crate::state::CastHow;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
@@ -2580,6 +2582,10 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     }
 
     state.set_decision(DecisionState::Priority);
+    // What it triggers waits until the effect that let it be cast is done (CR 603.3).
+    if cs.kind == CastKind::Spell && cast_now::over(state, cs.object, CastHow::Done) {
+        return Ok(());
+    }
     state.set_priority_player(cs.caster);
     flush_triggers(state);
     let _ = prepare_next_untargeted_stack_trigger(state)?;
@@ -4268,7 +4274,9 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
     }
     state.mark_dirty(dirty);
     state.set_decision(DecisionState::Priority);
-    state.set_priority_player(player);
+    if !cast_now::over(state, cs.object, CastHow::TakenBack) {
+        state.set_priority_player(player);
+    }
     Ok(())
 }
 

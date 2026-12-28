@@ -126,7 +126,9 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
                 text,
             )? {
                 FrameOutcome::Completed => {}
-                FrameOutcome::Paused { .. } | FrameOutcome::GameOver { .. } => return Ok(false),
+                FrameOutcome::Paused { .. }
+                | FrameOutcome::Casting
+                | FrameOutcome::GameOver { .. } => return Ok(false),
             }
         } else {
             return Err(EngineError::NotImplemented(
@@ -155,7 +157,9 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
             initial_bindings,
         )? {
             FrameOutcome::Completed => {}
-            FrameOutcome::Paused { .. } | FrameOutcome::GameOver { .. } => return Ok(false),
+            FrameOutcome::Paused { .. } | FrameOutcome::Casting | FrameOutcome::GameOver { .. } => {
+                return Ok(false);
+            }
         }
     }
 

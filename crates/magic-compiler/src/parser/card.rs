@@ -1800,6 +1800,11 @@ fn compile_single_face_with_quoted(
         }
     }
 
+    super::static_def::that_player_is_chosen(&mut abilities);
+    let is_siege = |&id: &magic_ir::SubtypeId| ctx.interner.subtype_name(id) == Some("Siege");
+    if is_battle && characteristics.subtypes.iter().any(is_siege) {
+        abilities.extend(super::shorthand::siege(&mut ctx).into_iter().flatten());
+    }
     if ctx.has_read_ahead {
         abilities.extend(super::static_def::where_to_start(&abilities));
     }

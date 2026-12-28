@@ -699,7 +699,7 @@ pub struct PileSplitSpec {
     pub other_random_order: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CastFreeSpec {
     #[serde(default)]
@@ -720,6 +720,9 @@ pub struct CastFreeSpec {
     pub total_max_mv: Option<Box<Amount>>,
     #[serde(default)]
     pub exiled_with_self: bool,
+    /// Cast with its back face up (CR 712.8d).
+    #[serde(default)]
+    pub transformed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

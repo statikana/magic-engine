@@ -262,6 +262,11 @@ impl MatchSession {
     }
 
     fn apply_action_inner(&mut self, player: PlayerId, action: &Action) -> Result<(), EngineError> {
+        self.do_action(player, action)?;
+        crate::effects::cast_now::go_on(&mut self.state)
+    }
+
+    fn do_action(&mut self, player: PlayerId, action: &Action) -> Result<(), EngineError> {
         if matches!(action, Action::Concede) {
             let _ = apply_concede(&mut self.state, player)?;
             if !is_prompt_active(&self.state)
