@@ -120,6 +120,7 @@ pub struct PlayerView {
     pub command: Vec<ObjectView>,
     pub experience: u16,
     pub rad: u16,
+    pub citys_blessing: bool,
     pub mana_pool: [u32; 6],
     pub snow_mana_pool: [u32; 6],
     pub restricted_mana_count: u16,

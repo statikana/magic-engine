@@ -2,6 +2,7 @@
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
 mod cast;
+mod distribute;
 
 use std::collections::HashMap;
 
@@ -1268,6 +1269,7 @@ fn starts_with_clause_verb(s: &str) -> bool {
         "detain",
         "discard",
         "discover",
+        "distribute",
         "draw",
         "earthbend",
         "end",
@@ -6152,6 +6154,13 @@ fn parse_core_imperative_inner(
                 state.push_step(st, false);
                 return true;
             }
+        }
+        "distribute" => {
+            let mark = state.mark(ctx);
+            if distribute::parse(t, span, ctx, state).is_some() {
+                return true;
+            }
+            state.rollback(mark, ctx);
         }
         "discover" => {
             if let Some(arg) = strip_prefix_word_ci(t, "discover")
@@ -27571,6 +27580,38 @@ fn parse_sentences_into(
                             state.steps[prev_s_start].bind_as = Some(b1.clone());
                             state.set_last(Some((Ref::Binding { name: b1 }, prev_s_end)));
                         }
+                    }
+                    // "Those creatures get +2/+2 instead": what the first half is about, which then
+                    // doesn't happen.
+                    let (first, alt) =
+                        state.steps[prev_s_start..].split_at_mut(prev_s_end - prev_s_start);
+                    for st in alt.iter_mut() {
+                        let Selector::Binding { name } = &st.subject else {
+                            continue;
+                        };
+                        let of = first.iter().find(|f| f.bind_as.as_ref() == Some(name));
+                        if let Some(of) = of.filter(|f| matches!(f.subject, Selector::All { .. })) {
+                            st.subject = of.subject.clone();
+                        }
+                    }
+                    // "You may put it on top instead": when you don't, the first half happens.
+                    if let ([first], [alt]) = (first, alt)
+                        && let Some(may) = &alt.optional
+                        && may.mode == OptionalMode::DoIfPaid
+                        && may.cost.is_empty()
+                        && first.gate.is_none()
+                        && first.optional.is_none()
+                    {
+                        if matches!(alt.subject, Selector::Binding { .. }) {
+                            alt.subject = first.subject.clone();
+                        }
+                        attach_gate_condition(&mut alt.gate, cond);
+                        first.gate = Some(StepGate::IfPrecedingDeclined {
+                            step_index: prev_s_start as u16,
+                        });
+                        std::mem::swap(first, alt);
+                        sent_idx += 1;
+                        continue;
                     }
                     let mut neg_cond = Condition::Not {
                         of: Box::new(cond.clone()),

@@ -2,7 +2,6 @@ Amount::devouredCount
 Amount::dungeonsCompleted
 Amount::playerSpeed
 Amount::ringBearerPower
-Amount::spellsCastThisTurnCount.filter
 AnimateColorChoice::oneOrMore
 AnimateColorChoice::single
 CastFreeSpec.copy_card_first
@@ -27,17 +26,12 @@ Condition::eventDamageDealtBySubtype
 Condition::eventDamagedTargetDealtExcessDamageThisTurn
 Condition::exhaustUnused
 Condition::firstSpellThisTurnWithManaFrom
-Condition::hasCitysBlessing
 Condition::hasCompletedDungeon
 Condition::hasEnduringStory
 Condition::hasMaxSpeed
 Condition::isPaired
 Condition::ninjutsuWindow
-Condition::nonlandEnteredThisTurn
-Condition::nthMatchingSpellThisTurn
 Condition::opponentCardsPutIntoGraveyardAtLeastThisTurn
-Condition::opponentCastSpellsAtLeast.filter
-Condition::opponentHadPermEnteredThisTurn
 Condition::opponentSearchedLibraryThisTurn
 Condition::playerHadAnotherLandEnterThisTurn
 Condition::putCounterOnCreatureThisTurn
@@ -45,10 +39,8 @@ Condition::ringBearerAndTemptedAtLeast
 Condition::sacrificedFilterThisTurn
 Condition::selfHaventAddedManaThisTurn
 Condition::sourcesDealtDamageThisTurn
-Condition::spellsCastThisTurnAtLeast.filter
 Condition::treasureManaSpentToCast
 Condition::tributePaid
-Condition::voidThisTurn
 Condition::wasDealtCombatDamageBySelfNameThisGame
 Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn

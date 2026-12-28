@@ -407,6 +407,44 @@ pub enum AtomicEventKind {
     },
 }
 
+/// A spell that was cast: enough to say what it was when somebody asks (`picture::of_cast`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpellCast {
+    pub who: PlayerId,
+    pub id: ObjectId,
+    pub card: CardDefId,
+    pub face: u8,
+    pub x: u16,
+    pub face_down: bool,
+    pub commander: bool,
+}
+
+impl SpellCast {
+    fn of(state: &GameState, who: PlayerId, id: ObjectId) -> Option<Self> {
+        let spell = state.object(id)?;
+        let mut entries = state.stack_entries().iter();
+        let entry = entries.find(|e| e.kind == crate::state::StackEntryKind::Spell { object: id });
+        Some(Self {
+            who,
+            id,
+            card: spell.card_def,
+            face: spell.active_face_index(),
+            x: entry.map_or(0, |e| u16::try_from(e.x_value).unwrap_or(u16::MAX)),
+            face_down: spell.is_face_down(),
+            commander: spell.is_commander(),
+        })
+    }
+}
+
+/// Something that entered the battlefield this turn, and what it was when it left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entered {
+    pub under: PlayerId,
+    pub id: ObjectId,
+    #[serde(with = "opt_arc_serde")]
+    pub left: Option<Arc<LkiSnapshot>>,
+}
+
 /// Compact serializable turn-scoped event history stored on [`GameState`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnEventHistory {
@@ -420,6 +458,10 @@ pub struct TurnEventHistory {
     pub cards_drawn_this_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub draw_step_draws_this_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub spells_cast_this_turn: SmallVec<[(PlayerId, u16); 4]>,
+    pub spells_this_turn: Vec<SpellCast>,
+    /// What entered the battlefield, and under whose control.
+    pub entered_this_turn: Vec<Entered>,
+    pub nonland_left_this_turn: bool,
     pub spells_cast_last_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub cards_discarded_this_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub tokens_created_this_turn: SmallVec<[(PlayerId, u16); 4]>,
@@ -538,6 +580,9 @@ impl TurnEventHistory {
         self.cards_drawn_this_turn.clear();
         self.draw_step_draws_this_turn.clear();
         self.spells_cast_this_turn.clear();
+        self.spells_this_turn.clear();
+        self.entered_this_turn.clear();
+        self.nonland_left_this_turn = false;
         self.cards_discarded_this_turn.clear();
         self.tokens_created_this_turn.clear();
         self.sacrificed_this_turn.clear();
@@ -952,6 +997,16 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                         .push(nid);
                 }
             }
+            if *to == Zone::Battlefield
+                && let Some(id) = *new_id
+                && let Some(under) = state.object(id).map(|o| o.controller)
+            {
+                state.turn_history_mut().entered_this_turn.push(Entered {
+                    under,
+                    id,
+                    left: None,
+                });
+            }
             // CR 700.11: a permanent card, from anywhere.
             if let (Zone::Graveyard, Some(card)) = (*to, new_id.and_then(|id| state.object(id))) {
                 let faces = state.db().get(card.card_def).map(|c| c.faces.as_slice());
@@ -969,6 +1024,14 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             if *from == Some(Zone::Battlefield) {
                 let th = state.turn_history_mut();
                 th.permanents_left_bf_this_turn = th.permanents_left_bf_this_turn.saturating_add(1);
+                let land = |s: &LkiSnapshot| s.types.contains(CardTypeMask::LAND);
+                th.nonland_left_this_turn |= !lki.as_deref().is_some_and(land);
+                if let Some(last) = lki {
+                    let mut entered = th.entered_this_turn.iter_mut();
+                    if let Some(e) = entered.find(|e| e.id == last.object_id && e.left.is_none()) {
+                        e.left = Some(Arc::clone(last));
+                    }
+                }
                 if *to == Zone::Graveyard {
                     th.permanents_put_into_gy_from_bf_this_turn = th
                         .permanents_put_into_gy_from_bf_this_turn
@@ -1069,10 +1132,15 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             }
         }
         AtomicEventKind::Cast {
-            player, is_copy, ..
+            player,
+            object,
+            is_copy,
+            ..
         } => {
             if !*is_copy {
+                let spell = SpellCast::of(state, *player, *object);
                 let th = state.turn_history_mut();
+                th.spells_this_turn.extend(spell);
                 TurnEventHistory::add_u16(&mut th.spells_cast_this_turn, *player, 1);
                 if let Some(p) = state.player_mut(*player) {
                     p.spells_cast_this_turn = p.spells_cast_this_turn.saturating_add(1);

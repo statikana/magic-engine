@@ -1070,6 +1070,7 @@ impl MatchSession {
                 command,
                 experience: p.experience,
                 rad: p.rad,
+                citys_blessing: self.state.has_citys_blessing(p.id),
                 mana_pool: p.mana_pool,
                 snow_mana_pool: p.snow_mana_pool(),
                 restricted_mana_count,

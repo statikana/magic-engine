@@ -1169,7 +1169,7 @@ fn is_land_face(face: &FaceDef) -> bool {
     face.characteristics.types.contains(CardTypeMask::LAND)
 }
 
-fn face_has_keyword(db: &CardDatabase, face: &FaceDef, kw_name: &str) -> bool {
+pub(crate) fn face_has_keyword(db: &CardDatabase, face: &FaceDef, kw_name: &str) -> bool {
     face.abilities.iter().any(|ab| {
         matches!(
             ab,

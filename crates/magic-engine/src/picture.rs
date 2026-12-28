@@ -8,7 +8,9 @@ use smallvec::SmallVec;
 
 use crate::eval::{BoardView, EvalContext, OffBattlefieldChars, off_battlefield_characteristics};
 use crate::id::{ObjectId, PlayerId};
-use crate::state::{EvaluatedObject, GameState, LkiSnapshot, ObjectFlags, TOKEN_CARD_DEF_ID};
+use crate::state::{
+    EvaluatedObject, GameObject, GameState, LkiSnapshot, ObjectFlags, TOKEN_CARD_DEF_ID,
+};
 
 /// As it is now, wherever it is.
 pub(crate) fn of(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
@@ -21,6 +23,42 @@ pub(crate) fn of(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
     let ctx = EvalContext::new(obj.controller);
     let chars = off_battlefield_characteristics(state, id, obj, obj.zone, &ctx);
     elsewhere(state, id, chars)
+}
+
+/// A spell that was cast this turn, as it was then. Whoever asks says which board there is: while the
+/// board is being worked out, asking for a new one would wait for itself.
+pub(crate) fn of_cast(
+    state: &GameState,
+    spell: &crate::events::SpellCast,
+    board: BoardView<'_>,
+) -> LkiSnapshot {
+    let mut flags = ObjectFlags::empty();
+    flags.set(ObjectFlags::FACE_DOWN, spell.face_down);
+    flags.set(ObjectFlags::IS_COMMANDER, spell.commander);
+    let mut card = GameObject::new(spell.card, spell.who, Zone::Stack, 0, flags);
+    card.active_face_index = spell.face;
+    // Whatever has that id by now isn't this spell any more.
+    let gone = crate::state::NONE_OBJECT_ID;
+    let ctx = EvalContext::new(spell.who).with_board(board);
+    let chars = off_battlefield_characteristics(state, gone, &card, Zone::Stack, &ctx);
+    let x = u32::from(spell.x) * u32::from(chars.mana_cost.x_count);
+    LkiSnapshot {
+        card_def: spell.card,
+        last_zone: Zone::Stack,
+        is_commander: spell.commander,
+        face_down: spell.face_down,
+        active_face_index: spell.face,
+        name: chars.name,
+        pt: chars.pt,
+        types: chars.types,
+        subtypes: chars.subtypes,
+        supertypes: chars.supertypes,
+        colors: chars.colors,
+        mana_value: chars.mana_value + x,
+        keywords: chars.keywords,
+        has_all_creature_types: chars.has_all_creature_types,
+        ..nothing(spell.id, spell.who)
+    }
 }
 
 /// As it last was, if it's gone already, and otherwise as it is now.

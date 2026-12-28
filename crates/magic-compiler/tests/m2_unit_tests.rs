@@ -3363,7 +3363,8 @@ fn test_m2_r5_challenge_sacrifice_named_another_and_poison_u16() {
             cond_spells,
             Condition::SpellsCastThisTurnAtLeast {
                 min: 65535,
-                filter: None
+                filter: None,
+                ..
             }
         ));
 

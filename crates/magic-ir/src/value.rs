@@ -694,10 +694,14 @@ pub enum Condition {
         #[serde(default)]
         whose: Option<RelativeControl>,
     },
+    /// By you.
     SpellsCastThisTurnAtLeast {
         min: u16,
         #[serde(default)]
         filter: Option<Box<ObjectFilter>>,
+        /// Not counting the spell that asks.
+        #[serde(default)]
+        another: bool,
     },
     SelfInZone {
         zone: Zone,

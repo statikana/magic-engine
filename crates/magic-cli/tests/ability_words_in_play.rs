@@ -192,6 +192,16 @@ fn conditions() {
             put(t, &["t_bear"]);
             aim(t, "t_grow", "t_bear");
         }),
+        (
+            "two or more nonland permanents entered the battlefield under your control this turn",
+            |t| put(t, &["t_relic", "t_glow"]),
+        ),
+        ("you've cast another spell this turn", |t| {
+            put(t, &["t_sip"])
+        }),
+        ("you've cast a creature spell this turn", |t| {
+            put(t, &["t_bear"]);
+        }),
         ("you discarded a card this turn", |t| bin(t, "t_bear")),
         ("you control an artifact and an enchantment", |t| {
             put(t, &["t_relic", "t_glow"]);
@@ -522,5 +532,215 @@ fn cloaked_and_dressed() {
         let coat = t.on_table(ME, "t_it").unwrap();
         let who = t.attached_to(coat).expect("it's on somebody");
         assert_eq!(t.size(who), (5, 5), "{how}");
+    }
+}
+
+/// What an opponent does doesn't count, what's gone does, and the kind matters.
+#[test]
+fn what_i_did_this_turn() {
+    let look = |text: &str, before: Before| {
+        let it = format!("When this artifact enters, if {text}, you gain 10 life.");
+        let it = card("t_it", "Test It", "{0}", "Artifact", &it);
+        let mut t = at_the_table(it);
+        before(&mut t);
+        let life = t.life(ME);
+        put(&mut t, &["t_it"]);
+        t.finish();
+        t.life(ME) - life == 10
+    };
+    let two = "you've cast two or more noncreature spells this turn";
+    // The artifact that asks is one.
+    assert!(look(two, |t| put(t, &["t_sip"])));
+    assert!(!look(two, |t| put(t, &["t_bear"])));
+    let another = "you've cast another spell this turn";
+    assert!(!look(another, |_| {}));
+    let entered =
+        "two or more nonland permanents entered the battlefield under your control this turn";
+    // The artifact itself and a creature that has died since.
+    assert!(look(entered, |t| {
+        put(t, &["t_bear"]);
+        aim(t, "t_kill", "t_bear");
+    }));
+    assert!(!look(entered, |t| land(t, "t_forest")));
+}
+
+/// Somebody else's spells aren't mine.
+#[test]
+fn their_spells_dont_count() {
+    let it = creature(
+        "t_it",
+        "Test It",
+        "1",
+        "This creature gets +5/+5 as long as you've cast two or more spells this turn.",
+    );
+    let trick = card(
+        "t_trick",
+        "Test Trick",
+        "{0}",
+        "Instant",
+        "You gain 1 life.",
+    );
+    let mut t = Table::new(
+        &[bear(), it, trick],
+        &[&["t_it", "t_trick"], &["t_trick", "t_trick", "t_trick"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let me = t.on_table(ME, "t_it").unwrap();
+    while t.drv.session.current_actor() != Some(THEM) {
+        t.drv.pass_priority();
+    }
+    t.play(THEM, "t_trick", vec![]);
+    assert_eq!(t.size(me), (1, 1));
+    t.main(3);
+    t.play(ME, "t_trick", vec![]);
+    assert_eq!(t.size(me), (1, 1));
+    t.play(ME, "t_trick", vec![]);
+    assert_eq!(t.size(me), (6, 6));
+}
+
+/// The same asked by something that's always there, while the board is worked out.
+#[test]
+fn as_long_as_ive_cast_one() {
+    let it = creature(
+        "t_it",
+        "Test It",
+        "1",
+        "This creature gets +5/+5 as long as you've cast a noncreature spell this turn.",
+    );
+    let mut t = at_the_table(it);
+    put(&mut t, &["t_it", "t_bear"]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!(t.size(it), (1, 1));
+    put(&mut t, &["t_sip"]);
+    assert_eq!(t.size(it), (6, 6));
+    t.main(3);
+    assert_eq!(t.size(it), (1, 1));
+}
+
+/// CR 702.131: with ten permanents, for the rest of the game.
+#[test]
+fn the_citys_blessing() {
+    let it = creature(
+        "t_it",
+        "Test It",
+        "1",
+        "Ascend (If you control ten or more permanents, you get the city's blessing for the rest of the game.)\nThis creature gets +5/+5 as long as you have the city's blessing.",
+    );
+    let crowd = card(
+        "t_crowd",
+        "Test Crowd",
+        "{0}",
+        "Sorcery",
+        "Create eight 1/1 green Bear creature tokens.",
+    );
+    let hand = ["t_it", "t_crowd", "t_bear", "t_kill"];
+    let mut t = Table::new(&[bear(), kill(), it, crowd], &[&hand, &["t_bear"]]);
+    t.main(1);
+    put(&mut t, &["t_it", "t_crowd"]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!(t.size(it), (1, 1), "nine");
+    put(&mut t, &["t_bear"]);
+    assert_eq!(t.size(it), (6, 6), "ten");
+    aim(&mut t, "t_kill", "t_bear");
+    assert_eq!(t.size(it), (6, 6), "it stays");
+}
+
+/// At least one for each, and as I like.
+#[test]
+fn distribute() {
+    for (text, shares) in [
+        (
+            "Distribute three +1/+1 counters among one, two, or three target creatures you control.",
+            vec![1, 2],
+        ),
+        (
+            "Distribute two +1/+1 counters among up to two target creatures.",
+            vec![1, 1],
+        ),
+        (
+            "Distribute four +1/+1 counters among any number of target creatures.",
+            vec![4],
+        ),
+    ] {
+        let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+        let mut t = at_the_table(it);
+        put(&mut t, &["t_bear", "t_one"]);
+        let both = [
+            t.on_table(ME, "t_bear").unwrap(),
+            t.on_table(ME, "t_one").unwrap(),
+        ];
+        let sizes = both.map(|id| t.size(id).0);
+        let spell = t.in_hand(ME, "t_it");
+        let way = t.offered(ME, spell).remove(0);
+        t.drv.step(ME, way).unwrap();
+        for id in both.iter().take(shares.len()) {
+            t.drv
+                .step(
+                    ME,
+                    Action::SelectTarget {
+                        target: object(*id),
+                    },
+                )
+                .unwrap();
+        }
+        if t.drv
+            .session
+            .legal_actions(ME)
+            .contains(&Action::DoneTargets)
+        {
+            t.drv.step(ME, Action::DoneTargets).unwrap();
+        }
+        for (id, n) in both.iter().zip(&shares) {
+            let share = Action::AssignDivision {
+                target: object(*id),
+                amount: *n,
+            };
+            // The last one gets what's left.
+            if t.drv.session.legal_actions(ME).contains(&share) {
+                t.drv.step(ME, share).unwrap();
+            }
+        }
+        t.finish();
+        for ((id, before), n) in both.iter().zip(sizes).zip(&shares) {
+            assert_eq!(t.size(*id).0, before + *n as i32, "{text}");
+        }
+    }
+}
+
+/// "Those creatures get +2/+2 instead", and "you may ... instead" when I don't.
+#[test]
+fn instead() {
+    let dead: Before = |t| {
+        put(t, &["t_bear", "t_one"]);
+        aim(t, "t_kill", "t_bear");
+    };
+    let alive: Before = |t| put(t, &["t_one"]);
+    let text = "Creatures you control get +1/+1 until end of turn. If a creature died this turn, those creatures get +4/+4 until end of turn instead.";
+    for (before, size) in [(alive, 2), (dead, 5)] {
+        let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+        let mut t = at_the_table(it);
+        before(&mut t);
+        put(&mut t, &["t_it"]);
+        let one = t.on_table(ME, "t_one").unwrap();
+        assert_eq!(t.size(one), (size, size));
+    }
+    let text = "Destroy target creature. If you gained life this turn, you may return that creature to its owner's hand instead.";
+    for (gained, yes) in [(false, true), (true, true), (true, false)] {
+        let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+        let mut t = at_the_table(it);
+        put(&mut t, &["t_one"]);
+        if gained {
+            put(&mut t, &["t_sip"]);
+        }
+        let (one, hand) = (t.on_table(ME, "t_one").unwrap(), t.hand(ME));
+        t.play(ME, "t_it", vec![object(one)]);
+        if gained {
+            t.say(ChoiceAnswer::YesNo { value: yes });
+        }
+        t.finish();
+        assert!(t.on_table(ME, "t_one").is_none());
+        let back = usize::from(gained && yes);
+        assert_eq!(t.hand(ME), hand - 1 + back, "{gained} {yes}");
     }
 }

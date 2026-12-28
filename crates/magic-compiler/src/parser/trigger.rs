@@ -9642,7 +9642,21 @@ fn parse_trigger_condition_core(
         if let Some(num_w) = strip_suffix_ws_ci(after_cast, "or more spells this turn")
             && let Some(min) = parse_small_u16(num_w)
         {
-            return Some(Condition::SpellsCastThisTurnAtLeast { min, filter: None });
+            return Some(Condition::SpellsCastThisTurnAtLeast {
+                min,
+                filter: None,
+                another: false,
+            });
+        }
+        if after_cast
+            .trim()
+            .eq_ignore_ascii_case("another spell this turn")
+        {
+            return Some(Condition::SpellsCastThisTurnAtLeast {
+                min: 1,
+                filter: None,
+                another: true,
+            });
         }
         if let Some(mid) = strip_suffix_ws_ci(after_cast, "spells this turn")
             .or_else(|| strip_suffix_ws_ci(after_cast, "spell this turn"))
@@ -9667,6 +9681,7 @@ fn parse_trigger_condition_core(
                     return Some(Condition::SpellsCastThisTurnAtLeast {
                         min,
                         filter: Some(filter),
+                        another: false,
                     });
                 }
                 ctx.interner.rollback(cp);
@@ -10229,6 +10244,7 @@ fn parse_trigger_condition_core(
             of: Box::new(Condition::SpellsCastThisTurnAtLeast {
                 min: 1,
                 filter: None,
+                another: false,
             }),
         });
     }
@@ -11260,6 +11276,7 @@ fn parse_p18b_intervening_condition_clause(raw: &str, ctx: &mut ParseCtx<'_>) ->
             return Some(Condition::SpellsCastThisTurnAtLeast {
                 min: 1,
                 filter: Some(Box::new(f)),
+                another: false,
             });
         }
         ctx.interner.rollback(cp);
