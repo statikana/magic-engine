@@ -494,7 +494,8 @@ impl Words<'_> {
                 of => negated(&self.condition(of)),
             },
             C::GraveyardAbove { filter, count } => {
-                format!("there are {count} or more {}", self.kind(filter, true))
+                let what = self.kind_of(filter, true, "card");
+                format!("~ is in your graveyard with {count} or more {what} above it")
             }
             C::IsTurnOf { player } => format!("it's {} turn", self.whose(player)),
             C::IsYourTurn => "it's your turn".into(),
@@ -590,7 +591,7 @@ impl Words<'_> {
             C::AttackedThisTurn => "you attacked this turn".into(),
             C::AttackedWithCommanderThisTurn => "you attacked with a commander this turn".into(),
             C::PermanentLeftBattlefieldThisTurn => {
-                "a permanent left the battlefield this turn⟨anyone's⟩".into()
+                "a permanent left the battlefield under your control this turn".into()
             }
             C::GainedLifeThisTurn { min: None } => "you gained life this turn".into(),
             C::GainedLifeThisTurn { min: Some(n) } => {
@@ -756,15 +757,16 @@ impl Words<'_> {
             C::CommittedCrimeThisTurn => "you've committed a crime this turn".into(),
             C::AnchorWordChosen { word } => format!("{word} was chosen"),
             C::YouWereAttackedThisCombat => "you're being attacked".into(),
-            C::NoSpellCastFromHandThisTurn | C::NoSpellCastThisTurn => {
-                "nobody has cast a spell this turn".into()
+            C::NoSpellCastFromHandThisTurn => {
+                "you haven't cast a spell from your hand this turn".into()
             }
+            C::NoSpellCastThisTurn => "nobody has cast a spell this turn".into(),
             C::EnteredUnderYourControlThisTurn { filter, min } => {
                 let what = some(min.unwrap_or(1), Some(filter), "permanent");
                 format!("{what} entered under your control this turn")
             }
             C::AdditionalCostPaid { .. } => "its additional cost was paid".into(),
-            C::NotBeingDeclaredAsAttacker => "~ isn't attacking".into(),
+            C::NotBeingDeclaredAsAttacker => "it isn't being declared as an attacker".into(),
             C::SelfDealtDamageToOpponentThisTurn => {
                 "~ dealt damage to an opponent this turn".into()
             }

@@ -912,6 +912,27 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
     super::perform(state, step)
 }
 
+/// The price in numbers, before anybody is asked: "{X}, where X is ~'s power".
+pub(super) fn priced(state: &GameState, cost: &[CostDef]) -> Vec<CostDef> {
+    let in_numbers = |c: &CostDef| match c {
+        CostDef::ThatMuchMana { amount } => {
+            let n = with_vm_eval(state, |ctx, _| evaluate_amount(state, amount, ctx));
+            CostDef::Mana {
+                cost: magic_ir::ManaCost {
+                    generic: n.max(0) as u32,
+                    raw: format!("{{{}}}", n.max(0)),
+                    ..Default::default()
+                },
+                x_spend_colors: magic_ir::ColorMask::empty(),
+                x_colored_only: false,
+                x_max_one_per_color: false,
+            }
+        }
+        c => c.clone(),
+    };
+    cost.iter().map(in_numbers).collect()
+}
+
 /// "You may", "you may pay {2}. If you do", "unless they pay {2}". In a loop it's asked of each
 /// player in turn.
 fn goes_ahead(state: &mut GameState, optional: &OptionalSpec) -> Result<bool, Stop> {
@@ -921,19 +942,20 @@ fn goes_ahead(state: &mut GameState, optional: &OptionalSpec) -> Result<bool, St
     let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
     let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
     let unless = optional.mode == OptionalMode::DoUnlessPaid;
-    let mut agreed = can_pay_cost_list(state, who, source, &optional.cost, x);
+    let cost = priced(state, &optional.cost);
+    let mut agreed = can_pay_cost_list(state, who, source, &cost, x);
     if agreed {
-        let about = match &optional.cost {
+        let about = match &cost {
             free if free.is_empty() => About::May,
             cost if unless => About::Unless(cost.clone()),
             cost => About::Pay(cost.clone()),
         };
         agreed = ask::yes(state, who, about)?;
     }
-    if agreed && !optional.cost.is_empty() {
+    if agreed && !cost.is_empty() {
         // The spell's own X, or one to choose now ("you may pay {X}").
         let x = (x > 0).then_some(x);
-        let payment = Payment::new(who, source, optional.cost.clone(), x);
+        let payment = Payment::new(who, source, cost, x);
         let payment = ask::pay(state, payment)?;
         note_paid(state, payment)?;
     }

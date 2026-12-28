@@ -459,6 +459,17 @@ fn exile_these(
     step: &EffectStep,
     ids: Vec<ObjectId>,
 ) -> Result<StepExecOutcome, Stop> {
+    // CR 610.3a and b: what would give it back has left already.
+    if let EffectOp::Exile {
+        until_source_leaves: true,
+        ..
+    } = &step.op
+    {
+        let source = vm_source(state).and_then(|s| state.object(s));
+        if source.is_none_or(|s| s.zone != Zone::Battlefield) {
+            return Ok(StepExecOutcome::Done);
+        }
+    }
     let (face_down, look_only) = match &step.op {
         EffectOp::Exile {
             face_down,

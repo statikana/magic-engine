@@ -126,12 +126,57 @@ pub(crate) fn check_sbas_with_cleanup(
     Ok(SbaOutcome::Done)
 }
 
+/// "Exile it until ~ leaves the battlefield": what comes back now that it has left, all of it at once
+/// and under its owner's control (CR 610.3).
+fn give_back(state: &mut GameState, in_cleanup: bool) -> Result<Option<SbaOutcome>, EngineError> {
+    let comes_back = |id: &ObjectId| {
+        let until = state.rare(*id).and_then(|r| r.until_source_leaves_return);
+        until.is_some_and(|u| {
+            let source = state.object(u.source);
+            source.is_none_or(|s| s.zone != Zone::Battlefield)
+        })
+    };
+    let exiled = state.players().iter().flat_map(|p| &p.exile);
+    let ids: Vec<ObjectId> = exiled.copied().filter(comes_back).collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    crate::events::begin_simultaneous_batch(state, &ids);
+    for id in ids {
+        // Asked once: something may keep it from entering.
+        let until = state
+            .rare_or_default(id)
+            .and_then(|r| r.until_source_leaves_return.take());
+        let (Some(until), Some(owner)) = (until, state.object(id).map(|o| o.owner)) else {
+            continue;
+        };
+        let opts = MoveRawOptions {
+            controller: Some(owner),
+            ..Default::default()
+        };
+        // It may enter as a copy of something, which its owner chooses. The rest comes after that.
+        if let MoveObjectOutcome::Paused { prompt_id, chooser } =
+            move_object(state, id, until.return_zone, opts, None)?
+        {
+            end_simultaneous_batch(state);
+            let resume = ReplacementResumeHook::SbaLoop { in_cleanup };
+            state.set_pending_replacement_resume(Some(resume));
+            return Ok(Some(SbaOutcome::Paused { prompt_id, chooser }));
+        }
+    }
+    end_simultaneous_batch(state);
+    Ok(None)
+}
+
 fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome, EngineError> {
     for _pass in 0..MAX_SBA_PASSES {
         if let DecisionState::GameOver { winner } = state.decision() {
             return Ok(SbaOutcome::GameOver { winner: *winner });
         }
 
+        if let Some(paused) = give_back(state, in_cleanup)? {
+            return Ok(paused);
+        }
         crate::turn::expire_source_bound_copiable_backups(state);
 
         // Step 0: Pre-pass CR 704.8 LKI snapshot for all phased-in battlefield permanents

@@ -400,7 +400,7 @@ pub struct TargetSpec {
     #[serde(default)]
     pub dynamic_up_to: bool,
     #[serde(default)]
-    pub max_total_mana_value: Option<u16>,
+    pub max_total_mana_value: Option<Box<Amount>>,
     #[serde(default)]
     pub also_spells: bool,
     #[serde(default)]

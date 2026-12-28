@@ -1135,13 +1135,14 @@ fn candidate_satisfies_relational_constraints_cached(
         }
     }
 
-    if let Some(max_mv) = spec.max_total_mana_value {
+    if let Some(most) = &spec.max_total_mana_value {
+        let max_mv = evaluate_amount(state, most, &ctx).max(0) as u32;
         let current_mv: u32 = current_spec_targets
             .iter()
             .map(|&t| target_mana_value(state, t, &ctx))
             .sum();
         let cand_mv = target_mana_value(state, candidate, &ctx);
-        if current_mv.saturating_add(cand_mv) > u32::from(max_mv) {
+        if current_mv.saturating_add(cand_mv) > max_mv {
             return false;
         }
     }

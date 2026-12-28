@@ -54,6 +54,9 @@ impl Words<'_> {
         let extra = |said: &str| rest_of(c, said);
         match c {
             CostDef::Mana { cost, .. } => format!("pay {}", mana(cost)) + &extra("cost"),
+            CostDef::ThatMuchMana { amount } => {
+                format!("pay {{X}}, where X is {}", self.amount(amount))
+            }
             CostDef::TapSelf => "{T}".into(),
             CostDef::UntapSelf { via_symbol: true } => "{Q}".into(),
             CostDef::UntapSelf { via_symbol: false } => "untap ~".into(),

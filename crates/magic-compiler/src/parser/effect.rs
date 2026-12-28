@@ -5354,12 +5354,48 @@ fn substitute_defined_x_in_amount(amt: &mut Amount, x_amt: &Amount) {
     }
 }
 
+/// What a creature has while everybody has to block it.
+const EVERYBODY_BLOCKS: &str = "All creatures able to block ~ do so.";
+
+/// "Pays {X}, where X is ~'s power": X isn't the one of the spell.
+fn substitute_defined_x_in_cost(cost: &mut Vec<magic_ir::CostDef>, x_amt: &Amount) {
+    use magic_ir::CostDef;
+    let mut much = Vec::new();
+    for c in cost.iter_mut() {
+        if let CostDef::Mana { cost, .. } = c
+            && cost.x_count == 1
+        {
+            cost.x_count = 0;
+            cost.raw = cost.raw.replacen("{X}", "", 1);
+            much.push(CostDef::ThatMuchMana {
+                amount: Box::new(x_amt.clone()),
+            });
+        }
+    }
+    let nothing = |c: &CostDef| match c {
+        CostDef::Mana { cost, .. } => {
+            cost.generic == 0 && cost.x_count == 0 && cost.pips.is_empty()
+        }
+        _ => false,
+    };
+    if !much.is_empty() {
+        cost.retain(|c| !nothing(c));
+        cost.extend(much);
+    }
+}
+
 fn substitute_defined_x_in_steps(steps: &mut [EffectStep], x_amt: &Amount) {
     for st in steps {
         if let Some(ref mut a) = st.amount {
             substitute_defined_x_in_amount(a, x_amt);
         }
+        if let EffectOp::PunisherChoice { spec } = &mut st.op {
+            substitute_defined_x_in_cost(&mut spec.unless_cost, x_amt);
+            substitute_defined_x_in_steps(&mut spec.default_steps, x_amt);
+            substitute_defined_x_in_steps(&mut spec.unless_effect, x_amt);
+        }
         if let Some(ref mut opt) = st.optional {
+            substitute_defined_x_in_cost(&mut opt.cost, x_amt);
             for c in &mut opt.cost {
                 match c {
                     magic_ir::CostDef::PayLife { amount, .. } => {
@@ -7608,6 +7644,7 @@ fn parse_exile_clause(
         let mark = state.mark(ctx);
         let synth1 = format!("exile {lhs_s}");
         let synth2 = format!("exile all {rhs_s}");
+        let both = state.steps.len();
         let saved_player = state.last_player.clone();
         if parse_exile_clause(&synth1, span, ctx, state) {
             if let Some(last_t) = state.targets.len().checked_sub(1) {
@@ -7620,6 +7657,22 @@ fn parse_exile_clause(
                 });
             }
             if parse_exile_clause(&synth2, span, ctx, state) {
+                // "Until this leaves the battlefield" is about all of them.
+                for st in &mut state.steps[both..] {
+                    if let EffectOp::Exile {
+                        duration,
+                        until_source_leaves,
+                        until_opponent_becomes_monarch,
+                        ..
+                    } = &mut st.op
+                    {
+                        *until_source_leaves |= until_leaves;
+                        *until_opponent_becomes_monarch |= until_monarch;
+                        if !until_leaves && !until_monarch {
+                            *duration = duration.or(dur);
+                        }
+                    }
+                }
                 return true;
             }
         }
@@ -20624,16 +20677,25 @@ fn parse_wave10_11_sentence(
                     } else {
                         default_who_ref.clone()
                     };
-                    let cost_trimmed = if let Some((c_left, x_expr)) = split_where_x_is(cost_str)
-                        && parse_amount_str(x_expr, ctx, state).is_some()
+                    // "Counter target spell unless ..., where X is its mana value".
+                    let aimed_at = def_sub.targets.first().map(|sp| sp.kind);
+                    if aimed_at == Some(magic_ir::TargetKind::Object) {
+                        state.set_last(Some((Ref::Target { index: 0 }, state.steps.len())));
+                    }
+                    let mut x_is = None;
+                    let mut cost_trimmed = cost_str;
+                    if let Some((c_left, x_expr)) = split_where_x_is(cost_str)
+                        && let Some(x) = parse_amount_str(x_expr, ctx, state)
                     {
-                        c_left
-                    } else {
-                        cost_str
-                    };
+                        cost_trimmed = c_left;
+                        x_is = Some(x);
+                    }
                     let norm_cost = normalize_punisher_cost_phrase(cost_trimmed);
-                    let cost_parse =
+                    let mut cost_parse =
                         crate::parser::cost::parse_cost_list(&norm_cost, span.start, ctx);
+                    if let Some(x) = &x_is {
+                        substitute_defined_x_in_cost(&mut cost_parse.defs, x);
+                    }
                     let (unless_cost, unless_effect, extra_targets) =
                         if !cost_parse.defs.is_empty() && cost_parse.unparsed.is_empty() {
                             (cost_parse.defs, Vec::new(), Vec::new())
@@ -22755,14 +22817,14 @@ fn parse_extra_precon_ops(
                         remove_keywords: SmallVec::new(),
                         cant_have_or_gain: false,
                         duration: Some(Duration::EndOfTurn),
-                        granted_ability_texts: Vec::new(),
+                        granted_ability_texts: vec![EVERYBODY_BLOCKS.to_string()],
                         choose_keyword_options: SmallVec::new(),
                         choose_lose_keyword_options: SmallVec::new(),
                         choose_protection_color: false,
                         remove_all_abilities: false,
                         can_attack_no_defender: false,
                         must_attack_this_turn: false,
-                        must_be_blocked_this_turn: true,
+                        must_be_blocked_this_turn: false,
                         must_block_this_turn: false,
                         must_block_self_this_turn: false,
                         cant_block_self_this_turn: false,

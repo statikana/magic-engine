@@ -3185,6 +3185,7 @@ pub fn is_supported_optional_cost(def: &CostDef) -> bool {
                     .all(|opt| !opt.is_empty() && opt.iter().all(is_supported_optional_cost))
         }
         CostDef::Mana { .. }
+        | CostDef::ThatMuchMana { .. }
         | CostDef::PayLife { .. }
         | CostDef::PayEnergy { .. }
         | CostDef::Sacrifice { .. }

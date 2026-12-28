@@ -649,7 +649,8 @@ impl Words<'_> {
         out += &mark(t.different_controllers, "controlled by different players");
         out += &mark(t.chosen_by_event_player, "of that player's choice");
         out += &mark(t.also_spells, "or spell");
-        if let Some(n) = t.max_total_mana_value {
+        if let Some(n) = &t.max_total_mana_value {
+            let n = self.amount(n);
             out += &format!(" with total mana value {n} or less");
         }
         if let Some(c) = &t.condition {

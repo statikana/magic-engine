@@ -4029,16 +4029,17 @@ pub fn parse_target_spec(
             }
             let tok = c.bump()?;
             let mv_val = if matches!(tok.kind, TokenKind::X) {
-                99u16
+                Amount::X
             } else {
-                parse_small_number(tok.raw)? as u16
+                let n = i32::from(parse_small_number(tok.raw)? as u16);
+                Amount::Const { n }
             };
             if !c.eat_words(&["or", "less"]) {
                 return None;
             }
             Some(mv_val)
         }) {
-            max_total_mana_value = Some(mv_cap);
+            max_total_mana_value = Some(Box::new(mv_cap));
             let trail = parse_trailing_qualifiers(&tokens[cur.pos()..], &mut filter, ctx, scope);
             for _ in 0..trail {
                 cur.bump();

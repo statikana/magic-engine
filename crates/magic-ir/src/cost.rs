@@ -39,6 +39,10 @@ pub enum CostDef {
         #[serde(default)]
         x_max_one_per_color: bool,
     },
+    /// That much mana of any kind: "unless that player pays {X}, where X is ~'s power".
+    ThatMuchMana {
+        amount: Box<Amount>,
+    },
     TapSelf,
     UntapSelf {
         /// `true` for `{Q}` untap symbol (respects summoning sickness), `false` for spelled-out "Untap ~".

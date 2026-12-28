@@ -784,9 +784,9 @@ fn remap_cost_def_ids(
             }
             Ok(())
         }
-        CostDef::PayLife { amount, .. } | CostDef::OpponentGainsLife { amount, .. } => {
-            remap_amount_ids(amount, remapper)
-        }
+        CostDef::PayLife { amount, .. }
+        | CostDef::ThatMuchMana { amount }
+        | CostDef::OpponentGainsLife { amount, .. } => remap_amount_ids(amount, remapper),
         CostDef::Loyalty { .. } => Ok(()),
         CostDef::RemoveCounters {
             counter,
