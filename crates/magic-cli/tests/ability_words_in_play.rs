@@ -15,6 +15,13 @@ fn around() -> Vec<RawCardInput> {
     vec![
         bear(),
         kill(),
+        // So there are Armies.
+        free(
+            "t_host",
+            "Test Host",
+            "Sorcery",
+            "Create a 1/1 black Orc Army creature token.",
+        ),
         free("t_relic", "Test Relic", "Artifact", ""),
         free("t_glow", "Test Glow", "Enchantment", ""),
         free("t_opt", "Test Opt", "Instant", "Draw a card."),
@@ -441,4 +448,79 @@ fn how_many() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What I have on the table after a sorcery that says this: how many creatures, their power, and the
+/// counters on them.
+fn after(text: &str, before: Before) -> Option<(usize, i32, u32)> {
+    let it = card("t_it", "Test It", "{0}", "Sorcery", text);
+    let mut t = std::panic::catch_unwind(|| at_the_table(it)).ok()?;
+    before(&mut t);
+    put(&mut t, &["t_it"]);
+    t.finish();
+    let state = t.drv.session.state();
+    let board = state.evaluate_board();
+    let mine = &state.player(ME).unwrap().battlefield;
+    let power = |id: &ObjectId| board.get(*id).and_then(|e| e.pt).map(|pt| pt.power);
+    let powers: Vec<i32> = mine.iter().filter_map(power).collect();
+    let counters = mine.iter().flat_map(|id| state.counters(*id).to_vec());
+    let counters = counters.map(|(_, n)| n).sum();
+    Some((powers.len(), powers.iter().sum(), counters))
+}
+
+/// Actions that cards only call by name.
+#[test]
+fn actions() {
+    let grown: Before = |t| {
+        put(t, &["t_bear"]);
+        aim(t, "t_grow", "t_bear");
+    };
+    let bear: Before = |t| put(t, &["t_bear"]);
+    let nothing: Before = |_| {};
+    let all: &[(&str, Before, (usize, i32, u32))] = &[
+        ("Proliferate.", grown, (1, 4, 2)),
+        ("Manifest the top card of your library.", nothing, (1, 2, 0)),
+        ("Manifest dread.", nothing, (1, 2, 0)),
+        ("Cloak the top card of your library.", nothing, (1, 2, 0)),
+        (
+            "Create a 1/1 green Bear creature token, then populate.",
+            nothing,
+            (2, 2, 0),
+        ),
+        ("Incubate 2.", nothing, (0, 0, 2)),
+        ("Bolster 2.", bear, (1, 4, 2)),
+        ("Amass Orcs 2.", nothing, (1, 2, 2)),
+        ("Investigate.", nothing, (0, 0, 0)),
+        (
+            "Double the number of +1/+1 counters on each creature you control.",
+            grown,
+            (1, 4, 2),
+        ),
+    ];
+    let mut wrong = vec![];
+    for (text, before, wanted) in all {
+        match after(text, *before) {
+            None => wrong.push(format!("{text} not automatic")),
+            Some(got) if got != *wanted => wrong.push(format!("{text} {got:?} not {wanted:?}")),
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The face-down creature is what the Equipment goes on.
+#[test]
+fn cloaked_and_dressed() {
+    for how in ["cloak", "manifest"] {
+        let text = format!(
+            "When this Equipment enters, {how} the top card of your library, then attach this Equipment to it.\nEquipped creature gets +3/+3.\nEquip {{9}}"
+        );
+        let coat = card("t_it", "Test It", "{0}", "Artifact — Equipment", &text);
+        let mut t = at_the_table(coat);
+        put(&mut t, &["t_it"]);
+        t.finish();
+        let coat = t.on_table(ME, "t_it").unwrap();
+        let who = t.attached_to(coat).expect("it's on somebody");
+        assert_eq!(t.size(who), (5, 5), "{how}");
+    }
 }

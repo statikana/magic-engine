@@ -502,7 +502,11 @@ pub(super) fn puts_somewhere(op: &EffectOp) -> Option<Option<Zone>> {
         EffectOp::Exile { .. } => Some(Zone::Exile),
         EffectOp::Bounce { .. } | EffectOp::Draw { .. } => Some(Zone::Hand),
         EffectOp::Move { to, .. } => *to,
-        EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. } => Some(Zone::Battlefield),
+        EffectOp::CreateToken { .. }
+        | EffectOp::CopyPermanent { .. }
+        | EffectOp::Manifest
+        | EffectOp::ManifestDread
+        | EffectOp::Cloak => Some(Zone::Battlefield),
         _ => return None,
     })
 }

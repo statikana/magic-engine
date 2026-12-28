@@ -1051,3 +1051,85 @@ fn prices_without_mana() {
         cast_last(&mut t, "t_it");
     }
 }
+
+/// CR 702.114a: no color, whatever it costs.
+#[test]
+fn devoid() {
+    let it = magic_compiler::RawCardInput {
+        colors: vec!["B".into()],
+        ..creature("t_it", "Test It", "2", "Devoid")
+    };
+    let mut t = Table::new(&[bear(), it], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    let board = t.drv.session.state().evaluate_board();
+    assert!(board.get(it).unwrap().colors.is_empty());
+}
+
+/// CR 702.127a: the other half, only from the graveyard, and gone afterwards.
+#[test]
+fn aftermath() {
+    let half = |name: &str, text: &str| magic_compiler::RawFaceInput {
+        name: name.into(),
+        mana_cost: "{0}".into(),
+        type_line: "Sorcery".into(),
+        oracle_text: text.into(),
+        ..Default::default()
+    };
+    let front = half("Test Dawn", "You gain 1 life.");
+    let back = half("Test Dusk", "Aftermath\nYou gain 10 life.");
+    let it = magic_compiler::RawCardInput {
+        layout: Some("split".into()),
+        faces: vec![front, back],
+        ..card(
+            "t_it",
+            "Test Dawn // Test Dusk",
+            "{0}",
+            "Sorcery // Sorcery",
+            "",
+        )
+    };
+    let mut t = Table::new(&[bear(), it], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    assert!(ways(&t, "t_it", Zone::Hand) > 0);
+    let life = t.life(ME);
+    let first = t.in_hand(ME, "t_it");
+    let first = t.offered(ME, first);
+    assert_eq!(first.len(), 1, "only the first half from the hand");
+    t.drv.step(ME, first[0].clone()).unwrap();
+    t.finish();
+    assert_eq!(t.life(ME), life + 1);
+    let it = t.in_graveyard(ME, "t_it").unwrap();
+    let second = t.offered(ME, it);
+    assert_eq!(second.len(), 1, "only the second half from there");
+    t.drv.step(ME, second[0].clone()).unwrap();
+    t.finish();
+    assert_eq!(t.life(ME), life + 11);
+    assert!(t.in_graveyard(ME, "t_it").is_none());
+}
+
+/// CR 702.59a: back from the graveyard when a creature dies, or exiled.
+#[test]
+fn recover() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Sorcery",
+        "You gain 1 life.\nRecover {0}",
+    );
+    let mut t = Table::new(
+        &[bear(), kill(), it],
+        &[&["t_it", "t_kill", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let hand = t.hand(ME);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.finish();
+    assert!(t.in_graveyard(ME, "t_it").is_none());
+    assert_eq!(t.hand(ME), hand - 1, "the bear and the kill for the card");
+}
