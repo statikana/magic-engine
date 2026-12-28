@@ -1040,6 +1040,45 @@ fn casting_mode_cost_ok_cached(
     spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, x_val, cache)
 }
 
+/// How many modes can be chosen when each has to be paid for (escalate, spree).
+fn most_modes_paid_for(
+    state: &GameState,
+    cs: &CastingState,
+    modal: &ModalDef,
+    base_targets: &[TargetSpec],
+    info: &TargetSourceInfo<'_>,
+    bounds: EffectiveModalBounds,
+) -> u16 {
+    if !casting_modal_needs_cost_check(state, cs, modal) {
+        return bounds.max;
+    }
+    let cache = state.evaluate_board();
+    let there_are = |n: u16| {
+        let that_many = EffectiveModalBounds { min: n, ..bounds };
+        let paid = |modes: &[u16]| casting_mode_cost_ok_cached(state, cs, modal, modes, cache);
+        let (first, _) = legal_next_modes_and_done_cached(
+            state,
+            modal,
+            base_targets,
+            info,
+            that_many,
+            &[],
+            paid,
+            cache,
+        );
+        !first.is_empty()
+    };
+    let fewest = bounds.min.max(1);
+    let most = match modal.allow_repeat {
+        true => bounds.max,
+        false => bounds.max.min(bounds.option_count),
+    };
+    (fewest..=most)
+        .rev()
+        .find(|&n| there_are(n))
+        .unwrap_or(bounds.max)
+}
+
 pub(crate) fn legal_casting_mode_choices(
     state: &GameState,
     min: u16,
@@ -1769,6 +1808,10 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         continue;
                     }
 
+                    let bounds = EffectiveModalBounds {
+                        max: most_modes_paid_for(state, &cs, &modal, &base_targets, &info, bounds),
+                        ..bounds
+                    };
                     let chooser = match modal.opponent_chooses {
                         Some(_) => state
                             .players()

@@ -4,7 +4,9 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId, SpecialActionKind};
+use magic_engine::{
+    Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, SpecialActionKind,
+};
 use magic_ir::{GamePhase, Zone};
 use table::*;
 
@@ -1161,21 +1163,21 @@ fn escalate_asks_for_as_much_as_there_is() {
             from_zone: Zone::Hand,
         };
         t.drv.step(ME, begin).unwrap();
-        let modes = |t: &Table| -> Vec<u16> {
-            let legal = t.drv.session.legal_actions(ME).into_iter();
-            let mode = |a| match a {
-                Action::Answer {
-                    answer: ChoiceAnswer::PickMode { index },
-                    ..
-                } => Some(index),
-                _ => None,
-            };
-            legal.filter_map(mode).collect()
+        let DecisionState::Prompt {
+            request: ChoiceRequest::ChooseMode { max, .. },
+        } = t.drv.decision()
+        else {
+            panic!("{price}: no modes to choose");
         };
-        assert_eq!(modes(&t), [0, 1, 2], "{price}");
+        assert_eq!(max, 2, "{price}");
         t.say(ChoiceAnswer::PickMode { index: 1 });
-        assert_eq!(modes(&t), [0, 2], "{price}");
         t.say(ChoiceAnswer::PickMode { index: 2 });
-        assert_eq!(modes(&t), [0u16; 0], "{price}: nothing is left to pay with");
+        // It's paid with the one thing there is, and both happen.
+        while !matches!(t.drv.decision(), DecisionState::Priority) {
+            t.pick();
+        }
+        let before = t.life(ME);
+        t.settle();
+        assert_eq!(t.life(ME) - before, 6, "{price}");
     }
 }
