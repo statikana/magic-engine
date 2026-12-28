@@ -1029,6 +1029,7 @@ fn enter_phase(state: &mut GameState, phase: GamePhase) -> Result<TurnAdvanceOut
     // Expire `UntilYourNextTurn` / `UntilNextTurn` when active player enters Untap (or Main1 on extra? No, active player's turn starts at Untap).
     if phase == GamePhase::Untap {
         expire_until_next_turn_effects_for(state, active);
+        end_play_permissions(state, active, GamePhase::Untap);
         prune_stale_prevention_shields(state);
     }
 
@@ -1065,6 +1066,9 @@ fn enter_phase(state: &mut GameState, phase: GamePhase) -> Result<TurnAdvanceOut
             grant_priority_with_sba_and_triggers(state)
         }
         GamePhase::Main2 | GamePhase::EndStep => {
+            if state.phase() == GamePhase::EndStep {
+                end_play_permissions(state, state.active_player(), GamePhase::EndStep);
+            }
             flush_triggers(state);
             let _ = prepare_next_untargeted_stack_trigger(state)?;
             grant_priority_with_sba_and_triggers(state)
@@ -1589,6 +1593,7 @@ fn finish_cleanup_effects_and_advance_turn(
 
     expire_effects_for_duration(state, Duration::EndOfTurn);
     expire_end_of_next_turn_effects_for(state, state.active_player());
+    end_play_permissions(state, state.active_player(), GamePhase::Cleanup);
     clear_mana_pools_at_cleanup(state);
     clear_eot_prevention_shields(state);
     clear_turn_trigger_flags_only(state);
@@ -1906,6 +1911,41 @@ fn expire_end_of_next_turn_effects_for(state: &mut GameState, active: PlayerId) 
     {
         p.protection_from_everything = None;
         state.mark_dirty(DirtyMask::PLAYER_STATE);
+    }
+}
+
+/// "Until the end of your next turn, you may play that card", "until your next end step".
+fn end_play_permissions(state: &mut GameState, active: PlayerId, at: GamePhase) {
+    use crate::state::PlayableUntil as Until;
+    let turn = state.turn_number();
+    let over = |id: &ObjectId| {
+        let may = state
+            .rare(*id)
+            .and_then(|r| r.playable_from_exile_by.as_ref());
+        may.is_some_and(|m| {
+            m.player == active
+                && match m.until {
+                    Some(Until::EndOfNextTurn { got_in }) => {
+                        at == GamePhase::Cleanup && turn > got_in
+                    }
+                    Some(Until::NextEndStep) => at == GamePhase::EndStep,
+                    Some(Until::NextTurn) => at == GamePhase::Untap,
+                    None => false,
+                }
+        })
+    };
+    let cards = state
+        .players()
+        .iter()
+        .flat_map(|p| p.exile.iter().chain(&p.graveyard));
+    let ended: Vec<ObjectId> = cards.copied().filter(over).collect();
+    for id in &ended {
+        if let Some(r) = state.rare_mut(*id) {
+            r.playable_from_exile_by = None;
+        }
+    }
+    if !ended.is_empty() {
+        state.mark_dirty(DirtyMask::EXILE | DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
     }
 }
 

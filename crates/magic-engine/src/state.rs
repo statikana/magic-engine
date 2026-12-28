@@ -295,10 +295,39 @@ pub struct UntilSourceLeavesReturn {
     pub return_zone: Zone,
 }
 
+/// "Until the end of your next turn", "until your next end step".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayableUntil {
+    /// Not of the turn in which they got it.
+    EndOfNextTurn {
+        got_in: u32,
+    },
+    NextEndStep,
+    NextTurn,
+}
+
+impl PlayableUntil {
+    /// What the card says, as the last turn's number or as one of these.
+    pub fn of(says: magic_ir::PlayFromExileDuration, turn: u32) -> (Option<u32>, Option<Self>) {
+        use magic_ir::PlayFromExileDuration as D;
+        match says {
+            D::ThisTurn => (Some(turn), None),
+            D::UntilEndOfYourNextTurn => (None, Some(Self::EndOfNextTurn { got_in: turn })),
+            D::UntilYourNextEndStep => (None, Some(Self::NextEndStep)),
+            D::UntilYourNextTurn => (None, Some(Self::NextTurn)),
+            D::AsLongAsExiled => (None, None),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayableFromExileState {
     pub player: PlayerId,
     pub expires_turn: Option<u32>,
+    /// When it ends, if that depends on whose turn it is.
+    pub until: Option<PlayableUntil>,
+    /// Only one of those with this number.
+    pub one_of: Option<u64>,
     pub cast_with_mana_cost: Option<ManaCost>,
     /// No lands.
     pub spells_only: bool,

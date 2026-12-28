@@ -204,6 +204,91 @@ pub(super) fn parse(
     Some(make_step(op, subject, span))
 }
 
+/// "Until end of turn, you may cast spells from among them": a permission for later, not a question
+/// for now.
+pub(super) fn for_a_while(
+    text: &str,
+    until: PlayFromExileDuration,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<EffectStep> {
+    let text = strip_prefix_word_ci(text, "you may cast")?;
+    let (price, text) = price(text.trim());
+    let mut one_of_them = false;
+    let those = [
+        "those cards",
+        "those exiled cards",
+        "that card",
+        "it",
+        "them",
+    ];
+    let (subject, filter) = if those.iter().any(|w| eq_ci(text.trim(), w)) {
+        let them = parse_object_selector("them", ZoneMask::EXILE, ctx, state)?;
+        (them.into_selector(), None)
+    } else {
+        let (HowMany(most), text) = how_many(text.trim());
+        if most.is_some_and(|n| n > 1) {
+            return None;
+        }
+        one_of_them = most == Some(1);
+        let (from, before, after) = place(text, ctx, state)?;
+        let (mut filter, None) = which(format!("{before} {after}").trim(), ctx, state)? else {
+            return None;
+        };
+        match from {
+            Place::These(them) => (them, Some(filter)),
+            Place::ExiledWithThis { own } => {
+                filter.zones = ZoneMask::EXILE;
+                filter.extra.push(ObjectPredicate::ExiledWithSelf);
+                filter.owner = own.then_some(RelativeControl::You);
+                let filter = Box::new(filter);
+                (Selector::All { filter }, None)
+            }
+            Place::In(_) => return None,
+        }
+    };
+    // Something that was exiled, and not this card, a token or what was milled.
+    let exiled = |s: &EffectStep| {
+        matches!(
+            s.op,
+            EffectOp::Exile { .. } | EffectOp::ExileUntil { .. } | EffectOp::Search { .. }
+        )
+    };
+    let there = match &subject {
+        Selector::Binding { name } => {
+            let named = |s: &&EffectStep| s.bind_as.as_ref() == Some(name);
+            state.steps.iter().rev().find(named).is_some_and(exiled)
+        }
+        Selector::All { .. } => true,
+        _ => false,
+    };
+    if !there {
+        return None;
+    }
+    let spec = PlayFromExileSpec {
+        duration: until,
+        spend_mana_as_any_color: false,
+        spells_only: true,
+        one_of_them,
+        without_paying_mana_cost: matches!(price, Price::Nothing),
+        alternative_mana_cost: None,
+        pay_life_equal_mana_value: matches!(price, Price::Life),
+        cost_reduction_generic: None,
+        plotted: false,
+        total_max_mv: None,
+    };
+    let op = EffectOp::GrantPlayFromExile {
+        spec,
+        select: SelectionMod {
+            filter: filter.map(Box::new),
+            ..Default::default()
+        },
+        cast_spell_cost_tax_for_opponents: None,
+    };
+    Some(make_step(op, subject, span))
+}
+
 /// "Put the rest on the bottom of your library in a random order", after a cast from among them:
 /// what's still in exile.
 pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) -> bool {

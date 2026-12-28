@@ -1851,9 +1851,11 @@ impl Words<'_> {
             PlayFromExileDuration::ThisTurn => " this turn",
             PlayFromExileDuration::UntilEndOfYourNextTurn => " until the end of your next turn",
             PlayFromExileDuration::UntilYourNextEndStep => " until your next end step",
+            PlayFromExileDuration::UntilYourNextTurn => " until your next turn",
             PlayFromExileDuration::AsLongAsExiled => " for as long as it remains exiled",
         };
-        let mut out = format!("{who} may {play} {it}{when}");
+        let one = if p.one_of_them { "one of " } else { "" };
+        let mut out = format!("{who} may {play} {one}{it}{when}");
         if p.without_paying_mana_cost {
             out += " without paying its mana cost";
         }
@@ -1871,7 +1873,7 @@ impl Words<'_> {
         }
         out + &rest(
             p,
-            "duration spend_mana_as_any_color spells_only \
+            "duration one_of_them spend_mana_as_any_color spells_only \
             without_paying_mana_cost alternative_mana_cost \
             cost_reduction_generic total_max_mv",
         )

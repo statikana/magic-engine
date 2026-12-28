@@ -445,6 +445,7 @@ pub enum PlayFromExileDuration {
     ThisTurn,
     UntilEndOfYourNextTurn,
     UntilYourNextEndStep,
+    UntilYourNextTurn,
     AsLongAsExiled,
 }
 
@@ -466,6 +467,9 @@ pub struct PlayFromExileSpec {
     pub cost_reduction_generic: Option<u16>,
     #[serde(default)]
     pub plotted: bool,
+    /// "A spell from among them": once it's cast, the others stay.
+    #[serde(default)]
+    pub one_of_them: bool,
     #[serde(default)]
     pub total_max_mv: Option<Box<Amount>>,
 }

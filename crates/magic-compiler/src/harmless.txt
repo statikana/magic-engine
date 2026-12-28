@@ -111,6 +111,7 @@ may play the exiled card [this turn]
 may look at and play that card [this turn]
 may play one of those cards [this turn]
 [until end of turn] you may play those cards
+[until end of turn] you may cast those cards
 
 == "Enters tapped" says who
 if you don't [it] enters tapped

@@ -2567,11 +2567,19 @@ fn parse_player_selector(
                 player: PlayerRef::Target { index: idx as u16 },
             });
         }
+        let made_here = |r: &Ref| match r {
+            Ref::Binding { name } => state.steps.iter().any(|s| {
+                let token = matches!(
+                    s.op,
+                    EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
+                );
+                token && s.bind_as.as_ref() == Some(name)
+            }),
+            _ => false,
+        };
         if let Some((r @ (Ref::Target { .. } | Ref::Binding { .. }), _)) = state.last()
-            && (!state.in_trigger_context()
-                || state
-                    .trigger
-                    .is_none_or(|tr| tr.filter.player.is_none() && tr.scope.is_none()))
+            && !made_here(&r)
+            && (!state.in_trigger_context() || !state.trigger.is_some_and(is_about_a_player))
         {
             return Some(Selector::PlayerRef {
                 player: PlayerRef::ControllerOf {
@@ -5424,6 +5432,32 @@ fn after_these<T: serde::Serialize + serde::de::DeserializeOwned>(read: T, befor
     serde_json::from_value(v).unwrap_or(read)
 }
 
+/// Whether its event names a player, who is "that player" then: "deals combat damage to a player".
+fn is_about_a_player(t: &TriggerDef) -> bool {
+    let dealt_damage = match &t.filter.detail {
+        Some(EventDetail::Damage {
+            damage_to,
+            damaged_player,
+            damage_player_relation,
+            ..
+        }) => {
+            let to = matches!(
+                damage_to,
+                Some(
+                    magic_ir::DamageRecipient::Player
+                        | magic_ir::DamageRecipient::PlayerOrPlaneswalker
+                )
+            );
+            to || damaged_player.is_some() || damage_player_relation.is_some()
+        }
+        _ => false,
+    };
+    t.filter.player.is_some()
+        || t.scope.is_some()
+        || t.event == EventKind::CombatDamageBatchPlayer
+        || dealt_damage
+}
+
 /// The condition with what a step will be about in place of the name that step gives it.
 fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition {
     let of = match subject {
@@ -5606,6 +5640,37 @@ fn parse_core_imperative(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    for when in ["until end of turn,", "until your next turn,"] {
+        let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
+            continue;
+        };
+        if !starts_with_word_ci(after, "you may cast") {
+            continue;
+        }
+        let mark = state.mark(ctx);
+        let until = match when {
+            "until end of turn," => PlayFromExileDuration::ThisTurn,
+            _ => PlayFromExileDuration::UntilYourNextTurn,
+        };
+        // "You may cast it if it's an instant or sorcery spell."
+        let (after, only_if) = match find_word_ci(after, " if it's ") {
+            Some(at) => (&after[..at], Some(after[at + 4..].trim())),
+            None => (after, None),
+        };
+        let only_if = only_if.map(|c| parse_condition_str(c, ctx, state));
+        if !matches!(only_if, Some(None))
+            && let Some(mut step) = cast::for_a_while(after, until, span, ctx, state)
+        {
+            if let Some(Some(c)) = only_if {
+                attach_gate_condition(&mut step.gate, c);
+            }
+            state.push_step(step, false);
+            return true;
+        }
+        // Casting it now isn't casting it until then.
+        state.rollback(mark, ctx);
+        return false;
+    }
     // "You may put a creature card and/or a land card from your hand onto the battlefield": one of
     // each, and either can stay there.
     const THERE: &str = " from your hand onto the battlefield";
@@ -20007,6 +20072,7 @@ fn try_complete_pending_dig(
             PlayFromExileDuration::ThisTurn
         };
         spec.play_from_exile = Some(PlayFromExileSpec {
+            one_of_them: false,
             duration: dur,
             spend_mana_as_any_color: contains_ascii_ci(clean.as_bytes(), b"any color")
                 || contains_ascii_ci(clean.as_bytes(), b"any type"),
@@ -21538,6 +21604,7 @@ fn parse_wave10_11_sentence(
             let mut st = make_step(
                 EffectOp::GrantPlayFromExile {
                     spec: PlayFromExileSpec {
+                        one_of_them: false,
                         duration: dur,
                         spend_mana_as_any_color: any_color,
                         spells_only: contains_ascii_ci(main_t.as_bytes(), b"you may cast")
@@ -26641,6 +26708,7 @@ fn parse_sentences_into(
             let mut st = make_step(
                 EffectOp::GrantPlayFromExile {
                     spec: PlayFromExileSpec {
+                        one_of_them: false,
                         duration: PlayFromExileDuration::AsLongAsExiled,
                         spend_mana_as_any_color: false,
                         spells_only: true,
@@ -26817,6 +26885,7 @@ fn parse_sentences_into(
                     let st = make_step(
                         EffectOp::GrantPlayFromExile {
                             spec: PlayFromExileSpec {
+                                one_of_them: false,
                                 duration: dur,
                                 spend_mana_as_any_color: contains_ascii_ci(
                                     s1_clean.as_bytes(),

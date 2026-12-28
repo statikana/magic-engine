@@ -419,6 +419,12 @@ fn read_in_full() {
             "a black card and a green card and a blue card",
         ),
         (
+            "Creature — Elf",
+            "Whenever this creature deals combat damage to a player, you create a 2/2 green Wolf \
+             creature token and that player mills ten cards.",
+            "that player mills 10 cards",
+        ),
+        (
             "Sorcery",
             "Sacrifice a creature. If you do, you may put a creature card and/or a land card from \
              your hand onto the battlefield.",
@@ -565,4 +571,89 @@ fn for_each_equipment_attached_to_it() {
     t.activate(ME, blade, &[object(bear)]);
     t.finish();
     assert_eq!((t.size(me), t.size(bear)), ((1, 1), (4, 2)));
+}
+
+/// "Until the end of your next turn" is over when that turn is, not before it begins.
+#[test]
+fn until_the_end_of_my_next_turn() {
+    let text = "Exile the top card of your library. Until the end of your next turn, you may play \
+                that card.";
+    let it = free("t_it", "Test It", "Sorcery", text);
+    let sip = free("t_sip", "Test Sip", "Instant", "You gain 3 life.");
+    let mut t = Table::new(&[it, sip], &[&["t_it", "t_sip"], &["t_sip"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let card = t.drv.session.state().player(ME).unwrap().exile[0];
+    let mut mine = Vec::new();
+    for turn in [1, 3, 5] {
+        t.main(turn);
+        mine.push(!t.offered(ME, card).is_empty());
+    }
+    assert_eq!(mine, [true, true, false]);
+}
+
+/// Later this turn too, and only this turn.
+#[test]
+fn until_end_of_turn_i_may_cast() {
+    let text = "Exile the top four cards of your library. Until end of turn, you may cast noncreature \
+                spells from among those cards without paying their mana costs.";
+    let words = in_words("Sorcery", text);
+    assert!(
+        words.contains("you may cast") && words.contains("this turn"),
+        "{words}"
+    );
+    let mut t = table_with(free("t_it", "Test It", "Sorcery", text));
+    t.play(ME, "t_it", vec![]);
+    let may = |t: &Table| {
+        let state = t.drv.session.state();
+        let exile = state.player(ME).unwrap().exile.iter();
+        let can = exile.filter(|id| {
+            let r = state.rare(**id);
+            r.is_some_and(|r| r.playable_from_exile_by.is_some())
+        });
+        can.count()
+    };
+    let state = t.drv.session.state();
+    let creature = |id: &&magic_engine::ObjectId| {
+        let card = state.object(**id).unwrap().card_def;
+        let face = &state.db().get(card).unwrap().faces[0];
+        let spell = magic_ir::CardTypeMask::CREATURE | magic_ir::CardTypeMask::LAND;
+        !face.characteristics.types.intersects(spell)
+    };
+    let noncreature = state
+        .player(ME)
+        .unwrap()
+        .exile
+        .iter()
+        .filter(creature)
+        .count();
+    assert_eq!(may(&t), noncreature);
+}
+
+/// "A spell from among them": when I've cast one, the others stay.
+#[test]
+fn one_of_them_until_end_of_turn() {
+    let text = "Exile the top three cards of your library. Until end of turn, you may cast a spell \
+                from among those cards without paying its mana cost.";
+    let it = free("t_it", "Test It", "Sorcery", text);
+    let sip = card("t_sip", "Test Sip", "{5}", "Instant", "You gain 3 life.");
+    let cheap = free("t_opt", "Test Opt", "Instant", "Draw a card.");
+    let mut t = Table::new(
+        &[it, sip, cheap],
+        &[&["t_it", "t_sip", "t_sip"], &["t_opt"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let exile = t.drv.session.state().player(ME).unwrap().exile.clone();
+    let can = |t: &Table| {
+        exile
+            .iter()
+            .filter(|id| !t.offered(ME, **id).is_empty())
+            .count()
+    };
+    assert_eq!(can(&t), 3);
+    let cast = t.offered(ME, exile[0])[0].clone();
+    t.drv.step(ME, cast).unwrap();
+    t.finish();
+    assert_eq!(can(&t), 0);
 }
