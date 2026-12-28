@@ -247,3 +247,123 @@ fn a_board_full_of_tokens() {
     let mine = &state.player(ME).unwrap().battlefield;
     assert_eq!(mine.iter().filter(flies).count(), 40);
 }
+
+/// What an Aura or "until end of turn" takes is its new controller's in every way. It stayed in its
+/// owner's list, and nobody could attack, block, sacrifice or use abilities with it.
+#[test]
+fn what_is_taken_can_be_used() {
+    let aura = card(
+        "t_aura",
+        "Test Aura",
+        "{0}",
+        "Enchantment — Aura",
+        "Enchant creature\nYou control enchanted creature.",
+    );
+    let treason = spell(
+        "t_treason",
+        "Gain control of target creature until end of turn. Untap that creature. It gains haste \
+         until end of turn.",
+    );
+    let pinger = creature("t_pinger", "Test Pinger", "2", "{T}: You gain 1 life.");
+    let altar = card(
+        "t_altar",
+        "Test Altar",
+        "{0}",
+        "Artifact",
+        "Sacrifice a creature: You gain 5 life.",
+    );
+    let shatter = spell("t_shatter", "Destroy target enchantment.");
+    let table = || {
+        let cards = [
+            aura.clone(),
+            treason.clone(),
+            pinger.clone(),
+            altar.clone(),
+            shatter.clone(),
+            bear(),
+        ];
+        let mine = ["t_aura", "t_treason", "t_altar"];
+        let theirs = ["t_pinger", "t_bear", "t_shatter"];
+        let mut t = Table::new(&cards, &[&mine, &theirs]);
+        t.main(2);
+        t.play(THEM, "t_pinger", vec![]);
+        t.main(3);
+        t.play(ME, "t_altar", vec![]);
+        let it = t.on_table(THEM, "t_pinger").unwrap();
+        (t, it)
+    };
+
+    // For a turn, and with haste.
+    let (mut t, it) = table();
+    t.play(ME, "t_treason", vec![object(it)]);
+    t.attack(&[it]);
+    t.block(&[]);
+    t.drv.advance_to(3, GamePhase::Main2, 64);
+    assert_eq!(t.life(THEM), 18);
+    let altar = t.on_table(ME, "t_altar").unwrap();
+    t.activate(ME, altar, &[]);
+    t.finish();
+    assert_eq!(t.life(ME), 25, "I can sacrifice it");
+    assert!(t.in_graveyard(THEM, "t_pinger").is_some());
+
+    // Back with its owner, who can use it on their next turn.
+    let (mut t, it) = table();
+    t.play(ME, "t_treason", vec![object(it)]);
+    t.main(4);
+    assert!(t.offered(ME, it).is_empty());
+    assert!(!t.offered(THEM, it).is_empty());
+
+    // With an Aura it's sick at first, then it's mine until the Aura goes.
+    let (mut t, it) = table();
+    t.play(ME, "t_aura", vec![object(it)]);
+    assert!(t.offered(ME, it).is_empty(), "it only just came to me");
+    t.main(5);
+    assert_eq!(t.on_table(ME, "t_pinger"), Some(it));
+    t.activate(ME, it, &[]);
+    t.finish();
+    assert_eq!(t.life(ME), 21);
+    t.main(6);
+    assert!(t.offered(THEM, it).is_empty());
+    let aura = t.on_table(ME, "t_aura").unwrap();
+    t.play(THEM, "t_shatter", vec![object(aura)]);
+    assert_eq!(t.on_table(THEM, "t_pinger"), Some(it));
+}
+
+/// CR 117.4: whoever passed gets another chance when something is done after that. I cast a creature
+/// and pass, they answer, and I couldn't answer that in my own turn.
+#[test]
+fn an_answer_can_be_answered() {
+    let bolt = card(
+        "t_bolt",
+        "Test Bolt",
+        "{0}",
+        "Instant",
+        "Test Bolt deals 3 damage to target creature.",
+    );
+    let grow = card(
+        "t_grow",
+        "Test Grow",
+        "{0}",
+        "Instant",
+        "Target creature gets +3/+3 until end of turn.",
+    );
+    for turn in [1, 2] {
+        let cards = [bear(), bolt.clone(), grow.clone()];
+        let hands: [&[&str]; 2] = [&["t_bear", "t_grow"], &["t_bolt"]];
+        let mut t = Table::new(&cards, &hands);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let it = t.on_table(ME, "t_bear").unwrap();
+        t.main(turn);
+        while t.drv.session.current_actor() != Some(THEM) {
+            t.drv.pass_priority();
+        }
+        t.cast(THEM, "t_bolt", vec![object(it)]);
+        t.drv.pass_priority();
+        assert_eq!(t.drv.session.current_actor(), Some(ME), "turn {turn}");
+        assert_eq!(t.drv.session.state().stack().len(), 1);
+        t.play(ME, "t_grow", vec![object(it)]);
+        t.settle();
+        assert_eq!(t.size(it), (5, 5), "turn {turn}");
+    }
+}
