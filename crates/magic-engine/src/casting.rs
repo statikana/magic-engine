@@ -12035,14 +12035,8 @@ mod tests {
             ChoiceAnswer::PickMode { index: 0 },
         )
         .unwrap();
-        let pid_sp2 = state.pending_prompt().unwrap().prompt_id;
-        crate::choices::apply_choice_answer(
-            &mut state,
-            PlayerId(0),
-            pid_sp2,
-            ChoiceAnswer::DonePicking,
-        )
-        .unwrap();
+        // There was mana for one mode, so nothing more is asked.
+        assert!(state.pending_prompt().is_none());
         apply_casting_action(&mut state, PlayerId(0), &Action::PayFromPool).unwrap();
         assert_eq!(state.decision(), &DecisionState::Priority);
 
