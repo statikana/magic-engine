@@ -1,0 +1,899 @@
+//! What is always so, and what happens instead of something else.
+
+use magic_ir::{
+    AbilityGrantSource, Affected, CombatRuleSpec, DamageModMode, DamageModTarget, EtbChoiceSpec,
+    LayerMod, MultiplierTarget, ReplacementDef, ReplacementWith, RestrictionKind, RuleMod,
+    SlotMode, SpellOrAbilityFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter,
+    StaticDamageTarget, StaticDef, Zone, ZoneChangeMod,
+};
+
+use super::costs::mana;
+use super::effects::gets;
+use super::things::{a, colors, list, relative, types, zone, zones};
+use super::{Words, name_of, raw, rest, rest_of};
+
+/// "If a creature dying causes".
+fn b_cause(words: &Words<'_>, b: &StaticBody) -> String {
+    let StaticBody::Multiplier {
+        cause, cause_or, ..
+    } = b
+    else {
+        return String::new();
+    };
+    let all = cause.iter().chain(cause_or);
+    let all: Vec<_> = all
+        .map(|p| words.pattern(p).replacen("whenever ", "", 1))
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    format!("if {} causes it, ", all.join(" or "))
+}
+
+impl Words<'_> {
+    fn affected(&self, x: &Affected) -> String {
+        match x {
+            Affected::SelfObj => "~".into(),
+            Affected::AttachedTo => self.host.clone(),
+            Affected::Filter { filter } => format!("all {}", self.kind(filter, true)),
+        }
+    }
+
+    pub(super) fn always(&self, s: &StaticDef) -> String {
+        let says = self.body(&s.body);
+        match &s.condition {
+            None => format!("{says}."),
+            Some(c) => format!("as long as {}, {says}.", self.condition(c)),
+        }
+    }
+
+    fn body(&self, b: &StaticBody) -> String {
+        let extra = |said: &str| rest_of(b, said);
+        let mark = |on: bool, words: &str| if on { words.to_string() } else { String::new() };
+        match b {
+            StaticBody::Continuous {
+                affected,
+                modifier,
+                active_in_zone,
+                ..
+            } => {
+                let it = self.affected(affected);
+                let z = active_in_zone.filter(|z| *z != Zone::Battlefield);
+                let z = z.map(|z| format!(" ⟨works in {}⟩", zone(z)));
+                self.modifier(&it, modifier) + &z.unwrap_or_default()
+            }
+            StaticBody::CostModifier {
+                affects,
+                delta,
+                who,
+                ..
+            } => {
+                let what = match affects {
+                    SpellOrAbilityFilter::SelfObj => "~".into(),
+                    SpellOrAbilityFilter::Spell {
+                        filter,
+                        alt_cost_keyword,
+                    } => {
+                        let by = alt_cost_keyword.map_or(String::new(), |k| {
+                            format!(" ⟨cast with {}⟩", self.keyword_name(k))
+                        });
+                        {
+                            let what = self.kind_of(filter, true, "spell");
+                            format!("{what} {} cast{by}", self.players(who))
+                        }
+                    }
+                    SpellOrAbilityFilter::Ability {
+                        keyword, filter, ..
+                    } => {
+                        let k = keyword
+                            .map(|k| self.keyword_name(k) + " ")
+                            .unwrap_or_default();
+                        let of = filter
+                            .as_ref()
+                            .map(|f| format!(" of {}", self.kind(f, true)));
+                        let who = self.players(who);
+                        format!("{k}abilities{} ⟨{who} activate⟩", of.unwrap_or_default())
+                            + &rest_of(affects, "keyword filter")
+                    }
+                };
+                let free = delta.mode == magic_ir::CostDeltaMode::SetZero;
+                if free && matches!(affects, SpellOrAbilityFilter::SelfObj) {
+                    return "you may cast ~ without paying its mana cost".into();
+                }
+                format!("{what} costs {}", self.delta(delta)) + &extra("affects delta who")
+            }
+            StaticBody::RuleModifier { rule, who } => {
+                format!("{}: {}", self.players(who), self.rule(rule))
+            }
+            StaticBody::Restriction {
+                affected,
+                restriction,
+            } => {
+                let it = self.affected(affected);
+                let what = match restriction {
+                    RestrictionKind::CantAttack => "can't attack",
+                    RestrictionKind::CantBlock => "can't block",
+                    RestrictionKind::CantAttackOrBlock => "can't attack or block",
+                    RestrictionKind::CantBeBlocked => "can't be blocked",
+                    RestrictionKind::AttacksEachCombat => "attacks each combat if able",
+                    RestrictionKind::BlocksEachCombat => "blocks each combat if able",
+                    RestrictionKind::AttacksOrBlocksEachCombat => {
+                        "attacks or blocks each combat if able"
+                    }
+                    RestrictionKind::CantAttackYou => "can't attack you",
+                    RestrictionKind::CantAttackYouOrPlaneswalkers => {
+                        "can't attack you or planeswalkers you control"
+                    }
+                    RestrictionKind::CantBeCountered => "can't be countered",
+                    RestrictionKind::DoesntUntap => {
+                        "doesn't untap during its controller's untap step"
+                    }
+                    RestrictionKind::CantCrewVehicles => "can't crew Vehicles",
+                    RestrictionKind::CantHaveCounters => "can't have counters put on it",
+                    RestrictionKind::CantBeCopied => "can't be copied",
+                    RestrictionKind::CantBeSacrificed => "can't be sacrificed",
+                };
+                format!("{it} {what}")
+            }
+            StaticBody::Multiplier {
+                what,
+                factor,
+                delta,
+                filter,
+                counter,
+                ..
+            } => {
+                let what = match what {
+                    MultiplierTarget::Counters => "counters",
+                    MultiplierTarget::Tokens => "tokens",
+                    MultiplierTarget::Triggers => "triggers",
+                };
+                let kind = counter
+                    .map(|c| self.counter_name(c) + " ")
+                    .unwrap_or_default();
+                let on = filter
+                    .as_ref()
+                    .map(|f| format!(" for {}", a(&self.kind_of(f, false, "permanent"))));
+                let by = b_cause(self, b);
+                if matches!(
+                    b,
+                    StaticBody::Multiplier {
+                        what: MultiplierTarget::Triggers,
+                        ..
+                    }
+                ) {
+                    return format!(
+                        "{by}a triggered ability{} triggers an additional time",
+                        on.unwrap_or_default().replace(" for ", " of ")
+                    ) + &extra("what factor delta filter counter cause cause_or");
+                }
+                let many = match delta {
+                    0 if *factor == 2.0 => "twice as many".into(),
+                    0 => format!("{factor} times as many"),
+                    d => format!("{factor} times as many and {d} more"),
+                };
+                format!("{many} {kind}{what}{}", on.unwrap_or_default())
+                    + &extra("what factor delta filter counter")
+            }
+            StaticBody::PregameBeginOnBattlefield => {
+                "if ~ is in your opening hand, you may begin the game with it on the battlefield"
+                    .into()
+            }
+            StaticBody::CombatRule { affected, rule } => {
+                self.combat(&self.affected(affected), rule)
+            }
+            StaticBody::CantActivateAbilities {
+                affected,
+                allow_mana_abilities,
+            } => {
+                let but = mark(*allow_mana_abilities, " unless they're mana abilities");
+                format!(
+                    "activated abilities of {} can't be activated{but}",
+                    self.affected(affected)
+                )
+            }
+            StaticBody::TopOfLibraryVisibility {
+                reveal_to_all,
+                all_players,
+            } => {
+                let who = if *all_players { "each player" } else { "you" };
+                match reveal_to_all {
+                    true => format!("{who} plays with the top card of their library revealed"),
+                    false => format!("{who} may look at the top card of your library any time"),
+                }
+            }
+            StaticBody::ZonePlayPermission {
+                zone: z,
+                allow_lands,
+                allow_spells,
+                spell_filter,
+                self_only,
+                during_your_turn_only,
+                slot_mode,
+                exile_if_put_into_graveyard,
+                exiled_with_self,
+                spend_mana_as_any_color,
+                alt_cost_defs,
+                grant_flash,
+                enters_tapped,
+                ..
+            } => {
+                let what = match (self_only, allow_lands, allow_spells) {
+                    (true, ..) => "~".to_string(),
+                    (_, true, true) => "lands and cast spells".into(),
+                    (_, true, false) => "lands".into(),
+                    _ => "spells".into(),
+                };
+                let play = if *allow_lands { "play" } else { "cast" };
+                let kind = spell_filter
+                    .as_ref()
+                    .map(|f| format!(" ⟨{}⟩", self.kind(f, true)));
+                let from = match z {
+                    Zone::Library => "from the top of your library".into(),
+                    z => format!("from your {}", zone(*z)),
+                };
+                let mut out = format!("you may {play} {what}{} {from}", kind.unwrap_or_default());
+                out += &mark(*exiled_with_self, " ⟨exiled with ~⟩");
+                out += &mark(*during_your_turn_only, " during your turn");
+                out += match slot_mode {
+                    None | Some(SlotMode::Unlimited) => "",
+                    Some(SlotMode::OncePerTurn) => " once each turn",
+                    Some(SlotMode::PerPermanentType) => " ⟨one of each permanent type each turn⟩",
+                };
+                if !alt_cost_defs.is_empty() {
+                    out += &format!(" by paying {}", self.costs(alt_cost_defs));
+                }
+                out += &mark(
+                    *spend_mana_as_any_color,
+                    ", and mana of any type can be spent",
+                );
+                out += &mark(*grant_flash, " as though it had flash");
+                out += &mark(*enters_tapped, " and it enters tapped");
+                let gone = ". if it would be put into a graveyard, exile it instead";
+                out += &mark(*exile_if_put_into_graveyard, gone);
+                out + &extra(
+                    "zone allow_lands allow_spells spell_filter self_only \
+            during_your_turn_only slot_mode exile_if_put_into_graveyard \
+            exiled_with_self spend_mana_as_any_color alt_cost_defs grant_flash \
+            enters_tapped",
+                )
+            }
+            StaticBody::AdditionalCastCost { costs } => {
+                format!("as an additional cost to cast ~, {}", self.costs(costs))
+            }
+            StaticBody::AltCastPermission {
+                mana_cost,
+                use_printed_mana_cost,
+                cost_defs,
+                affected,
+                allowed_zones,
+                once_each_turn,
+                during_your_turn_only,
+                grant_flash,
+                enters_with_counters,
+                pay_life_equal_to_mv,
+                ..
+            } => {
+                let it = self.affected(affected);
+                let mut price = Vec::new();
+                if !use_printed_mana_cost && (cost_defs.is_empty() || mana(mana_cost) != "{0}") {
+                    price.push(match mana(mana_cost).as_str() {
+                        "{0}" => "nothing".into(),
+                        m => format!("pay {m}"),
+                    });
+                }
+                price.extend(cost_defs.iter().map(|c| self.cost(c)));
+                let mut out = match price.is_empty() {
+                    true => format!("you may cast {it}"),
+                    false => format!(
+                        "you may {} rather than pay the mana cost of {it}",
+                        price.join(" and ")
+                    ),
+                };
+                let z = *allowed_zones;
+                if !z.is_empty() && z != magic_ir::ZoneMask::HAND {
+                    out += &format!(" from {}", zones(z));
+                }
+                out += &mark(*pay_life_equal_to_mv, ", with life equal to its mana value");
+                out += &mark(*once_each_turn, " once each turn");
+                out += &mark(*during_your_turn_only, " during your turn");
+                out += &mark(*grant_flash, " as though it had flash");
+                for (c, n) in enters_with_counters {
+                    let kind = self.counter_name(*c);
+                    out += &format!(", and it enters with {n} {kind} counters");
+                }
+                out + &extra(
+                    "mana_cost use_printed_mana_cost cost_defs affected allowed_zones \
+            once_each_turn during_your_turn_only grant_flash \
+            enters_with_counters pay_life_equal_to_mv",
+                )
+            }
+            StaticBody::MayChooseNotToUntap { affected } => {
+                let it = self.affected(affected);
+                format!("you may choose not to untap {it} during your untap step")
+            }
+            StaticBody::AssignCombatDamageByToughness { affected } => {
+                let it = self.affected(affected);
+                format!("{it} assigns combat damage equal to its toughness rather than its power")
+            }
+            StaticBody::CommanderDesignation => "~ can be your commander".into(),
+            StaticBody::DeckCopyLimit { limit } => {
+                let n = limit.map_or("any number of".into(), |n| format!("up to {n}"));
+                format!("a deck can have {n} cards named ~")
+            }
+            StaticBody::StaticDamagePrevention {
+                combat_only,
+                noncombat_only,
+                amount,
+                target,
+                also_prevent_dealt_by,
+                dealt_by_only,
+                source_filter,
+                ..
+            } => {
+                let kind = match (combat_only, noncombat_only) {
+                    (true, _) => "combat damage",
+                    (_, true) => "noncombat damage",
+                    _ => "damage",
+                };
+                let n = match amount {
+                    StaticDamageAmount::All => format!("all {kind}"),
+                    StaticDamageAmount::Fixed { n } => format!("{n} of the {kind}"),
+                    StaticDamageAmount::HalfRoundedUp => format!("half the {kind}, rounded up,"),
+                };
+                let to = match target {
+                    StaticDamageTarget::SelfObj => " to ~".into(),
+                    StaticDamageTarget::AttachedTo => format!(" to {}", self.host),
+                    StaticDamageTarget::You => " to you".into(),
+                    StaticDamageTarget::YouAndControlled => {
+                        " to you and permanents you control".into()
+                    }
+                    StaticDamageTarget::Any => String::new(),
+                    StaticDamageTarget::Filter { filter } => {
+                        format!(" to {}", self.kind(filter, true))
+                    }
+                };
+                let mut out = format!("prevent {n} that would be dealt{to}");
+                if *also_prevent_dealt_by {
+                    out += " and dealt by it";
+                }
+                if let Some(by) = dealt_by_only {
+                    out += &format!(" by {}", self.affected(by));
+                }
+                if let Some(s) = source_filter {
+                    out += &match s {
+                        StaticDamageSourceFilter::Filter { filter } => {
+                            format!(" by {}", self.kind(filter, true))
+                        }
+                        s => format!(" by creatures ⟨{}⟩", name_of(s)),
+                    };
+                }
+                out + &extra(
+                    "combat_only noncombat_only amount target also_prevent_dealt_by \
+            dealt_by_only source_filter",
+                )
+            }
+            StaticBody::LoyaltyActivationsPerTurn { max } => {
+                format!("you may activate loyalty abilities {max} times each turn")
+            }
+            StaticBody::HandVisibility { players } => {
+                format!("{} plays with their hand revealed", relative(*players))
+            }
+            StaticBody::UntapDuringOtherUntapSteps { affected } => {
+                let it = self.affected(affected);
+                format!("untap {it} during each other player's untap step")
+            }
+            StaticBody::SpellGrantKeyword {
+                filter, keywords, ..
+            } => {
+                let what = self.kind_of(filter, true, "spell");
+                format!("{what} you cast have {}", self.keyword_names(keywords))
+                    + &extra("filter keywords")
+            }
+            StaticBody::CantBeTargetedBy {
+                affected,
+                source_filter,
+                spells_only,
+                abilities_only,
+                opponent_controller_only,
+            } => {
+                let by = match (spells_only, abilities_only) {
+                    (true, _) => "spells",
+                    (_, true) => "abilities",
+                    _ => "spells or abilities",
+                };
+                let of = source_filter
+                    .as_ref()
+                    .map(|f| format!(" from {}", self.kind(f, true)));
+                let whose = mark(*opponent_controller_only, " your opponents control");
+                let it = self.affected(affected);
+                format!(
+                    "{it} can't be the target of {by}{whose}{}",
+                    of.unwrap_or_default()
+                )
+            }
+            StaticBody::UnpreventableDamage {
+                combat_only,
+                source_filter,
+            } => {
+                let combat = mark(*combat_only, "combat ");
+                let by = source_filter
+                    .as_ref()
+                    .map(|s| format!(" by {}", self.affected(s)));
+                format!(
+                    "{combat}damage dealt{} can't be prevented",
+                    by.unwrap_or_default()
+                )
+            }
+            StaticBody::ActivateAsThoughHaste { filter } => {
+                let what = self.kind(filter, true);
+                format!("you may activate abilities of {what} as though they had haste")
+            }
+            StaticBody::CantEnterFromZones {
+                filter,
+                zones: z,
+                who,
+            } => {
+                let whose = who
+                    .map(|w| format!(" ⟨{}⟩", relative(w)))
+                    .unwrap_or_default();
+                format!(
+                    "{} can't enter from {}{whose}",
+                    self.kind(filter, true),
+                    zones(*z)
+                )
+            }
+            StaticBody::SelfCastRestriction {
+                restrictions,
+                cast_condition,
+                x_cant_be_zero,
+            } => {
+                let mut only: Vec<_> = restrictions.iter().map(name_of).collect();
+                only.extend(
+                    cast_condition
+                        .as_ref()
+                        .map(|c| format!("if {}", self.condition(c))),
+                );
+                let x = mark(*x_cant_be_zero, " X can't be 0");
+                format!("cast ~ only {}{x}", only.join(" and "))
+            }
+            other => raw(other),
+        }
+    }
+
+    fn modifier(&self, it: &str, m: &LayerMod) -> String {
+        match m {
+            LayerMod::SetController { controller } => {
+                format!("{} control {it}", self.player(controller))
+            }
+            LayerMod::Pt { power, toughness } => {
+                let size = self.size(Some(power), Some(toughness));
+                format!("{} {size}", gets(it, "get"))
+            }
+            LayerMod::SetBasePt { power, toughness }
+                if power == toughness && !matches!(**power, magic_ir::Amount::Const { .. }) =>
+            {
+                let n = self.amount(power);
+                format!("{it}'s power and toughness are each equal to {n}")
+            }
+            LayerMod::SetBasePt { power, toughness } => {
+                let (p, t) = (self.amount(power), self.amount(toughness));
+                format!("{} base power and toughness {p}/{t}", gets(it, "have"))
+            }
+            LayerMod::SetBasePower { power } => format!("{it}'s power is {}", self.amount(power)),
+            LayerMod::SetBaseToughness { toughness } => {
+                format!("{it}'s toughness is {}", self.amount(toughness))
+            }
+            LayerMod::AddKeywords { keywords, .. } => {
+                format!("{} {}", gets(it, "have"), self.keyword_names(keywords))
+                    + &rest_of(m, "keywords")
+            }
+            LayerMod::RemoveKeywords {
+                keywords,
+                cant_have_or_gain,
+            } => {
+                let ever = if *cant_have_or_gain {
+                    " and can't have or gain it"
+                } else {
+                    ""
+                };
+                format!(
+                    "{} {}{ever}",
+                    gets(it, "lose"),
+                    self.keyword_names(keywords)
+                )
+            }
+            LayerMod::RemoveAllAbilities {
+                keep_mana_abilities,
+            } => {
+                let but = if *keep_mana_abilities {
+                    " except mana abilities"
+                } else {
+                    ""
+                };
+                format!("{} all abilities{but}", gets(it, "lose"))
+            }
+            LayerMod::AddTypes { types: t, subtypes } => {
+                let mut is: Vec<_> = subtypes.iter().map(|s| self.subtype(*s)).collect();
+                is.extend(types(*t));
+                format!(
+                    "{it} is {} in addition to its other types",
+                    a(&is.join(" "))
+                )
+            }
+            LayerMod::SetTypes { types: t, subtypes } => {
+                let mut is: Vec<_> = subtypes.iter().map(|s| self.subtype(*s)).collect();
+                is.extend(types(*t));
+                format!("{it} is {}", a(&is.join(" ")))
+            }
+            LayerMod::RemoveTypes { types: t } => {
+                format!("{it} isn't {}", a(&list(&types(*t), "or")))
+            }
+            LayerMod::SetSubtypes { subtypes } => {
+                let is: Vec<_> = subtypes.iter().map(|s| self.subtype(*s)).collect();
+                format!("{it} is {}", a(&is.join(" ")))
+            }
+            LayerMod::AllCreatureTypes => format!("{it} is every creature type"),
+            LayerMod::AddChosenSubtype => {
+                format!("{it} is the chosen type in addition to its other types")
+            }
+            LayerMod::SetChosenSubtype => format!("{it} is the chosen type"),
+            LayerMod::SetColors { colors: c } if c.is_empty() => format!("{it} is colorless"),
+            LayerMod::SetColors { colors: c } => format!("{it} is {}", list(&colors(*c), "and")),
+            LayerMod::AddColors { colors: c } => {
+                format!(
+                    "{it} is {} in addition to its other colors",
+                    list(&colors(*c), "and")
+                )
+            }
+            LayerMod::SetChosenColor => format!("{it} is the chosen color"),
+            LayerMod::AddChosenColor => {
+                format!("{it} is the chosen color in addition to its other colors")
+            }
+            LayerMod::GrantAbility { ability } => {
+                let mut inside = Words::new(self.db);
+                inside.depth = self.depth + 1;
+                format!("{} \"{}\"", gets(it, "have"), inside.ability(ability))
+            }
+            LayerMod::ProtectionFromChosenColor { .. } => {
+                format!("{it} has protection from the chosen color")
+            }
+            LayerMod::ProtectionFromChosenPlayer => {
+                format!("{it} has protection from the chosen player")
+            }
+            LayerMod::SetName { name } => format!("{it}'s name is {name}"),
+            LayerMod::GrantAbilitiesFromObjects {
+                from,
+                activated_only,
+                ..
+            } => {
+                let of = match from {
+                    AbilityGrantSource::ExiledWithSelf { filter } => {
+                        format!("{} exiled with ~", self.kind(filter, true))
+                    }
+                    AbilityGrantSource::Battlefield { filter } => self.kind(filter, true),
+                    other => raw(other),
+                };
+                let which = if *activated_only { "activated " } else { "" };
+                format!("{it} has all {which}abilities of {of}")
+                    + &rest_of(m, "from activated_only")
+            }
+            other => format!("{it} {}", raw(other)),
+        }
+    }
+
+    fn combat(&self, it: &str, r: &CombatRuleSpec) -> String {
+        use CombatRuleSpec as R;
+        let one = |f| a(&self.kind(f, false));
+        match r {
+            R::CantBlockExcept { filter } => {
+                format!("{it} can block only {}", self.kind(filter, true))
+            }
+            R::AdditionalBlockCount { count: None } => {
+                format!("{it} can block any number of creatures")
+            }
+            R::AdditionalBlockCount { count: Some(n) } => {
+                format!("{it} can block an additional {n} creatures each combat")
+            }
+            R::AdditionalBlockCountDynamic { amount } => {
+                let n = self.amount(amount);
+                format!("{it} can block additional creatures each combat: {n}")
+            }
+            R::CantBeBlockedBy { filter } => {
+                format!("{it} can't be blocked by {}", self.kind(filter, true))
+            }
+            R::CantBeBlockedByPowerLessThanSelf => {
+                format!("{it} can't be blocked by creatures with power less than ~'s power")
+            }
+            R::CantBeBlockedByPowerGreaterThanSelf => {
+                format!("{it} can't be blocked by creatures with power greater than ~'s power")
+            }
+            R::CantBeBlockedExceptBy { filter, or_filter } => {
+                let or = or_filter.as_ref();
+                let or = or
+                    .map(|f| format!(" or {}", self.kind(f, true)))
+                    .unwrap_or_default();
+                format!(
+                    "{it} can't be blocked except by {}{or}",
+                    self.kind(filter, true)
+                )
+            }
+            R::MaxBlockers { max } => {
+                format!("{it} can't be blocked by more than {max} creatures")
+            }
+            R::MinBlockers { min } => {
+                format!("{it} can't be blocked except by {min} or more creatures")
+            }
+            R::MustBeBlockedIfAble => format!("{it} must be blocked if able"),
+            R::AllAbleBlockers => format!("all creatures able to block {it} do so"),
+            R::CantAttackUnlessDefenderControls { filter } => {
+                format!(
+                    "{it} can't attack unless defending player controls {}",
+                    one(filter)
+                )
+            }
+            R::CantAttackIfDefenderControls { filter } => {
+                format!(
+                    "{it} can't attack if defending player controls {}",
+                    one(filter)
+                )
+            }
+            R::CantBeBlockedIfDefenderControls { filter } => {
+                let what = one(filter);
+                format!("{it} can't be blocked as long as defending player controls {what}")
+            }
+            R::CantBlockIfYouControl { filter } => {
+                format!("{it} can't block if you control {}", one(filter))
+            }
+            R::CantAttackAlone => format!("{it} can't attack alone"),
+            R::CantBlockAlone => format!("{it} can't block alone"),
+            R::GlobalMaxAttackers {
+                max,
+                against_you_only,
+            } => {
+                let you = if *against_you_only { " you" } else { "" };
+                format!("no more than {max} creatures can attack{you} each combat")
+            }
+            R::GlobalMaxBlockers { max } => {
+                format!("no more than {max} creatures can block each combat")
+            }
+            R::AssignCombatDamageAsThoughUnblocked => {
+                format!("{it} may assign its combat damage as though it weren't blocked")
+            }
+            R::CanAttackDespiteDefender => {
+                format!("{it} can attack as though it didn't have defender")
+            }
+            R::CantBlockFilter { filter } => {
+                format!("{it} can't block {}", self.kind(filter, true))
+            }
+            R::CantBlockPowerGreaterThanSelf => {
+                format!("{it} can't block creatures with power greater than ~'s power")
+            }
+            R::CantBlockPowerLessThanSelf => {
+                format!("{it} can't block creatures with power less than ~'s power")
+            }
+            R::IsGoaded => format!("{it} is goaded"),
+            R::IgnoreLandwalk { keyword } => {
+                let k = self.keyword_name(*keyword);
+                format!("{it} with {k} can be blocked as though they didn't have {k}")
+            }
+            R::CanAttackAsThoughHaste => format!("{it} can attack as though it had haste"),
+            other => format!("{it} {}", raw(other)),
+        }
+    }
+
+    fn rule(&self, r: &RuleMod) -> String {
+        let spells = |f: &Option<Box<magic_ir::ObjectFilter>>| {
+            f.as_ref().map_or("spells".into(), |f| self.kind(f, true))
+        };
+        match r {
+            RuleMod::NoMaxHandSize => "no maximum hand size".into(),
+            RuleMod::MaxHandSizeDelta { delta } => {
+                format!("maximum hand size changes by {delta:+}")
+            }
+            RuleMod::SetMaxHandSize { size } => format!("maximum hand size is {size}"),
+            RuleMod::CantLose => "can't lose the game".into(),
+            RuleMod::OpponentsCantWin => "opponents can't win the game".into(),
+            RuleMod::OneSpellPerTurn => "can't cast more than one spell each turn".into(),
+            RuleMod::FilteredSpellCapPerTurn { filter, max } => {
+                format!("can't cast more than {max} {} each turn", spells(filter))
+            }
+            RuleMod::CastAsThoughFlash {
+                spells: f,
+                self_only,
+                ..
+            } => {
+                let what = if *self_only { "~".into() } else { spells(f) };
+                format!("may cast {what} as though they had flash")
+                    + &rest_of(r, "spells self_only")
+            }
+            RuleMod::AttackTax { .. } => {
+                "creatures can't attack unless their controller pays".to_string() + &rest_of(r, "")
+            }
+            RuleMod::PlayerHexproof => "has hexproof".into(),
+            RuleMod::PlayerShroud => "has shroud".into(),
+            RuleMod::OpponentsCantCastDuringYourTurn { spells_only } => {
+                let more = if *spells_only {
+                    ""
+                } else {
+                    " or activate abilities"
+                };
+                format!("your opponents can't cast spells{more} during your turn")
+            }
+            RuleMod::ExtraLandPlays { count } => {
+                format!("may play {count} additional lands on each of your turns")
+            }
+            RuleMod::DamageCantBePrevented => "damage can't be prevented".into(),
+            RuleMod::CantGainLife => "can't gain life".into(),
+            RuleMod::LifeTotalCantChange => "life total can't change".into(),
+            RuleMod::SkipDrawStep => "skip your draw step".into(),
+            RuleMod::CantDrawExtraCards => "can't draw more than one card each turn".into(),
+            RuleMod::CantCastMatchingSpells { filter, from_zones } => {
+                let from = match from_zones.is_empty() {
+                    true => String::new(),
+                    false => format!(" from {}", zones(*from_zones)),
+                };
+                format!("can't cast {}{from}", spells(filter))
+            }
+            RuleMod::UntapStepCap { filter, max } => {
+                let what = filter
+                    .as_ref()
+                    .map_or("permanents".into(), |f| self.kind(f, true));
+                format!("can't untap more than {max} {what} during their untap steps")
+            }
+            other => raw(other),
+        }
+    }
+
+    pub(super) fn replacement(&self, r: &ReplacementDef) -> String {
+        let when = self.pattern(&r.replaces).replacen("whenever ", "if ", 1);
+        let only = r.condition.as_ref();
+        let only = only
+            .map(|c| format!(" and {}", self.condition(c)))
+            .unwrap_or_default();
+        let who = r
+            .who
+            .as_ref()
+            .map(|p| format!(" ⟨{}⟩", self.players(p)))
+            .unwrap_or_default();
+        let instead = match &r.with {
+            ReplacementWith::Skip => "it doesn't happen".into(),
+            ReplacementWith::Execute { steps } => format!("instead {}", self.steps(steps)),
+            ReplacementWith::ZoneChange { mod_spec } => self.changes(mod_spec),
+            ReplacementWith::DamageScale { spec } => {
+                let how = match spec.mode {
+                    DamageModMode::Double => "it deals double that damage".into(),
+                    DamageModMode::Triple => "it deals triple that damage".into(),
+                    DamageModMode::Add => {
+                        let n = spec.add.as_ref().map_or("?".into(), |n| self.amount(n));
+                        format!("it deals that much damage plus {n}")
+                    }
+                };
+                let by = spec.source_filter.as_ref();
+                let by = by.map(|s| format!(" ⟨dealt by {}⟩", self.affected(s)));
+                let to = match spec.target_filter {
+                    DamageModTarget::Any => "",
+                    DamageModTarget::Opponent => " to an opponent",
+                    DamageModTarget::OpponentOrOpponentPerm => {
+                        " to an opponent or a permanent an opponent controls"
+                    }
+                    DamageModTarget::ChosenPlayer => " to the chosen player",
+                };
+                format!("{how}{to}{}", by.unwrap_or_default())
+                    + &rest(spec, "mode add source_filter target_filter")
+            }
+            ReplacementWith::LifeGainScale { spec } => {
+                let mut out = if spec.double {
+                    "gain twice that much"
+                } else {
+                    "gain that much"
+                }
+                .to_string();
+                if let Some(n) = &spec.add {
+                    out += &format!(" plus {}", self.amount(n));
+                }
+                out
+            }
+            other => raw(other),
+        };
+        format!("{when}{only}{who}, {instead}.")
+            + &rest(r, "replaces with self_replacement who condition")
+    }
+
+    fn changes(&self, z: &ZoneChangeMod) -> String {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(to) = z.to {
+            out.push(match to {
+                Zone::Exile => "exile it instead".into(),
+                to => format!("put it into {} instead", zone(to)),
+            });
+        }
+        if z.shuffle_into_library {
+            out.push("shuffle it into its owner's library instead".into());
+        }
+        if let Some(tapped) = z.tapped {
+            out.push(
+                if tapped {
+                    "it enters tapped"
+                } else {
+                    "it enters untapped"
+                }
+                .into(),
+            );
+        }
+        for (c, n) in z.counters.iter().chain(&z.additional_counters) {
+            let kind = self.counter_name(*c);
+            let (one, many) = (format!("{kind} counter"), format!("{kind} counters"));
+            out.push(format!(
+                "it enters with {} on it",
+                self.some(Some(n), &one, &many)
+            ));
+        }
+        if let Some((when, c, n)) = &z.conditional_counters {
+            let kind = self.counter_name(*c);
+            let (one, many) = (format!("{kind} counter"), format!("{kind} counters"));
+            let n = self.some(Some(n), &one, &many);
+            out.push(format!(
+                "it enters with {n} on it if {}",
+                self.condition(when)
+            ));
+        }
+        if let Some(c) = &z.copy {
+            let may = if c.optional {
+                "you may have it enter"
+            } else {
+                "it enters"
+            };
+            let mut says = format!("{may} as a copy of {}", a(&self.kind(&c.filter, false)));
+            if c.from_graveyards {
+                says += " ⟨card in a graveyard⟩";
+            }
+            if c.tapped_if_copied {
+                says += " tapped";
+            }
+            if let Some(m) = &c.modifications {
+                says += &self.except(m);
+            }
+            out.push(says);
+        }
+        for c in &z.etb_choices {
+            out.push(match c {
+                EtbChoiceSpec::SubType { scope } => format!("choose a {} type", name_of(scope)),
+                EtbChoiceSpec::Color { exclude: None } => "choose a color".into(),
+                EtbChoiceSpec::Color { exclude: Some(c) } => {
+                    format!("choose a color other than {{{c:?}}}")
+                }
+                EtbChoiceSpec::Player {
+                    opponent_only: true,
+                } => "choose an opponent".into(),
+                EtbChoiceSpec::Player { .. } => "choose a player".into(),
+                EtbChoiceSpec::AnchorWord { words } => format!("choose {}", words.join(" or ")),
+                other => format!("choose {}", raw(other)),
+            });
+        }
+        if let Some(n) = z.pay_life_or_enter_tapped {
+            out.push(format!(
+                "you may pay {n} life. if you don't, it enters tapped"
+            ));
+        }
+        if let Some(f) = &z.reveal_from_hand_or_enter_tapped {
+            let what = a(&self.kind(f, false));
+            out.push(format!(
+                "you may reveal {what} from your hand. if you don't, it enters tapped"
+            ));
+        }
+        if let Some(f) = &z.reveal_unless_controls {
+            out.push(format!(
+                "⟨not needed if you control {}⟩",
+                a(&self.kind(f, false))
+            ));
+        }
+        out.join(", ")
+            + &rest(
+                z,
+                "to shuffle_into_library tapped counters additional_counters \
+            conditional_counters copy etb_choices pay_life_or_enter_tapped \
+            reveal_from_hand_or_enter_tapped reveal_unless_controls",
+            )
+    }
+}
