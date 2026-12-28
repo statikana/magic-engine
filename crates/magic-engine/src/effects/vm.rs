@@ -928,6 +928,13 @@ pub(super) fn priced(state: &GameState, cost: &[CostDef]) -> Vec<CostDef> {
                 x_max_one_per_color: false,
             }
         }
+        // Here only with mana.
+        CostDef::Waterbend { cost } => CostDef::Mana {
+            cost: cost.clone(),
+            x_spend_colors: magic_ir::ColorMask::empty(),
+            x_colored_only: false,
+            x_max_one_per_color: false,
+        },
         c => c.clone(),
     };
     cost.iter().map(in_numbers).collect()

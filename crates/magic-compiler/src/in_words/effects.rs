@@ -1730,7 +1730,12 @@ impl Words<'_> {
         let keeps = d.keep > 0 || d.keep_all_matching || d.until_filter.is_some();
         if keeps {
             let what = d.keep_filter.as_ref();
-            let what = what.map_or("card".into(), |f| self.kind_of(f, false, "card"));
+            let mut what = what.map_or("card".into(), |f| self.kind_of(f, false, "card"));
+            if !d.one_of_each.is_empty() {
+                let each = d.one_of_each.iter();
+                let each: Vec<_> = each.map(|f| self.kind_of(f, false, "card")).collect();
+                what = format!("⟨one of each⟩ {}", each.join(" and/or "));
+            }
             let what = match (d.keep_all_matching, d.up_to) {
                 (true, _) => format!("all {what} from among them"),
                 (_, true) if d.keep == u16::MAX => format!("any number of {what} from among them"),
@@ -1794,7 +1799,7 @@ impl Words<'_> {
             keep_tapped keep_attacking reveal_all reveal_kept rest rest_random \
             rest_order until_filter rest_to_hand shuffle_rest \
             keep_max_mana_value keep_max_mv_strict_lt play_from_exile \
-            partitions destination_buckets",
+            partitions destination_buckets one_of_each",
         )
     }
 

@@ -476,6 +476,9 @@ pub struct FaceDef {
     pub prototype_spec: Option<PrototypeSpec>,
     #[serde(default)]
     pub cleaved_spell_spec: Option<Box<SpellAbility>>,
+    /// What both halves of a split card do when it's fused (CR 702.102). The left half has it.
+    #[serde(default)]
+    pub fused_spell_spec: Option<Box<SpellAbility>>,
     #[serde(default)]
     pub gift_promised_spell_spec: Option<Box<SpellAbility>>,
     /// It asks which mana it was cast with (converge, sunburst, adamant, "if {B} was spent").

@@ -49,19 +49,47 @@ pub(crate) fn exec_add_mana(
     } else {
         1
     };
-    let _ = mana::add_mana_from_production(
-        state,
-        actor,
-        src,
-        production,
-        restriction,
-        restriction_spec,
-        retain_until_eot,
-        delayed_rider,
-        None,
-        mult,
-    )?;
+    // "In any combination": each of them is said by itself.
+    let mixed = matches!(production, ManaProduction::Combination { .. });
+    let colors = mana::colors_to_say(state, actor, src, production);
+    let (times, each) = if mixed { (mult, 1) } else { (1, mult) };
+    let mut said = Vec::new();
+    for _ in 0..if mult == 0 { 0 } else { times } {
+        said.push(match colors.is_empty() {
+            true => None,
+            false => {
+                let names = colors.iter().map(|c| color_name(*c).to_string()).collect();
+                Some(colors[ask::word(state, actor, About::Color, names)?])
+            }
+        });
+    }
+    for color in said {
+        mana::add_mana_from_production(
+            state,
+            actor,
+            src,
+            production,
+            restriction,
+            restriction_spec,
+            retain_until_eot,
+            delayed_rider,
+            color,
+            each,
+        )?;
+    }
     Ok(StepExecOutcome::Done)
+}
+
+fn color_name(c: magic_ir::ManaColor) -> &'static str {
+    use magic_ir::ManaColor;
+    match c {
+        ManaColor::W => "white",
+        ManaColor::U => "blue",
+        ManaColor::B => "black",
+        ManaColor::R => "red",
+        ManaColor::G => "green",
+        ManaColor::C => "colorless",
+    }
 }
 
 pub(crate) fn exec_retain_mana(
@@ -648,7 +676,17 @@ pub(crate) fn exec_dig(
         DigKeepTo::Graveyard => Zone::Graveyard,
         DigKeepTo::Exile | DigKeepTo::CastFree => Zone::Exile,
     };
-    let kept = if spec.keep_all_matching {
+    let kept = if !spec.one_of_each.is_empty() {
+        let mut kept = Vec::new();
+        for kind in &spec.one_of_each {
+            let mut fit = not_in(&cards, &kept);
+            with_vm_eval(state, |ctx, _| {
+                fit.retain(|&id| matches_object_filter(state, id, kind, ctx));
+            });
+            kept.extend(ask::which(state, player, About::Take(to), fit, 0..=1)?);
+        }
+        kept
+    } else if spec.keep_all_matching {
         fit
     } else {
         let most = usize::from(spec.keep);
@@ -1610,6 +1648,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

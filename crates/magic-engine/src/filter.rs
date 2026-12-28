@@ -2423,6 +2423,7 @@ mod tests {
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         };

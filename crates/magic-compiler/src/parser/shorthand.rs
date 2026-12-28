@@ -184,7 +184,7 @@ fn sentences(
         "transmute" => needs_cost(format!(
             "{cost}, Discard this card: Search your library for a card with mana value {mana_value}, reveal it, put it into your hand, then shuffle. {sorcery}"
         )),
-        "evoke" => one("When ~ enters, if its evoke cost was paid, sacrifice it.".into()),
+        "evoke" => one("When ~ enters, if its evoke cost was paid, its controller sacrifices it.".into()),
         "blitz" => one("When ~ enters, if its blitz cost was paid, it gains haste and \"When this creature dies, draw a card.\" Sacrifice it at the beginning of the next end step.".into()),
         "echo" => needs_cost(format!(
             "When ~ enters, at the beginning of your next upkeep, sacrifice it unless you pay {cost}."

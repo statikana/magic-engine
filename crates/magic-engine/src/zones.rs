@@ -804,6 +804,17 @@ pub(crate) fn process_etb_counters_and_finish_move_with_granted(
         && let Some(id) = raw.new_id
     {
         crate::events::tell_of_first_counters(state, id);
+        // CR 709.5f: the half that was cast is unlocked as the Room enters.
+        let doors = state.rare(id).map(|r| r.unlocked_faces.clone());
+        let player = state.object(id).map(|o| o.controller);
+        for (face_index, player) in doors.into_iter().flatten().zip(player.into_iter().cycle()) {
+            let opened = crate::events::AtomicEventKind::DoorUnlocked {
+                player,
+                object: id,
+                face_index,
+            };
+            crate::events::emit_event(state, opened);
+        }
     }
 
     Ok(MoveObjectOutcome::Moved(raw))
@@ -1852,6 +1863,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -1882,6 +1894,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -1921,6 +1934,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -1951,6 +1965,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -3001,6 +3016,7 @@ mod tests {
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         };
@@ -3392,6 +3408,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -3677,6 +3694,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3940,6 +3958,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3969,6 +3988,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3998,6 +4018,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -4048,6 +4069,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

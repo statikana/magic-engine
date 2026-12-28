@@ -1179,7 +1179,7 @@ fn has_itself(state: &GameState, cache: &LayerCache, id: ObjectId, name: &str) -
 }
 
 /// "Instant and sorcery spells you control have lifelink".
-fn given_to_spells(
+pub(crate) fn given_to_spells(
     state: &GameState,
     cache: &LayerCache,
     spell: ObjectId,
@@ -2789,6 +2789,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2885,6 +2886,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2971,6 +2973,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

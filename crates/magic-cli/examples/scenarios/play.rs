@@ -417,6 +417,18 @@ fn casts(game: &MatchSession, who: PlayerId, legal: &[Action], card: &str) -> Ve
             let card = state.db().get(state.object(*object)?.card_def)?;
             Some(plain(&card.faces.get(usize::from(o.face_idx))?.name))
         });
+        // One half by its name is only that half.
+        let half = state
+            .object(*object)
+            .and_then(|o| state.db().get(o.card_def));
+        let mut halves = half.iter().flat_map(|c| &c.faces);
+        if fused.is_none()
+            && how.is_none()
+            && halves.any(|f| plain(&f.name) == plain(card))
+            && face.as_ref() != Some(&plain(card))
+        {
+            continue;
+        }
         let fits = match &how {
             Some(how) => way.starts_with(how.as_str()) || way.contains(how.as_str()),
             None => fused.is_none() || option.is_some_and(|o| o.fused),

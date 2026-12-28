@@ -1224,6 +1224,31 @@ enum UntapSingleResult {
     Paused { prompt_id: u32, chooser: PlayerId },
 }
 
+/// CR 122.1d: a permanent with a stun counter loses one instead of untapping, whatever untaps it.
+pub(crate) fn loses_a_stun_counter(
+    state: &mut GameState,
+    id: ObjectId,
+    actor: Option<PlayerId>,
+) -> bool {
+    let Some(stun) = state.db().counter_id("stun") else {
+        return false;
+    };
+    let previous_count = state.counter_count(id, stun);
+    if previous_count == 0 {
+        return false;
+    }
+    state.set_counter(id, stun, previous_count - 1);
+    let gone = AtomicEventKind::CounterChanged {
+        object: id,
+        counter: stun,
+        previous_count,
+        new_count: previous_count - 1,
+        actor,
+    };
+    emit_event(state, gone);
+    true
+}
+
 fn untap_single_permanent(
     state: &mut GameState,
     id: ObjectId,
@@ -1238,23 +1263,8 @@ fn untap_single_permanent(
     {
         return Ok(UntapSingleResult::Done);
     }
-    // CR 122.1d: If permanent has a stun counter, remove one stun counter instead of untapping.
-    if let Some(stun_cid) = state.db().counter_id("stun") {
-        let stun_cnt = state.counter_count(id, stun_cid);
-        if stun_cnt > 0 {
-            state.set_counter(id, stun_cid, stun_cnt - 1);
-            emit_event(
-                state,
-                AtomicEventKind::CounterChanged {
-                    object: id,
-                    counter: stun_cid,
-                    previous_count: stun_cnt,
-                    new_count: stun_cnt - 1,
-                    actor,
-                },
-            );
-            return Ok(UntapSingleResult::Done);
-        }
+    if loses_a_stun_counter(state, id, actor) {
+        return Ok(UntapSingleResult::Done);
     }
     match resolve_untap(state, id)? {
         ReplacementResult::Paused { prompt_id, chooser } => {
@@ -1978,6 +1988,14 @@ fn expire_until_next_turn_effects_for(state: &mut GameState, active: PlayerId) {
         }
         true
     });
+    let turn = state.turn_number();
+    state.delayed_triggers_mut().retain(|t| {
+        !matches!(
+            t.expiry,
+            crate::triggers::DelayedExpiry::UntilYourNextTurn { creator, created_turn }
+                if creator == active && created_turn < turn
+        )
+    });
     restore_timed_copiable_backups(state, |b| {
         if b.duration == Duration::UntilYourNextTurn {
             return b.expires_on_player == Some(active)
@@ -2280,6 +2298,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2537,6 +2556,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -2610,6 +2630,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3220,6 +3241,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3282,6 +3304,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3338,6 +3361,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3590,6 +3614,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3655,6 +3680,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -3717,6 +3743,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -4050,6 +4077,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],
@@ -4087,6 +4115,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 }],

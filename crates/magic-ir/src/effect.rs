@@ -567,6 +567,9 @@ pub struct DigSpec {
     pub partitions: Vec<DigPartition>,
     #[serde(default)]
     pub destination_buckets: Vec<DigDestinationBucket>,
+    /// "A creature card and/or a land card": up to one of each is kept.
+    #[serde(default)]
+    pub one_of_each: Vec<ObjectFilter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

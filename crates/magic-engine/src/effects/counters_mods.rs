@@ -714,7 +714,8 @@ fn proliferate(state: &mut GameState, player: PlayerId) -> Result<(), Stop> {
     let kinds = OF_PLAYERS;
     let players = state.players().iter();
     let mut permanents: Vec<ObjectId> = players.flat_map(|p| p.battlefield.clone()).collect();
-    permanents.retain(|&id| !state.counters(id).is_empty());
+    let there = |id| state.object(id).is_some_and(|o| !o.is_phased_out());
+    permanents.retain(|&id| there(id) && !state.counters(id).is_empty());
     let has = |p: &PlayerState, kind| crate::eval::player_counter_value(p, kind) > 0;
     let players = state.players().iter();
     let players = players.filter(|p| !p.lost && kinds.iter().any(|&kind| has(p, kind)));
@@ -1223,6 +1224,9 @@ fn untap(state: &mut GameState, id: ObjectId, actor: PlayerId) -> Result<bool, S
     let tapped = state.object(id);
     if !tapped.is_some_and(|o| o.zone == Zone::Battlefield && o.flags.contains(ObjectFlags::TAPPED))
     {
+        return Ok(false);
+    }
+    if crate::turn::loses_a_stun_counter(state, id, Some(actor)) {
         return Ok(false);
     }
     let out = replace::resolve_untap(state, id)?;

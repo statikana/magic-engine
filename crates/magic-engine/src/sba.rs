@@ -750,6 +750,7 @@ fn execute_sba_graveyard_batch(
             continue;
         }
         let lki_eval = crate::events::pre_batch_lki(state, id).map(|(_, ev)| ev.clone());
+        let is_sacrificed = told_to_the_end(state, id);
         match move_object(
             state,
             id,
@@ -767,6 +768,16 @@ fn execute_sba_graveyard_batch(
                     in_cleanup,
                 }));
                 return Ok(Some(SbaOutcome::Paused { prompt_id, chooser }));
+            }
+            MoveObjectOutcome::Moved(raw) if is_sacrificed => {
+                if let Some(lki) = raw.lki {
+                    let gone = AtomicEventKind::Sacrificed {
+                        player: lki.controller,
+                        object: id,
+                        lki,
+                    };
+                    emit_event(state, gone);
+                }
             }
             MoveObjectOutcome::ExecuteInstead { .. }
             | MoveObjectOutcome::Moved(_)
@@ -1159,7 +1170,6 @@ fn check_permanent_destruction_sbas(
 ) -> bool {
     let loyalty_cid = state.db().counter_id("loyalty");
     let defense_cid = state.db().counter_id("defense");
-    let lore_cid = state.db().counter_id("lore");
 
     let mut bf_ids: Vec<ObjectId> = Vec::new();
     for p in state.players() {
@@ -1178,12 +1188,6 @@ fn check_permanent_destruction_sbas(
         let Some(obj) = state.object(id) else {
             continue;
         };
-        let eff_def = state
-            .rare(id)
-            .and_then(|r| r.copiable.as_deref())
-            .map_or(obj.card_def, |c| c.card_def);
-        let fi = obj.active_face_index();
-        let face_down = obj.is_face_down();
         let dmg = obj.damage_marked;
         let dt_dmg = obj.deathtouch_damage_marked;
 
@@ -1254,23 +1258,33 @@ fn check_permanent_destruction_sbas(
         }
 
         // 4. Saga final chapter sacrifice (CR 704.5s).
-        if !face_down && is_saga_card(state.db(), eff_def, fi) {
-            let final_ch = saga_final_chapter(state.db(), eff_def, fi);
-            if final_ch > 0 {
-                let lore = lore_cid.map_or(0, |cid| state.counter_count(id, cid));
-                if lore >= u32::from(final_ch) {
-                    let chapter_on_stack = state.stack_entries().iter().any(|e| {
-                        matches!(e.kind, StackEntryKind::Triggered { source, .. } if source == id)
-                    }) || state.pending_triggers().iter().any(|t| t.source == id);
-                    if !chapter_on_stack && !graveyard_batch.contains(&id) {
-                        graveyard_batch.push(id);
-                    }
-                }
-            }
+        if told_to_the_end(state, id) && !graveyard_batch.contains(&id) {
+            graveyard_batch.push(id);
         }
     }
 
     changed
+}
+
+/// CR 704.5s: a Saga with its last chapter behind it.
+fn told_to_the_end(state: &GameState, id: ObjectId) -> bool {
+    let Some(obj) = state.object(id).filter(|o| !o.is_face_down()) else {
+        return false;
+    };
+    let copied = state.rare(id).and_then(|r| r.copiable.as_deref());
+    let card = copied.map_or(obj.card_def, |c| c.card_def);
+    let side = obj.active_face_index();
+    if !is_saga_card(state.db(), card, side) {
+        return false;
+    }
+    let last = u32::from(saga_final_chapter(state.db(), card, side));
+    let lore = state.db().counter_id("lore");
+    let lore = lore.map_or(0, |c| state.counter_count(id, c));
+    let on_stack = |e: &crate::state::StackEntry| matches!(e.kind, StackEntryKind::Triggered { source, .. } if source == id);
+    last > 0
+        && lore >= last
+        && !state.stack_entries().iter().any(on_stack)
+        && !state.pending_triggers().iter().any(|t| t.source == id)
 }
 
 fn find_legend_rule_violation(state: &GameState) -> Option<(PlayerId, String, Vec<ObjectId>)> {
@@ -1479,6 +1493,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1511,6 +1526,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1743,6 +1759,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1837,6 +1854,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -1886,6 +1904,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],

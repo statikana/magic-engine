@@ -69,8 +69,12 @@ fn find_spell_ability(
     face_idx: u8,
     cleaved: bool,
     gift_promised: bool,
+    fused: bool,
 ) -> Option<&SpellAbility> {
     let card = state.db().get(card_def)?;
+    if fused {
+        return card.faces.first()?.fused_spell_spec.as_deref();
+    }
     let face = card.faces.get(usize::from(face_idx))?;
     if cleaved && let Some(c) = face.cleaved_spell_spec.as_deref() {
         return Some(c);
@@ -96,9 +100,16 @@ fn find_modal_def_cached<'a>(
                 .rare(cs.object)
                 .and_then(|r| r.copiable.as_deref())
                 .map_or(obj.card_def, |c| c.card_def);
-            find_spell_ability(state, eff_def, cs.face_idx, cs.cleaved, cs.gift_promised)
-                .and_then(|sa| sa.modal.as_ref())
-                .map(Cow::Borrowed)
+            find_spell_ability(
+                state,
+                eff_def,
+                cs.face_idx,
+                cs.cleaved,
+                cs.gift_promised,
+                cs.fused,
+            )
+            .and_then(|sa| sa.modal.as_ref())
+            .map(Cow::Borrowed)
         }
         CastKind::ActivatedAbility { ability_index, .. } => {
             resolve_activated_abilities_cached(state, cs.object, cache)
@@ -149,9 +160,14 @@ fn base_target_specs_cached(
                 ) {
                     specs.extend(aura_target_spec(state.db(), eff_def, cs.face_idx));
                 }
-                if let Some(sa) =
-                    find_spell_ability(state, eff_def, cs.face_idx, cs.cleaved, cs.gift_promised)
-                {
+                if let Some(sa) = find_spell_ability(
+                    state,
+                    eff_def,
+                    cs.face_idx,
+                    cs.cleaved,
+                    cs.gift_promised,
+                    cs.fused,
+                ) {
                     specs.extend(sa.targets.iter().cloned());
                 }
             }
@@ -400,6 +416,7 @@ fn casting_cost_aid_caps(
         .is_none_or(|p| p.emerge_sacrificed.is_none());
     let is_spell = cs.kind == CastKind::Spell;
     CostAidCaps {
+        waterbend: breakdown.map_or(0, |b| b.waterbend),
         allows_convoke: breakdown.is_some_and(|b| b.allows_convoke)
             || (is_spell && casting_object_has_keyword_cached(state, cs, "convoke", cache)),
         allows_improvise: breakdown.is_some_and(|b| b.allows_improvise)
@@ -428,8 +445,15 @@ fn casting_x_cant_be_zero(state: &GameState, cs: &CastingState, cache: &LayerCac
             let Some(face) = card.faces.get(usize::from(cs.face_idx)) else {
                 return false;
             };
-            find_spell_ability(state, eff_def, cs.face_idx, cs.cleaved, cs.gift_promised)
-                .is_some_and(|sa| sa.x_cant_be_zero)
+            find_spell_ability(
+                state,
+                eff_def,
+                cs.face_idx,
+                cs.cleaved,
+                cs.gift_promised,
+                cs.fused,
+            )
+            .is_some_and(|sa| sa.x_cant_be_zero)
                 || face.abilities.iter().any(|ab| {
                     matches!(
                         ab,
@@ -465,6 +489,13 @@ fn invert_target_count_x_bound(amt: &magic_ir::Amount, target_cap: i32) -> i32 {
         }
         _ => i32::MAX,
     }
+}
+
+/// Whether X is paid by waterbending.
+fn waterbends(state: &GameState, cs: &CastingState) -> bool {
+    let cache = state.evaluate_board();
+    let one = casting_breakdown_cached(state, cs, Some(1), cache);
+    one.is_some_and(|b| b.waterbend > 0)
 }
 
 fn estimate_max_affordable_x_with_aids_cached(
@@ -508,7 +539,8 @@ fn estimate_max_affordable_x_with_aids_cached(
 
     let caps = casting_cost_aid_caps(state, cs, Some(base_bd), cache);
     let mut aid_extra = 0u32;
-    if caps.allows_convoke || caps.allows_improvise {
+    let bends = base_bd.waterbend > 0 || base_bd.locked_mana.x_count > 0 && waterbends(state, cs);
+    if caps.allows_convoke || caps.allows_improvise || bends {
         for &id in &p.battlefield {
             if seen_tap_objs.iter().any(|(sid, _)| *sid == id) {
                 continue;
@@ -526,7 +558,9 @@ fn estimate_max_affordable_x_with_aids_cached(
                 continue;
             }
             let convoke_ok = caps.allows_convoke && ev.types.contains(CardTypeMask::CREATURE);
-            let improvise_ok = caps.allows_improvise && ev.types.contains(CardTypeMask::ARTIFACT);
+            let any = CardTypeMask::ARTIFACT | CardTypeMask::CREATURE;
+            let improvise_ok = caps.allows_improvise && ev.types.contains(CardTypeMask::ARTIFACT)
+                || bends && ev.types.intersects(any);
             if convoke_ok || improvise_ok {
                 aid_extra = aid_extra.saturating_add(1);
             }
@@ -2125,6 +2159,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         .iter()
                         .any(|t| t.eq_ignore_ascii_case("bargain"));
                     let plan = PendingCostPaymentPlan {
+                        waterbend: breakdown.waterbend,
                         locked_mana_cost: breakdown.locked_mana.clone(),
                         remaining_mana: breakdown.locked_mana,
                         remaining_non_mana_costs: breakdown.non_mana_costs,
@@ -3493,6 +3528,12 @@ fn casting_object_has_keyword_cached(
     })
 }
 
+/// By itself, or because something gives it to spells ("Creature spells you cast have convoke").
+fn spell_has(state: &GameState, cs: &CastingState, name: &str, cache: &LayerCache) -> bool {
+    casting_object_has_keyword_cached(state, cs, name, cache)
+        || crate::keywords::given_to_spells(state, cache, cs.object, cs.caster, name)
+}
+
 fn cost_aid_enabled_cached(
     state: &GameState,
     cs: &CastingState,
@@ -3502,32 +3543,22 @@ fn cost_aid_enabled_cached(
 ) -> bool {
     match cs.kind {
         CastKind::Spell => match aid_kind {
-            CostAidKind::Convoke => casting_object_has_keyword_cached(state, cs, "convoke", cache),
+            CostAidKind::Convoke => spell_has(state, cs, "convoke", cache),
             CostAidKind::Improvise => {
-                casting_object_has_keyword_cached(state, cs, "improvise", cache)
-                    && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "improvise", cache) && plan.remaining_mana.generic > 0
             }
             CostAidKind::Delve => {
-                casting_object_has_keyword_cached(state, cs, "delve", cache)
-                    && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "delve", cache) && plan.remaining_mana.generic > 0
             }
             CostAidKind::Emerge => must_emerge(cs, plan),
             CostAidKind::Waterbend => {
-                (casting_object_has_keyword_cached(state, cs, "waterbend", cache)
-                    || plan
-                        .remaining_non_mana_costs
-                        .iter()
-                        .any(|c| matches!(c, CostDef::Waterbend { .. })))
+                (plan.waterbend_tapped.len() as u32) < plan.waterbend
                     && plan.remaining_mana.generic > 0
             }
         },
         CastKind::ActivatedAbility { .. } => {
             aid_kind == CostAidKind::Waterbend
-                && (casting_object_has_keyword_cached(state, cs, "waterbend", cache)
-                    || plan
-                        .remaining_non_mana_costs
-                        .iter()
-                        .any(|c| matches!(c, CostDef::Waterbend { .. })))
+                && (plan.waterbend_tapped.len() as u32) < plan.waterbend
                 && plan.remaining_mana.generic > 0
         }
         CastKind::TriggeredAbility { .. } => false,
@@ -5036,6 +5067,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5121,6 +5153,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5270,6 +5303,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5300,6 +5334,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 },
@@ -5320,6 +5355,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 },
@@ -5382,6 +5418,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -5581,6 +5618,7 @@ mod tests {
             has_read_ahead: false,
             prototype_spec: None,
             cleaved_spell_spec: None,
+            fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
         }
@@ -6090,6 +6128,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -6206,6 +6245,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 },
@@ -6226,6 +6266,7 @@ mod tests {
                     has_read_ahead: false,
                     prototype_spec: None,
                     cleaved_spell_spec: None,
+                    fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
                 },
@@ -7138,11 +7179,8 @@ mod tests {
                     }),
                     AbilityDef::Activated(ActivatedAbility {
                         id: "ab_wb_once".into(),
-                        cost: vec![CostDef::Mana {
+                        cost: vec![CostDef::Waterbend {
                             cost: ManaCost::parse("{2}"),
-                            x_spend_colors: ColorMask::empty(),
-                            x_colored_only: false,
-                            x_max_one_per_color: false,
                         }],
                         targets: vec![],
                         effect: vec![],
@@ -7199,6 +7237,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -12429,6 +12468,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -12458,6 +12498,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -13299,6 +13340,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -14472,6 +14514,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -14504,6 +14547,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -14698,6 +14742,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -14744,6 +14789,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -14958,6 +15004,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -15000,6 +15047,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -15135,6 +15183,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -15177,6 +15226,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -15210,6 +15260,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
@@ -15266,6 +15317,7 @@ mod tests {
                 has_read_ahead: false,
                 prototype_spec: None,
                 cleaved_spell_spec: None,
+                fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
             }],
