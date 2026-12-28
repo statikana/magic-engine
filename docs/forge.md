@@ -13,8 +13,8 @@ It lists the cards that differ, with what sets the nearest result apart. The 2,1
 |---|---|---|
 | cast | 1,993 | 29, at first 111 |
 | die | 887 | 2 |
-| use | 332 | 3 |
-| round | 2,035 | 12 |
+| use | 332 | 4 |
+| round | 2,036 | 12 |
 
 About half of the differences left are noise. Each kind of mistake found has a test in `crates/magic-cli/tests/causes.rs`.
 
