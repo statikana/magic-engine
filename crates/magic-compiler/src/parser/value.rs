@@ -3109,12 +3109,26 @@ fn parse_leaf_condition(
     if cur.eat_words(&["a", "card", "left", "your", "graveyard", "this", "turn"]) {
         return Some((Condition::CardLeftYourGraveyardThisTurn, cur.pos()));
     }
+    // Celebration: "two or more nonland permanents entered the battlefield under your control this turn"
+    if let Some((cond, used)) = cur.try_parse(|c| {
+        let min = parse_small_number(c.bump()?.raw).and_then(|n| u16::try_from(n).ok())?;
+        let what = ["or", "more", "nonland", "permanents", "entered"];
+        let there = c
+            .eat_words(&what)
+            .then(|| c.eat_words(&["the", "battlefield"]));
+        there?;
+        let so = c.eat_words(&["under", "your", "control", "this", "turn"]);
+        so.then(|| (Condition::NonlandEnteredThisTurn { min }, c.pos()))
+    }) {
+        return Some((cond, used));
+    }
     if let Some((cond, used)) = cur.try_parse(|c| {
         if !(c.eat_words(&["you've", "cast"]) || c.eat_words(&["you", "cast"])) {
             return None;
         }
         let cp = ctx.interner.checkpoint();
-        let min = if c.eat_ci("a") || c.eat_ci("an") {
+        let another = c.eat_ci("another");
+        let min = if another || c.eat_ci("a") || c.eat_ci("an") {
             1u16
         } else if let Some((cmp, c_used)) = parse_compare(c.remaining(), ctx, scope)
             && cmp.op == CompareOp::Ge
@@ -3132,7 +3146,11 @@ fn parse_leaf_condition(
         };
         if c.eat_words(&["spell", "this", "turn"]) || c.eat_words(&["spells", "this", "turn"]) {
             return Some((
-                Condition::SpellsCastThisTurnAtLeast { min, filter: None },
+                Condition::SpellsCastThisTurnAtLeast {
+                    min,
+                    filter: None,
+                    another,
+                },
                 c.pos(),
             ));
         }
@@ -3164,6 +3182,7 @@ fn parse_leaf_condition(
             Condition::SpellsCastThisTurnAtLeast {
                 min,
                 filter: Some(Box::new(f)),
+                another,
             },
             c.pos(),
         ))

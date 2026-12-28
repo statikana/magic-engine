@@ -196,6 +196,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         next_delayed_id: _,
         inline_mana_depth: _,
         monarch,
+        blessed,
         day_night,
         casting: _,
         pending_prompt: _,
@@ -262,7 +263,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
     let _ = write!(
         out,
         "{turn_number} {phase:?} {prevention_shields:?} {damage_cant_be_prevented_this_turn} \
-         {combat_damage_cant_be_prevented_this_turn} {delayed_triggers:?} {monarch:?} \
+         {combat_damage_cant_be_prevented_this_turn} {delayed_triggers:?} {monarch:?} {blessed:?} \
          {day_night:?} {mana_riders:?} {combat:?} {continuous_effects:?} \
          {player_continuous_effects:?} {additional_combat_phases} {additional_main_after_combat} \
          {initiative:?} {rare_turn_state:?}"

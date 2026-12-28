@@ -112,6 +112,23 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
         return Ok(false);
     };
 
+    // CR 702.131a: a spell with ascend.
+    if let StackEntryKind::Spell { object } = entry.kind {
+        let def = state.object(object).map(|o| o.card_def);
+        let face = def.and_then(|def| {
+            let faces = &state.db().get(def)?.faces;
+            faces.get(usize::from(entry.choices.face_index))
+        });
+        let instant = CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+        let ascends = face.is_some_and(|f| {
+            f.characteristics.types.intersects(instant)
+                && crate::faces::face_has_keyword(state.db(), f, "ascend")
+        });
+        if ascends {
+            crate::sba::get_citys_blessing(state, entry.controller);
+        }
+    }
+
     // 3. Gather EffectSteps, initial bindings, and optional guided fallback.
     let (steps, initial_bindings, guided_text, source_opt, source_lki) =
         extract_resolution_payload(state, &entry)?;

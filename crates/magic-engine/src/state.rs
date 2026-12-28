@@ -2198,6 +2198,8 @@ pub struct GameStateSnapshot {
     pub next_delayed_id: u32,
     pub inline_mana_depth: u8,
     pub monarch: Option<PlayerId>,
+    /// Who has the city's blessing, a bit for each player, for the rest of the game (CR 702.131).
+    pub blessed: u8,
     pub day_night: Option<bool>,
     pub casting: Option<Box<CastingState>>,
     pub pending_prompt: Option<Box<PendingPromptContext>>,
@@ -2275,6 +2277,7 @@ pub struct GameState {
     next_delayed_id: u32,
     inline_mana_depth: u8,
     monarch: Option<PlayerId>,
+    blessed: u8,
     day_night: Option<bool>,
     casting: Option<Box<CastingState>>,
     pending_prompt: Option<Box<PendingPromptContext>>,
@@ -2349,6 +2352,7 @@ impl Clone for GameState {
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
             monarch: self.monarch,
+            blessed: self.blessed,
             day_night: self.day_night,
             casting: self.casting.clone(),
             pending_prompt: self.pending_prompt.clone(),
@@ -2513,6 +2517,7 @@ impl GameState {
             next_delayed_id: 1,
             inline_mana_depth: 0,
             monarch: None,
+            blessed: 0,
             day_night: None,
             casting: None,
             pending_prompt: None,
@@ -3388,6 +3393,15 @@ impl GameState {
     }
 
     #[inline]
+    pub fn has_citys_blessing(&self, player: PlayerId) -> bool {
+        self.blessed & (1 << player.0) != 0
+    }
+
+    pub(crate) fn give_citys_blessing(&mut self, player: PlayerId) {
+        self.blessed |= 1 << player.0;
+        self.mark_dirty(DirtyMask::PLAYER_STATE);
+    }
+
     pub fn monarch(&self) -> Option<PlayerId> {
         self.monarch
     }
@@ -4461,6 +4475,7 @@ impl GameState {
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
             monarch: self.monarch,
+            blessed: self.blessed,
             day_night: self.day_night,
             casting: self.casting.clone(),
             pending_prompt: self.pending_prompt.clone(),
@@ -4534,6 +4549,7 @@ impl GameState {
             next_delayed_id: snap.next_delayed_id,
             inline_mana_depth: snap.inline_mana_depth,
             monarch: snap.monarch,
+            blessed: snap.blessed,
             day_night: snap.day_night,
             casting: snap.casting,
             pending_prompt: snap.pending_prompt,

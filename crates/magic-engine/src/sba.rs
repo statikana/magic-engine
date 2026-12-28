@@ -47,6 +47,47 @@ pub fn check_sbas(state: &mut GameState) -> Result<SbaOutcome, EngineError> {
     check_sbas_with_cleanup(state, in_cleanup)
 }
 
+/// CR 702.131b: "Any time you control ten or more permanents and you don't have the city's blessing,
+/// you get the city's blessing for the rest of the game."
+fn ascend(state: &mut GameState) {
+    let enough = |p: &&crate::state::PlayerState| {
+        p.battlefield.len() >= CITY && !p.lost && !state.has_citys_blessing(p.id)
+    };
+    let close: SmallVec<[PlayerId; 4]> = state
+        .players()
+        .iter()
+        .filter(enough)
+        .map(|p| p.id)
+        .collect();
+    if close.is_empty() {
+        return;
+    }
+    let Some(ascend) = crate::keywords::keyword_id_ci(state.db(), "ascend") else {
+        return;
+    };
+    for player in close {
+        let board = state.evaluate_board();
+        let has = |id: &ObjectId| board.get(*id).is_some_and(|e| e.keywords.contains(&ascend));
+        let mine = state.player(player).map_or(&[][..], |p| &p.battlefield);
+        if mine.iter().any(has) {
+            get_citys_blessing(state, player);
+        }
+    }
+}
+
+const CITY: usize = 10;
+
+/// If they control ten or more permanents.
+pub(crate) fn get_citys_blessing(state: &mut GameState, player: PlayerId) {
+    let there = |id: &&ObjectId| state.object(**id).is_some_and(|o| !o.is_phased_out());
+    let has = state
+        .player(player)
+        .map_or(0, |p| p.battlefield.iter().filter(there).count());
+    if has >= CITY {
+        state.give_citys_blessing(player);
+    }
+}
+
 pub(crate) fn check_sbas_with_cleanup(
     state: &mut GameState,
     in_cleanup: bool,
@@ -61,6 +102,8 @@ pub(crate) fn check_sbas_with_cleanup(
     {
         return Ok(SbaOutcome::Done);
     }
+
+    ascend(state);
 
     // Triggers wait until every state-based action is done (CR 704.3). Otherwise "which trigger
     // first?" could be asked while the commander's owner is still choosing where it goes.

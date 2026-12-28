@@ -2920,6 +2920,7 @@ fn parse_case_solve_condition(raw_text: &str, ctx: &mut ParseCtx<'_>) -> Option<
         return Some(Condition::SpellsCastThisTurnAtLeast {
             min: n as u16,
             filter,
+            another: false,
         });
     }
 

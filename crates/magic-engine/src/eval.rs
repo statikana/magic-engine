@@ -420,6 +420,56 @@ pub fn parse_non_standard_pt_counter(name: &str) -> Option<PowerToughness> {
 }
 
 #[inline]
+/// The spells these players have cast this turn, of this kind, without this one.
+fn spells_this_turn(
+    state: &GameState,
+    ctx: &EvalContext<'_>,
+    who: impl Fn(PlayerId) -> bool,
+    filter: Option<&ObjectFilter>,
+    but: Option<ObjectId>,
+) -> usize {
+    ctx.board.record_read(DirtyMask::TURN_HISTORY);
+    // They were on the stack.
+    let filter = filter.map(|f| ObjectFilter {
+        zones: ZoneMask::empty(),
+        ..f.clone()
+    });
+    let is = |spell: &crate::events::SpellCast| {
+        filter.as_ref().is_none_or(|f| {
+            let spell = crate::picture::of_cast(state, spell, ctx.board);
+            crate::filter::matches_lki_filter(state, &spell, f, ctx)
+        })
+    };
+    let all = state.turn_history().spells_this_turn.iter();
+    all.filter(|spell| who(spell.who) && Some(spell.id) != but && is(spell))
+        .count()
+}
+
+/// What entered under these players' control this turn, also when it's gone by now.
+fn entered_this_turn(
+    state: &GameState,
+    ctx: &EvalContext<'_>,
+    who: impl Fn(PlayerId) -> bool,
+    filter: &ObjectFilter,
+) -> usize {
+    ctx.board
+        .record_read(DirtyMask::TOPOLOGY | DirtyMask::TURN_HISTORY);
+    let filter = ObjectFilter {
+        zones: ZoneMask::empty(),
+        ..filter.clone()
+    };
+    let here = EvalContext {
+        zone_override: Some(Zone::Battlefield),
+        ..*ctx
+    };
+    let is = |e: &crate::events::Entered| match &e.left {
+        Some(last) => crate::filter::matches_lki_filter(state, last, &filter, ctx),
+        None => matches_object_filter(state, e.id, &filter, &here),
+    };
+    let all = state.turn_history().entered_this_turn.iter();
+    all.filter(|e| who(e.under) && is(e)).count()
+}
+
 pub fn compare_i32(lhs: i32, op: CompareOp, rhs: i32) -> bool {
     match op {
         CompareOp::Ge => lhs >= rhs,
@@ -3623,16 +3673,13 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 i32::from(state.turn_history().nontoken_creatures_died_this_turn)
             }
         }
-        Amount::SpellsCastThisTurnCount { filter: _, who } => {
-            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let target_pid = match who {
+        Amount::SpellsCastThisTurnCount { filter, who } => {
+            let whose = match who {
                 None | Some(SpellsCastWho::You) => child_ctx.controller,
                 Some(SpellsCastWho::ActivePlayer) => state.active_player(),
             };
-            i32::from(TurnEventHistory::get_u16(
-                &state.turn_history().spells_cast_this_turn,
-                target_pid,
-            ))
+            let cast = spells_this_turn(state, &child_ctx, |p| p == whose, filter.as_deref(), None);
+            cast as i32
         }
         Amount::CardsDiscardedThisTurn => {
             child_ctx
@@ -4424,28 +4471,30 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             }
         }
         Condition::EnteredUnderYourControlThisTurn { filter, min } => {
-            child_ctx
-                .board
-                .record_read(DirtyMask::TOPOLOGY | DirtyMask::TURN_HISTORY);
-            let needed = usize::from(min.unwrap_or(1));
-            let bf_ctx = EvalContext {
-                zone_override: Some(Zone::Battlefield),
-                ..child_ctx
+            let you = |p| p == child_ctx.controller;
+            entered_this_turn(state, &child_ctx, you, filter) >= usize::from(min.unwrap_or(1))
+        }
+        Condition::NonlandEnteredThisTurn { min } => {
+            let nonland = ObjectFilter {
+                types_none: CardTypeMask::LAND,
+                ..Default::default()
             };
-            let Some(p) = state.players().get(usize::from(child_ctx.controller.0)) else {
-                return false;
-            };
-            let count = p
-                .battlefield
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    state.object(id).is_some_and(|o| {
-                        !o.is_phased_out() && o.flags.contains(ObjectFlags::ENTERED_THIS_TURN)
-                    }) && matches_object_filter(state, id, filter, &bf_ctx)
-                })
-                .count();
-            count >= needed
+            let you = |p| p == child_ctx.controller;
+            entered_this_turn(state, &child_ctx, you, &nonland) >= usize::from(*min)
+        }
+        Condition::OpponentHadPermEnteredThisTurn { filter, min } => {
+            let any = ObjectFilter::default();
+            let filter = filter.as_deref().unwrap_or(&any);
+            let them = |p| p != child_ctx.controller;
+            entered_this_turn(state, &child_ctx, them, filter) >= usize::from(*min)
+        }
+        Condition::VoidThisTurn => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            state.turn_history().nonland_left_this_turn
+        }
+        Condition::HasCitysBlessing => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            state.has_citys_blessing(child_ctx.controller)
         }
         Condition::SelfAttackedThisTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
@@ -5329,15 +5378,23 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .record_read(DirtyMask::LIFE | DirtyMask::TURN_HISTORY);
             !state.turn_history().player_lost_life_last_turn.is_empty()
         }
-        Condition::SpellsCastThisTurnAtLeast { min, filter: _ } => {
-            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let total: u16 = state
-                .turn_history()
-                .spells_cast_this_turn
-                .iter()
-                .map(|&(_, c)| c)
-                .sum();
-            total >= *min
+        Condition::SpellsCastThisTurnAtLeast {
+            min,
+            filter,
+            another,
+        } => {
+            // "Another" than the one that asks, which has the same id as a permanent.
+            let but = child_ctx.source.filter(|_| *another);
+            let you = |p| p == child_ctx.controller;
+            let cast = spells_this_turn(state, &child_ctx, you, filter.as_deref(), but);
+            cast >= usize::from(*min)
+        }
+        // "The second spell you cast each turn costs {1} less": the one that asks isn't cast yet.
+        Condition::NthMatchingSpellThisTurn { ordinal, filter } => {
+            let but = child_ctx.source;
+            let you = |p| p == child_ctx.controller;
+            let cast = spells_this_turn(state, &child_ctx, you, filter.as_deref(), but);
+            cast + 1 == usize::from(*ordinal)
         }
         Condition::SpellsCastLastTurn { mode, count } => {
             child_ctx
@@ -5373,16 +5430,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .iter()
                 .any(|&(pid, c)| pid != child_ctx.controller && c >= *min)
         }
-        Condition::OpponentCastSpellsAtLeast { n, filter: _ } => {
-            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let opp_total: u16 = state
-                .turn_history()
-                .spells_cast_this_turn
-                .iter()
-                .filter(|&&(pid, _)| pid != child_ctx.controller)
-                .map(|&(_, c)| c)
-                .sum();
-            opp_total >= *n
+        Condition::OpponentCastSpellsAtLeast { n, filter } => {
+            let them = |p| p != child_ctx.controller;
+            let cast = spells_this_turn(state, &child_ctx, them, filter.as_deref(), None);
+            cast >= usize::from(*n)
         }
         Condition::FirstCombatPhaseOfTurn => {
             child_ctx
@@ -5646,7 +5697,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::IsPaired
         | Condition::HasEnduringStory
         | Condition::HasCompletedDungeon
-        | Condition::HasCitysBlessing
         | Condition::HasMaxSpeed
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
@@ -5654,12 +5704,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
-        | Condition::NonlandEnteredThisTurn { .. }
-        | Condition::VoidThisTurn
-        | Condition::NthMatchingSpellThisTurn { .. }
         | Condition::ChoseOtherRingBearer
         | Condition::AbilityActivatedCountThisTurn { .. }
-        | Condition::OpponentHadPermEnteredThisTurn { .. }
         | Condition::OpponentCardsPutIntoGraveyardAtLeastThisTurn { .. }
         | Condition::OpponentSearchedLibraryThisTurn
         | Condition::YourCreatureSpellCounteredByOpponentThisTurn
