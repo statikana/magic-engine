@@ -1924,7 +1924,7 @@ pub fn parse_single_object_filter(
                 .is_some_and(|n| n.eq_ci("card") || n.eq_ci("cards"))
             {
                 cur.bump();
-                if filter.types_any.is_empty() && filter.types_none.is_empty() {
+                if filter.types_any.is_empty() {
                     filter.types_none |= CardTypeMask::INSTANT | CardTypeMask::SORCERY;
                 }
             }
@@ -2941,6 +2941,11 @@ fn parse_trailing_qualifiers(
                     host: AttachedHostRef::SelfObj,
                 });
             }
+            if !ctx.is_attachment() && c.eat_ci("it") {
+                return Some(ObjectPredicate::AttachedToRef {
+                    host: AttachedHostRef::SelfObj,
+                });
+            }
             if c.eat_ci("it")
                 || c.eat_words(&["enchanted", "creature"])
                 || c.eat_words(&["equipped", "creature"])
@@ -3361,15 +3366,12 @@ fn parse_keyword_predicate(
 
 /// Converts an [`ObjectFilter`] into a [`PlainManaFilter`] for mana spending restrictions (CR 106.6).
 pub fn object_filter_to_plain_mana_filter(f: &ObjectFilter) -> Option<PlainManaFilter> {
-    let disallowed_flags = FilterFlags::OTHER
-        | FilterFlags::TAPPED
-        | FilterFlags::UNTAPPED
-        | FilterFlags::ATTACKING
-        | FilterFlags::BLOCKING
-        | FilterFlags::UNBLOCKED_ATTACKER
-        | FilterFlags::SUSPECTED
-        | FilterFlags::WAS_NOT_CAST;
-    if f.flags.intersects(disallowed_flags)
+    let known = FilterFlags::MULTICOLORED
+        | FilterFlags::MONOCOLORED
+        | FilterFlags::IS_COLORLESS
+        | FilterFlags::KICKED_SPELL
+        | FilterFlags::CAST_OUTSIDE_HAND;
+    if !known.contains(f.flags)
         || f.controller.is_some()
         || f.owner.is_some()
         || !f.zones.is_empty()
@@ -3449,6 +3451,8 @@ pub fn object_filter_to_plain_mana_filter(f: &ObjectFilter) -> Option<PlainManaF
         has_keywords,
         cast_from_zone,
         of_chosen_type,
+        kicked: f.flags.contains(FilterFlags::KICKED_SPELL),
+        not_from_hand: f.flags.contains(FilterFlags::CAST_OUTSIDE_HAND),
         any_of,
     })
 }
@@ -4052,7 +4056,8 @@ pub fn parse_target_spec(
                 return None;
             }
             // "If its mana value is 2 or less": of the target, which isn't there to speak of yet.
-            let its = c.peek().is_some_and(|t| t.eq_ci("its") || t.eq_ci("it"));
+            let its = ["its", "it", "it's"];
+            let its = c.peek().is_some_and(|t| its.iter().any(|w| t.eq_ci(w)));
             if its {
                 return None;
             }

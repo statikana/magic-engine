@@ -349,3 +349,220 @@ fn a_copy_comes_back() {
     let twin = t.on_table(ME, "t_twin").unwrap();
     assert_eq!(t.size(twin), (2, 2));
 }
+
+/// "The chosen creature", though something else was sacrificed since.
+#[test]
+fn the_chosen_one() {
+    let text = "Choose target creature an opponent controls. You may sacrifice a creature. If you do, \
+                put a +1/+1 counter on the chosen creature.";
+    let mut t = table_with(free("t_it", "Test It", "Sorcery", text));
+    t.main(2);
+    t.play(THEM, "t_bat", vec![]);
+    t.main(3);
+    t.play(ME, "t_bear", vec![]);
+    let bat = t.on_table(THEM, "t_bat").unwrap();
+    t.cast(ME, "t_it", vec![object(bat)]);
+    t.finish();
+    assert_eq!(t.count(ME, "t_bear"), 0);
+    assert_eq!(t.size(bat), (4, 4));
+}
+
+/// What a card with this text will do, in words.
+fn in_words(type_line: &str, text: &str) -> String {
+    let it = free("t_it", "Test It", type_line, text);
+    let it = RawCardInput {
+        power: type_line.contains("Creature").then(|| "1".into()),
+        toughness: type_line.contains("Creature").then(|| "1".into()),
+        ..it
+    };
+    let bundle = magic_compiler::compile_bundle(&[it], Vec::new()).unwrap();
+    let db = magic_ir::CardDatabase::from_bundle(bundle).unwrap();
+    assert!(db.cards[0].fully_supported, "{text}");
+    let words = magic_compiler::in_words::card(&db, &db.cards[0]);
+    let words: Vec<_> = words.into_iter().map(|s| s.words).collect();
+    words.join(" ")
+}
+
+/// Where only the reading was wrong.
+#[test]
+fn read_in_full() {
+    let cases = [
+        (
+            "Sorcery",
+            "Shuffle target creature card from your graveyard into your library.",
+            "then shuffle",
+        ),
+        (
+            "Sorcery",
+            "Look at the top two cards of your library. Put one of them into your graveyard.",
+            "the rest on top of the library",
+        ),
+        (
+            "Instant",
+            "Target creature gets +0/+X until end of turn, where X is its mana value.",
+            "where Y is that one⟨target creature⟩'s mana value",
+        ),
+        (
+            "Creature — Elf",
+            "Whenever you cast a black spell, you may destroy target creature if it's tapped.",
+            "if target creature is tapped",
+        ),
+        (
+            "Sorcery",
+            "Return target nonland permanent card from your graveyard to the battlefield.",
+            "target nonland permanent card in your graveyard",
+        ),
+        (
+            "Creature — Elf",
+            "When this creature enters, search your library for a black card, a green card, and a \
+             blue card. Put those cards into your graveyard, then shuffle.",
+            "a black card and a green card and a blue card",
+        ),
+        (
+            "Sorcery",
+            "Sacrifice a creature. If you do, you may put a creature card and/or a land card from \
+             your hand onto the battlefield.",
+            "if they did⟨step 1⟩, put up to 1 land card",
+        ),
+        (
+            "Instant",
+            "Return target creature to its owner's hand. Then return another target creature to its \
+             owner's hand unless its controller pays {1}.",
+            "return another target creature to its owner's hand unless",
+        ),
+        (
+            "Creature — Elf",
+            "{T}: Add {G}{G}. Spend this mana only to cast kicked spells.",
+            "only to cast a kicked spell",
+        ),
+    ];
+    for (type_line, text, want) in cases {
+        let words = in_words(type_line, text);
+        assert!(words.contains(want), "{text}\n{words}");
+    }
+}
+
+/// "If that creature is attacking, you may put it on top instead": which creature that is.
+#[test]
+fn if_that_creature_is_attacking() {
+    let text = "Return target creature to its owner's hand. If that creature is attacking, you may \
+                put it on top of its owner's library instead.";
+    let it = free("t_it", "Test It", "Instant", text);
+    let cards = [it, bear()];
+    for attacking in [false, true] {
+        let mut t = Table::new(&cards, &[&["t_bear"], &["t_it"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.main(3);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        let hand = t.hand(ME);
+        if attacking {
+            t.attack(&[bear]);
+        }
+        until_asked(&mut t, THEM);
+        t.cast(THEM, "t_it", vec![object(bear)]);
+        t.finish();
+        assert_eq!(t.count(ME, "t_bear"), 0);
+        assert_eq!(t.hand(ME) - hand, usize::from(!attacking));
+    }
+}
+
+/// Whoever cast the spell can still pay.
+#[test]
+fn may_counter_unless_they_pay() {
+    let text = "When this creature enters, you may counter target spell unless its controller pays \
+                {1}.";
+    let it = RawCardInput {
+        oracle_text: format!("Flash\n{text}"),
+        ..creature("t_it", "Test It", "1", "")
+    };
+    let mut t = table_with(it);
+    t.main(2);
+    t.mana(THEM);
+    t.cast(THEM, "t_bear", vec![]);
+    let spell = t.drv.session.state().stack()[0];
+    until_asked(&mut t, ME);
+    t.cast(ME, "t_it", vec![]);
+    let aim = Action::SelectTarget {
+        target: object(spell),
+    };
+    while !t.drv.session.legal_actions(ME).contains(&aim) {
+        t.drv.pass_priority();
+    }
+    t.drv.step(ME, aim).unwrap();
+    t.finish();
+    assert_eq!(t.count(THEM, "t_bear"), 1);
+    let pool = t.drv.session.state().player(THEM).unwrap().mana_pool;
+    assert_eq!(pool.iter().sum::<u32>(), 4);
+}
+
+/// The Auras on this creature, not those on what it's attached to (it isn't attached to anything).
+#[test]
+fn for_each_aura_attached_to_it() {
+    let text = "This creature gets +2/+2 for each Aura attached to it.";
+    let aura = free(
+        "t_aura",
+        "Test Aura",
+        "Enchantment — Aura",
+        "Enchant creature",
+    );
+    let cards = [creature("t_it", "Test It", "1", text), aura];
+    let mut t = Table::new(&cards, &[&["t_it", "t_aura"], &["t_it"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let me = t.on_table(ME, "t_it").unwrap();
+    assert_eq!(t.size(me), (1, 1));
+    t.play(ME, "t_aura", vec![object(me)]);
+    assert_eq!(t.size(me), (3, 3));
+}
+
+/// Only as long as I control this, not as long as it's there.
+#[test]
+fn for_as_long_as_i_control_it() {
+    let text = "When this creature enters, gain control of target artifact for as long as you \
+                control this creature.";
+    let steal = free(
+        "t_steal",
+        "Test Steal",
+        "Sorcery",
+        "Gain control of target creature.",
+    );
+    let cards = [creature("t_it", "Test It", "1", text), steal, mana()];
+    let mut t = Table::new(&cards, &[&["t_it"], &["t_mana", "t_steal"]]);
+    t.main(2);
+    t.play(THEM, "t_mana", vec![]);
+    let artifact = t.on_table(THEM, "t_mana").unwrap();
+    t.main(3);
+    t.cast(ME, "t_it", vec![]);
+    t.finish();
+    let whose = |t: &Table| {
+        let board = t.drv.session.state().evaluate_board();
+        board.get(artifact).unwrap().controller
+    };
+    assert_eq!(whose(&t), ME);
+    t.main(4);
+    let me = t.on_table(ME, "t_it").unwrap();
+    t.play(THEM, "t_steal", vec![object(me)]);
+    assert_eq!(whose(&t), THEM);
+}
+
+/// The same said about each creature.
+#[test]
+fn for_each_equipment_attached_to_it() {
+    let text = "Each creature you control gets +2/+0 for each Equipment attached to it.";
+    let blade = free("t_blade", "Test Blade", "Artifact — Equipment", "Equip {0}");
+    let cards = [creature("t_it", "Test It", "1", text), bear(), blade];
+    let mut t = Table::new(&cards, &[&["t_it", "t_bear", "t_blade"], &["t_bear"]]);
+    t.main(1);
+    for id in ["t_it", "t_bear", "t_blade"] {
+        t.play(ME, id, vec![]);
+    }
+    let (me, bear) = (
+        t.on_table(ME, "t_it").unwrap(),
+        t.on_table(ME, "t_bear").unwrap(),
+    );
+    let blade = t.on_table(ME, "t_blade").unwrap();
+    t.activate(ME, blade, &[object(bear)]);
+    t.finish();
+    assert_eq!((t.size(me), t.size(bear)), ((1, 1), (4, 2)));
+}

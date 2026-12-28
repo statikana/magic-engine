@@ -1566,7 +1566,7 @@ fn parse_duration_suffix(s: &str) -> (&str, Option<Duration>) {
         ),
         (
             "for as long as ~ remains on the battlefield",
-            Duration::ForAsLongAsYouControlSelf,
+            Duration::UntilSourceLeaves,
         ),
         (
             "for as long as ~ remains tapped",
@@ -1590,15 +1590,15 @@ fn parse_duration_prefix(s: &str) -> (Option<Duration>, &str) {
         ("until end of combat,", Duration::UntilEndOfCombat),
         (
             "for as long as ~ remains on the battlefield,",
-            Duration::ForAsLongAsYouControlSelf,
+            Duration::UntilSourceLeaves,
         ),
         (
             "for as long as this creature remains on the battlefield,",
-            Duration::ForAsLongAsYouControlSelf,
+            Duration::UntilSourceLeaves,
         ),
         (
             "for as long as this permanent remains on the battlefield,",
-            Duration::ForAsLongAsYouControlSelf,
+            Duration::UntilSourceLeaves,
         ),
         (
             "for as long as it remains on the battlefield,",
@@ -2288,6 +2288,12 @@ fn parse_object_selector(
         || eq_ci(t, "the chosen permanent")
         || eq_ci(t, "the chosen permanents")
     {
+        // "Choose target creature. ... you may sacrifice an artifact. If you do, ... the chosen
+        // creature": not what was spoken of last.
+        let aimed_at = |t: &TargetSpec| t.kind == magic_ir::TargetKind::Object;
+        if let Some(i) = state.targets.iter().position(aimed_at) {
+            return Some(ParsedObj::Target(i as u16));
+        }
         if let Some((Ref::Binding { name }, _)) = state.last() {
             return Some(ParsedObj::Binding(name.clone()));
         }
@@ -5354,6 +5360,100 @@ fn substitute_defined_x_in_amount(amt: &mut Amount, x_amt: &Amount) {
     }
 }
 
+/// "You may counter target spell unless its controller pays {1}": two people are asked, and a step
+/// asks one. What the spell's controller can pay goes into the countering itself.
+fn pays_before_it_counters(step: &mut EffectStep) -> bool {
+    let EffectOp::CounterSpell {
+        unless_pays_generic,
+        ..
+    } = &mut step.op
+    else {
+        return false;
+    };
+    let Some(OptionalSpec {
+        cost,
+        mode: OptionalMode::DoUnlessPaid,
+        ..
+    }) = &step.optional
+    else {
+        return false;
+    };
+    let much = match cost.as_slice() {
+        [magic_ir::CostDef::Mana { cost, .. }] if cost.x_count == 0 && cost.pips.is_empty() => {
+            Amount::Const {
+                n: cost.generic as i32,
+            }
+        }
+        [magic_ir::CostDef::ThatMuchMana { amount }] => (**amount).clone(),
+        _ => return false,
+    };
+    *unless_pays_generic = Some(Box::new(much));
+    step.optional = None;
+    true
+}
+
+/// "And a blue card": "blue card".
+fn without_article(s: &str) -> &str {
+    let s = s.strip_prefix("and ").unwrap_or(s);
+    s.strip_prefix("a ").or(s.strip_prefix("an ")).unwrap_or(s)
+}
+
+/// The same with every target counted from `before` on.
+fn after_these<T: serde::Serialize + serde::de::DeserializeOwned>(read: T, before: u16) -> T {
+    fn count_on(v: &mut serde_json::Value, before: u16) {
+        match v {
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| count_on(x, before)),
+            serde_json::Value::Object(o) => {
+                if let Some(index) = o.get_mut("target").and_then(|t| t.get_mut("index"))
+                    && let Some(i) = index.as_u64()
+                {
+                    *index = (i + u64::from(before)).into();
+                }
+                o.values_mut().for_each(|x| count_on(x, before));
+            }
+            _ => {}
+        }
+    }
+    if before == 0 {
+        return read;
+    }
+    let Ok(mut v) = serde_json::to_value(&read) else {
+        return read;
+    };
+    count_on(&mut v, before);
+    serde_json::from_value(v).unwrap_or(read)
+}
+
+/// The condition with what a step will be about in place of the name that step gives it.
+fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition {
+    let of = match subject {
+        Selector::Target { index } => Ref::Target { index: *index },
+        Selector::SelfObj => Ref::SelfObj,
+        Selector::EventObject => Ref::EventObject,
+        Selector::AttachedTo => Ref::AttachedTo,
+        _ => return cond,
+    };
+    fn put(v: &mut serde_json::Value, old: &serde_json::Value, new: &serde_json::Value) {
+        match v {
+            v if v == old => *v = new.clone(),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| put(x, old, new)),
+            serde_json::Value::Object(o) => o.values_mut().for_each(|x| put(x, old, new)),
+            _ => {}
+        }
+    }
+    let named = Ref::Binding { name: name.into() };
+    let as_json = (
+        serde_json::to_value(&cond),
+        serde_json::to_value(named),
+        serde_json::to_value(of),
+    );
+    let (Ok(mut new), Ok(old), Ok(of)) = as_json else {
+        return cond;
+    };
+    put(&mut new, &old, &of);
+    serde_json::from_value(new).unwrap_or(cond)
+}
+
 /// What a creature has while everybody has to block it.
 const EVERYBODY_BLOCKS: &str = "All creatures able to block ~ do so.";
 
@@ -5506,6 +5606,24 @@ fn parse_core_imperative(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    // "You may put a creature card and/or a land card from your hand onto the battlefield": one of
+    // each, and either can stay there.
+    const THERE: &str = " from your hand onto the battlefield";
+    if let Some((one, other)) = trim_trailing_period(clause).split_once(" and/or a")
+        && strip_prefix_word_ci(one, "you may put").is_some()
+        && one.ends_with(" card")
+        && other.ends_with(&format!(" card{THERE}"))
+    {
+        let mark = state.mark(ctx);
+        let both = [format!("{one}{THERE}"), format!("you may put a{other}")];
+        if both
+            .iter()
+            .all(|c| parse_core_imperative(c, span, ctx, state))
+        {
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     let mark = state.mark(ctx);
     let before = state.steps.len();
     if !parse_imperative(clause, span, ctx, state) {
@@ -5936,6 +6054,11 @@ fn parse_core_imperative_inner(
                 if matches!(state.steps[before].op, EffectOp::PunisherChoice { .. }) {
                     state.rollback(mark, ctx);
                 } else {
+                    let first = &mut state.steps[before];
+                    if first.optional.is_some() && !pays_before_it_counters(first) {
+                        state.rollback(mark, ctx);
+                        return false;
+                    }
                     let opt_spec = OptionalSpec {
                         chooser: PlayerRef::You,
                         cost: Vec::new(),
@@ -11422,10 +11545,6 @@ fn parse_gain_control_clause(
     state: &mut ParserState<'_>,
 ) -> bool {
     let (subj_raw, dur) = parse_duration_suffix(rest);
-    let dur = match dur {
-        Some(Duration::ForAsLongAsYouControlSelf) => Some(Duration::UntilSourceLeaves),
-        other => other,
-    };
     let Some(obj) = parse_object_selector(subj_raw, ZoneMask::BATTLEFIELD, ctx, state) else {
         return false;
     };
@@ -11909,7 +12028,7 @@ fn parse_shuffle_clause(
                         tapped: false,
                         under_your_control: false,
                         topmost_only: false,
-                        may_shuffle: from_zone.is_none(),
+                        may_shuffle: true,
                         position: None,
                         from_top: None,
                         library_choice_by: None,
@@ -12978,6 +13097,19 @@ fn parse_search_clause(
         ..Default::default()
     };
     let mut and_one = Vec::new();
+    // "A black card, a green card, and a blue card".
+    let each: Vec<&str> = filter_str.split(", ").collect();
+    if each.len() > 2
+        && each.iter().all(|s| s.ends_with(" card"))
+        && each.last().is_some_and(|s| s.starts_with("and "))
+    {
+        let more = each[1..].iter().map(|s| without_article(s));
+        let read = more.map(|s| parse_object_phrase_in(s, ctx, kinds, &*state));
+        if let Some(read) = read.collect::<Option<Vec<_>>>() {
+            and_one.extend(read);
+            filter_str = without_article(each[0]);
+        }
+    }
     let another = [" and a ", " and an ", " and/or a ", " and/or an "];
     let split = another.iter().find_map(|and| {
         let (one, other) = filter_str.split_once(and)?;
@@ -14336,6 +14468,12 @@ fn parse_object_predicate_tail(
     state: &mut ParserState<'_>,
 ) -> bool {
     let (pred_body, where_x_amt) = if let Some((l, x_expr)) = split_where_x_is(pred) {
+        // "Target creature gets +0/+X, where X is its mana value".
+        if let Selector::Target { index } = &subj
+            && contains_word_ci(x_expr, "its")
+        {
+            state.set_last(Some((Ref::Target { index: *index }, state.steps.len())));
+        }
         if let Some(amt) = parse_amount_str(x_expr, ctx, state) {
             (l, Some(amt))
         } else {
@@ -19516,6 +19654,9 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         DigRestTo::Exile
     } else if rest_check.contains("top of") && !rest_part.is_empty() {
         DigRestTo::LibraryTop
+    } else if rest_part.is_empty() && keep_to == DigKeepTo::Graveyard {
+        // "Look at the top two cards of your library. Put one of them into your graveyard."
+        DigRestTo::LibraryTop
     } else {
         DigRestTo::LibraryBottom
     };
@@ -20770,6 +20911,11 @@ fn parse_wave10_11_sentence(
                     } else {
                         def_sub.steps
                     };
+                    // It was read by itself: its first target is number 0.
+                    let before = state.targets.len() as u16;
+                    let fixed_def = after_these(fixed_def, before);
+                    let unless_effect = after_these(unless_effect, before);
+                    let unless_who = after_these(unless_who, before);
                     state.targets.extend(def_sub.targets);
                     state.targets.extend(extra_targets);
                     let repeat_count = state.pending_repeat.take().map(Box::new);
@@ -27667,6 +27813,11 @@ fn parse_sentences_into(
                         if matches!(alt.subject, Selector::Binding { .. }) {
                             alt.subject = first.subject.clone();
                         }
+                        // "If that creature is attacking": nothing has called it that so far.
+                        let cond = match &first.bind_as {
+                            Some(name) => about_the_same(cond, name, &first.subject),
+                            None => cond,
+                        };
                         attach_gate_condition(&mut alt.gate, cond);
                         first.gate = Some(StepGate::IfPrecedingDeclined {
                             step_index: prev_s_start as u16,

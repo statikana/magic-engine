@@ -1591,7 +1591,13 @@ impl Words<'_> {
         out.push(list(&types(f.types_any), "or"));
         let any: Vec<_> = f.any_of.iter().map(|f| self.plain(f, "")).collect();
         out.push(any.join(" or "));
+        if f.kicked {
+            out.insert(0, "kicked".into());
+        }
         out.push(noun.into());
+        if f.not_from_hand {
+            out.push("from anywhere other than your hand".into());
+        }
         if let Some(n) = f.min_mana_value {
             out.push(format!("with mana value {n} or greater"));
         }
@@ -1613,7 +1619,7 @@ impl Words<'_> {
                 f,
                 "types_any types_all types_none supertypes_any supertypes_none \
             subtypes_any colors_any multicolored monocolored colorless min_mana_value \
-            max_mana_value has_keywords cast_from_zone of_chosen_type any_of",
+            max_mana_value has_keywords cast_from_zone of_chosen_type kicked not_from_hand any_of",
             )
     }
 

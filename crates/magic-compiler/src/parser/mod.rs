@@ -42,6 +42,18 @@ pub struct ParseCtx<'a> {
 }
 
 impl<'a> ParseCtx<'a> {
+    /// Whether this card is put on something. On any other card, "attached to it" is about the
+    /// creature the sentence speaks of.
+    pub fn is_attachment(&self) -> bool {
+        let kinds = ["Aura", "Equipment", "Fortification"];
+        let mut mine = self.characteristics.subtypes.iter();
+        mine.any(|t| {
+            self.interner
+                .subtype_name(*t)
+                .is_some_and(|n| kinds.contains(&n))
+        })
+    }
+
     /// Creates a [`ParseCtx`] with safe defaults derived from `characteristics`.
     pub fn new(
         face_name: &'a str,
