@@ -1133,3 +1133,49 @@ fn recover() {
     assert!(t.in_graveyard(ME, "t_it").is_none());
     assert_eq!(t.hand(ME), hand - 1, "the bear and the kill for the card");
 }
+
+/// Escalate is paid once for each mode more, so with one creature to tap there's one mode more.
+#[test]
+fn escalate_asks_for_as_much_as_there_is() {
+    for price in ["Tap an untapped creature you control", "Discard a card"] {
+        let text = format!(
+            "Escalate—{price}.\nChoose one or more —\n• You gain 1 life.\n• You gain 2 life.\n\
+             • You gain 4 life."
+        );
+        let it = card("t_it", "Test Effort", "{0}", "Sorcery", &text);
+        // One creature to tap, or one card more in hand.
+        let mut t = if price.starts_with("Tap") {
+            let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+            t.main(1);
+            t.play(ME, "t_bear", vec![]);
+            t
+        } else {
+            let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+            t.main(3);
+            t
+        };
+        assert!(price.starts_with("Tap") || t.hand(ME) == 2);
+        let begin = Action::BeginCast {
+            object: t.in_hand(ME, "t_it"),
+            option_id: 0,
+            from_zone: Zone::Hand,
+        };
+        t.drv.step(ME, begin).unwrap();
+        let modes = |t: &Table| -> Vec<u16> {
+            let legal = t.drv.session.legal_actions(ME).into_iter();
+            let mode = |a| match a {
+                Action::Answer {
+                    answer: ChoiceAnswer::PickMode { index },
+                    ..
+                } => Some(index),
+                _ => None,
+            };
+            legal.filter_map(mode).collect()
+        };
+        assert_eq!(modes(&t), [0, 1, 2], "{price}");
+        t.say(ChoiceAnswer::PickMode { index: 1 });
+        assert_eq!(modes(&t), [0, 2], "{price}");
+        t.say(ChoiceAnswer::PickMode { index: 2 });
+        assert_eq!(modes(&t), [0u16; 0], "{price}: nothing is left to pay with");
+    }
+}
