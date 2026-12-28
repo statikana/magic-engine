@@ -266,6 +266,26 @@ impl MatchSession {
         crate::effects::cast_now::go_on(&mut self.state)
     }
 
+    /// What doesn't use the stack.
+    fn do_at_once(&mut self, player: PlayerId, action: &Action) -> Result<(), EngineError> {
+        let state = &mut self.state;
+        match action {
+            Action::PlayLand {
+                object,
+                from_zone,
+                face_index,
+            } => apply_play_land(state, player, *object, *from_zone, *face_index),
+            Action::TapMana {
+                object,
+                ability_index,
+                preferred_color,
+            } => activate_mana_ability(state, player, *object, *ability_index, *preferred_color)
+                .map(|_| ()),
+            Action::SpecialAction { kind } => apply_special_action(state, player, *kind),
+            _ => Ok(()),
+        }
+    }
+
     fn do_action(&mut self, player: PlayerId, action: &Action) -> Result<(), EngineError> {
         if matches!(action, Action::Concede) {
             let _ = apply_concede(&mut self.state, player)?;
@@ -298,25 +318,14 @@ impl MatchSession {
                     "expected mulligan action in Mulligan decision state".into(),
                 )),
             },
+            DecisionState::Priority if at_once(action) => {
+                self.do_at_once(player, action)?;
+                // CR 117.4, as when something is cast.
+                self.state.clear_passed_priority();
+                Ok(())
+            }
             DecisionState::Priority => match action {
                 Action::PassPriority => pass_priority(&mut self.state, player).map(|_| ()),
-                Action::PlayLand {
-                    object,
-                    from_zone,
-                    face_index,
-                } => apply_play_land(&mut self.state, player, *object, *from_zone, *face_index),
-                Action::TapMana {
-                    object,
-                    ability_index,
-                    preferred_color,
-                } => activate_mana_ability(
-                    &mut self.state,
-                    player,
-                    *object,
-                    *ability_index,
-                    *preferred_color,
-                )
-                .map(|_| ()),
                 Action::BeginCast {
                     object,
                     option_id,
@@ -326,9 +335,6 @@ impl MatchSession {
                     object,
                     ability_index,
                 } => begin_activate_ability(&mut self.state, player, *object, *ability_index),
-                Action::SpecialAction { kind } => {
-                    apply_special_action(&mut self.state, player, *kind)
-                }
                 _ => Err(EngineError::IllegalAction(
                     "illegal action in Priority decision state".into(),
                 )),
@@ -1540,6 +1546,38 @@ impl MatchSession {
         self.state.mark_dirty(crate::state::DirtyMask::all());
     }
 
+    /// For a position to try something on: what everything there entered with, back then. Loyalty,
+    /// defense and lore.
+    pub fn arrange_counters(&mut self) {
+        let table: Vec<ObjectId> = self
+            .state
+            .players()
+            .iter()
+            .flat_map(|p| p.battlefield.iter().copied())
+            .collect();
+        for id in table {
+            for (counter, n) in crate::zones::compute_intrinsic_etb_counters(&self.state, id) {
+                self.state.add_counter(id, counter, n);
+            }
+        }
+    }
+
+    /// For a position to try something on: this is tapped.
+    pub fn arrange_tapped(&mut self, id: ObjectId) {
+        if let Some(o) = self.state.object_mut(id) {
+            o.flags.insert(ObjectFlags::TAPPED);
+        }
+        self.state.mark_dirty(crate::state::DirtyMask::TAPPED);
+    }
+
+    /// For a position to try something on: this player's life.
+    pub fn arrange_life(&mut self, who: PlayerId, life: i32) {
+        if let Some(p) = self.state.player_mut(who) {
+            p.life = life;
+        }
+        self.state.mark_dirty(crate::state::DirtyMask::PLAYER_STATE);
+    }
+
     pub fn snapshot_bytes(&self) -> Result<Vec<u8>, EngineError> {
         let snap = MatchSessionSnapshot {
             state: self.state.to_snapshot(),
@@ -1596,6 +1634,13 @@ fn is_infallible_nonfinal_pass(state: &GameState, player: PlayerId, action: &Act
     }
     let next_passed = state.passed_priority_mask() | (1u8 << player.0);
     (next_passed & alive) != alive
+}
+
+fn at_once(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::PlayLand { .. } | Action::TapMana { .. } | Action::SpecialAction { .. }
+    )
 }
 
 #[inline]

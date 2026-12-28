@@ -1392,17 +1392,14 @@ pub fn transfer_control_raw(
         }
         obj.controller
     };
-    if old_controller == new_controller {
+    if old_controller == new_controller && controller_by_default(state, id) == Some(new_controller)
+    {
         return Ok(());
     }
 
-    if let Some(old_p) = state.player_mut(old_controller) {
-        old_p.battlefield.retain(|&x| x != id);
-    } else {
-        for seat in 0..state.players().len() {
-            if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
-                p.battlefield.retain(|&x| x != id);
-            }
+    for seat in 0..state.players().len() {
+        if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
+            p.battlefield.retain(|&x| x != id);
         }
     }
     if let Some(new_p) = state.player_mut(new_controller) {
@@ -1420,6 +1417,53 @@ pub fn transfer_control_raw(
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
     Ok(())
+}
+
+/// Who controls it without the effects that change that: whoever it entered under, or got it for good.
+pub(crate) fn controller_by_default(state: &GameState, id: ObjectId) -> Option<PlayerId> {
+    let noted = state.rare(id).and_then(|r| r.default_controller);
+    noted.or_else(|| state.object(id).map(|o| o.controller))
+}
+
+/// Puts every permanent in the list of whoever controls it now. "You control enchanted creature" and
+/// "gain control of it until end of turn" are continuous effects (CR 613.1b) that say nothing on the
+/// permanent itself, so its new controller couldn't attack with it, or its old one untapped it.
+pub(crate) fn settle_control(state: &mut GameState) {
+    let moved: Vec<(ObjectId, PlayerId)> = {
+        let board = state.evaluate_board();
+        let players = state.players().iter().filter(|p| !p.lost);
+        let listed = players.flat_map(|p| p.battlefield.iter().map(|id| (*id, p.id)));
+        listed
+            .filter_map(|(id, holder)| {
+                let now = board.get(id)?.controller;
+                let there = state.player(now).is_some_and(|p| !p.lost);
+                (now != holder && there).then_some((id, now))
+            })
+            .collect()
+    };
+    for (id, now) in moved {
+        for seat in 0..state.players().len() {
+            if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
+                p.battlefield.retain(|&x| x != id);
+            }
+        }
+        if let Some(p) = state.player_mut(now) {
+            p.battlefield.push(id);
+        }
+        let by_default = controller_by_default(state, id);
+        // CR 302.6, 506.4.
+        let ts = state.allocate_timestamp();
+        if let Some(o) = state.object_mut(id) {
+            o.controller = now;
+            o.flags.insert(ObjectFlags::SUMMONING_SICK);
+        }
+        if let Some(rare) = state.rare_or_default(id) {
+            rare.came_under_control_at = Some(ts);
+            rare.default_controller = by_default;
+        }
+        remove_from_combat(state, id);
+        state.mark_dirty(DirtyMask::TOPOLOGY);
+    }
 }
 
 // ---- Internal helpers -------------------------------------------------------------------------

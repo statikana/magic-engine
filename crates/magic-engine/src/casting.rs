@@ -2372,6 +2372,9 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
 }
 
 fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), EngineError> {
+    // CR 117.4: it only resolves once everybody has passed without doing anything in between. Whoever
+    // passed before may respond to this.
+    state.clear_passed_priority();
     let cant_be_countered_from_mana = cs.cant_be_countered_from_mana
         || cs
             .payment_plan

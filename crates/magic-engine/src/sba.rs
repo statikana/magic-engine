@@ -103,6 +103,7 @@ pub(crate) fn check_sbas_with_cleanup(
         return Ok(SbaOutcome::Done);
     }
 
+    crate::zones::settle_control(state);
     ascend(state);
 
     // Triggers wait until every state-based action is done (CR 704.3). Otherwise "which trigger
@@ -118,6 +119,9 @@ pub(crate) fn check_sbas_with_cleanup(
     if !matches!(outcome, SbaOutcome::Done) {
         return Ok(outcome);
     }
+
+    // The Aura that took it is gone now.
+    crate::zones::settle_control(state);
 
     // After fixpoint stabilizes, check state triggers (CR 603.8) and flush triggers.
     check_state_triggers(state);
@@ -557,7 +561,7 @@ pub fn cleanup_eliminated_player(state: &mut GameState, eliminated: PlayerId) {
             if let Some(obj) = state.object(id) {
                 if obj.owner == eliminated {
                     owned_bf.push(id);
-                } else if obj.controller == eliminated {
+                } else if crate::zones::controller_by_default(state, id) == Some(eliminated) {
                     stolen_controlled.push(id);
                 }
             }
@@ -594,6 +598,25 @@ pub fn cleanup_eliminated_player(state: &mut GameState, eliminated: PlayerId) {
             }
         }
         let _ = state.remove_object(id);
+    }
+    // What they had only borrowed goes back.
+    let borrowed: Vec<(ObjectId, PlayerId)> = state
+        .player(eliminated)
+        .map_or(&[][..], |p| &p.battlefield)
+        .iter()
+        .filter_map(|&id| Some((id, crate::zones::controller_by_default(state, id)?)))
+        .filter(|(_, whose)| *whose != eliminated)
+        .collect();
+    for (id, whose) in borrowed {
+        if let Some(p) = state.player_mut(eliminated) {
+            p.battlefield.retain(|&x| x != id);
+        }
+        if let Some(p) = state.player_mut(whose) {
+            p.battlefield.push(id);
+        }
+        if let Some(o) = state.object_mut(id) {
+            o.controller = whose;
+        }
     }
     for (id, z, pid) in owned_other {
         if let Some(p) = state.player_mut(pid) {

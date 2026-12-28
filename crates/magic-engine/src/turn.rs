@@ -1078,6 +1078,7 @@ fn enter_phase(state: &mut GameState, phase: GamePhase) -> Result<TurnAdvanceOut
 }
 
 pub(crate) fn execute_untap_step(state: &mut GameState) -> Result<TurnAdvanceOutcome, EngineError> {
+    crate::zones::settle_control(state);
     let active = state.active_player();
 
     // 1. Day/Night check at beginning of turn (`CR 730.2`).
