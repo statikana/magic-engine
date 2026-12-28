@@ -209,3 +209,41 @@ fn tokens_known_by_name() {
         assert!(db.contains_key(text.unwrap().1), "{name} can't be read");
     }
 }
+
+/// Eighty tokens and an anthem. Each Food's own ability is an effect in the same layer as "have
+/// flying", and once every pair of them was tried out on a copy of the board for each token that
+/// entered: this took two seconds, and a minute in a test.
+#[test]
+fn a_board_full_of_tokens() {
+    let anthem = card(
+        "t_wind",
+        "Test Wind",
+        "{0}",
+        "Enchantment",
+        "Creatures you control have flying.",
+    );
+    let feast = card(
+        "t_feast",
+        "Test Feast",
+        "{0}",
+        "Sorcery",
+        "Create forty 1/1 white Halfling creature tokens and forty Food tokens.",
+    );
+    let mut t = Table::new(
+        &[anthem, feast, bear()],
+        &[&["t_wind", "t_feast"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_wind", vec![]);
+    t.play(ME, "t_feast", vec![]);
+    assert_eq!(t.tokens(ME), 80);
+    let state = t.drv.session.state();
+    let board = state.evaluate_board();
+    let flying = state.db().keyword_id("flying");
+    let flies = |id: &&magic_engine::ObjectId| {
+        let eval = board.get(**id).unwrap();
+        eval.keywords.iter().any(|k| Some(*k) == flying)
+    };
+    let mine = &state.player(ME).unwrap().battlefield;
+    assert_eq!(mine.iter().filter(flies).count(), 40);
+}
