@@ -3975,15 +3975,25 @@ fn attack_target_to_ref(t: AttackTarget) -> TargetRef {
     }
 }
 
+/// CR 310.9: the opponent a Siege's controller chose as it entered, and its controller for any other
+/// battle. When the chosen player has left the game, the next opponent (310.11 lets them choose).
+fn protector(state: &GameState, battle: ObjectId, controller: PlayerId) -> PlayerId {
+    let Some(chosen) = state.rare(battle).and_then(|r| r.chosen_player) else {
+        return controller;
+    };
+    let players = state.players();
+    let from = usize::from(chosen.0);
+    let mut next = (0..players.len()).map(|i| &players[(from + i) % players.len()]);
+    next.find(|p| !p.lost && p.id != controller)
+        .map_or(controller, |p| p.id)
+}
+
 #[inline]
 fn attack_target_defender(state: &GameState, t: AttackTarget) -> PlayerId {
     match t {
         AttackTarget::Player { id } => id,
         AttackTarget::Planeswalker { id } => current_controller(state, id),
-        AttackTarget::Battle { id } => state
-            .rare(id)
-            .and_then(|r| r.protector)
-            .unwrap_or_else(|| current_controller(state, id)),
+        AttackTarget::Battle { id } => protector(state, id, current_controller(state, id)),
     }
 }
 
@@ -3996,10 +4006,9 @@ fn attack_target_defender_with_cache(
     match t {
         AttackTarget::Player { id } => id,
         AttackTarget::Planeswalker { id } => current_controller_with_cache(state, cache, id),
-        AttackTarget::Battle { id } => state
-            .rare(id)
-            .and_then(|r| r.protector)
-            .unwrap_or_else(|| current_controller_with_cache(state, cache, id)),
+        AttackTarget::Battle { id } => {
+            protector(state, id, current_controller_with_cache(state, cache, id))
+        }
     }
 }
 
@@ -4024,14 +4033,10 @@ fn valid_attack_targets_with_cache(
             if let Some(ev) = cache.get(perm_id) {
                 if ev.types.contains(CardTypeMask::PLANESWALKER) {
                     targets.push(AttackTarget::Planeswalker { id: perm_id });
-                } else if ev.types.contains(CardTypeMask::BATTLE) {
-                    let prot = state
-                        .rare(perm_id)
-                        .and_then(|r| r.protector)
-                        .unwrap_or(ev.controller);
-                    if prot != active {
-                        targets.push(AttackTarget::Battle { id: perm_id });
-                    }
+                } else if ev.types.contains(CardTypeMask::BATTLE)
+                    && protector(state, perm_id, ev.controller) != active
+                {
+                    targets.push(AttackTarget::Battle { id: perm_id });
                 }
             }
         }
@@ -4043,10 +4048,7 @@ fn valid_attack_targets_with_cache(
                 && cache
                     .get(perm_id)
                     .is_some_and(|e| e.types.contains(CardTypeMask::BATTLE))
-                && state
-                    .rare(perm_id)
-                    .and_then(|r| r.protector)
-                    .is_some_and(|prot| prot != active)
+                && protector(state, perm_id, active) != active
             {
                 targets.push(AttackTarget::Battle { id: perm_id });
             }
@@ -4094,21 +4096,10 @@ fn is_valid_attack_target_with_cache(
                 return false;
             }
             let ctrl = obj.controller;
-            if ctrl != active {
-                if !state.player(ctrl).is_some_and(|p| !p.lost) {
-                    return false;
-                }
-                let prot = state
-                    .rare(id)
-                    .and_then(|r| r.protector)
-                    .unwrap_or(ev.controller);
-                prot != active
-            } else {
-                state
-                    .rare(id)
-                    .and_then(|r| r.protector)
-                    .is_some_and(|prot| prot != active)
+            if state.player(ctrl).is_none_or(|p| p.lost) {
+                return false;
             }
+            protector(state, id, ev.controller) != active
         }
     }
 }

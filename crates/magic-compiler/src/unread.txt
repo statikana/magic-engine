@@ -6,11 +6,8 @@ Amount::spellsCastThisTurnCount.filter
 AnimateColorChoice::oneOrMore
 AnimateColorChoice::single
 CastFreeSpec.copy_card_first
-CastFreeSpec.exile_if_put_into_graveyard
 CastFreeSpec.exiled_with_self
 CastFreeSpec.pay_life_equal_mana_value
-CastFreeSpec.total_max_mv
-CastFreeSpec.up_to_count
 CombatRuleSpec::cantBlockUnlessMoreCreaturesThanAttacker
 CombatRuleSpec::crewSaddlePowerMod
 CombatRuleSpec::mustAttackAttachedController
@@ -110,7 +107,6 @@ EffectOp::assimilate
 EffectOp::attach.attach_equipment_from_self_lki
 EffectOp::blight
 EffectOp::castFree.at_random
-EffectOp::castFree.cast_any_number_from_exiled
 EffectOp::castNameLock.name_ref
 EffectOp::clash
 EffectOp::connive.for_each_convoking_creature_steps
@@ -236,7 +232,6 @@ ExileUntilRest::stayExiled
 ExileUntilSpec.actor
 ExileUntilSpec.fallback_to_hand
 ExileUntilSpec.pay_life_equal_mana_value
-ExileUntilSpec.spells_only
 ExileUntilSpec.spend_mana_as_any_color
 GiftKind::card
 GiftKind::extraTurn
@@ -296,9 +291,7 @@ PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic
 PlayFromExileSpec.pay_life_equal_mana_value
 PlayFromExileSpec.plotted
-PlayFromExileSpec.spells_only
 PlayFromExileSpec.spend_mana_as_any_color
-PlayFromExileSpec.total_max_mv
 PlayerCounterKind::ticket
 PlayerRuleKind::allPlayersCantCastSpellsThisTurn
 PlayerRuleKind::cantActivateNonManaAbilitiesThisTurn

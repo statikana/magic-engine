@@ -60,6 +60,7 @@ None of them sees a word that's recognized and then simplified, or a part that's
 | State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
 | What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2) |
 | Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step |
+| "You may cast it" | `effects/cast_now.rs` | Right then, while the effect resolves (CR 608.2g). The step picks the card, the effect waits for a normal cast without timing rules, and then the same step runs again |
 | Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too |
 | The game's own abilities | `inherent.rs` | What the monarch and rad counters do. They have no source, and no card says it |
 | Commander | `commander.rs` | Switched on by `GameConfig` |

@@ -1,3 +1,4 @@
+pub(crate) mod cast_now;
 pub mod counters_mods;
 pub mod damage_life;
 pub mod guided;
@@ -28,8 +29,15 @@ use self::vm::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameOutcome {
     Completed,
-    Paused { prompt_id: u32, chooser: PlayerId },
-    GameOver { winner: Option<PlayerId> },
+    Paused {
+        prompt_id: u32,
+        chooser: PlayerId,
+    },
+    /// It waits until a player has cast something.
+    Casting,
+    GameOver {
+        winner: Option<PlayerId>,
+    },
 }
 
 /// Begins executing a pausable [`ResolutionFrame`] + [`ResolutionVmState`] for `stack_item`.
@@ -125,7 +133,7 @@ pub(crate) fn do_at_once(
         vec![step.clone()],
         Vec::new(),
     )?;
-    if !matches!(outcome, FrameOutcome::Paused { .. }) {
+    if !matches!(outcome, FrameOutcome::Paused { .. } | FrameOutcome::Casting) {
         done.set_asking(state.asking().cloned().map(Box::new));
         *state = done;
         return Ok(());
@@ -415,7 +423,11 @@ fn do_and_go_on(
     state: &mut GameState,
     step: &EffectStep,
 ) -> Result<Option<FrameOutcome>, EngineError> {
+    cast_now::note(state);
     match ask::run(state, |s| vm::do_step(s, step))? {
+        StepExecOutcome::Casting => {
+            return Ok((!cast_now::begin(state)?).then_some(FrameOutcome::Casting));
+        }
         StepExecOutcome::Paused { prompt_id, chooser } => {
             return Ok(Some(FrameOutcome::Paused { prompt_id, chooser }));
         }
@@ -941,8 +953,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::CastFree {
             spec,
             at_random: _,
-            cast_any_number_from_exiled: _,
-        } => stack_control::exec_cast_free(state, step, spec.as_deref()),
+            cast_any_number_from_exiled,
+        } => cast_now::exec_cast_free(state, step, spec.as_deref(), *cast_any_number_from_exiled),
         EffectOp::ExtraTurn => stack_control::exec_extra_turn(state, step),
         EffectOp::SkipTurn => stack_control::exec_skip_turn(state, step),
         EffectOp::EndTurn { active_player_may } => {

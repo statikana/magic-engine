@@ -952,6 +952,20 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                         .push(nid);
                 }
             }
+            // CR 700.11: a permanent card, from anywhere.
+            if let (Zone::Graveyard, Some(card)) = (*to, new_id.and_then(|id| state.object(id))) {
+                let faces = state.db().get(card.card_def).map(|c| c.faces.as_slice());
+                let lasts = faces
+                    .and_then(<[_]>::first)
+                    .is_some_and(|f| f.characteristics.types.intersects(CardTypeMask::PERMANENT));
+                let owner = card.owner;
+                if lasts
+                    && !card.flags.contains(crate::ObjectFlags::IS_TOKEN)
+                    && let Some(p) = state.player_mut(owner)
+                {
+                    p.descended_this_turn = p.descended_this_turn.saturating_add(1);
+                }
+            }
             if *from == Some(Zone::Battlefield) {
                 let th = state.turn_history_mut();
                 th.permanents_left_bf_this_turn = th.permanents_left_bf_this_turn.saturating_add(1);

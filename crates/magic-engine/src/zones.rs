@@ -358,14 +358,18 @@ pub fn move_object_raw(
         {
             rare.class_level = Some(1);
         }
-    } else if dest == Zone::Stack
-        && let Some(fd) = opts.enter_face_down
-    {
-        if let Some(obj) = state.object_mut(id) {
-            obj.flags.insert(ObjectFlags::FACE_DOWN);
+    } else if dest == Zone::Stack {
+        // Whoever casts it controls it, not its owner (CR 112.2).
+        if let (Some(caster), Some(obj)) = (opts.controller, state.object_mut(id)) {
+            obj.controller = caster;
         }
-        if let Some(rare) = state.rare_or_default(id) {
-            rare.face_down = Some(Arc::new(fd));
+        if let Some(fd) = opts.enter_face_down {
+            if let Some(obj) = state.object_mut(id) {
+                obj.flags.insert(ObjectFlags::FACE_DOWN);
+            }
+            if let Some(rare) = state.rare_or_default(id) {
+                rare.face_down = Some(Arc::new(fd));
+            }
         }
     }
 
@@ -1660,7 +1664,6 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.chosen_number = None;
     rare.chosen_object = None;
     rare.until_source_leaves_return = None;
-    rare.protector = None;
     rare.default_controller = None;
     rare.temp_power_mod = 0;
     rare.temp_toughness_mod = 0;

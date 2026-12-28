@@ -1,10 +1,9 @@
 use magic_ir::{
-    CardTypeMask, CastFreeSpec, ColorMask, Condition, CounterReplacementZone,
-    DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp,
-    EffectStep, GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter,
-    PlayFromExileDuration, PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind,
-    PunisherPlayersKind, PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
-    ZoneMask,
+    CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
+    DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp, EffectStep,
+    GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
+    PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -12,7 +11,6 @@ use crate::action::{DecisionState, TargetRef};
 use crate::ask::{self, About, Stop};
 use crate::eval::{evaluate_amount, evaluate_condition, resolve_player_ref};
 use crate::events::{AtomicEventKind, emit_event};
-use crate::filter::find_objects;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::Payment;
@@ -825,6 +823,7 @@ pub(crate) fn exec_grant_play_from_exile(
                 player: actor,
                 expires_turn,
                 cast_with_mana_cost: alt_cost.clone(),
+                spells_only: spec.spells_only,
             });
         }
     }
@@ -859,37 +858,11 @@ pub(crate) fn exec_grant_graveyard_cast(
                 player: actor,
                 expires_turn: exp,
                 cast_with_mana_cost: alt.clone(),
+                spells_only: false,
             });
         }
     }
     state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
-    Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn exec_cast_free(
-    state: &mut GameState,
-    step: &EffectStep,
-    spec: Option<&CastFreeSpec>,
-) -> Result<StepExecOutcome, Stop> {
-    let actor = resolve_step_actor(state, step);
-    let mut cands = resolve_selector_objects(state, &step.subject);
-    if cands.is_empty()
-        && let Some(sp) = spec
-        && let Some(f) = sp.filter.as_deref()
-    {
-        cands = with_vm_eval(state, |ctx, _| find_objects(state, f, ctx));
-    }
-    let cur_turn = state.turn_number();
-    for id in cands {
-        if let Some(r) = state.rare_or_default(id) {
-            r.playable_from_exile_by = Some(PlayableFromExileState {
-                player: actor,
-                expires_turn: Some(cur_turn),
-                cast_with_mana_cost: Some(magic_ir::ManaCost::default()),
-            });
-        }
-    }
-    state.mark_dirty(DirtyMask::PLAYER_STATE);
     Ok(StepExecOutcome::Done)
 }
 

@@ -516,6 +516,37 @@ fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
     }
 }
 
+/// "As this enters, choose an opponent. It enters with a -1/-1 counter for each creature that player
+/// controls": the chosen one, not whoever it enters under.
+pub(super) fn that_player_is_chosen(abilities: &mut [AbilityDef]) {
+    let with = |a: &AbilityDef| match a {
+        AbilityDef::Replacement(r) => match &r.replacement.with {
+            ReplacementWith::ZoneChange { mod_spec } => Some(mod_spec.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let picks = |c: &EtbChoiceSpec| matches!(c, EtbChoiceSpec::Player { .. });
+    if !abilities
+        .iter()
+        .filter_map(with)
+        .any(|m| m.etb_choices.iter().any(picks))
+    {
+        return;
+    }
+    for ability in abilities {
+        if let AbilityDef::Replacement(r) = ability
+            && let ReplacementWith::ZoneChange { mod_spec } = &mut r.replacement.with
+            && let Some((_, count)) = &mut mod_spec.counters
+            && let Ok(text) = serde_json::to_string(count)
+            && let text = text.replace("\"eventPlayer\"", "\"chosenOpponent\"")
+            && let Ok(chosen) = serde_json::from_str(&text)
+        {
+            **count = chosen;
+        }
+    }
+}
+
 /// CR 715.3b: "As this Saga enters, choose a number between one and its final chapter number."
 pub(super) fn where_to_start(chapters: &[AbilityDef]) -> Option<AbilityDef> {
     let numbers = chapters.iter().flat_map(|a| match a {

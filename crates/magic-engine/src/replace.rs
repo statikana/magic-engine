@@ -1450,8 +1450,21 @@ fn run_replacement_loop(
             .collect();
 
         let chooser = determine_chooser(state, &event);
-        if tier_candidates.len() == 1 {
-            let cand = tier_candidates.remove(0);
+        // "As this enters, choose an opponent. It enters with a counter for each creature that player
+        // controls": the choice comes first.
+        let picks_player = |c: &Candidate| match &c.kind {
+            CandidateKind::ReplacementDef { def, .. } => match &def.with {
+                ReplacementWith::ZoneChange { mod_spec } => {
+                    let mut choices = mod_spec.etb_choices.iter();
+                    choices.any(|c| matches!(c, EtbChoiceSpec::Player { .. }))
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        let first = tier_candidates.iter().position(picks_player);
+        if tier_candidates.len() == 1 || first.is_some() {
+            let cand = tier_candidates.remove(first.unwrap_or(0));
             match apply_candidate(
                 state,
                 cand,
@@ -4194,7 +4207,18 @@ fn apply_zone_change_mod(
         if mods.etb_answered_steps.contains(&step_idx) {
             continue;
         }
-        if let Some(step) = build_etb_interactive_step(state, *controller, choice_spec) {
+        let step = build_etb_interactive_step(state, *controller, choice_spec);
+        // One opponent is no choice.
+        if let Some(EtbInteractiveStep::ChoosePlayer { candidates }) = &step
+            && let [only] = candidates.as_slice()
+            && let Some(rare) = state.rare_or_default(moving_id)
+        {
+            rare.chosen_player = Some(*only);
+            state.mark_dirty(DirtyMask::DESIGNATIONS);
+            mods.etb_answered_steps.push(step_idx);
+            continue;
+        }
+        if let Some(step) = step {
             return pause_etb_choice_step(
                 state,
                 *controller,

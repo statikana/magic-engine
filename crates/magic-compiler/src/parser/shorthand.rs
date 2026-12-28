@@ -387,6 +387,23 @@ pub(crate) fn handed(name: &str) -> Handed {
     }
 }
 
+/// What every Siege can do and none of them says (CR 310.12).
+pub(super) fn siege(ctx: &mut ParseCtx<'_>) -> Option<Vec<AbilityDef>> {
+    let both = [
+        "As ~ enters, choose an opponent.",
+        "When the last defense counter is removed from ~, exile it, then you may cast it transformed without paying its mana cost.",
+    ];
+    let mut out = Vec::new();
+    for text in both {
+        let face = normalize_face(ctx.face_name, text, false);
+        let mut sub = ctx.with_normalized_text(&face.text);
+        for ab in compile_permanent_group(&mut sub, &face.lines) {
+            out.push(at(&ab, Span::default())?);
+        }
+    }
+    Some(out)
+}
+
 pub(super) fn abilities_for(
     ctx: &mut ParseCtx<'_>,
     name: &str,

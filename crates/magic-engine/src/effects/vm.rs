@@ -28,9 +28,16 @@ use crate::zones;
 pub(crate) enum StepExecOutcome {
     Done,
     Declined,
-    Paused { prompt_id: u32, chooser: PlayerId },
+    Paused {
+        prompt_id: u32,
+        chooser: PlayerId,
+    },
     EnterSubframe,
-    GameOver { winner: Option<PlayerId> },
+    /// A player casts something first (`cast_now.rs`).
+    Casting,
+    GameOver {
+        winner: Option<PlayerId>,
+    },
 }
 
 #[inline]
@@ -889,7 +896,14 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
             return Ok(StepExecOutcome::Declined);
         }
     }
-    if let Some(optional) = &step.optional
+    // Which card to cast is the question then, and it comes again after each one.
+    let casts = matches!(step.op, magic_ir::EffectOp::CastFree { .. });
+    let asks_itself = |optional: &OptionalSpec| {
+        let vm = state.resolution_vms().last();
+        casts && (optional.cost.is_empty() || vm.is_some_and(|vm| !vm.cast_so_far.is_empty()))
+    };
+    let optional = step.optional.as_ref().filter(|o| !asks_itself(o));
+    if let Some(optional) = optional
         && !goes_ahead(state, optional)?
     {
         did::note_nothing(state, &step.op);
