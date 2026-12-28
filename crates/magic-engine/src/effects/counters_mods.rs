@@ -1456,8 +1456,13 @@ pub(crate) fn exec_combat_restriction(
             crate::eval::resolve_player_ref(state, pr, ctx)
         })
     {
+        let own = vm_source(state);
         let rts = rare_turn_state_mut(state);
         for &id in &targets {
+            // "It attacks that player this combat if able": the last one it said counts.
+            if own == Some(id) {
+                rts.must_attack_player_this_turn.retain(|a| a.0 != id);
+            }
             if !rts.must_attack_player_this_turn.contains(&(id, req_pid)) {
                 rts.must_attack_player_this_turn.push((id, req_pid));
             }

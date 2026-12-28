@@ -295,18 +295,23 @@ pub fn legal_combat_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
             // "It attacks that player this combat if able": then nobody else is on offer. An attack
             // that costs mana isn't asked for (CR 508.1d).
             if let Some(turn) = state.rare_turn_state() {
-                for &(id, whom) in &turn.must_attack_player_this_turn {
-                    let whom = AttackTarget::Player { id: whom };
-                    if !ctx.free_to_attack(state, cache, id, whom) {
-                        continue;
-                    }
-                    let wanted = Action::AssignAttacker {
-                        attacker: id,
-                        target: whom,
-                    };
-                    if actions.contains(&wanted) {
+                let asked = &turn.must_attack_player_this_turn;
+                for &(id, _) in asked {
+                    // Of several such players one is enough.
+                    let wanted: Vec<Action> = asked
+                        .iter()
+                        .filter(|(attacker, _)| *attacker == id)
+                        .map(|&(_, player)| AttackTarget::Player { id: player })
+                        .filter(|&t| ctx.free_to_attack(state, cache, id, t))
+                        .map(|target| Action::AssignAttacker {
+                            attacker: id,
+                            target,
+                        })
+                        .filter(|a| actions.contains(a))
+                        .collect();
+                    if !wanted.is_empty() {
                         let other = |a: &Action| matches!(a, Action::AssignAttacker { attacker, .. } if *attacker == id);
-                        actions.retain(|a| *a == wanted || !other(a));
+                        actions.retain(|a| wanted.contains(a) || !other(a));
                     }
                 }
             }
@@ -2723,7 +2728,14 @@ fn validate_attackers_confirmation_with_ctx<'a>(
             && let Some(rts) = state.rare_turn_state()
         {
             for e in attackers {
-                for &(oid, req_pid) in &rts.must_attack_player_this_turn {
+                let asked = &rts.must_attack_player_this_turn;
+                let does = |&&(id, p): &&(ObjectId, PlayerId)| {
+                    id == e.attacker && e.target == AttackTarget::Player { id: p }
+                };
+                if asked.iter().any(|a| does(&a)) {
+                    continue;
+                }
+                for &(oid, req_pid) in asked {
                     if oid == e.attacker
                         && !matches!(e.target, AttackTarget::Player { id } if id == req_pid)
                     {
@@ -5203,6 +5215,10 @@ mod tests {
     }
 
     fn synth_combat_3p_state(seed: u64) -> GameState {
+        synth_combat_state_of(seed, 3)
+    }
+
+    fn synth_combat_state_of(seed: u64, players: u8) -> GameState {
         let land = CardDef {
             oracle_id: "synth_combat_plains".into(),
             compiler_version: 46,
@@ -5249,9 +5265,9 @@ mod tests {
             sideboard: vec![],
         };
         let mut cfg = GameConfig::standard_1v1();
-        cfg.player_count = 3;
-        let mut state3 =
-            GameState::new(db, cfg, &[deck.clone(), deck.clone(), deck], seed).unwrap();
+        cfg.player_count = players;
+        let decks = vec![deck; usize::from(players)];
+        let mut state3 = GameState::new(db, cfg, &decks, seed).unwrap();
         state3.set_phase(magic_ir::GamePhase::BeginCombat);
         state3.set_decision(DecisionState::Priority);
         state3
@@ -5363,6 +5379,30 @@ mod tests {
                 .rare_turn_state()
                 .is_none_or(|r| !r.must_attack_next_combat.contains(&bear))
         );
+    }
+
+    /// Two players it should attack: one of them is enough, and somebody else isn't (CR 508.1d). No
+    /// attack was allowed at all, and a computer player looked for one for ever.
+    #[test]
+    fn one_of_two_players_to_attack_is_enough() {
+        for (whom, enough) in [(1, true), (2, true), (3, false)] {
+            let mut state = synth_combat_state_of(75, 4);
+            let bear = spawn_creature(&mut state, PlayerId(0), "Synth Bear", 2, 2, &[]);
+            for p in [1, 2] {
+                let asked = &mut state.rare_turn_state_mut().must_attack_player_this_turn;
+                asked.push((bear, PlayerId(p)));
+            }
+            enter_declare_attackers_step(&mut state).unwrap();
+            let attack = Action::AssignAttacker {
+                attacker: bear,
+                target: AttackTarget::Player { id: PlayerId(whom) },
+            };
+            let offered = legal_combat_actions(&state, PlayerId(0));
+            assert_eq!(offered.contains(&attack), enough, "{whom}");
+            apply_combat_action(&mut state, PlayerId(0), &attack).unwrap();
+            let done = apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers);
+            assert_eq!(done.is_ok(), enough, "{whom}");
+        }
     }
 
     fn grant_object_combat_static(
