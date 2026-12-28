@@ -663,3 +663,62 @@ fn another_is_one() {
     t.say(pick(bears[1]));
     assert_eq!((t.size(bears[1]), t.size(bears[2])), ((3, 3), (2, 2)));
 }
+
+/// A price that takes something is asked about like any other. For these four it was offered, and
+/// then refused as soon as there was more than one thing to pay with.
+#[test]
+fn what_to_pay_with() {
+    let play = |price: &str| {
+        let it = card(
+            "t_it",
+            "Test It",
+            "{0}",
+            "Artifact",
+            &format!("{price}: You gain 1 life."),
+        );
+        let twist = card(
+            "t_twist",
+            "Test Twist",
+            "{0}",
+            "Sorcery",
+            "Tap all creatures.",
+        );
+        let mill = card("t_mill", "Test Mill", "{0}", "Sorcery", "Mill three cards.");
+        let mut t = Table::new(
+            &[it, bear(), twist, mill],
+            &[
+                &["t_it", "t_bear", "t_bear", "t_twist", "t_mill"],
+                &["t_bear"],
+            ],
+        );
+        t.main(1);
+        for id in ["t_it", "t_bear", "t_bear", "t_twist", "t_mill"] {
+            t.play(ME, id, vec![]);
+        }
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.activate(ME, it, &[]);
+        let DecisionState::Prompt {
+            request:
+                ChoiceRequest::ChooseObjects {
+                    candidates, min, ..
+                },
+        } = t.drv.decision()
+        else {
+            panic!("{price}: nobody is asked, {:?}", t.drv.decision());
+        };
+        assert!(candidates.len() > 1 && min == 1, "{price}");
+        t.say(pick(candidates[1]));
+        t.settle();
+        assert_eq!(t.life(ME), 21, "{price}");
+        (t, candidates[1])
+    };
+    let (t, it) = play("Put a -1/-1 counter on a creature you control");
+    assert_eq!(t.size(it), (1, 1));
+    let (t, it) = play("Untap a tapped creature you control");
+    assert!(!t.tapped(it));
+    let (t, _) = play("Put a card from your hand on top of your library");
+    let mine = state(&t).player(ME).unwrap();
+    let hand = mine.hand.len();
+    let (t, _) = play("Put a card from your graveyard on the bottom of your library");
+    assert_eq!(state(&t).player(ME).unwrap().hand.len(), hand + 1);
+}
