@@ -139,6 +139,7 @@ fn give(
         layer: Layer::Layer6,
         affected: ContinuousTarget::Objects(SmallVec::from_slice(&[to])),
         modifier: LayerMod::GrantAbility {
+            names_giver: false,
             ability: Box::new(ability),
         },
         duration: Duration::Permanent,

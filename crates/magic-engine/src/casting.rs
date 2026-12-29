@@ -48,8 +48,8 @@ use crate::state::CastHow;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
-    LayerCache, ObjectFlags, PendingCostPaymentPlan, PendingNonManaCostStep, PendingPromptContext,
-    PreCastExileState, PromptOwner, StackChoices, StackEntry, StackEntryKind,
+    GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan, PendingNonManaCostStep,
+    PendingPromptContext, PreCastExileState, PromptOwner, StackChoices, StackEntry, StackEntryKind,
 };
 use crate::targets::{
     EffectiveModalBounds, TargetSourceInfo, build_ability_target_source_info_cached,
@@ -1449,7 +1449,11 @@ pub fn begin_activate_ability(
         .ability
         .text
         .clone()
-        .filter(|t| state.db().quoted.abilities.contains_key(t));
+        .filter(|t| state.db().quoted.abilities.contains_key(t))
+        .map(|text| GivenAbility {
+            text,
+            by: res.given_by,
+        });
 
     let cs = CastingState {
         given_ability,

@@ -733,7 +733,7 @@ fn remap_cost_object_target(
     remapper: &mut impl IdRemapper,
 ) -> Result<(), CompileError> {
     match target {
-        CostObjectTarget::SelfObj => Ok(()),
+        CostObjectTarget::SelfObj | CostObjectTarget::Giver { .. } => Ok(()),
         CostObjectTarget::Filter { filter } => remap_object_filter_ids(filter, remapper),
     }
 }
@@ -754,6 +754,7 @@ fn remap_cost_def_ids(
         | CostDef::RevealSelfFromHand
         | CostDef::Waterbend { .. }
         | CostDef::UnattachSelf
+        | CostDef::UnattachGiver { .. }
         | CostDef::RollDie { .. }
         | CostDef::FlipCoin
         | CostDef::ChooseCreatureType
@@ -1570,7 +1571,7 @@ fn remap_layer_mod_ids(
             }
             Ok(())
         }
-        LayerMod::GrantAbility { ability } => remap_ability_ids(ability, remapper),
+        LayerMod::GrantAbility { ability, .. } => remap_ability_ids(ability, remapper),
         LayerMod::GrantAbilitiesFromObjects { from, .. } => match from {
             AbilityGrantSource::ExiledWithSelf { filter }
             | AbilityGrantSource::Battlefield { filter } => {

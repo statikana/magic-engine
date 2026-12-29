@@ -11,6 +11,13 @@ use crate::types::{
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Ref {
     SelfObj,
+    /// What gives this ability to whatever has it (CR 201.5a), like the Equipment of "equipped
+    /// creature has "Sacrifice Blazing Torch: ..."". The compiler writes 0, and the engine which
+    /// object it is when it gives the ability.
+    Giver {
+        #[serde(default)]
+        id: u64,
+    },
     Target {
         index: u16,
     },

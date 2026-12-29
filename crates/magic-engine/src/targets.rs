@@ -3174,6 +3174,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(AbilityDef::Static(StaticAbility {
                                     static_def: StaticDef {
                                         body: StaticBody::RuleModifier {

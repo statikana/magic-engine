@@ -291,7 +291,7 @@ fn accumulate_layer_mod_dirty_reads(modifier: &LayerMod, acc: &mut DirtyMask) {
                 *acc |= DirtyMask::TOPOLOGY | dirty_mask_for_filter(filter);
             }
         },
-        LayerMod::GrantAbility { ability } => {
+        LayerMod::GrantAbility { ability, .. } => {
             if let AbilityDef::Static(st) = ability.as_ref() {
                 accumulate_static_dirty_reads(
                     st.static_def.condition.as_deref(),
@@ -435,7 +435,7 @@ fn check_started_in_earlier_layer(
 fn item_can_push_l6_static(item: &LayerEffectItem<'_>) -> bool {
     matches!(
         item.op(),
-        Some(LayerOpKind::Mod(LayerMod::GrantAbility { ability }))
+        Some(LayerOpKind::Mod(LayerMod::GrantAbility { ability, .. }))
             if matches!(
                 ability.as_ref(),
                 AbilityDef::Static(st)
@@ -786,7 +786,7 @@ type BreakdownNotesSlot = Option<(u32, Vec<String>)>;
 #[inline]
 fn layer_mod_may_grant_off_bf(modifier: &LayerMod) -> bool {
     match modifier {
-        LayerMod::GrantAbility { ability } => matches!(
+        LayerMod::GrantAbility { ability, .. } => matches!(
             ability.as_ref(),
             AbilityDef::Static(st)
                 if matches!(
@@ -802,7 +802,7 @@ fn layer_mod_may_grant_off_bf(modifier: &LayerMod) -> bool {
 fn layer_mod_may_make_off_bf_colorless(modifier: &LayerMod) -> bool {
     matches!(
         modifier,
-        LayerMod::GrantAbility { ability }
+        LayerMod::GrantAbility { ability, .. }
             if matches!(
                 ability.as_ref(),
                 AbilityDef::Static(st)
@@ -3935,6 +3935,7 @@ mod tests {
             layer: Layer::Layer6,
             affected: ContinuousTarget::Objects(smallvec::smallvec![bear]),
             modifier: LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(granted_l7c),
             },
             duration: Duration::EndOfTurn,
@@ -3955,6 +3956,7 @@ mod tests {
             layer: Layer::Layer6,
             affected: ContinuousTarget::Objects(smallvec::smallvec![bear, nonbasic]),
             modifier: LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(granted_rule),
             },
             duration: Duration::EndOfTurn,
@@ -4985,6 +4987,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(kw_ab(vigilance)),
                             },
                             active_in_zone: None,
@@ -5398,6 +5401,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(static_ab(
                                 StaticBody::Continuous {
                                     layer: Layer::Layer6,
@@ -5409,6 +5413,7 @@ mod tests {
                                         }),
                                     },
                                     modifier: LayerMod::GrantAbility {
+                                        names_giver: false,
                                         ability: Box::new(static_ab(
                                             StaticBody::Continuous {
                                                 layer: Layer::Layer6,
@@ -5422,6 +5427,7 @@ mod tests {
                                                     }),
                                                 },
                                                 modifier: LayerMod::GrantAbility {
+                                                    names_giver: false,
                                                     ability: Box::new(kw_ab(flying_kw)),
                                                 },
                                                 active_in_zone: None,
@@ -5464,16 +5470,19 @@ mod tests {
                 layer: Layer::Layer1,
                 affected: ContinuousTarget::Objects(smallvec::smallvec![bear]),
                 modifier: LayerMod::GrantAbility {
+                    names_giver: false,
                     ability: Box::new(static_ab(
                         StaticBody::Continuous {
                             layer: Layer::Layer5,
                             affected: Affected::SelfObj,
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(static_ab(
                                     StaticBody::Continuous {
                                         layer: Layer::Layer6,
                                         affected: Affected::SelfObj,
                                         modifier: LayerMod::GrantAbility {
+                                            names_giver: false,
                                             ability: Box::new(static_ab(
                                                 StaticBody::Continuous {
                                                     layer: Layer::Layer7c,
@@ -7330,6 +7339,7 @@ mod tests {
             layer: Layer::Layer6,
             affected: ContinuousTarget::Objects(smallvec::smallvec![cmd_bf]),
             modifier: LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(static_ab(
                     StaticBody::ZonePlayPermission {
                         zone: Zone::Exile,

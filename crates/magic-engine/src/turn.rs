@@ -2948,6 +2948,7 @@ mod tests {
                 raider
             ]),
             modifier: magic_ir::LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(AbilityDef::Static(magic_ir::StaticAbility {
                     static_def: magic_ir::StaticDef {
                         condition: None,

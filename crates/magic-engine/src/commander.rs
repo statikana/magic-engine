@@ -223,7 +223,7 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                     }
                 }
                 StaticBody::Continuous {
-                    modifier: LayerMod::GrantAbility { ability },
+                    modifier: LayerMod::GrantAbility { ability, .. },
                     ..
                 } => {
                     scan_ability(db, ability, ci);

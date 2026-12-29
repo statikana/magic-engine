@@ -664,6 +664,7 @@ fn choose_sacrifice(
         // It's gone already, or was never there.
         Selector::Binding { .. }
         | Selector::SelfObj
+        | Selector::Giver { .. }
         | Selector::EventObject
         | Selector::Target { .. }
         | Selector::AttachedTo => {

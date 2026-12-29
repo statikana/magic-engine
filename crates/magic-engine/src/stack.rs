@@ -696,6 +696,7 @@ fn target_specs_for_stack_entry(state: &GameState, entry: &StackEntry) -> Vec<Ta
                 && let Some(res) = resolve_activated_abilities(state, *source)
                     .into_iter()
                     .find(|a| usize::from(a.ability_index) == *ability_idx)
+                    .filter(|a| still_that_one(a, &entry.choices))
             {
                 let mut out = res.ability.targets.clone();
                 if let Some(modal) = &res.ability.modal {
@@ -890,6 +891,7 @@ fn extract_resolution_payload(
                 && let Some(res) = resolve_activated_abilities(state, *source)
                     .into_iter()
                     .find(|a| usize::from(a.ability_index) == *ability_idx)
+                    .filter(|a| still_that_one(a, &entry.choices))
             {
                 let steps = assemble_modal_steps(
                     res.ability.modal.as_ref(),
@@ -1043,6 +1045,17 @@ fn renumbered(step: &EffectStep, targets: usize, steps: usize) -> EffectStep {
     moved.expect("an effect step survives being written and read")
 }
 
+/// CR 113.7a: an ability on the stack doesn't change when its source loses it. With one Blazing Torch
+/// sacrificed, what the creature has in its place is the next one's.
+fn still_that_one(
+    now: &crate::legality::ResolvedActivatedAbility<'_>,
+    choices: &StackChoices,
+) -> bool {
+    choices.given_ability.as_ref().is_none_or(|given| {
+        now.ability.text.as_ref() == Some(&given.text) && now.given_by == given.by
+    })
+}
+
 fn fallback_activated_ability_from_lki<'a>(
     state: &'a GameState,
     source: ObjectId,
@@ -1050,11 +1063,15 @@ fn fallback_activated_ability_from_lki<'a>(
     choices: &StackChoices,
     ability_idx: usize,
 ) -> Option<Cow<'a, magic_ir::ActivatedAbility>> {
-    if let Some(text) = &choices.given_ability {
-        let given = state.db().quoted.abilities.get(text)?;
-        return given.iter().find_map(|ab| match ab {
-            AbilityDef::Activated(a) => Some(Cow::Borrowed(a)),
+    if let Some(given) = &choices.given_ability {
+        let all = state.db().quoted.abilities.get(&given.text)?;
+        let ability = all.iter().find_map(|ab| match ab {
+            AbilityDef::Activated(a) => Some(a),
             _ => None,
+        })?;
+        return Some(match given.by {
+            Some(by) => Cow::Owned(crate::giver::pointing_at(ability, by)),
+            None => Cow::Borrowed(ability),
         });
     }
     let face_index = choices.face_index;

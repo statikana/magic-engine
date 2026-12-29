@@ -5295,6 +5295,7 @@ mod tests {
                 bear
             ]),
             modifier: magic_ir::LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(AbilityDef::Static(magic_ir::StaticAbility {
                     static_def: magic_ir::StaticDef {
                         condition: None,
@@ -5428,6 +5429,7 @@ mod tests {
                 target
             ]),
             modifier: magic_ir::LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(AbilityDef::Static(magic_ir::StaticAbility {
                     static_def: magic_ir::StaticDef {
                         condition: None,

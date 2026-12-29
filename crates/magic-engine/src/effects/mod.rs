@@ -2389,7 +2389,7 @@ mod tests {
         assert!(state.continuous_effects().iter().any(|ce| {
             matches!(
                 &ce.modifier,
-                magic_ir::LayerMod::GrantAbility { ability }
+                magic_ir::LayerMod::GrantAbility { ability, .. }
                     if matches!(
                         &**ability,
                         magic_ir::AbilityDef::Static(s)
@@ -2577,7 +2577,7 @@ mod tests {
         assert!(state.continuous_effects().iter().any(|ce| {
             matches!(
                 &ce.modifier,
-                magic_ir::LayerMod::GrantAbility { ability }
+                magic_ir::LayerMod::GrantAbility { ability, .. }
                     if matches!(
                         &**ability,
                         magic_ir::AbilityDef::Static(s)
@@ -2618,7 +2618,7 @@ mod tests {
         assert!(state.continuous_effects().iter().any(|ce| {
             matches!(
                 &ce.modifier,
-                magic_ir::LayerMod::GrantAbility { ability }
+                magic_ir::LayerMod::GrantAbility { ability, .. }
                     if matches!(
                         &**ability,
                         magic_ir::AbilityDef::Static(s)

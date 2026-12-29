@@ -533,6 +533,8 @@ pub fn effective_controller_for_object(
 pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<ObjectId> {
     match r {
         Ref::SelfObj => ctx.source,
+        // CR 201.5a: never what has the ability instead, also when it's gone.
+        Ref::Giver { id } => Some(ObjectId::unpacked(*id)),
         Ref::Target { index } => match ctx.target_at(*index) {
             Some(TargetRef::Object { id }) => Some(id),
             Some(TargetRef::Stack { id }) => {
@@ -656,7 +658,7 @@ pub fn resolve_ref_lki(
             let mut shown = ctx.done.of(What::Revealed);
             shown.find_map(|d| d.was.as_deref().cloned())
         }
-        Ref::Affected | Ref::AttachedTo | Ref::LinkedExile => {
+        Ref::Giver { .. } | Ref::Affected | Ref::AttachedTo | Ref::LinkedExile => {
             let id = resolve_ref(state, r, ctx)?;
             if prefer_lki && let Some(snap) = state.lki(id) {
                 return Some(snap.clone());

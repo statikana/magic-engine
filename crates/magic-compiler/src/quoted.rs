@@ -69,10 +69,22 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 walk(&all, &mut found);
                 found.left_out |= says_something_unread(&*ab);
                 let mut missing = found.left_out;
-                for text in found.texts_of_statics {
-                    table
+                for (text, itself, names_giver) in found.texts_of_statics {
+                    let itself = serde_json::from_value(itself).ok();
+                    // On its own it would take the name for a creature type: "aim counters on Hankyu".
+                    if names_giver && let Some(ability) = itself {
+                        table.insert(text, vec![ability]);
+                        continue;
+                    }
+                    let given = table
                         .entry(text)
                         .or_insert_with_key(|t| compile_quoted(t, interner));
+                    let lost = |a: &AbilityDef| matches!(a, AbilityDef::Unsupported(_));
+                    if (given.is_empty() || given.iter().any(lost))
+                        && let Some(ability) = itself
+                    {
+                        *given = vec![ability];
+                    }
                 }
                 for emblem in found.emblems {
                     let text = emblem.join("\n");
@@ -331,6 +343,7 @@ fn said_by_static(ab: &AbilityDef, interner: &mut Interner) -> Vec<AbilityDef> {
             let mut st = st.clone();
             if let StaticBody::Continuous { modifier, .. } = &mut st.static_def.body {
                 *modifier = LayerMod::GrantAbility {
+                    names_giver: false,
                     ability: Box::new(ability),
                 };
             }
@@ -352,8 +365,9 @@ pub(crate) fn given(ab: &AbilityDef) -> Vec<String> {
 #[derive(Default)]
 struct Found {
     texts: Vec<String>,
-    /// Fine if they can't be compiled on their own: the card has them compiled.
-    texts_of_statics: Vec<String>,
+    /// Fine if they can't be compiled on their own: the card has them compiled, and here they are.
+    /// Whether they point at what gives them, too.
+    texts_of_statics: Vec<(String, Value, bool)>,
     emblems: Vec<Vec<String>>,
     left_out: bool,
 }
@@ -384,10 +398,13 @@ fn walk(v: &Value, found: &mut Found) {
                 // "Creatures you control have "..."" holds its ability itself, but it's also looked
                 // for by its text, once its source is gone.
                 if key == "grantAbility"
-                    && let Some(a) = x.get("ability").and_then(|a| a.get("activated"))
+                    && let Some(ability) = x.get("ability")
+                    && let Some(a) = ability.get("activated")
                     && let Some(t) = a.get("text").and_then(Value::as_str)
                 {
-                    found.texts_of_statics.push(t.to_string());
+                    let names_giver = x.get("names_giver") == Some(&Value::Bool(true));
+                    let given = (t.to_string(), ability.clone(), names_giver);
+                    found.texts_of_statics.push(given);
                 }
                 walk(x, found);
             }

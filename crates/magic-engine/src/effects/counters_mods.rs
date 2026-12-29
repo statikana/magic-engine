@@ -123,6 +123,7 @@ pub(crate) fn give_quoted_abilities(
             Layer::Layer6,
             ContinuousTarget::Objects(to.clone()),
             LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(ability),
             },
             duration,
@@ -1327,6 +1328,7 @@ fn register_layer6_static_effect(
         Layer::Layer6,
         affected,
         LayerMod::GrantAbility {
+            names_giver: false,
             ability: Box::new(AbilityDef::Static(StaticAbility {
                 static_def: StaticDef {
                     body,

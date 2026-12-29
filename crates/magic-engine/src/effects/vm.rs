@@ -310,6 +310,7 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
     }
     let what = match subject {
         Selector::SelfObj => "this card",
+        Selector::Giver { .. } => "what gives this ability",
         Selector::EventObject => "it",
         Selector::AttachedTo => "what it's on",
         _ => return found,
@@ -329,6 +330,7 @@ fn objects_named(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
     };
     match subject {
         Selector::SelfObj => vm.source.into_iter().collect(),
+        Selector::Giver { id } => vec![ObjectId::unpacked(*id)],
         Selector::Binding { name } => frame
             .bindings
             .iter()
@@ -383,6 +385,7 @@ fn objects_named(state: &GameState, subject: &Selector) -> Vec<ObjectId> {
 pub(crate) fn one_object(subject: &Selector) -> Option<magic_ir::Ref> {
     match subject {
         Selector::SelfObj => Some(magic_ir::Ref::SelfObj),
+        Selector::Giver { id } => Some(magic_ir::Ref::Giver { id: *id }),
         Selector::EventObject => Some(magic_ir::Ref::EventObject),
         Selector::AttachedTo => Some(magic_ir::Ref::AttachedTo),
         Selector::Target { index } => Some(magic_ir::Ref::Target { index: *index }),
@@ -616,6 +619,7 @@ fn expect_binding(state: &mut GameState, step: &EffectStep) {
                 step.subject,
                 Selector::Target { .. }
                     | Selector::SelfObj
+                    | Selector::Giver { .. }
                     | Selector::EventObject
                     | Selector::AttachedTo
                     | Selector::Binding { .. }

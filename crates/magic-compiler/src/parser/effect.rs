@@ -872,6 +872,7 @@ fn ref_to_selector(r: &Ref) -> Selector {
         Ref::Binding { name } => Selector::Binding { name: name.clone() },
         Ref::EventObject => Selector::EventObject,
         Ref::AttachedTo => Selector::AttachedTo,
+        Ref::Giver { id } => Selector::Giver { id: *id },
         // Those are never "it".
         Ref::Affected | Ref::LinkedExile | Ref::Sacrificed | Ref::Revealed => Selector::SelfObj,
     }

@@ -9,7 +9,14 @@ use crate::value::Amount;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum CostObjectTarget {
     SelfObj,
-    Filter { filter: Box<ObjectFilter> },
+    /// See [`crate::value::Ref::Giver`].
+    Giver {
+        #[serde(default)]
+        id: u64,
+    },
+    Filter {
+        filter: Box<ObjectFilter>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -225,6 +232,11 @@ pub enum CostDef {
         filter: Option<Box<ObjectFilter>>,
     },
     UnattachSelf,
+    /// See [`crate::value::Ref::Giver`].
+    UnattachGiver {
+        #[serde(default)]
+        id: u64,
+    },
     UnattachOther {
         count: Box<Amount>,
         filter: Box<ObjectFilter>,

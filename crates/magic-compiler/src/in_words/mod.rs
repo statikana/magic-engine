@@ -25,6 +25,9 @@ use serde_json::Value;
 
 pub use lost::{Differs, differs};
 
+/// The one that gives an ability, inside of it, where "~" is what has it.
+const GIVER: &str = "~⟨what gives this⟩";
+
 /// One ability.
 #[derive(Debug, Clone)]
 pub struct Said {

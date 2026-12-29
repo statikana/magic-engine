@@ -3,7 +3,7 @@
 use magic_ir::{Amount, CostDef, CostDelta, CostDeltaMode, CostObjectTarget, ManaCost, ManaPip};
 
 use super::things::{a, list, zone};
-use super::{Words, raw, rest_of};
+use super::{GIVER, Words, raw, rest_of};
 
 fn symbol(p: &ManaPip) -> String {
     match p {
@@ -32,6 +32,7 @@ impl Words<'_> {
     fn paid_with(&self, n: &Amount, what: &CostObjectTarget) -> String {
         match what {
             CostObjectTarget::SelfObj => "~".into(),
+            CostObjectTarget::Giver { .. } => GIVER.into(),
             CostObjectTarget::Filter { filter } => {
                 self.some(Some(n), &self.kind(filter, false), &self.kind(filter, true))
             }
@@ -167,6 +168,7 @@ impl Words<'_> {
                 };
                 let from = match (from, among) {
                     (CostObjectTarget::SelfObj, _) => "~".into(),
+                    (CostObjectTarget::Giver { .. }, _) => GIVER.into(),
                     (CostObjectTarget::Filter { filter }, true) => {
                         format!("among {}", self.kind(filter, true))
                     }
@@ -278,6 +280,7 @@ impl Words<'_> {
                 )
             }
             CostDef::UnattachSelf => "unattach ~".into(),
+            CostDef::UnattachGiver { .. } => format!("unattach {GIVER}"),
             CostDef::ChooseCreatureType => "choose a creature type".into(),
             other => raw(other),
         }

@@ -367,6 +367,7 @@ fn synth_cr702_6a_equip_target_legality_and_protection_fizzle() {
                         }),
                     },
                     modifier: LayerMod::GrantAbility {
+                        names_giver: false,
                         ability: Box::new(AbilityDef::Keyword(KeywordAbility {
                             keyword: prot_kd,
                             id: None,

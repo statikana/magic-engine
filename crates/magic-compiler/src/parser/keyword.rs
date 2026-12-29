@@ -1587,6 +1587,7 @@ fn parse_frame_keyword_line(
                     layer: Layer::Layer6,
                     affected: Affected::SelfObj,
                     modifier: LayerMod::GrantAbility {
+                        names_giver: false,
                         ability: Box::new(AbilityDef::Keyword(KeywordAbility {
                             keyword: kd,
                             id: None,

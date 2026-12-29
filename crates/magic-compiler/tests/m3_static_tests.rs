@@ -857,7 +857,7 @@ fn test_granted_activated_and_triggered_abilities() {
         StaticItem::Static(s) => match &s.body {
             StaticBody::Continuous {
                 layer: Layer::Layer6,
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } => match ability.as_ref() {
                 AbilityDef::Activated(ab) => {
@@ -889,7 +889,7 @@ fn test_granted_activated_and_triggered_abilities() {
             &s.body,
             StaticBody::Continuous {
                 affected: Affected::AttachedTo,
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(ability.as_ref(), AbilityDef::Activated(ab) if ab.id == "granted_0" && ab.timing == Timing::Instant)
         )
@@ -911,7 +911,7 @@ fn test_granted_activated_and_triggered_abilities() {
             &s.body,
             StaticBody::Continuous {
                 layer: Layer::Layer6,
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(ability.as_ref(), AbilityDef::Triggered(_))
         )
@@ -1181,7 +1181,7 @@ fn test_iter2_s3_and_dynamic_keywords() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::Continuous {
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(
                 ability.as_ref(),
@@ -1349,7 +1349,7 @@ fn test_iter2_s3_and_dynamic_keywords() {
             StaticBody::Continuous {
                 layer: Layer::Layer6,
                 affected: Affected::SelfObj,
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(
                 ability.as_ref(),
@@ -1373,7 +1373,7 @@ fn test_iter2_s3_and_dynamic_keywords() {
         [AbilityDef::Static(st)] if matches!(
             &st.static_def.body,
             StaticBody::Continuous {
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(
                 ability.as_ref(),
@@ -1980,7 +1980,7 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::Continuous {
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(
                 ability.as_ref(),
@@ -2000,7 +2000,7 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::Continuous {
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } if matches!(ability.as_ref(), AbilityDef::Triggered(_))
         )
