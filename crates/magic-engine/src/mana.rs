@@ -1365,7 +1365,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                             ..
                         } => {
                             has_sacrifice_cost = true;
-                            if matches!(target, magic_ir::CostObjectTarget::SelfObj)
+                            if crate::costs::one_thing(target, id) == Some(id)
                                 && !*attached_creature
                             {
                                 has_sacrifice_self = true;

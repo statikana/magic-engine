@@ -14,7 +14,10 @@ use crate::auto_tap::{
     TapSubsetSumConstraint, plan_auto_tap_with_constraints_cached,
 };
 use crate::commander;
-use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition, object_mana_value};
+use crate::eval::{
+    BoardView, EvalContext, effective_controller_for_object, evaluate_amount, evaluate_condition,
+    object_mana_value,
+};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{active_abilities_with_card_for_object, face_prototype_spec};
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
@@ -1359,6 +1362,16 @@ fn ability_matches_cost_mod_filter(
     }
 }
 
+/// The one thing it names, if it doesn't leave a choice.
+pub(crate) fn one_thing(target: &CostObjectTarget, source: ObjectId) -> Option<ObjectId> {
+    match target {
+        CostObjectTarget::SelfObj => Some(source),
+        // CR 201.5a: never what has the ability instead.
+        CostObjectTarget::Giver { id } => Some(ObjectId::unpacked(*id)),
+        CostObjectTarget::Filter { .. } => None,
+    }
+}
+
 fn resolve_cost_object_candidates_cached(
     state: &GameState,
     payer: PlayerId,
@@ -1369,14 +1382,16 @@ fn resolve_cost_object_candidates_cached(
     cache: &LayerCache,
 ) -> Vec<ObjectId> {
     match target {
-        CostObjectTarget::SelfObj => {
-            if state.object(source).is_some_and(|o| {
-                default_zone.is_empty() || default_zone.contains(ZoneMask::from_zone(o.zone))
-            }) {
-                vec![source]
-            } else {
-                Vec::new()
-            }
+        CostObjectTarget::SelfObj | CostObjectTarget::Giver { .. } => {
+            let there = |id: &ObjectId| {
+                state.object(*id).is_some_and(|o| {
+                    default_zone.is_empty() || default_zone.contains(ZoneMask::from_zone(o.zone))
+                })
+            };
+            one_thing(target, source)
+                .into_iter()
+                .filter(there)
+                .collect()
         }
         CostObjectTarget::Filter { filter } => {
             let mut f = (**filter).clone();
@@ -1408,7 +1423,11 @@ pub(crate) fn cant_sacrifice_object_cached(
     is_mana_ab: bool,
     cache: &LayerCache,
 ) -> bool {
+    // CR 701.21a: only what they control. An Equipment can be on somebody else's creature.
     let ctx = EvalContext::new(payer).with_board(BoardView::Cached(cache));
+    if effective_controller_for_object(state, target, &ctx).is_some_and(|who| who != payer) {
+        return true;
+    }
 
     // Check RuleMod::CantPayLifeOrSacrificeForCosts
     if let Some(ep) = cache.player(payer) {
@@ -3740,6 +3759,9 @@ fn can_pay_single_cost_with_ctx_cached(
         CostDef::UnattachSelf => state
             .object(source)
             .is_some_and(|o| o.attached_to.is_some()),
+        CostDef::UnattachGiver { id } => state
+            .object(ObjectId::unpacked(*id))
+            .is_some_and(|o| o.attached_to.is_some()),
         CostDef::ChooseCreatureType
         | CostDef::ChooseNumberBetween { .. }
         | CostDef::ChooseFromKeywordList { .. } => true,
@@ -3958,6 +3980,9 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
             CostDef::ExertSelf | CostDef::Loyalty { .. } | CostDef::UnattachSelf => {
                 push_unique_oid(&mut out.keep_on_battlefield, source);
             }
+            CostDef::UnattachGiver { id } => {
+                push_unique_oid(&mut out.keep_on_battlefield, ObjectId::unpacked(*id));
+            }
             CostDef::UnattachOther { from_self, .. } => {
                 if *from_self {
                     push_unique_oid(&mut out.keep_on_battlefield, source);
@@ -4064,9 +4089,9 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                     if let Some(host) = state.object(source).and_then(|o| o.attached_to) {
                         push_unique_oid(&mut out.keep_on_battlefield, host);
                     }
-                } else if matches!(target, CostObjectTarget::SelfObj) {
+                } else if let Some(id) = one_thing(target, source) {
                     // Self-sacrifice without TapSelf allows tapping self for mana before sacrificing it.
-                    push_unique_oid(&mut out.keep_on_battlefield, source);
+                    push_unique_oid(&mut out.keep_on_battlefield, id);
                 } else if *one_or_more || (!*sacrifice_all && up_to.is_none()) {
                     let need = if *one_or_more {
                         1
@@ -4117,8 +4142,8 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                 ..
             } => {
                 if *zone == Zone::Battlefield && !*from_top {
-                    if matches!(target, Some(CostObjectTarget::SelfObj)) {
-                        push_unique_oid(&mut out.keep_on_battlefield, source);
+                    if let Some(id) = target.as_ref().and_then(|t| one_thing(t, source)) {
+                        push_unique_oid(&mut out.keep_on_battlefield, id);
                     } else {
                         let cands: SmallVec<[ObjectId; 8]> = match target {
                             Some(t) => resolve_cost_object_candidates_cached(
@@ -4186,8 +4211,8 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                 }
             }
             CostDef::ReturnToHand { count, target } => {
-                if matches!(target, CostObjectTarget::SelfObj) {
-                    push_unique_oid(&mut out.keep_on_battlefield, source);
+                if let Some(id) = one_thing(target, source) {
+                    push_unique_oid(&mut out.keep_on_battlefield, id);
                 } else {
                     let need = evaluate_amount(state, count, &ctx).max(0) as usize;
                     if need > 0 {
@@ -4226,8 +4251,8 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                 one_or_more,
                 ..
             } => {
-                if matches!(from, CostObjectTarget::SelfObj) {
-                    push_unique_oid(&mut out.keep_on_battlefield, source);
+                if let Some(id) = one_thing(from, source) {
+                    push_unique_oid(&mut out.keep_on_battlefield, id);
                 } else {
                     let need = if *one_or_more {
                         1
@@ -4278,8 +4303,8 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
             CostDef::PutCounters { count, on, .. } => {
                 let amt = evaluate_amount(state, count, &ctx).max(0);
                 if amt > 0 {
-                    if matches!(on, CostObjectTarget::SelfObj) {
-                        push_unique_oid(&mut out.keep_on_battlefield, source);
+                    if let Some(id) = one_thing(on, source) {
+                        push_unique_oid(&mut out.keep_on_battlefield, id);
                     } else {
                         let cands: SmallVec<[ObjectId; 8]> = resolve_cost_object_candidates_cached(
                             state,
@@ -4305,8 +4330,8 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                 target,
             } => {
                 if *from == Zone::Battlefield {
-                    if matches!(target, Some(CostObjectTarget::SelfObj)) {
-                        push_unique_oid(&mut out.keep_on_battlefield, source);
+                    if let Some(id) = target.as_ref().and_then(|t| one_thing(t, source)) {
+                        push_unique_oid(&mut out.keep_on_battlefield, id);
                     } else {
                         let need = evaluate_amount(state, count, &ctx).max(0) as usize;
                         if need > 0 {
@@ -4564,7 +4589,7 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
                     .collect();
                 return Some((CostSelectionKind::Sacrifice, cands, 1, 1));
             }
-            if matches!(target, CostObjectTarget::SelfObj) || *sacrifice_all {
+            if one_thing(target, source).is_some() || *sacrifice_all {
                 return None;
             }
             let exclude_self = self_ctx.excludes_self_in_zone(Zone::Battlefield, Some(target));
@@ -4599,7 +4624,11 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
             random,
             ..
         } => {
-            if *random || matches!(target, Some(CostObjectTarget::SelfObj)) {
+            if *random
+                || target
+                    .as_ref()
+                    .is_some_and(|t| one_thing(t, source).is_some())
+            {
                 return None;
             }
             let exclude_self = self_ctx.excludes_self_in_zone(Zone::Hand, target.as_ref());
@@ -4675,7 +4704,7 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
             Some((kind, cands, min, max))
         }
         CostDef::ReturnToHand { count, target } => {
-            if matches!(target, CostObjectTarget::SelfObj) {
+            if one_thing(target, source).is_some() {
                 return None;
             }
             let exclude_self = self_ctx.excludes_self_in_zone(Zone::Battlefield, Some(target));
@@ -4744,7 +4773,7 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
             one_or_more,
             ..
         } => {
-            if matches!(from, CostObjectTarget::SelfObj) || *remove_all {
+            if one_thing(from, source).is_some() || *remove_all {
                 return None;
             }
             let cands_with_avail: Vec<(ObjectId, u32)> = resolve_cost_object_candidates_cached(
@@ -4839,7 +4868,7 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
         }
         // "Blight 1": which creature gets it.
         CostDef::PutCounters { count, on, .. } => {
-            if matches!(on, CostObjectTarget::SelfObj) || evaluate_amount(state, count, &ctx) <= 0 {
+            if one_thing(on, source).is_some() || evaluate_amount(state, count, &ctx) <= 0 {
                 return None;
             }
             let there = ZoneMask::BATTLEFIELD;
@@ -4869,7 +4898,10 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
             count,
             target,
         } => {
-            if matches!(target, Some(CostObjectTarget::SelfObj)) {
+            if target
+                .as_ref()
+                .is_some_and(|t| one_thing(t, source).is_some())
+            {
                 return None;
             }
             let there = ZoneMask::from_zone(*from);
@@ -6837,18 +6869,22 @@ pub fn execute_non_mana_cost_step(
             }
             Ok(CostStepOutcome::Paid)
         }
-        CostDef::UnattachSelf => {
-            let Some(host) = state.object(source).and_then(|o| o.attached_to) else {
+        CostDef::UnattachSelf | CostDef::UnattachGiver { .. } => {
+            let which = match cost {
+                CostDef::UnattachGiver { id } => ObjectId::unpacked(*id),
+                _ => source,
+            };
+            let Some(host) = state.object(which).and_then(|o| o.attached_to) else {
                 return Err(EngineError::IllegalAction("not attached".into()));
             };
-            if let Some(o) = state.object_mut(source) {
+            if let Some(o) = state.object_mut(which) {
                 o.attached_to = None;
             }
             state.mark_dirty(DirtyMask::TOPOLOGY);
             emit_event(
                 state,
                 AtomicEventKind::AttachmentChanged {
-                    attachment: source,
+                    attachment: which,
                     host,
                     attached: false,
                 },

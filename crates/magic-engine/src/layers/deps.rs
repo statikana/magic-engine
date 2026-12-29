@@ -509,7 +509,7 @@ fn op_is_fast_path_safe(layer: Layer, op: &LayerOpKind<'_>) -> bool {
             | LayerMod::ProtectionFromChosenPlayer
             | LayerMod::ProtectionFromChosenCardType
             | LayerMod::CopyKeywordsFromExiled { .. } => layer == Layer::Layer6,
-            LayerMod::GrantAbility { ability } => {
+            LayerMod::GrantAbility { ability, .. } => {
                 layer == Layer::Layer6 && matches!(ability.as_ref(), AbilityDef::Keyword(_))
             }
             LayerMod::SetController { .. }
@@ -581,7 +581,7 @@ fn writes_for_effect(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
             | LayerMod::CopyKeywordsFromExiled { .. } => {
                 BoardFieldsMask::ABILITIES_GRANT | BoardFieldsMask::ABILITIES_STATE
             }
-            LayerMod::GrantAbility { ability } => {
+            LayerMod::GrantAbility { ability, .. } => {
                 if matches!(ability.as_ref(), AbilityDef::Keyword(_)) {
                     BoardFieldsMask::ABILITIES_GRANT
                 } else {
@@ -2315,7 +2315,10 @@ pub fn apply_layer_effect<'a>(
                     }
                 }
             }
-            LayerMod::GrantAbility { ability } => {
+            LayerMod::GrantAbility {
+                ability,
+                names_giver,
+            } => {
                 let inline_origin = match item.provenance.origin {
                     StaticGrantOrigin::Innate => ReplacementGrantOrigin::StaticAbility,
                     StaticGrantOrigin::TimedEffect => ReplacementGrantOrigin::TimedEffect,
@@ -2342,7 +2345,11 @@ pub fn apply_layer_effect<'a>(
                             }
                             AbilityDef::Static(st) => {
                                 let entry = GrantedAbilityEntry::Inline {
-                                    ability: Box::new((**ability).clone()),
+                                    ability: Box::new(crate::giver::given(
+                                        ability,
+                                        *names_giver,
+                                        item.source_id,
+                                    )),
                                     is_mana: false,
                                     grant_source: item.source_id,
                                     grant_controller: ctrl,
@@ -2407,7 +2414,11 @@ pub fn apply_layer_effect<'a>(
                                     keyword: None,
                                     keyword_param: None,
                                     granted_ability: Some(GrantedAbilityEntry::Inline {
-                                        ability: Box::new((**ability).clone()),
+                                        ability: Box::new(crate::giver::given(
+                                            ability,
+                                            *names_giver,
+                                            item.source_id,
+                                        )),
                                         is_mana: act.is_mana,
                                         grant_source: item.source_id,
                                         grant_controller: ctrl,
@@ -2435,7 +2446,11 @@ pub fn apply_layer_effect<'a>(
                                     keyword: None,
                                     keyword_param: None,
                                     granted_ability: Some(GrantedAbilityEntry::Inline {
-                                        ability: Box::new((**ability).clone()),
+                                        ability: Box::new(crate::giver::given(
+                                            ability,
+                                            *names_giver,
+                                            item.source_id,
+                                        )),
                                         is_mana: false,
                                         grant_source: item.source_id,
                                         grant_controller: ctrl,

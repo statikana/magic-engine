@@ -7553,6 +7553,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(granted_rep_ab),
                         },
                         active_in_zone: None,
@@ -9897,6 +9898,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(rep_ability(ReplacementDef {
                                     replaces: zc_to(Zone::Battlefield, true),
                                     with: ReplacementWith::ZoneChange {
@@ -9929,6 +9931,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(rep_ability(ReplacementDef {
                                     replaces: zc_to(Zone::Battlefield, false),
                                     with: ReplacementWith::ZoneChange {
@@ -10055,6 +10058,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(rep_ability(ReplacementDef {
                                     replaces: zc_to(Zone::Battlefield, true),
                                     with: ReplacementWith::ZoneChange {
@@ -10089,6 +10093,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(rep_ability(ReplacementDef {
                                     replaces: zc_to(Zone::Battlefield, false),
                                     with: ReplacementWith::ZoneChange {
@@ -10487,6 +10492,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(rep_ability(ReplacementDef {
                                 replaces: zc_to(Zone::Battlefield, false),
                                 with: ReplacementWith::ZoneChange {
@@ -10575,6 +10581,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(AbilityDef::Static(StaticAbility {
                                 static_def: StaticDef {
                                     body: StaticBody::Continuous {
@@ -10588,6 +10595,7 @@ mod tests {
                                             }),
                                         },
                                         modifier: LayerMod::GrantAbility {
+                                            names_giver: false,
                                             ability: Box::new(rep_ability(ReplacementDef {
                                                 replaces: zc_to(Zone::Battlefield, false),
                                                 with: ReplacementWith::ZoneChange {
@@ -10645,6 +10653,7 @@ mod tests {
                     ..Default::default()
                 }),
                 modifier: LayerMod::GrantAbility {
+                    names_giver: false,
                     ability: Box::new(rep_ability(ReplacementDef {
                         replaces: zc_to(Zone::Battlefield, true),
                         with: ReplacementWith::ZoneChange {
@@ -10681,6 +10690,7 @@ mod tests {
                     ..Default::default()
                 }),
                 modifier: LayerMod::GrantAbility {
+                    names_giver: false,
                     ability: Box::new(rep_ability(ReplacementDef {
                         replaces: zc_to(Zone::Battlefield, false),
                         with: ReplacementWith::ZoneChange {
@@ -10872,6 +10882,7 @@ mod tests {
                     layer: Layer::Layer5,
                     affected: ContinuousTarget::Objects(smallvec::smallvec![host_b]),
                     modifier: LayerMod::GrantAbility {
+                        names_giver: false,
                         ability: Box::new(AbilityDef::Static(StaticAbility {
                             static_def: StaticDef {
                                 body: StaticBody::Continuous {
@@ -10885,6 +10896,7 @@ mod tests {
                                         }),
                                     },
                                     modifier: LayerMod::GrantAbility {
+                                        names_giver: false,
                                         ability: Box::new(rep_ability(ReplacementDef {
                                             replaces: zc_to(Zone::Battlefield, false),
                                             with: ReplacementWith::ZoneChange {

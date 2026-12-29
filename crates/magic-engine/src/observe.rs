@@ -1348,6 +1348,7 @@ mod tests {
                 p0_bear_bf
             ]),
             modifier: magic_ir::LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
                         body: StaticBody::HandVisibility {
@@ -1379,6 +1380,7 @@ mod tests {
                 p0_bear_bf
             ]),
             modifier: magic_ir::LayerMod::GrantAbility {
+                names_giver: false,
                 ability: Box::new(AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
                         body: StaticBody::TopOfLibraryVisibility {

@@ -15,6 +15,11 @@ use crate::value::{Amount, Condition, PlayerRef, Ref};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Selector {
     SelfObj,
+    /// See [`Ref::Giver`].
+    Giver {
+        #[serde(default)]
+        id: u64,
+    },
     Binding {
         name: String,
     },

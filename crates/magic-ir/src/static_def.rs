@@ -137,6 +137,9 @@ pub enum LayerMod {
     AddChosenColor,
     GrantAbility {
         ability: Box<AbilityDef>,
+        /// Whether it has a [`Ref::Giver`](crate::value::Ref::Giver) in it that has to be filled in.
+        #[serde(default)]
+        names_giver: bool,
     },
     ProtectionFromChosenColor {
         #[serde(default)]

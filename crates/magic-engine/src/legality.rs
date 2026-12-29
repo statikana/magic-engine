@@ -42,6 +42,8 @@ use crate::targets::{
 
 #[derive(Debug, Clone)]
 pub struct ResolvedActivatedAbility<'a> {
+    /// What gives it, when something else does.
+    pub given_by: Option<ObjectId>,
     pub ability_index: u16,
     pub ability: Cow<'a, magic_ir::ActivatedAbility>,
     pub source_card_def: CardDefId,
@@ -2077,6 +2079,7 @@ pub(crate) fn resolve_activated_abilities_cached<'a>(
                     _ => continue,
                 };
                 out.push(ResolvedActivatedAbility {
+                    given_by: None,
                     ability_index,
                     ability,
                     source_card_def: ab_ref.card_def,
@@ -2131,6 +2134,7 @@ pub(crate) fn resolve_activated_abilities_cached<'a>(
                             _ => continue,
                         };
                         out.push(ResolvedActivatedAbility {
+                            given_by: None,
                             ability_index,
                             ability,
                             source_card_def: *card_def,
@@ -2143,6 +2147,7 @@ pub(crate) fn resolve_activated_abilities_cached<'a>(
                 GrantedAbilityEntry::Inline {
                     ability,
                     is_mana,
+                    grant_source,
                     grant_card_def,
                     source_face_index,
                     ..
@@ -2168,6 +2173,7 @@ pub(crate) fn resolve_activated_abilities_cached<'a>(
                         _ => continue,
                     };
                     out.push(ResolvedActivatedAbility {
+                        given_by: *grant_source,
                         ability_index,
                         ability: resolved,
                         source_card_def: grant_card_def.unwrap_or(obj.card_def),
@@ -3565,6 +3571,7 @@ mod tests {
                                 }),
                             },
                             modifier: LayerMod::GrantAbility {
+                                names_giver: false,
                                 ability: Box::new(AbilityDef::Activated(ActivatedAbility {
                                     id: "granted_two".into(),
                                     cost: vec![],
@@ -6691,6 +6698,7 @@ mod tests {
                             }),
                         },
                         modifier: magic_ir::LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(AbilityDef::Activated(magic_ir::ActivatedAbility {
                                 id: "granted_ping".into(),
                                 cost: vec![],

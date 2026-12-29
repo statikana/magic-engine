@@ -22,7 +22,7 @@ use magic_ir::{
 };
 
 use crate::lexer::tokenize;
-use crate::normalize::split_sentences;
+use crate::normalize::{GIVER, NormalizedSentence, split_sentences};
 use crate::parser::cost::{
     is_cast_payable_cost, is_spell_alt_cost_compatible, lookup_counter_id,
     parse_additional_cost_sentence, parse_cost_list, parse_cost_modifier_sentence,
@@ -33,6 +33,7 @@ use crate::parser::filter::{
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
     parse_target_spec, singular_subtype,
 };
+use crate::parser::giver;
 use crate::parser::it::{Need, Word};
 use crate::parser::keyword::{get_keyword_spec, is_known_keyword, make_empty_kw_def};
 use crate::parser::trigger::{
@@ -2412,11 +2413,15 @@ fn parse_granted_activated_ability(
     let t = trim_sentence(&norm);
     let cp = ctx.interner.checkpoint();
     let (cost_str, eff_str) = t.split_once(':')?;
+    let mut reading = giver::Reading::new();
     let cost_defs = if let Some(loy) = parse_bracketed_loyalty_cost(cost_str) {
         vec![loy]
     } else {
-        let cparse = parse_cost_list(cost_str.trim(), 0, ctx);
-        if cparse.defs.is_empty() || !cparse.unparsed.is_empty() {
+        let mut cparse = parse_cost_list(giver::plain(cost_str).trim(), 0, ctx);
+        if cparse.defs.is_empty()
+            || !cparse.unparsed.is_empty()
+            || !reading.cost(&mut cparse.defs, cost_str)
+        {
             ctx.interner.rollback(cp);
             return None;
         }
@@ -2472,7 +2477,13 @@ fn parse_granted_activated_ability(
         }
     }
 
-    let eff_parse = parse_effects(eff_body, 0, AbilityContext::Activated, None, ctx);
+    let mut eff_parse = parse_effects(
+        &giver::plain(eff_body),
+        0,
+        AbilityContext::Activated,
+        None,
+        ctx,
+    );
     let is_mana = eff_parse.unparsed.is_empty()
         && eff_parse.targets.is_empty()
         && !has_loyalty
@@ -2484,6 +2495,13 @@ fn parse_granted_activated_ability(
         return None;
     }
 
+    // When it can be activated never speaks of the giver.
+    let after = &eff_str.trim()[eff_body.len()..];
+    let clear = reading.effect(&mut eff_parse.steps, eff_body) && reading.nothing_in(after);
+    if !clear || !giver::plain_targets(&eff_parse.targets, eff_body) {
+        ctx.interner.rollback(cp);
+        return None;
+    }
     let timing = if is_mana {
         Timing::Mana
     } else if timing_sorcery {
@@ -2509,7 +2527,7 @@ fn parse_granted_activated_ability(
         activation_zones: ZoneMask::BATTLEFIELD,
         cost_keyword: None,
         intrinsic: false,
-        text: Some(norm),
+        text: Some(norm.replace(GIVER, ctx.face_name)),
         grant_condition: None,
         x_spend_colors: ColorMask::empty(),
         x_colored_only: false,
@@ -2525,7 +2543,7 @@ fn parse_granted_triggered_ability(
     let norm = replace_granted_self_refs(quoted);
     let t = trim_sentence(&norm);
     let cp = ctx.interner.checkpoint();
-    let trig_parse = match parse_trigger_header(t, 0, ctx) {
+    let trig_parse = match parse_trigger_header(&giver::plain(t), 0, ctx) {
         Some(p) => p,
         None => {
             ctx.interner.rollback(cp);
@@ -2554,8 +2572,22 @@ fn parse_granted_triggered_ability(
     } else {
         (eff_str.to_string(), false)
     };
-    let eff_parse = parse_effects(&eff_clean, 0, AbilityContext::Triggered, Some(&trig), ctx);
+    let mut eff_parse = parse_effects(
+        &giver::plain(&eff_clean),
+        0,
+        AbilityContext::Triggered,
+        Some(&trig),
+        ctx,
+    );
     if !statically_interpretable(&eff_parse, optional) {
+        ctx.interner.rollback(cp);
+        return None;
+    }
+    let mut reading = giver::Reading::new();
+    if !reading.nothing_in(&t[..eff_start.min(t.len())])
+        || !reading.effect(&mut eff_parse.steps, &eff_clean)
+        || !giver::plain_targets(&eff_parse.targets, &eff_clean)
+    {
         ctx.interner.rollback(cp);
         return None;
     }
@@ -2568,9 +2600,9 @@ fn parse_granted_triggered_ability(
         });
     }
     let text_norm = if t.ends_with(['.', '!', '?']) {
-        t.to_string()
+        t.replace(GIVER, ctx.face_name)
     } else {
-        format!("{t}.")
+        format!("{}.", t.replace(GIVER, ctx.face_name))
     };
 
     Some(TriggeredAbility {
@@ -2632,6 +2664,10 @@ fn parse_granted_abilities(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Gran
                     grants.push(GrantedItem::Ability(Box::new(AbilityDef::Activated(ab))));
                 } else if let Some(tr) = parse_granted_triggered_ability(q_no_comma, ctx) {
                     grants.push(GrantedItem::Ability(Box::new(AbilityDef::Triggered(tr))));
+                } else if q_clean.contains(GIVER) {
+                    // Nothing below has a word for it.
+                    ctx.interner.rollback(cp);
+                    return None;
                 } else if !q_clean.contains('"')
                     && let Some(items) = parse_sentence(q_clean, ctx)
                     && !items.is_empty()
@@ -3427,7 +3463,9 @@ fn parse_has_grant_tail(
         };
         return parse_has_grant_tail(left, affected, Some(&combined), ctx);
     }
-    if let Some(grants) = parse_granted_abilities(t, ctx) {
+    // Given to the card itself, its name is what has the ability.
+    let itself = (*affected == Affected::SelfObj).then(|| giver::plain(t));
+    if let Some(grants) = parse_granted_abilities(itself.as_deref().unwrap_or(t), ctx) {
         let mut out = Vec::new();
         let mut kw_ids: SmallVec<[KeywordId; 2]> = SmallVec::new();
         for g in grants {
@@ -3438,7 +3476,10 @@ fn parse_has_grant_tail(
                         wrap_layer_mod(
                             Layer::Layer6,
                             affected.clone(),
-                            LayerMod::GrantAbility { ability: ab },
+                            LayerMod::GrantAbility {
+                                names_giver: t.contains(GIVER) && giver::has_giver(&ab),
+                                ability: ab,
+                            },
                         ),
                         condition.cloned(),
                     ));
@@ -10585,6 +10626,24 @@ fn mean_the_host(items: &mut [StaticItem]) {
     }
 }
 
+/// "Enchanted creature can't attack. It loses all abilities and has "..."": what's in the quotes has to
+/// know that it isn't given to the Aura itself, where the Aura's name would be who has it.
+fn name_the_host(sentences: &mut [NormalizedSentence]) {
+    let mut host: Option<String> = None;
+    for s in sentences {
+        let body = s.text.trim();
+        if starts_with_ci(body, "enchanted ") || starts_with_ci(body, "equipped ") {
+            host = Some(body.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        } else if !starts_with_it(body) {
+            host = None;
+        } else if body.contains(GIVER)
+            && let (Some(host), Some(rest)) = (&host, strip_prefix_ci(body, "it "))
+        {
+            s.text = format!("{host} {rest}");
+        }
+    }
+}
+
 fn starts_with_it(s: &str) -> bool {
     ["it ", "it's ", "its "]
         .iter()
@@ -10614,7 +10673,7 @@ fn assign_granted_ids(items: &mut [StaticItem]) {
     for item in items.iter_mut() {
         if let StaticItem::Static(def) = item
             && let StaticBody::Continuous {
-                modifier: LayerMod::GrantAbility { ability },
+                modifier: LayerMod::GrantAbility { ability, .. },
                 ..
             } = &mut def.body
             && let AbilityDef::Activated(ab) = ability.as_mut()
@@ -10661,10 +10720,11 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
         }
     }
 
-    let sentences = split_sentences(text, offset);
+    let mut sentences = split_sentences(text, offset);
     if sentences.is_empty() {
         return result;
     }
+    name_the_host(&mut sentences);
 
     let mut i = 0usize;
     let mut about_the_host = false;

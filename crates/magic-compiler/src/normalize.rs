@@ -1175,10 +1175,29 @@ fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+/// The card's own name inside quotes, for as long as the parser keeps it apart from "this creature"
+/// (`parser::giver`). One byte, like "~", so that every span stays right.
+pub(crate) const GIVER: char = '\u{1}';
+
+/// Whether what follows is in quotes and means the card. "Each Garruk you control" is a kind of
+/// thing, and "named Rat Colony" a name.
+fn is_giver(before: &str) -> bool {
+    let quoted = before.chars().fold(false, |open, c| match c {
+        '"' => !open,
+        '“' => true,
+        '”' => false,
+        _ => open,
+    });
+    let kind = ["a", "an", "each", "another", "other", "named"];
+    quoted && !kind.iter().any(|w| ends_with_ci_word(before, w))
+}
+
+/// `own`: what the card's name becomes in quotes.
 fn replace_name_occurrences<'a>(
     text: &'a str,
     sorted_names: &[String],
     full_name: &str,
+    own: char,
 ) -> Cow<'a, str> {
     let mut out: Cow<'a, str> = Cow::Borrowed(text);
     for n in sorted_names {
@@ -1214,7 +1233,11 @@ fn replace_name_occurrences<'a>(
 
             rebuilt.push_str(&out[pos..idx]);
             if ok_left && ok_right && !is_named {
-                rebuilt.push('~');
+                rebuilt.push(if own != '~' && is_giver(&out[..idx]) {
+                    own
+                } else {
+                    '~'
+                });
             } else {
                 rebuilt.push_str(n);
             }
@@ -1325,7 +1348,7 @@ fn add_character_legend_fallback_names(
     let stripped = strip_reminder_text_cow(face_oracle_text);
     let mut sorted = names.clone();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.encode_utf16().count()));
-    let remaining = replace_name_occurrences(&stripped, &sorted, name);
+    let remaining = replace_name_occurrences(&stripped, &sorted, name, '~');
 
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.len() < 2 {
@@ -1645,8 +1668,13 @@ fn normalize_self_pronouns_outside_quotes(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn replace_self_references_with_names(line: &str, name: &str, sorted_names: &[String]) -> String {
-    let out = replace_name_occurrences(line, sorted_names, name);
+fn replace_self_references_with_names(
+    line: &str,
+    name: &str,
+    sorted_names: &[String],
+    own: char,
+) -> String {
+    let out = replace_name_occurrences(line, sorted_names, name, own);
     let out2 = replace_this_self_references(&out);
     normalize_self_pronouns_outside_quotes(&out2).into_owned()
 }
@@ -1659,7 +1687,7 @@ pub fn replace_self_references(
 ) -> String {
     let mut sorted_names = self_names(name, is_character_legend, face_oracle_text);
     sorted_names.sort_by_key(|n| std::cmp::Reverse(n.encode_utf16().count()));
-    replace_self_references_with_names(line, name, &sorted_names)
+    replace_self_references_with_names(line, name, &sorted_names, '~')
 }
 
 fn is_saga_roman_list(low: &str) -> bool {
@@ -1928,6 +1956,24 @@ pub fn split_quoted_sentence_endings(sentences: &[NormalizedSentence]) -> Vec<No
 
 /// Normalizes a face's rules text into lines and sentences with UTF-8 byte spans.
 pub fn normalize_face(name: &str, rules_text: &str, is_character_legend: bool) -> NormalizedFace {
+    normalize_face_with(name, rules_text, is_character_legend, '~')
+}
+
+/// The same with [`GIVER`] for the card's own name in quotes.
+pub(crate) fn normalize_face_with_giver(
+    name: &str,
+    rules_text: &str,
+    is_character_legend: bool,
+) -> NormalizedFace {
+    normalize_face_with(name, rules_text, is_character_legend, GIVER)
+}
+
+fn normalize_face_with(
+    name: &str,
+    rules_text: &str,
+    is_character_legend: bool,
+    own: char,
+) -> NormalizedFace {
     let mut lines = Vec::new();
     let mut parts: Vec<String> = Vec::new();
     let mut offset: u32 = 0;
@@ -1937,7 +1983,7 @@ pub fn normalize_face(name: &str, rules_text: &str, is_character_legend: bool) -
 
     for (raw_index, raw) in rules_text.split('\n').enumerate() {
         let stripped = strip_reminder_text_cow(raw);
-        let text = replace_self_references_with_names(&stripped, name, &sorted_names);
+        let text = replace_self_references_with_names(&stripped, name, &sorted_names, own);
         // The comma belongs to the sentence around it: with "This token can't block," where X is ...
         let text = text.replace(",\" ", "\", ");
         if text.is_empty() {

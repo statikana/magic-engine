@@ -20,6 +20,23 @@ pub struct ObjectId {
     pub generation: u32,
 }
 
+impl ObjectId {
+    /// As the card language keeps it in `Ref::Giver`, where 0 is nobody.
+    pub(crate) fn packed(self) -> u64 {
+        ((u64::from(self.index) << 32) | u64::from(self.generation)).wrapping_add(1)
+    }
+
+    pub fn unpacked(id: u64) -> Self {
+        let Some(id) = id.checked_sub(1) else {
+            return crate::state::NONE_OBJECT_ID;
+        };
+        Self {
+            index: (id >> 32) as u32,
+            generation: id as u32,
+        }
+    }
+}
+
 /// Identifier for an item on the stack (spell or activated/triggered ability).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,

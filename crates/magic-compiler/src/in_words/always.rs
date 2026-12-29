@@ -550,7 +550,7 @@ impl Words<'_> {
             LayerMod::AddChosenColor => {
                 format!("{it} is the chosen color in addition to its other colors")
             }
-            LayerMod::GrantAbility { ability } => {
+            LayerMod::GrantAbility { ability, .. } => {
                 let mut inside = Words::new(self.db);
                 inside.depth = self.depth + 1;
                 format!("{} \"{}\"", gets(it, "have"), inside.ability(ability))

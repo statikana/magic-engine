@@ -7867,6 +7867,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(AbilityDef::Triggered(self_dies_trigger.clone())),
                         },
                         active_in_zone: None,
@@ -7961,6 +7962,7 @@ mod tests {
                             }),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(AbilityDef::Triggered(self_ltb_trigger)),
                         },
                         active_in_zone: None,
@@ -8357,6 +8359,7 @@ mod tests {
                                     }),
                                 },
                                 modifier: LayerMod::GrantAbility {
+                                    names_giver: false,
                                     ability: Box::new(AbilityDef::Triggered(trig)),
                                 },
                                 active_in_zone: None,
@@ -8529,6 +8532,7 @@ mod tests {
                             filter: Box::new(host_filter.clone()),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(act_ability),
                         },
                         active_in_zone: None,
@@ -8551,6 +8555,7 @@ mod tests {
                             filter: Box::new(host_filter),
                         },
                         modifier: LayerMod::GrantAbility {
+                            names_giver: false,
                             ability: Box::new(AbilityDef::Triggered(make_dies_trig(true, 1))),
                         },
                         active_in_zone: None,

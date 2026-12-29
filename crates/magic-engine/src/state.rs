@@ -730,6 +730,15 @@ pub struct LkiSnapshot {
     pub token_spec: Option<Arc<TokenSpec>>,
 }
 
+/// An ability its source was given in quotes. It's found by its text (`CardDatabase::quoted`) when
+/// the source doesn't have it anymore: a Clue is sacrificed for it, and so is a Blazing Torch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenAbility {
+    pub text: String,
+    /// What gave it, if it points back at that (CR 201.5a).
+    pub by: Option<ObjectId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackChoices {
     pub modes: SmallVec<[u16; 2]>,
@@ -768,9 +777,7 @@ pub struct StackChoices {
     pub did: Vec<crate::did::Did>,
     /// What it knows to have moved, and what that is now: by paying for it, or by what set it up.
     pub became: Vec<(ObjectId, ObjectId)>,
-    /// For an ability its source was given in quotes: its text, to find it by
-    /// (`CardDatabase::quoted`) when the source is gone, like a Clue that was sacrificed for it.
-    pub given_ability: Option<String>,
+    pub given_ability: Option<GivenAbility>,
 }
 
 impl Default for StackChoices {
@@ -1464,7 +1471,7 @@ pub struct CastingState {
     pub cast_option: Option<Box<CastOption>>,
     pub pre_cast_exile: Option<PreCastExileState>,
     /// See `StackChoices::given_ability`.
-    pub given_ability: Option<String>,
+    pub given_ability: Option<GivenAbility>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -3931,10 +3938,24 @@ impl GameState {
             }
         };
 
+        // An ability can point back at what gave it (CR 201.5a), which may have gone to pay for it.
+        let by = |kind: &crate::triggers::TriggerSourceKind| match kind {
+            crate::triggers::TriggerSourceKind::Layer6Inline { grant_source, .. } => *grant_source,
+            _ => None,
+        };
+        let given = |g: &Option<GivenAbility>| g.as_ref().and_then(|g| g.by);
+        if let Some(id) = self.casting.as_ref().and_then(|c| given(&c.given_ability)) {
+            push_oid(&mut keep, id);
+        }
+
         for &id in &self.stack {
             push_oid(&mut keep, id);
         }
         for entry in &self.stack_entries {
+            let moved = entry.choices.became.iter().map(|(was, _)| *was);
+            for id in moved.chain(given(&entry.choices.given_ability)) {
+                push_oid(&mut keep, id);
+            }
             match &entry.kind {
                 StackEntryKind::Spell { object } => push_oid(&mut keep, *object),
                 StackEntryKind::Activated { source, lki, .. }
@@ -3961,6 +3982,9 @@ impl GameState {
 
         for (_, meta) in &self.stack_trigger_meta {
             push_oid(&mut keep, meta.source);
+            if let Some(id) = by(&meta.kind) {
+                push_oid(&mut keep, id);
+            }
             if let Some(eo) = meta.event_object {
                 push_oid(&mut keep, eo);
             }
@@ -4014,6 +4038,9 @@ impl GameState {
 
         for trig in &self.pending_triggers {
             push_oid(&mut keep, trig.source);
+            if let Some(id) = by(&trig.kind) {
+                push_oid(&mut keep, id);
+            }
             push_lki(&mut keep, &trig.source_lki);
             if let Some(eo) = trig.event_object {
                 push_oid(&mut keep, eo);
@@ -4026,6 +4053,9 @@ impl GameState {
 
         for rtrig in &self.pending_reflexive_triggers {
             push_oid(&mut keep, rtrig.source);
+            for (was, _) in &rtrig.became {
+                push_oid(&mut keep, *was);
+            }
             push_lki(&mut keep, &rtrig.source_lki);
             if let Some(eo) = rtrig.event_object {
                 push_oid(&mut keep, eo);

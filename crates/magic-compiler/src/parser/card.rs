@@ -24,7 +24,10 @@ use crate::input::{
 };
 use crate::intern::Interner;
 use crate::lexer::{Punct, TokenKind, tokenize};
-use crate::normalize::{NormalizedFace, NormalizedLine, normalize_face, split_sentences};
+use crate::normalize::{
+    GIVER, NormalizedFace, NormalizedLine, normalize_face, normalize_face_with_giver,
+    split_sentences,
+};
 use crate::parser::cost::{
     CostParse, is_cast_payable_cost, is_supported_optional_cost, lookup_counter_id,
     parse_additional_cost_sentence, parse_cost_list, parse_cost_modifier_sentence,
@@ -37,6 +40,7 @@ use crate::parser::effect::{
     statically_interpretable,
 };
 use crate::parser::filter::{FilterOpts, NullScope, parse_multi_or_object_phrase};
+use crate::parser::giver;
 use crate::parser::it;
 use crate::parser::keyword::{
     KeywordImplKind, get_keyword_spec, parse_keyword_line, starts_with_ci,
@@ -127,6 +131,8 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
         card_name: &str,
         interner: &mut Interner,
     ) -> Vec<AbilityDef> {
+        // Whoever gets it can't point back. `giver::settle` sees to that.
+        let ability_text = giver::plain(ability_text);
         let trimmed = ability_text.trim();
         if trimmed.is_empty() || self.depth.get() >= 2 {
             return Vec::new();
@@ -902,7 +908,7 @@ fn map_ability_wave4(ab: &mut AbilityDef, opts: Wave4RewriteOpts) {
                         LayerMod::SetBaseToughness { toughness } => {
                             map_amount_wave4(toughness, opts);
                         }
-                        LayerMod::GrantAbility { ability } => {
+                        LayerMod::GrantAbility { ability, .. } => {
                             map_ability_wave4(ability, opts);
                         }
                         _ => {}
@@ -1226,6 +1232,9 @@ fn has_ci_word_pair(s: &str, w1: &str, w2: &str) -> bool {
     toks.windows(2).any(|w| w[0].eq_ci(w1) && w[1].eq_ci(w2))
 }
 
+/// What `compile_quoted_ability` is told the card is called.
+const NAMES_OF_QUOTES: [&str; 5] = ["~", "Token", "Creature", "Artifact", "Emblem"];
+
 fn compile_single_face_with_quoted(
     raw_face: &RawFaceInput,
     all_faces: &[RawFaceInput],
@@ -1235,7 +1244,13 @@ fn compile_single_face_with_quoted(
 ) -> Result<FaceDef, CompileError> {
     let mut characteristics = build_characteristics(raw_face, interner);
     let is_char_legend = is_character_legend(&characteristics);
-    let norm = normalize_face(&raw_face.name, &raw_face.oracle_text, is_char_legend);
+    // An ability on its own has no name.
+    let is_quote = NAMES_OF_QUOTES.contains(&raw_face.name.as_str());
+    let norm = if is_quote {
+        normalize_face(&raw_face.name, &raw_face.oracle_text, is_char_legend)
+    } else {
+        normalize_face_with_giver(&raw_face.name, &raw_face.oracle_text, is_char_legend)
+    };
 
     // Battle — Control Point gate
     if characteristics.types.contains(CardTypeMask::BATTLE)
@@ -1800,7 +1815,7 @@ fn compile_single_face_with_quoted(
                 StaticDef {
                     body:
                         StaticBody::Continuous {
-                            modifier: LayerMod::GrantAbility { ability },
+                            modifier: LayerMod::GrantAbility { ability, .. },
                             ..
                         },
                     ..
@@ -1823,6 +1838,9 @@ fn compile_single_face_with_quoted(
     }
     if ctx.has_read_ahead {
         abilities.extend(super::static_def::where_to_start(&abilities));
+    }
+    if norm.text.contains(GIVER) {
+        giver::settle(&mut abilities, &norm.lines);
     }
 
     Ok(FaceDef {

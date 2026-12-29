@@ -7,7 +7,7 @@ use magic_ir::{
     SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
 };
 
-use super::{Words, name_of, raw, rest};
+use super::{GIVER, Words, name_of, raw, rest};
 
 const TYPES: [(CardTypeMask, &str); 12] = [
     (CardTypeMask::ARTIFACT, "artifact"),
@@ -679,6 +679,7 @@ impl Words<'_> {
     pub(super) fn thing(&self, r: &Ref) -> String {
         match r {
             Ref::SelfObj => "~".into(),
+            Ref::Giver { .. } => GIVER.into(),
             Ref::Target { index } => self.target(*index),
             Ref::Binding { name } => self.it(name),
             Ref::EventObject => format!("it⟨{}⟩", self.event.borrow()),
@@ -721,6 +722,7 @@ impl Words<'_> {
     pub(super) fn selector(&self, s: &Selector) -> String {
         match s {
             Selector::SelfObj => "~".into(),
+            Selector::Giver { .. } => GIVER.into(),
             Selector::Binding { name } => self.it(name),
             Selector::Target { index } => self.target(*index),
             Selector::All { filter } => format!("all {}", self.kind(filter, true)),
