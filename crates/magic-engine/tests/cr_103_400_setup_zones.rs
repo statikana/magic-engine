@@ -174,6 +174,15 @@ fn synth_cr103_london_mulligan_and_pregame_battlefield() {
         },
     )
     .unwrap();
+    // CR 103.6: each Leyline in an opening hand is a question; everybody says yes.
+    let yes = ChoiceAnswer::YesNo { value: true };
+    while let DecisionState::Prompt { .. } = drv.decision() {
+        let who = drv.session.current_actor().unwrap();
+        let say = (drv.session.legal_actions(who).into_iter())
+            .find(|a| matches!(a, Action::Answer { answer, .. } if *answer == yes))
+            .expect("a yes is legal");
+        drv.step(who, say).unwrap();
+    }
     let p1_leylines_on_bf = drv
         .session
         .state()

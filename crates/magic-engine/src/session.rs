@@ -1245,13 +1245,20 @@ impl MatchSession {
             None
         };
 
-        let decision = current_decision_state(&self.state);
+        let mut decision = current_decision_state(&self.state);
         let winner = match decision {
             DecisionState::GameOver { winner } => winner,
             _ => None,
         };
 
         let mut prompt = self.build_prompt_view(viewer);
+        // A question's words can name a card in somebody's hand: the decision hides them too.
+        if let (Some(pr), DecisionState::Prompt { request }) = (prompt.as_ref(), &mut decision)
+            && pr.is_redacted
+            && matches!(request, ChoiceRequest::YesNo { .. })
+        {
+            *request = pr.request.clone();
+        }
         let mut shown: Vec<ObjectId> = Vec::new();
         if let Some(pr) = prompt.as_mut()
             && viewer == Some(pr.chooser)
