@@ -1052,8 +1052,6 @@ pub struct DelayedInlineTriggerSpec {
     pub duration: DelayedInlineDuration,
     #[serde(default)]
     pub sub_trigger_index: Option<u16>,
-    #[serde(default)]
-    pub bind_subject_as_watched: bool,
 }
 
 /// Strongly-typed effect operation enum replacing TS's `Verb` + 150-field `EffectParams` bag.

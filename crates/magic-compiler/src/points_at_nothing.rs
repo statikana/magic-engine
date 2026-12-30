@@ -2,7 +2,9 @@
 //! an event that isn't about a thing, a +1/+1 counter for a spell. In a game that counts as nothing
 //! or as 0, without a word. So such a card isn't automatic.
 
-use magic_ir::{AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags, ZoneMask};
+use magic_ir::{
+    AbilityDef, Brings, CardTypeMask, EventKind, FaceDef, FilterFlags, ObjectFilter, ZoneMask,
+};
 use serde_json::{Value, json};
 
 use crate::intern::Interner;
@@ -252,6 +254,15 @@ impl Ability<'_> {
         let paid = self.cost.as_array().is_some_and(|all| all.iter().any(gone));
         if paid && how["protection_color"] == "chosen" {
             return Some("a color chosen for something that was sacrificed");
+        }
+        // "Choose a card exiled this way" isn't any card in exile.
+        let any_exiled = ObjectFilter {
+            zones: ZoneMask::EXILE,
+            ..Default::default()
+        };
+        let all = &subject["all"]["filter"];
+        if op == "exile" && serde_json::to_value(any_exiled).is_ok_and(|any| *all == any) {
+            return Some("chooses among all that's in exile");
         }
         if op == "putCounters" && how["copy_counters_from"] == *subject {
             return Some("puts its own counters on itself");
@@ -517,7 +528,7 @@ fn means_nobody(ability: &Value, has_event: bool) -> bool {
             Value::Object(m) if m.contains_key("trigger") && !has_event => walk(v, true, names),
             Value::Object(m) => {
                 let name = m.get("binding").and_then(|b| b["name"].as_str());
-                name.is_some_and(|n| !names.iter().any(|k| k == n))
+                name.is_some_and(|n| n != magic_ir::DAMAGED && !names.iter().any(|k| k == n))
                     || (!has_event && m.keys().any(|k| OF_AN_EVENT.contains(&k.as_str())))
                     || m.iter().any(|(k, x)| {
                         // "When you do": what was done is its event.

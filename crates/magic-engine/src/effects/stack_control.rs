@@ -458,6 +458,11 @@ pub(crate) fn exec_delayed_trigger(
         .map(|f| f.bindings.clone())
         .unwrap_or_default();
     let first_event = FirstEvent::of_this_ability(state);
+    // "When a creature dealt damage this way dies", and nothing was dealt any.
+    let only_these = delayed.is_some_and(|d| d.trigger.filter.watched_bound_object);
+    if only_these && watched.is_empty() {
+        return Ok(StepExecOutcome::Done);
+    }
 
     if let Some(payload) = delayed {
         let expiry = if payload.next_turn {

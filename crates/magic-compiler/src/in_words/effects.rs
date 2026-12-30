@@ -534,7 +534,8 @@ impl Words<'_> {
                         DelayedInlineDuration::UntilYourNextTurn => " ⟨until your next turn⟩",
                         DelayedInlineDuration::NextCombat => " ⟨in the next combat⟩",
                     };
-                    out += &mark(d.bind_subject_as_watched, &format!(" ⟨about {it}⟩"));
+                    let one = !matches!(s.subject, Selector::None);
+                    out += &mark(one, &format!(" ⟨about {it}⟩"));
                 }
                 out + &extra("delayed inline_delayed")
             }

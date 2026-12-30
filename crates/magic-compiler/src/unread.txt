@@ -81,7 +81,6 @@ CrewSaddleScope::both
 CrewSaddleScope::crew
 CrewSaddleScope::saddle
 DamagePreventionSpec.choose_source
-DelayedInlineTriggerSpec.bind_subject_as_watched
 DigSpec.choose_one_of_exiled
 DigSpec.destination_buckets
 DigSpec.keep_attacking

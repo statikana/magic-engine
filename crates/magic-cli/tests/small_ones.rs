@@ -784,3 +784,173 @@ fn a_saga_goes_on_one_by_one() {
     t.main(3);
     assert_eq!(lore(&t), 3);
 }
+
+// ---- 11. A creature dealt damage this way ---------------------------------------------------------------
+
+/// CR 603.7b: it waits for the rest of the turn, and only for the ones that were dealt damage.
+#[test]
+fn it_waits_until_what_was_damaged_dies() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "This spell deals 1 damage to target creature. When a creature dealt damage this way dies this \
+         turn, you gain 3 life.",
+    );
+    let hand = ["t_it", "t_kill", "t_bear", "t_bear", "t_kill"];
+    let cards = [spell, kill(), bear()];
+    let start = || {
+        let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let both = t.all(ME, "t_bear");
+        t.play(ME, "t_it", vec![object(both[0])]);
+        assert_eq!(
+            (t.count(ME, "t_bear"), t.life(ME)),
+            (2, 20),
+            "nothing has died"
+        );
+        (t, both)
+    };
+    let (mut t, both) = start();
+    t.play(ME, "t_kill", vec![object(both[1])]);
+    assert_eq!(t.life(ME), 20, "the other one");
+    t.play(ME, "t_kill", vec![object(both[0])]);
+    assert_eq!(t.life(ME), 23);
+
+    let (mut t, both) = start();
+    t.main(3);
+    t.play(ME, "t_kill", vec![object(both[0])]);
+    assert_eq!(t.life(ME), 20, "another turn");
+}
+
+/// "Whenever" is once for each of them, also when the damage itself kills them.
+#[test]
+fn each_of_the_damaged_ones() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "This spell deals 2 damage to each creature. Whenever a creature you control dealt damage this \
+         way dies this turn, you gain 1 life.",
+    );
+    let hand = ["t_it", "t_bear", "t_bear", "t_late", "t_kill"];
+    let late = creature("t_late", "Test Late", "3", "");
+    let cards = [spell, bear(), kill(), late];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!(
+        (t.count(THEM, "t_bear"), t.life(ME)),
+        (0, 22),
+        "both of mine"
+    );
+    t.play(ME, "t_late", vec![]);
+    let at = on(&t, ME, "t_late");
+    t.play(ME, "t_kill", vec![at]);
+    assert_eq!(t.life(ME), 22, "that one wasn't there");
+}
+
+/// "When that creature dies this turn" is about that one too.
+#[test]
+fn when_that_creature_dies() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "Target creature gets +1/+0 until end of turn. When that creature dies this turn, you gain 3 \
+         life.",
+    );
+    let hand = ["t_it", "t_kill", "t_kill", "t_bear", "t_bear"];
+    let mut t = Table::new(&[spell, kill(), bear()], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let both = t.all(ME, "t_bear");
+    t.play(ME, "t_it", vec![object(both[0])]);
+    t.play(ME, "t_kill", vec![object(both[1])]);
+    assert_eq!(t.life(ME), 20);
+    t.play(ME, "t_kill", vec![object(both[0])]);
+    assert_eq!(t.life(ME), 23);
+}
+
+/// "When that token leaves the battlefield", without "this turn", waits for as long as it's there.
+#[test]
+fn it_waits_longer_than_the_turn() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "Create a 1/1 white Soldier creature token. When that token leaves the battlefield, you gain 3 \
+         life.",
+    );
+    let mut t = table(&[spell, kill()], &[&["t_it", "t_kill"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(3);
+    let token = t.drv.session.state().player(ME).unwrap().battlefield[0];
+    t.play(ME, "t_kill", vec![object(token)]);
+    assert_eq!((t.tokens(ME), t.life(ME)), (0, 23));
+}
+
+/// "Tap that creature" is about it also when the damage was prevented, "dealt damage this way" isn't.
+#[test]
+fn what_was_prevented_was_not_dealt() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "This spell deals 1 damage to target creature. Tap that creature. When a creature dealt damage \
+         this way dies this turn, you gain 3 life.",
+    );
+    let no = instant(
+        "t_no",
+        "Test No",
+        "Prevent all damage that would be dealt to target creature this turn.",
+    );
+    for (prevented, life) in [(true, 20), (false, 23)] {
+        let cards = [spell.clone(), no.clone(), kill()];
+        let hand = ["t_it", "t_no", "t_kill", "t_bear"];
+        let mut t = table(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        if prevented {
+            t.play(ME, "t_no", vec![object(bear)]);
+        }
+        t.play(ME, "t_it", vec![object(bear)]);
+        assert!(t.tapped(bear));
+        t.play(ME, "t_kill", vec![object(bear)]);
+        assert_eq!(t.life(ME), life, "prevented: {prevented}");
+    }
+}
+
+/// "If it has a counter on it" is about all that comes after it.
+#[test]
+fn its_condition_is_for_all_of_it() {
+    let spell = instant(
+        "t_it",
+        "Test It",
+        "Put a charge counter on target creature. When that creature dies, if it has a charge counter on \
+         it, you gain 3 life and create a 1/1 white Soldier creature token.",
+    );
+    let clean = instant(
+        "t_clean",
+        "Test Clean",
+        "Remove all counters from target creature.",
+    );
+    for (cleaned, life, tokens) in [(false, 23, 1), (true, 20, 0)] {
+        let cards = [spell.clone(), clean.clone(), kill()];
+        let hand = ["t_it", "t_clean", "t_kill", "t_bear"];
+        let mut t = table(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let bear = on(&t, ME, "t_bear");
+        t.play(ME, "t_it", vec![bear]);
+        if cleaned {
+            t.play(ME, "t_clean", vec![bear]);
+        }
+        t.play(ME, "t_kill", vec![bear]);
+        assert_eq!((t.life(ME), t.tokens(ME)), (life, tokens));
+    }
+}

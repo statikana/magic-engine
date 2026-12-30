@@ -19098,10 +19098,7 @@ fn detect_reflexive_event_filter(hdr: &str) -> Option<ReflexiveEventFilter> {
         || (low.contains("sacrifice") && low.contains("this way"))
     {
         Some(ReflexiveEventFilter::SacrificedThisWay)
-    } else if low.contains("died this way")
-        || low.contains("dies this way")
-        || low.contains("dealt damage this way dies")
-    {
+    } else if low.contains("died this way") || low.contains("dies this way") {
         Some(ReflexiveEventFilter::DiedThisWay)
     } else if low.contains("discarded this way")
         || (low.contains("discard") && low.contains("this way"))
@@ -19136,7 +19133,6 @@ fn extract_reflexive_object_filter(
         " are discarded this way",
         " is sacrificed this way",
         " are sacrificed this way",
-        " dealt damage this way dies",
         " dies this way",
         " die this way",
         " died this way",
@@ -19296,6 +19292,7 @@ fn parse_delayed_trigger_sentence(
     let mut hdr_next_turn = false;
     let mut matched_hdr: Option<&str> = None;
     let mut trailing_phase_hit: Option<(TriggerDef, bool, &str)> = None;
+    let mut damaged = None;
     if dur_inline.is_none()
         && !starts_with_word_ci(trig_text, "at the beginning of")
         && !starts_with_word_ci(trig_text, "when ")
@@ -19360,6 +19357,24 @@ fn parse_delayed_trigger_sentence(
         let eff_rel = tp.effect_start.saturating_sub(trig_base) as usize;
         let _ = eff_rel;
         matched_hdr = Some(hdr);
+        let body_off = (trig_text.len() - body.len()) as u32;
+        (tr, body.trim(), trig_base + body_off)
+    } else if let Some((hdr, body)) = split_at_top_level_comma(trig_text)
+        && let Some((who, happens)) = hdr.split_once(" dealt damage this way ")
+        && state
+            .steps
+            .iter()
+            .any(|s| matches!(s.op, EffectOp::Damage { .. }))
+        && let Some(tp) = parse_trigger_header(
+            &format!("{who} {}, {body}", happens.trim_end_matches(" this turn")),
+            trig_base,
+            ctx,
+        )
+        && let Some(tr) = tp.trigger
+    {
+        // It hasn't died yet: that's for the rest of the turn (CR 603.7b), and only about these.
+        let name = magic_ir::DAMAGED.to_string();
+        damaged = Some(Selector::Binding { name });
         let body_off = (trig_text.len() - body.len()) as u32;
         (tr, body.trim(), trig_base + body_off)
     } else if state.last().is_some()
@@ -19473,6 +19488,29 @@ fn parse_delayed_trigger_sentence(
         if !ok || sub_state.steps.is_empty() {
             return false;
         }
+        // "Then choose a card exiled this way" isn't any card in exile.
+        let any_exiled = ObjectFilter {
+            zones: ZoneMask::EXILE,
+            ..Default::default()
+        };
+        let chooses_any = |s: &EffectStep| {
+            matches!(s.op, EffectOp::Exile { .. })
+                && matches!(&s.subject, Selector::All { filter } if **filter == any_exiled)
+        };
+        if sub_state.steps.iter().any(chooses_any) {
+            return false;
+        }
+        // "When that creature dies, if it has a counter on it, draw a card and create a token": the
+        // condition is for all of it.
+        let one_sentence = split_sentences(eff_text, 0).len() == 1;
+        if one_sentence && starts_with_word_ci(eff_text, "if") {
+            let gate = sub_state.steps[0].gate.clone();
+            for later in &mut sub_state.steps[1..] {
+                if later.gate.is_none() {
+                    later.gate.clone_from(&gate);
+                }
+            }
+        }
     }
     state.bind_counter = sub_state.bind_counter;
     let sub = EffectParse {
@@ -19492,7 +19530,9 @@ fn parse_delayed_trigger_sentence(
             || contains_word_ci(h, "them")
             || contains_word_ci(h, "those")
     });
-    let subj = if is_inline
+    let subj = if let Some(damaged) = damaged {
+        damaged
+    } else if is_inline
         && hdr_uses_it
         && let Some(r) = state.it()
     {
@@ -19502,6 +19542,18 @@ fn parse_delayed_trigger_sentence(
     };
 
     let mut trig = trig;
+    // "When that creature dies": only that one.
+    if !matches!(subj, Selector::None) {
+        trig.filter.watched_bound_object = true;
+        // Without "this turn" it waits as long as it takes (CR 603.7b).
+        let when = split_at_top_level_comma(trig_text).map_or(trig_text, |(hdr, _)| hdr);
+        if dur_inline.is_none() && !contains_word_ci(when, "this turn") {
+            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::NextThisTurn);
+        }
+        if trig.filter.object == Some(TriggerSubject::SelfObj) {
+            trig.filter.object = None;
+        }
+    }
     if trig.spell_delayed.is_none() {
         trig.spell_delayed = dur_inline.and_then(|d| match d {
             DelayedInlineDuration::ThisTurn => Some(magic_ir::SpellDelayedDuration::ThisTurn),
@@ -19516,7 +19568,6 @@ fn parse_delayed_trigger_sentence(
         Some(DelayedInlineTriggerSpec {
             duration: dur_inline.unwrap_or(DelayedInlineDuration::ThisTurn),
             sub_trigger_index: None,
-            bind_subject_as_watched: !matches!(subj, Selector::None),
         })
     } else {
         None

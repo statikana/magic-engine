@@ -673,6 +673,7 @@ impl Words<'_> {
         let bound = self.bound.borrow();
         match bound.iter().rev().find(|(n, _)| n == name) {
             Some((_, what)) => format!("it⟨{what}⟩"),
+            None if name == magic_ir::DAMAGED => "what was dealt damage this way".into(),
             None => format!("it⟨{name}?⟩"),
         }
     }
