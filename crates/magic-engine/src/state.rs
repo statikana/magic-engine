@@ -436,6 +436,10 @@ pub struct RareObjectState {
     pub kicked_tags: SmallVec<[String; 2]>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
+    /// When it last transformed: the ids the next thing on the stack and the next delayed trigger got
+    /// after that (CR 701.27g).
+    #[serde(default)]
+    pub transformed_before: Option<(StackItemId, u32)>,
 }
 
 impl RareObjectState {
@@ -493,6 +497,7 @@ impl RareObjectState {
             && self.kicked_tags.is_empty()
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
+            && self.transformed_before.is_none()
     }
 }
 
@@ -3505,6 +3510,12 @@ impl GameState {
         let ord = self.next_trigger_order;
         self.next_trigger_order += 1;
         ord
+    }
+
+    #[inline]
+    /// What the next thing on the stack and the next delayed trigger will be called: both only go up.
+    pub(crate) fn next_ids(&self) -> (StackItemId, u32) {
+        (StackItemId(self.next_stack_id), self.next_delayed_id)
     }
 
     #[inline]
