@@ -513,7 +513,9 @@ fn enumerate_cast_options_with_perms_cached(
             base_zone_allowed = obj.is_commander() && obj.owner == player;
         }
         Zone::Exile => {
-            if rare.is_some_and(|r| r.on_an_adventure) && obj.owner == player {
+            if rare.is_some_and(|r| r.on_an_adventure) && obj.owner == player
+                || may_cast_prepared(state, player, object, cache)
+            {
                 base_zone_allowed = true;
             } else if let Some(pe) = playable_exile {
                 base_zone_allowed = true;
@@ -563,6 +565,14 @@ fn enumerate_cast_options_with_perms_cached(
         face_opts.truncate(1);
         for face in &mut face_opts {
             face.face_index = 1;
+        }
+    }
+    if card.layout == CardLayout::Prepare
+        && let Some(only) = rare.and_then(|r| r.copiable.as_ref()?.face_index)
+    {
+        // The copy of a prepare spell isn't the creature (CR 723.3c).
+        for face in &mut face_opts {
+            face.face_index = only;
         }
     }
 
@@ -3019,6 +3029,20 @@ fn others_may_activate(state: &GameState, oid: ObjectId, cache: &LayerCache) -> 
         })
 }
 
+/// It's the prepare spell of something this player controls (CR 723.3c).
+fn may_cast_prepared(
+    state: &GameState,
+    player: PlayerId,
+    copy: ObjectId,
+    cache: &LayerCache,
+) -> bool {
+    let permanent = crate::prepared::belongs_to(state, copy);
+    permanent.is_some_and(|id| {
+        let seen = cache.get(id).map(|e| e.controller);
+        seen.or(state.object(id).map(|o| o.controller)) == Some(player)
+    })
+}
+
 /// Cards of other players that this one may play: "you may cast that card for as long as it remains
 /// exiled".
 fn cards_of_others(
@@ -3033,6 +3057,7 @@ fn cards_of_others(
             .rare(*id)
             .and_then(|r| r.playable_from_exile_by.as_ref());
         any || given.is_some_and(|p| p.player == player)
+            || may_cast_prepared(state, player, *id, cache)
     };
     let others = state.players().iter().filter(|p| p.id != player && !p.lost);
     let both = others.flat_map(|p| [(&p.exile, Zone::Exile), (&p.graveyard, Zone::Graveyard)]);

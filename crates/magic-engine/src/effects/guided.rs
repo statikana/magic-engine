@@ -94,6 +94,7 @@ fn do_one(state: &mut GameState, op: GuidedOp) -> Result<(), Stop> {
                 tapped: false,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             };
             let opts = zones::CreateTokenOptions {
                 created_by_source: source,

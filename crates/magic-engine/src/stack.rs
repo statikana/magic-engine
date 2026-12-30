@@ -297,7 +297,8 @@ const HOW_IT_WAS_CAST: ObjectFlags = ObjectFlags::FACE_DOWN
     .union(ObjectFlags::TRANSFORMED)
     .union(ObjectFlags::EVOKED)
     .union(ObjectFlags::BLITZED)
-    .union(ObjectFlags::DASHED);
+    .union(ObjectFlags::DASHED)
+    .union(ObjectFlags::PREPARED);
 
 /// CR 707.10: Copies a spell or ability on the stack.
 pub fn copy_stack_item(

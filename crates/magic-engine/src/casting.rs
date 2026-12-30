@@ -48,7 +48,7 @@ use crate::state::CastHow;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, CostSelectionKind, DirtyMask, EngineError, FaceDownKind, FaceDownSpec,
-    GameState, GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan,
+    GameObject, GameState, GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan,
     PendingNonManaCostStep, PendingPromptContext, PreCastExileState, PromptOwner, StackChoices,
     StackEntry, StackEntryKind,
 };
@@ -2618,11 +2618,17 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     p.noncreature_spells_cast_this_turn.saturating_add(1);
             }
 
+            // A copy that's cast is still a copy, and gone when it leaves the stack (CR 704.5e, 723.3c).
+            let is_copy = state.object(cs.object).is_some_and(GameObject::is_token);
+            if let Some(prepared) = crate::prepared::belongs_to(state, cs.object) {
+                crate::prepared::unprepare(state, prepared);
+            }
             let mut stack_item_id = StackItemId(0);
             if let Some(idx) = state.stack().iter().position(|&id| id == cs.object)
                 && let Some(se) = state.stack_entries_mut().get_mut(idx)
             {
                 stack_item_id = se.id;
+                se.choices.is_copy = is_copy;
                 se.targets = cs.targets.clone();
                 se.x_value = x_val;
                 se.paid_mana_colors = cs.paid_mana_colors;

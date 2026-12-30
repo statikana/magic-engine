@@ -169,3 +169,126 @@ fn disturb() {
     let it = t.on_table(ME, "t_it").unwrap();
     assert_eq!(t.size(it), (4, 4));
 }
+
+/// "Incubate 2" (CR 701.53a, 111.10i).
+fn incubator() -> RawCardInput {
+    card(
+        "t_incubate",
+        "Test Incubate",
+        "{0}",
+        "Sorcery",
+        "Incubate 2.",
+    )
+}
+
+fn copies_it(text: &str) -> RawCardInput {
+    card("t_copy", "Test Copy", "{0}", "Sorcery", text)
+}
+
+fn tokens(t: &Table) -> Vec<ObjectId> {
+    let state = t.drv.session.state();
+    let mut all = state.player(ME).unwrap().battlefield.clone();
+    all.retain(|&id| state.object(id).unwrap().is_token());
+    all
+}
+
+fn is_creature(t: &Table, id: ObjectId) -> bool {
+    let board = t.drv.session.state().evaluate_board();
+    let types = board.get(id).unwrap().types;
+    types.contains(magic_ir::CardTypeMask::CREATURE)
+}
+
+fn name(t: &Table, id: ObjectId) -> String {
+    magic_engine::world::name(t.drv.session.state(), id)
+}
+
+/// An Incubator token, and {2} each time.
+fn incubated(others: &[RawCardInput], hand: &[&str]) -> (Table, ObjectId) {
+    let gives = card("t_gives", "Test Gives", "{0}", "Sorcery", "Add {C}{C}.");
+    let mut cards = vec![incubator(), gives];
+    cards.extend_from_slice(others);
+    let hand = [&["t_incubate", "t_gives", "t_gives"], hand].concat();
+    let mut t = Table::new(&cards, &[&hand, &["t_incubate"]]);
+    t.main(1);
+    t.play(ME, "t_incubate", vec![]);
+    let token = tokens(&t)[0];
+    (t, token)
+}
+
+fn turn_over(t: &mut Table, token: ObjectId) {
+    t.play(ME, "t_gives", vec![]);
+    t.activate(ME, token, &[]);
+    t.finish();
+}
+
+#[test]
+fn an_incubator_token_turns_into_a_phyrexian() {
+    let (mut t, token) = incubated(&[], &[]);
+    assert_eq!(name(&t, token), "Incubator");
+    assert!(!is_creature(&t, token));
+    assert_eq!(t.offered(ME, token), [], "it costs {{2}}");
+    turn_over(&mut t, token);
+    assert!(is_creature(&t, token));
+    assert_eq!(name(&t, token), "Phyrexian");
+    assert_eq!(t.size(token), (2, 2), "with its counters");
+    t.play(ME, "t_gives", vec![]);
+    assert_eq!(
+        t.offered(ME, token),
+        [],
+        "the back doesn't say \"Transform\""
+    );
+}
+
+#[test]
+fn a_token_that_copies_an_incubator_has_both_sides() {
+    let text = "Create a token that's a copy of target artifact.";
+    let (mut t, token) = incubated(&[copies_it(text)], &["t_copy"]);
+    t.play(ME, "t_copy", vec![object(token)]);
+    let all = tokens(&t);
+    // Without counters it's 0/0 and dies as soon as it's a creature.
+    let other = *all.iter().find(|&&id| id != token).unwrap();
+    turn_over(&mut t, other);
+    assert_eq!(tokens(&t), [token]);
+}
+
+#[test]
+fn a_token_that_copies_the_phyrexian_has_it_up() {
+    let text = "Create a token that's a copy of target creature. Put three +1/+1 counters on it.";
+    let turn = "Transform target artifact.";
+    let turn = card("t_turn", "Test Turn", "{0}", "Sorcery", turn);
+    let (mut t, token) = incubated(&[copies_it(text), turn], &["t_copy", "t_turn"]);
+    turn_over(&mut t, token);
+    t.play(ME, "t_copy", vec![object(token)]);
+    let all = tokens(&t);
+    let other = *all.iter().find(|&&id| id != token).unwrap();
+    assert_eq!(
+        (name(&t, other).as_str(), t.size(other)),
+        ("Phyrexian", (3, 3))
+    );
+    t.play(ME, "t_turn", vec![object(other)]);
+    assert_eq!(name(&t, other), "Incubator", "it turns back (CR 707.8a)");
+    assert!(!is_creature(&t, other));
+}
+
+#[test]
+fn a_clone_of_the_phyrexian_has_one_side() {
+    let clone = creature(
+        "t_clone",
+        "Test Clone",
+        "1",
+        "You may have this creature enter as a copy of any creature on the battlefield.",
+    );
+    let turn = "Transform target creature.";
+    let turn = card("t_turn", "Test Turn", "{0}", "Sorcery", turn);
+    let grow = "Creatures you control get +1/+1.";
+    let grow = card("t_grow", "Test Grow", "{0}", "Enchantment", grow);
+    let (mut t, token) = incubated(&[clone, turn, grow], &["t_clone", "t_turn", "t_grow"]);
+    t.play(ME, "t_grow", vec![]);
+    turn_over(&mut t, token);
+    t.cast(ME, "t_clone", vec![]);
+    t.finish();
+    let clone = t.on_table(ME, "t_clone").unwrap();
+    assert_eq!(name(&t, clone), "Phyrexian");
+    t.play(ME, "t_turn", vec![object(clone)]);
+    assert_eq!(name(&t, clone), "Phyrexian", "nothing happens (CR 701.27d)");
+}

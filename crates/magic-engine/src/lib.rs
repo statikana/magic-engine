@@ -33,6 +33,7 @@ pub mod observe;
 pub mod payment;
 mod picture;
 pub mod pointing;
+mod prepared;
 pub mod replace;
 pub mod replay;
 pub mod rng;

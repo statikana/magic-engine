@@ -300,6 +300,7 @@ pub const NAMED_TOKENS: &[(&str, &str)] = &[
         "{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.",
     ),
     ("Heartwood", "{T}: Add {R} or {G}."),
+    ("Incubator", "{2}: Transform ~."),
 ];
 
 /// Runtime immutable card database shared via `Arc<CardDatabase>` across games and MCTS rollouts.

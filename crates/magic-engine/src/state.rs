@@ -5158,6 +5158,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: vec![],
                 legendary: false,
+                other_side: None,
             }));
             rare.copiable = Some(Arc::new(CopiableState {
                 card_def: TOKEN_CARD_DEF_ID,

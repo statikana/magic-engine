@@ -1595,7 +1595,9 @@ fn check_simple_object_flags(
         {
             return false;
         }
-        let prepared = eff_zone == Zone::Battlefield && obj.flags.contains(ObjectFlags::PREPARED);
+        // On the stack it's a prepare spell that was cast (CR 723.3d).
+        let there = matches!(eff_zone, Zone::Battlefield | Zone::Stack);
+        let prepared = there && obj.flags.contains(ObjectFlags::PREPARED);
         if flags.contains(FilterFlags::PREPARED) && !prepared {
             return false;
         }

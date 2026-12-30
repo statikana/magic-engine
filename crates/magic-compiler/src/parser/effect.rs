@@ -1972,6 +1972,7 @@ fn build_predefined_token_spec(
         tapped,
         quoted_abilities: Vec::new(),
         legendary: false,
+        other_side: None,
     }
 }
 
@@ -2080,6 +2081,7 @@ fn build_token_spec_from_desc(
         tapped,
         quoted_abilities,
         legendary,
+        other_side: None,
     })
 }
 

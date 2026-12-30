@@ -2224,6 +2224,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: vec![],
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions::default(),
         )

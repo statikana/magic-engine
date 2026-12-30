@@ -1114,7 +1114,7 @@ pub(crate) fn as_it_enters(
         o.flags.set(ObjectFlags::TAPPED, tapped);
     }
     if mods.enters_prepared {
-        o.flags.insert(ObjectFlags::PREPARED);
+        crate::prepared::prepare(state, token);
     }
     if mods.becomes_day_if_neither && state.day_night().is_none() {
         state.set_day_night(Some(false));
@@ -1174,6 +1174,7 @@ fn as_a_token(
         tapped: false,
         quoted_abilities: Vec::new(),
         legendary: false,
+        other_side: None,
     };
     if let Some(m) = changes {
         looks.types = m.set_types.unwrap_or(looks.types) | m.add_types;
@@ -1368,6 +1369,7 @@ pub(crate) fn exec_create_emblem(
         tapped: false,
         quoted_abilities: abilities.to_vec(),
         legendary: false,
+        other_side: None,
     };
     let rare = RareObjectState {
         token_spec: Some(Arc::new(spec)),

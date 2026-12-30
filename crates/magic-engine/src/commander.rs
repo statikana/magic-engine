@@ -1674,6 +1674,7 @@ mod tests {
                                             tapped: false,
                                             quoted_abilities: vec![],
                                             legendary: false,
+                                            other_side: None,
                                         })),
                                         dynamic_pt: None,
                                         tapped_and_attacking: false,

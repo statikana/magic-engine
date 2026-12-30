@@ -2544,6 +2544,7 @@ mod tests {
                 tapped: true,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions {
                 tapped: true,
@@ -2596,6 +2597,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions::default(),
         )
@@ -2957,6 +2959,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
         let raider = crate::zones::create_token_raw(
             &mut state,
@@ -2993,6 +2996,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
         let p0_squire = crate::zones::create_token_raw(
             &mut state,
@@ -3015,6 +3019,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
 
         // On P0 Turn 1:

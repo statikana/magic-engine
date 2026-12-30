@@ -276,8 +276,14 @@ pub fn move_object_raw(
                     | ObjectFlags::HARNESSED,
             );
         }
+        // A prepare spell is the copy it was made as, also when casting it is taken back.
+        let made_as = state
+            .object(id)
+            .filter(|o| o.is_token() && o.flags.contains(ObjectFlags::PREPARED))
+            .and_then(|_| state.rare(id)?.copiable.clone());
         if let Some(rare) = state.rare_mut(id) {
             reset_rare_on_leave_stack(rare);
+            rare.copiable = made_as;
         }
     }
 
@@ -598,11 +604,8 @@ pub(crate) fn finalize_zone_move(
         if let Some([host]) = onto.as_deref() {
             crate::stack::attach_as_it_enters(state, new_id, Some(*host));
         }
-        if mods.enters_prepared
-            && let Some(obj) = state.object_mut(new_id)
-        {
-            obj.flags.insert(ObjectFlags::PREPARED);
-            state.mark_dirty(DirtyMask::DESIGNATIONS);
+        if mods.enters_prepared {
+            crate::prepared::prepare(state, new_id);
         }
         if mods.becomes_day_if_neither && state.day_night().is_none() {
             state.set_day_night(Some(false));
@@ -939,6 +942,10 @@ pub fn create_token_arc_raw(
     if spec.tapped || opts.tapped {
         flags.insert(ObjectFlags::TAPPED);
     }
+    let mut spec = spec;
+    if let Some(other) = crate::copying::other_side(state, &spec) {
+        Arc::make_mut(&mut spec).other_side = Some(other);
+    }
     let ts = state.allocate_timestamp();
     let rare = RareObjectState {
         token_spec: Some(spec),
@@ -1010,8 +1017,8 @@ fn token_that_copies(
         ObjectFlags::IS_TOKEN | ObjectFlags::SUMMONING_SICK | ObjectFlags::ENTERED_THIS_TURN;
     flags.set(ObjectFlags::TAPPED, tapped);
     let mut of = of.clone();
-    let face = of.copiable.face_index.unwrap_or(0);
-    if of.two_sided {
+    let face = of.of_two.or(of.copiable.face_index).unwrap_or(0);
+    if of.of_two.is_some() {
         flags.set(ObjectFlags::TRANSFORMED, face == 1);
         Arc::make_mut(&mut of.copiable).face_index = None;
     }
@@ -1028,7 +1035,7 @@ fn token_that_copies(
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    crate::copying::become_copy(state, oid, &of);
+    crate::copying::look_like(state, oid, &of);
     Ok(oid)
 }
 /// Removes all tokens currently in any zone other than `Zone::Battlefield` (CR 704.5d).
@@ -1061,7 +1068,10 @@ pub fn cleanup_tokens_outside_battlefield(state: &mut GameState) -> Vec<ObjectId
             }
         }
         for &id in &p.exile {
-            if state.object(id).is_some_and(GameObject::is_token) {
+            // The copy of a prepare spell stays while its permanent is prepared (CR 723.3c).
+            if state.object(id).is_some_and(GameObject::is_token)
+                && crate::prepared::belongs_to(state, id).is_none()
+            {
                 to_remove.push((id, Zone::Exile, pid));
                 dirty |= DirtyMask::EXILE;
             }
@@ -1219,6 +1229,9 @@ pub fn phase_in_permanent(state: &mut GameState, id: ObjectId) -> Vec<ObjectId> 
     }
 
     state.mark_dirty(DirtyMask::TOPOLOGY);
+    for &id in &phased_in {
+        crate::prepared::put_in_exile(state, id);
+    }
     phased_in
 }
 
@@ -2187,6 +2200,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
         let tok =
             create_token_raw(&mut state, PlayerId(0), spec, CreateTokenOptions::default()).unwrap();
@@ -2371,6 +2385,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
 
         // 1) Live battlefield token with an Activated ability on the stack.
@@ -2595,6 +2610,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: true,
+            other_side: None,
         };
         let tok =
             create_token_raw(&mut state, PlayerId(0), spec, CreateTokenOptions::default()).unwrap();
@@ -2927,6 +2943,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
         let tok = create_token_raw(
             &mut state,

@@ -203,6 +203,9 @@ pub(crate) fn two_sided(state: &GameState, id: ObjectId) -> bool {
     let rare = state.rare(id);
     let copied = rare.and_then(|r| r.copiable.as_deref());
     let one_face = object.is_token() && copied.is_some_and(|c| c.face_index.is_some());
+    if let Some(token) = rare.and_then(|r| r.token_spec.as_deref()) {
+        return token.other_side.is_some();
+    }
     let melded = rare.is_some_and(|r| r.melded_components.is_some());
     !one_face && !melded && card_is_two_sided(state.db(), object.card_def)
 }
@@ -363,8 +366,9 @@ pub fn resolve_object_faces(
             view_from_single_face(db, card.layout, face, idx as u8, mv, face)
         }
         CardLayout::Adventure | CardLayout::Omen | CardLayout::Prepare => {
-            // CR 715.4 / 721.4 / 723.4: Secondary face exists only on the Stack.
-            let idx = if opts.zone == Zone::Stack {
+            // CR 715.4 / 721.4 / 723.4: Secondary face exists only on the Stack. The copy of a prepare spell in
+            // exile is nothing else (CR 723.3c).
+            let idx = if opts.zone == Zone::Stack || one_face {
                 clamped_idx
             } else {
                 0
@@ -1360,6 +1364,9 @@ pub fn can_transform_permanent(state: &GameState, id: ObjectId) -> bool {
     if obj.zone != Zone::Battlefield || obj.is_face_down() || !two_sided(state, id) {
         return false;
     }
+    if obj.is_token() && state.rare(id).is_some_and(|r| r.token_spec.is_some()) {
+        return true;
+    }
     let other = usize::from(obj.active_face_index() == 0);
     let card = state.db().get(obj.card_def);
     card.and_then(|c| c.faces.get(other)).is_some_and(|f| {
@@ -1392,6 +1399,7 @@ pub fn transform_permanent(state: &mut GameState, id: ObjectId) -> Result<u8, En
         obj.active_face_index = next_idx;
         next_idx
     };
+    crate::copying::turn_token_over(state, id);
     state.mark_dirty(DirtyMask::TOPOLOGY);
     Ok(next_idx)
 }

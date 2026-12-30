@@ -170,6 +170,10 @@ pub struct TokenSpec {
     pub quoted_abilities: Vec<String>,
     #[serde(default)]
     pub legendary: bool,
+    /// What it is with its other side up, for a double-faced token (CR 111.10i). It's turned over by
+    /// swapping the two. The engine fills this in: no card says it.
+    #[serde(default)]
+    pub other_side: Option<Box<TokenSpec>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

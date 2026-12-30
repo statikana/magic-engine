@@ -7731,6 +7731,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         }));
 
         let base_ctx = EvalContext::new(PlayerId(0)).with_board(BoardView::BaseOnly);

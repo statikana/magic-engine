@@ -5823,6 +5823,7 @@ fn academy_manufactor_tokens(db: &magic_ir::CardDatabase) -> Vec<TokenSpec> {
             tapped: false,
             quoted_abilities: Vec::new(),
             legendary: false,
+            other_side: None,
         });
     }
     specs
@@ -8602,6 +8603,7 @@ mod tests {
             tapped: false,
             quoted_abilities: vec![],
             legendary: false,
+            other_side: None,
         };
         // P0 creates 1 Clue; P0 picks Manufactor #1 -> Manufactor #2 -> YourTokenDoubler (or vice versa).
         // Let's test 2 Manufactors alone first for exact 3 each, and YourTokenDoubler separately on P0 vs P1!

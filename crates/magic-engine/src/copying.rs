@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    CardDef, CardDefId, CardLayout, CopyModificationSpec, Duration, FACE_DOWN_WARD, Layer,
-    LayerMod, RoundMode, TokenSpec,
+    CardDef, CardDefId, CardLayout, CardTypeMask, ColorMask, CopyModificationSpec, Duration,
+    FACE_DOWN_WARD, Layer, LayerMod, RoundMode, TokenSpec,
 };
 use smallvec::SmallVec;
 
@@ -20,8 +20,8 @@ use crate::state::{
 pub(crate) struct Original {
     pub copiable: Arc<CopiableState>,
     pub token: Option<Arc<TokenSpec>>,
-    /// It has two faces, and a token that copies it has both (CR 707.8a).
-    pub two_sided: bool,
+    /// It has two faces, and this one is up. A token that copies it has both (CR 707.8a).
+    pub of_two: Option<u8>,
 }
 
 /// As it is now, wherever it is.
@@ -52,7 +52,7 @@ pub(crate) fn of(
     });
     let token = rare.and_then(|r| r.token_spec.clone());
     Some(Original {
-        two_sided,
+        of_two: two_sided.then_some(own),
         ..changed(copied.unwrap_or(printed), token, except)
     })
 }
@@ -66,7 +66,10 @@ pub(crate) fn as_it_was(
     let own = lki.active_face_index;
     let copied = lki.copiable.as_deref().cloned();
     let one_face = copied.as_ref().is_some_and(|c| c.face_index.is_some());
-    let two_sided = !one_face && card_is_two_sided(state.db(), lki.card_def);
+    let two_sided = match &lki.token_spec {
+        Some(token) => token.other_side.is_some(),
+        None => !one_face && card_is_two_sided(state.db(), lki.card_def),
+    };
     let shown = match copied {
         Some(c) => CopiableState {
             face_index: c.face_index.or(two_sided.then_some(own)),
@@ -75,7 +78,7 @@ pub(crate) fn as_it_was(
         None => face_of(state, lki.card_def, own),
     };
     Original {
-        two_sided,
+        of_two: two_sided.then_some(own),
         ..changed(shown, lki.token_spec.clone(), except)
     }
 }
@@ -120,6 +123,7 @@ pub(crate) fn face_down(looks: Option<&FaceDownSpec>) -> (CopiableState, Arc<Tok
             .into_iter()
             .collect(),
         legendary: false,
+        other_side: None,
     };
     let copiable = CopiableState {
         card_def: TOKEN_CARD_DEF_ID,
@@ -149,11 +153,58 @@ fn changed(
     Original {
         copiable: Arc::new(copiable),
         token,
-        two_sided: false,
+        of_two: None,
     }
 }
 
+/// It's a copy now, of the face that's up only (CR 707.8a).
 pub(crate) fn become_copy(state: &mut GameState, id: ObjectId, of: &Original) {
+    let mut of = of.clone();
+    if let Some(token) = of.token.as_mut().filter(|t| t.other_side.is_some()) {
+        Arc::make_mut(token).other_side = None;
+    }
+    look_like(state, id, &of);
+}
+
+/// A double-faced token has its other side up now, with what that says (CR 701.27a).
+pub(crate) fn turn_token_over(state: &mut GameState, id: ObjectId) {
+    let Some(up) = state.rare(id).and_then(|r| r.token_spec.as_deref()) else {
+        return;
+    };
+    let mut up = up.clone();
+    let Some(mut other) = up.other_side.take() else {
+        return;
+    };
+    other.other_side = Some(Box::new(up));
+    if let Some(rare) = state.rare_or_default(id) {
+        rare.token_spec = Some(Arc::new(*other));
+    }
+    take_on(state, id);
+}
+
+/// The other side of a token with this name (CR 111.10i).
+pub(crate) fn other_side(state: &GameState, token: &TokenSpec) -> Option<Box<TokenSpec>> {
+    (token.name == "Incubator" && token.other_side.is_none()).then(|| {
+        let phyrexian = state.db().subtype_id("Phyrexian");
+        Box::new(TokenSpec {
+            name: "Phyrexian Token".into(),
+            power: 0,
+            toughness: 0,
+            colors: ColorMask::empty(),
+            types: CardTypeMask::ARTIFACT | CardTypeMask::CREATURE,
+            supertypes: Default::default(),
+            subtypes: phyrexian.into_iter().collect(),
+            type_line: "Token Artifact Creature — Phyrexian".into(),
+            keywords: SmallVec::new(),
+            tapped: false,
+            quoted_abilities: Vec::new(),
+            legendary: false,
+            other_side: None,
+        })
+    })
+}
+
+pub(crate) fn look_like(state: &mut GameState, id: ObjectId, of: &Original) {
     if let Some(rare) = state.rare_or_default(id) {
         rare.copiable = Some(Arc::clone(&of.copiable));
         rare.token_spec.clone_from(&of.token);

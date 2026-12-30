@@ -1196,6 +1196,7 @@ pub(crate) fn exec_investigate(
         tapped: false,
         quoted_abilities: vec!["{2}, Sacrifice this artifact: Draw a card.".into()],
         legendary: false,
+        other_side: None,
     };
     make_tokens(state, step, ctrl, spec, count)?;
     emit_event(
@@ -1368,6 +1369,7 @@ pub(crate) fn exec_amass(
             tapped: false,
             quoted_abilities: Vec::new(),
             legendary: false,
+            other_side: None,
         };
         make_tokens(state, step, ctrl, spec, 1)?;
     }
@@ -1424,6 +1426,7 @@ pub(crate) fn exec_incubate(
         tapped: false,
         quoted_abilities: Vec::new(),
         legendary: false,
+        other_side: None,
     };
     for id in make_tokens(state, step, ctrl, spec, 1)? {
         plus_one_counters(state, id, n, ctrl)?;

@@ -742,6 +742,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             counters_mods::exec_gain_control(state, step, *duration, *untap)
         }
         EffectOp::Transform | EffectOp::Convert => counters_mods::exec_transform(state, step),
+        EffectOp::Prepare => Ok(crate::prepared::exec(state, step, true)),
+        EffectOp::Unprepare => Ok(crate::prepared::exec(state, step, false)),
         EffectOp::Flip => counters_mods::exec_flip(state, step),
         EffectOp::TurnFace { face_up, select } => {
             counters_mods::exec_turn_face(state, step, *face_up, select)
@@ -990,8 +992,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Learn
         | EffectOp::VillainousChoice { .. }
         | EffectOp::Vote { .. }
-        | EffectOp::Prepare
-        | EffectOp::Unprepare
         | EffectOp::IncreaseSpeed
         | EffectOp::Meld { .. }
         | EffectOp::Harness
@@ -1634,6 +1634,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: vec![],
                 legendary: false,
+                other_side: None,
             })),
             dynamic_pt: None,
             tapped_and_attacking: false,

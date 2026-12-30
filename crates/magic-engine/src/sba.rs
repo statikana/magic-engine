@@ -1572,6 +1572,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions::default(),
         )
@@ -1617,6 +1618,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions::default(),
         )
@@ -1798,6 +1800,7 @@ mod tests {
                 tapped: false,
                 quoted_abilities: Vec::new(),
                 legendary: false,
+                other_side: None,
             },
             CreateTokenOptions::default(),
         )
