@@ -1507,10 +1507,6 @@ fn remove_from_combat(state: &mut GameState, id: ObjectId) {
     combat
         .blockers
         .retain(|b| b.blocker != id && b.attacker != id);
-    combat.damage_assignment_order.retain(|(atk, _)| *atk != id);
-    for (_, blockers) in &mut combat.damage_assignment_order {
-        blockers.retain(|&b| b != id);
-    }
 }
 
 fn remove_from_stack(state: &mut GameState, id: ObjectId) {

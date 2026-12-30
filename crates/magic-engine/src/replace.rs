@@ -9029,12 +9029,9 @@ mod tests {
         };
         let bf1 = raw1.new_id.unwrap();
         assert_eq!(s1.object(bf1).unwrap().controller, PlayerId(1));
-        assert!(
-            s1.object(bf1)
-                .unwrap()
-                .flags
-                .contains(ObjectFlags::PREPARED)
-        );
+        // It has no prepare spell, so it can't be prepared (CR 723.3a).
+        let flags = s1.object(bf1).unwrap().flags;
+        assert!(!flags.contains(ObjectFlags::PREPARED));
         assert_eq!(s1.day_night(), Some(false));
         assert_eq!(s1.rare(bf1).unwrap().chosen_color, Some(ColorMask::W));
         let _ = s1.evaluate_board();

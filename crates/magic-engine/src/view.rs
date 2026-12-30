@@ -87,6 +87,9 @@ pub struct ObjectView {
     pub chosen_card_type: Option<CardTypeMask>,
     pub chosen_number: Option<i32>,
     pub chosen_card_name: Option<String>,
+    /// It's the prepare spell of this permanent, waiting in exile (CR 723.3c).
+    #[serde(default)]
+    pub prepare_spell_of: Option<ObjectId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,7 +181,9 @@ pub struct CombatAttackerView {
     pub target: AttackTarget,
     pub blockers: Vec<ObjectId>,
     pub was_blocked: bool,
-    pub damage_assignment_order: Vec<ObjectId>,
+    /// Those it attacks in a band with.
+    #[serde(default)]
+    pub band: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

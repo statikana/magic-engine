@@ -744,6 +744,15 @@ fn declare(s: &Scenario, mut way: Way, who: PlayerId, legal: &[Action], attack: 
     } else {
         Action::ConfirmBlockers
     };
+    // With banding they may attack together, and the script doesn't say whether they do.
+    let bands = legal
+        .iter()
+        .filter(|a| matches!(a, Action::JoinBand { .. }));
+    let mut bands = distinct(way.state(), bands.cloned().collect());
+    if !bands.is_empty() {
+        bands.push(confirm);
+        return each(&way, &bands);
+    }
     if let Some(next) = way.act(&confirm) {
         return Next::Ways(vec![next]);
     }

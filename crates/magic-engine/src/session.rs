@@ -422,7 +422,7 @@ impl MatchSession {
                     decision: current_decision_state(&self.state),
                 })
             }
-            MacroAction::DeclareAttackers { assignments } => {
+            MacroAction::DeclareAttackers { assignments, bands } => {
                 if !matches!(
                     current_decision_state(&self.state),
                     DecisionState::DeclareAttackers
@@ -437,6 +437,16 @@ impl MatchSession {
                         Action::AssignAttacker { attacker, target },
                         false,
                     )?;
+                }
+                for band in bands {
+                    let leads = |id: &&ObjectId| crate::keywords::has_banding(&self.state, **id);
+                    let Some(with) = band.iter().find(leads).copied() else {
+                        continue;
+                    };
+                    for attacker in band.into_iter().filter(|&id| id != with) {
+                        let action = Action::JoinBand { attacker, with };
+                        self.apply_action_guarded(player, action, false)?;
+                    }
                 }
                 self.apply_action_guarded(player, Action::ConfirmAttackers, false)
             }
@@ -839,7 +849,10 @@ impl MatchSession {
                         obj.is_commander(),
                         eval.is_some_and(|e| e.lost_all_abilities),
                         fd_kind,
-                        obj.active_face_index,
+                        match rare.filter(|_| crate::prepared::is_copy(&self.state, oid)) {
+                            Some(r) => r.copiable.as_ref().and_then(|c| c.face_index).unwrap_or(1),
+                            None => obj.active_face_index,
+                        },
                         obj.flags.contains(ObjectFlags::FLIPPED),
                         obj.flags.contains(ObjectFlags::TRANSFORMED),
                         obj.flags.contains(ObjectFlags::ENTERED_THIS_TURN),
@@ -848,7 +861,7 @@ impl MatchSession {
                         obj.flags.contains(ObjectFlags::SUSPECTED),
                         obj.flags.contains(ObjectFlags::SADDLED),
                         obj.flags.contains(ObjectFlags::HARNESSED),
-                        obj.flags.contains(ObjectFlags::PREPARED),
+                        obj.flags.contains(ObjectFlags::PREPARED) && obj.zone == Zone::Battlefield,
                         obj.flags.contains(ObjectFlags::PROTOTYPED),
                         rare.map(|r| r.goaded_by.clone()).unwrap_or_default(),
                         rare.and_then(|r| r.class_level),
@@ -919,6 +932,8 @@ impl MatchSession {
                     chosen_card_name: rare
                         .filter(|_| !hide_identity)
                         .and_then(|r| r.chosen_card_name.clone()),
+                    prepare_spell_of: crate::prepared::belongs_to(&self.state, oid)
+                        .filter(|_| obj.zone == Zone::Exile),
                     deathtouch_damage_marked: obj.deathtouch_damage_marked,
                     attachments,
                     is_token: obj.is_token(),
@@ -1214,26 +1229,15 @@ impl MatchSession {
                         .collect();
                     let was_blocked = !blockers.is_empty()
                         || combat_state.blocked_attackers.contains(&a.attacker);
-                    let damage_assignment_order = combat_state
-                        .damage_assignment_order
-                        .iter()
-                        .find(|(atk, _)| *atk == a.attacker)
-                        .map(|(_, ord)| {
-                            ord.iter()
-                                .copied()
-                                .filter(|&id| {
-                                    self.state.object(id).is_some_and(|o| !o.is_phased_out())
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let mut band = crate::banding::band_of(&self.state, a.attacker).to_vec();
+                    band.retain(|&id| id != a.attacker);
                     CombatAttackerView {
                         attacker: a.attacker,
                         controller,
                         target: a.target,
                         blockers,
                         was_blocked,
-                        damage_assignment_order,
+                        band,
                     }
                 })
                 .collect();
@@ -2623,6 +2627,7 @@ mod tests {
                 PlayerId(0),
                 MacroAction::DeclareAttackers {
                     assignments: vec![(cub_bf, AttackTarget::Player { id: PlayerId(1) })],
+                    bands: vec![],
                 },
             )
             .unwrap();

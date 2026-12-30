@@ -415,6 +415,7 @@ fn t3_03_commander_21_damage_sba_fixpoint_and_layer_debuff() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(cmd_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -1465,6 +1466,7 @@ fn t3_10_signed_unclamped_pt_combat_damage_sba_and_hover_breakdown() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(sc_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -2163,6 +2165,7 @@ fn t3_16_prevention_shield_plus_damage_doubler_and_lifelink() {
                 (atks[0], AttackTarget::Player { id: PlayerId(1) }),
                 (atks[1], AttackTarget::Player { id: PlayerId(1) }),
             ],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -2478,6 +2481,7 @@ fn t3_18_cr613_8_dependency_and_combat_flying_reach_legality() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(ac_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();

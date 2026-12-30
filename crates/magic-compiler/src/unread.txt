@@ -167,7 +167,6 @@ EffectOp::partitionKeepByTypes.chooser_you
 EffectOp::partitionKeepByTypes.nonland_only
 EffectOp::partitionKeepByTypes.put_vow_counter
 EffectOp::phaseOut.cant_phase_in_while_source_controlled
-EffectOp::prepare
 EffectOp::putCounters.allow_exile_counters
 EffectOp::putCounters.cast_bolas_bonus_loyalty
 EffectOp::putCounters.choose_counter_on_subject_and_add_one
@@ -185,7 +184,6 @@ EffectOp::suspendTick
 EffectOp::takeInitiative
 EffectOp::temptWithRing
 EffectOp::timeTravel
-EffectOp::unprepare
 EffectOp::ventureIntoDungeon
 EffectOp::villainousChoice
 EffectOp::villainousChoice.labels

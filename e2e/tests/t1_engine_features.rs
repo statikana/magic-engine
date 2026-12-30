@@ -1589,6 +1589,7 @@ fn t1_f06_05_commander_21_combat_damage_loss_cr903_10a() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(cmd_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -6269,6 +6270,7 @@ fn t1_f12_05_macro_action_atomic_lowering_and_rollback() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(bear_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     );
     assert!(
@@ -6309,6 +6311,7 @@ fn t1_f13_01_core_effect_op_domains() {
                             tapped: false,
                             quoted_abilities: vec![],
                             legendary: false,
+                            other_side: None,
                         })),
                         dynamic_pt: None,
                         tapped_and_attacking: false,
@@ -6704,6 +6707,7 @@ fn t1_f13_04_keyword_mechanics_cr702() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(tr_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -7434,6 +7438,7 @@ fn t1_f14_04_sequential_combat_first_strike_and_damage_order() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(fs_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();

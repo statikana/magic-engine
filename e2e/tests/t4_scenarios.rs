@@ -150,6 +150,7 @@ fn t4_01_full_1v1_aggro_vs_control_match_to_lethal() {
                     PlayerId(0),
                     MacroAction::DeclareAttackers {
                         assignments: attackers,
+                        bands: vec![],
                     },
                 );
             }
@@ -364,6 +365,7 @@ fn t4_02_full_4p_commander_pod_elimination_and_tax() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(c_bf, AttackTarget::Player { id: PlayerId(2) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -398,6 +400,7 @@ fn t4_02_full_4p_commander_pod_elimination_and_tax() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![],
+            bands: vec![],
         },
     );
     assert!(
@@ -408,6 +411,7 @@ fn t4_02_full_4p_commander_pod_elimination_and_tax() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(c_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     );
     assert!(
@@ -418,6 +422,7 @@ fn t4_02_full_4p_commander_pod_elimination_and_tax() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(c_bf, AttackTarget::Player { id: PlayerId(2) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -430,6 +435,7 @@ fn t4_02_full_4p_commander_pod_elimination_and_tax() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(c_bf, AttackTarget::Player { id: PlayerId(2) })],
+            bands: vec![],
         },
     )
     .unwrap();

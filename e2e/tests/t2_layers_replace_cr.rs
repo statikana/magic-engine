@@ -1406,6 +1406,7 @@ fn t2_f10_03_simultaneous_multi_object_trigger_queue_ordering() {
                             tapped: false,
                             quoted_abilities: vec![],
                             legendary: false,
+                            other_side: None,
                         })),
                         dynamic_pt: None,
                         tapped_and_attacking: false,

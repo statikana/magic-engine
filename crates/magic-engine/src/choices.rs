@@ -257,7 +257,19 @@ pub fn legal_choice_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                 &pp.owner,
                 PromptOwner::Casting(CastingPromptKind::CastXValue { .. })
             );
-            if min <= max {
+            // Of the ways to divide damage, the usual one comes first.
+            if let Some(d) = crate::dividing::division(state) {
+                let value = (d.usual as i32).clamp(*min, *max);
+                actions.push(Action::Answer {
+                    prompt_id: *prompt_id,
+                    answer: ChoiceAnswer::PickNumber { value },
+                });
+                let others = (*min..=*max).filter(|&n| n != value).take(63);
+                actions.extend(others.map(|value| Action::Answer {
+                    prompt_id: *prompt_id,
+                    answer: ChoiceAnswer::PickNumber { value },
+                }));
+            } else if min <= max {
                 let count = (i64::from(*max) - i64::from(*min) + 1).min(64);
                 for offset in 0..count {
                     let val = (*min as i64 + offset) as i32;

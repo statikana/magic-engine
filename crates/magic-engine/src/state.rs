@@ -1643,11 +1643,6 @@ pub enum TurnPromptKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CombatPromptKind {
-    DamageAssignmentOrder {
-        attacker: ObjectId,
-        unordered_blockers: Vec<ObjectId>,
-        ordered_blockers: Vec<ObjectId>,
-    },
     AttackerDamageDivide {
         is_first_strike: bool,
         attacker: ObjectId,
@@ -1736,7 +1731,9 @@ pub struct CombatState {
     pub active: bool,
     pub attackers: Vec<AttackerEntry>,
     pub blockers: Vec<BlockerEntry>,
-    pub damage_assignment_order: Vec<(ObjectId, Vec<ObjectId>)>,
+    /// Attackers that are in a band together (`banding.rs`).
+    #[serde(default)]
+    pub bands: Vec<Vec<ObjectId>>,
     pub first_strike_dealt: bool,
     pub combat_damage_dealt: bool,
     pub attacked_this_combat: Vec<ObjectId>,
@@ -4197,16 +4194,6 @@ impl GameState {
                     TurnPromptKind::EndTurnMay => {}
                 },
                 PromptOwner::Combat(cb) => match cb {
-                    CombatPromptKind::DamageAssignmentOrder {
-                        attacker,
-                        unordered_blockers,
-                        ordered_blockers,
-                    } => {
-                        push_oid(&mut keep, *attacker);
-                        for &id in unordered_blockers.iter().chain(ordered_blockers.iter()) {
-                            push_oid(&mut keep, id);
-                        }
-                    }
                     CombatPromptKind::AttackerDamageDivide { attacker, .. }
                     | CombatPromptKind::SuperTrampleAsUnblocked { attacker, .. } => {
                         push_oid(&mut keep, *attacker);
@@ -5548,7 +5535,7 @@ mod tests {
                 target: AttackTarget::Player { id: PlayerId(1) },
             }],
             blockers: Vec::new(),
-            damage_assignment_order: Vec::new(),
+            bands: Vec::new(),
             first_strike_dealt: true,
             combat_damage_dealt: false,
             attacked_this_combat: vec![obj_id],

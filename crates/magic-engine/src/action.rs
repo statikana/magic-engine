@@ -219,6 +219,11 @@ pub enum Action {
     RemoveAttacker {
         attacker: ObjectId,
     },
+    /// This attacker is in a band with that one (CR 702.22c).
+    JoinBand {
+        attacker: ObjectId,
+        with: ObjectId,
+    },
     ConfirmAttackers,
     AssignBlocker {
         blocker: ObjectId,
@@ -266,6 +271,9 @@ pub enum MacroAction {
     },
     DeclareAttackers {
         assignments: Vec<(ObjectId, AttackTarget)>,
+        /// Those that attack together, for banding.
+        #[serde(default)]
+        bands: Vec<Vec<ObjectId>>,
     },
     DeclareBlockers {
         assignments: Vec<(ObjectId, ObjectId)>,

@@ -536,9 +536,6 @@ pub fn cleanup_eliminated_player(state: &mut GameState, eliminated: PlayerId) {
         combat
             .blockers
             .retain(|b| keep_blockers.contains(&b.blocker) && keep_attackers.contains(&b.attacker));
-        combat
-            .damage_assignment_order
-            .retain(|(atk, _)| keep_attackers.contains(atk));
     }
 
     // 3. End control-changing effects giving control to `eliminated` (CR 800.4c).
@@ -849,12 +846,6 @@ fn prune_invalid_combat_entries(state: &mut GameState) -> bool {
     combat
         .blockers
         .retain(|b| !invalid_ids.contains(&b.blocker) && !invalid_ids.contains(&b.attacker));
-    combat
-        .damage_assignment_order
-        .retain(|(atk, _)| combat.attackers.iter().any(|a| a.attacker == *atk));
-    for (_, blks) in &mut combat.damage_assignment_order {
-        blks.retain(|b| !invalid_ids.contains(b));
-    }
     state.mark_dirty(DirtyMask::COMBAT);
     true
 }

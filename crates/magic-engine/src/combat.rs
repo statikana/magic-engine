@@ -8,6 +8,7 @@ use crate::action::{Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionS
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::choices::ReplacementResumeOutcome;
 use crate::commander::{is_commander_object, record_commander_combat_damage};
+use crate::dividing::{Dealer, decided, divide};
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
@@ -72,7 +73,7 @@ pub fn enter_combat_phase(state: &mut GameState) -> Result<CombatOutcome, Engine
         combat.attackers_declared = false;
         combat.attackers.clear();
         combat.blockers.clear();
-        combat.damage_assignment_order.clear();
+        combat.bands.clear();
         combat.declared_blockers_players.clear();
         combat.blocked_attackers.clear();
         combat.dealt_first_strike_ids.clear();
@@ -91,7 +92,7 @@ pub(crate) fn enter_declare_attackers_step(
         combat.attackers_declared = false;
         combat.attackers.clear();
         combat.blockers.clear();
-        combat.damage_assignment_order.clear();
+        combat.bands.clear();
         combat.declared_blockers_players.clear();
         combat.blocked_attackers.clear();
         combat.dealt_first_strike_ids.clear();
@@ -115,7 +116,6 @@ pub(crate) fn enter_declare_blockers_step(
     {
         let combat = state.combat_mut();
         combat.blockers.clear();
-        combat.damage_assignment_order.clear();
         combat.declared_blockers_players.clear();
         combat.blocked_attackers.clear();
     }
@@ -155,9 +155,6 @@ pub(crate) fn advance_declare_blockers_on_concede(
         state.set_decision(DecisionState::DeclareBlockers);
         return Ok(CombatOutcome::Continued);
     }
-    if let Some(paused) = maybe_prompt_next_damage_assignment_order(state) {
-        return Ok(paused);
-    }
     finalize_declare_blockers(state)
 }
 
@@ -175,14 +172,6 @@ pub fn remove_from_combat(state: &mut GameState, id: ObjectId) {
             .blockers
             .retain(|b| b.blocker != id && b.attacker != id);
         if combat.blockers.len() != prev_blk {
-            changed = true;
-        }
-        let prev_ord = combat.damage_assignment_order.len();
-        combat.damage_assignment_order.retain(|(atk, _)| *atk != id);
-        for (_, blks) in &mut combat.damage_assignment_order {
-            blks.retain(|&b| b != id);
-        }
-        if combat.damage_assignment_order.len() != prev_ord {
             changed = true;
         }
         let prev_ba = combat.blocked_attackers.len();
@@ -205,7 +194,7 @@ pub fn end_combat_phase_immediately(state: &mut GameState) -> Result<CombatOutco
         combat.attackers_declared = false;
         combat.attackers.clear();
         combat.blockers.clear();
-        combat.damage_assignment_order.clear();
+        combat.bands.clear();
         combat.declared_blockers_players.clear();
         combat.blocked_attackers.clear();
         combat.dealt_first_strike_ids.clear();
@@ -315,6 +304,7 @@ pub fn legal_combat_actions(state: &GameState, player: PlayerId) -> Vec<Action> 
                     }
                 }
             }
+            actions.extend(crate::banding::ways(state));
             if validate_attackers_confirmation_with_ctx(state, cache, &ctx).is_ok() {
                 actions.push(Action::ConfirmAttackers);
             }
@@ -406,7 +396,17 @@ pub fn apply_combat_action(
                     "creature is not declared as an attacker".into(),
                 ));
             }
+            crate::banding::leave(state, *attacker);
             state.mark_dirty(DirtyMask::COMBAT);
+            Ok(CombatOutcome::Continued)
+        }
+        (DecisionState::DeclareAttackers, Action::JoinBand { attacker, with }) => {
+            if player != state.active_player() || player != state.priority_player() {
+                return Err(EngineError::IllegalAction(
+                    "only active player may modify attackers".into(),
+                ));
+            }
+            crate::banding::join(state, *attacker, *with)?;
             Ok(CombatOutcome::Continued)
         }
         (DecisionState::DeclareAttackers, Action::ConfirmAttackers) => {
@@ -557,6 +557,7 @@ pub fn apply_combat_action(
             if !state.combat().declared_blockers_players.contains(&player) {
                 state.combat_mut().declared_blockers_players.push(player);
             }
+            crate::banding::block_the_whole_band(state, player);
             let my_attackers = attackers_facing_defender(state, player);
             let blocks_for_defender: Vec<BlockerEntry> = state
                 .combat()
@@ -609,9 +610,6 @@ pub fn apply_combat_action(
                 return Ok(CombatOutcome::Continued);
             }
 
-            if let Some(paused) = maybe_prompt_next_damage_assignment_order(state) {
-                return Ok(paused);
-            }
             finalize_declare_blockers(state)
         }
         _ => Err(EngineError::IllegalAction(
@@ -643,20 +641,6 @@ pub fn resume_combat_prompt(
     };
 
     match kind {
-        CombatPromptKind::DamageAssignmentOrder {
-            unordered_blockers, ..
-        } => {
-            let ChoiceAnswer::OrderNext { id } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected OrderNext answer for DamageAssignmentOrder".into(),
-                ));
-            };
-            if !unordered_blockers.contains(&id) {
-                return Err(EngineError::IllegalAction(
-                    "ordered blocker is not in remaining candidates".into(),
-                ));
-            }
-        }
         CombatPromptKind::SuperTrampleAsUnblocked { .. } => {
             if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
                 return Err(EngineError::IllegalAction(
@@ -736,62 +720,6 @@ pub fn resume_combat_prompt(
     }
 
     match kind {
-        CombatPromptKind::DamageAssignmentOrder {
-            attacker,
-            mut unordered_blockers,
-            mut ordered_blockers,
-        } => {
-            let ChoiceAnswer::OrderNext { id } = answer else {
-                return Err(EngineError::IllegalAction(
-                    "expected OrderNext answer for DamageAssignmentOrder".into(),
-                ));
-            };
-            let Some(pos) = unordered_blockers.iter().position(|&b| b == id) else {
-                return Err(EngineError::IllegalAction(
-                    "ordered blocker is not in remaining candidates".into(),
-                ));
-            };
-            unordered_blockers.remove(pos);
-            ordered_blockers.push(id);
-            if unordered_blockers.len() == 1 {
-                ordered_blockers.push(unordered_blockers.remove(0));
-            }
-            if !unordered_blockers.is_empty() {
-                let next_prompt_id = state.allocate_prompt_id();
-                let req = ChoiceRequest::OrderObjects {
-                    prompt_id: next_prompt_id,
-                    objects: unordered_blockers.clone(),
-                };
-                state.set_decision(DecisionState::Prompt {
-                    request: req.clone(),
-                });
-                state.set_pending_prompt(Some(PendingPromptContext {
-                    prompt_id: next_prompt_id,
-                    chooser: actor,
-                    request: req,
-                    owner: PromptOwner::Combat(CombatPromptKind::DamageAssignmentOrder {
-                        attacker,
-                        unordered_blockers,
-                        ordered_blockers,
-                    }),
-                }));
-                return Ok(CombatOutcome::Paused {
-                    prompt_id: next_prompt_id,
-                    chooser: actor,
-                });
-            }
-
-            state
-                .combat_mut()
-                .damage_assignment_order
-                .push((attacker, ordered_blockers));
-            state.mark_dirty(DirtyMask::COMBAT);
-
-            if let Some(paused) = maybe_prompt_next_damage_assignment_order(state) {
-                return Ok(paused);
-            }
-            finalize_declare_blockers(state)
-        }
         CombatPromptKind::SuperTrampleAsUnblocked {
             is_first_strike,
             attacker,
@@ -825,49 +753,22 @@ pub fn resume_combat_prompt(
                     "missing pending combat damage state".into(),
                 ));
             };
-            let assigned = value as u32;
-            let blockers = ordered_blockers_for_attacker(state, attacker);
-            let blocker_id = blockers[blocker_idx];
-            if assigned > 0 {
-                let pkt = make_combat_packet(
-                    state,
-                    attacker,
-                    current_controller(state, attacker),
-                    TargetRef::Object { id: blocker_id },
-                    assigned,
-                    is_commander_object(state, attacker),
-                );
-                pending.packets.push(pkt);
-            }
-            let new_remaining = remaining_damage.saturating_sub(assigned);
-            let next_blocker_idx = blocker_idx + 1;
-            if next_blocker_idx < blockers.len() && new_remaining > 0 {
-                // Continue dividing remaining damage across subsequent blockers / trample.
-                if let Some(paused) = drive_attacker_blocker_division(
-                    state,
-                    &mut pending,
-                    is_first_strike,
-                    attacker,
-                    &blockers,
-                    next_blocker_idx,
-                    new_remaining,
-                )? {
-                    return Ok(paused);
-                }
-            } else if new_remaining > 0 && attacker_has_any_trample(state, attacker) {
-                push_trample_packet_for_attacker(state, &mut pending, attacker, new_remaining);
-            } else if new_remaining > 0 && next_blocker_idx < blockers.len() {
-                let pkt = make_combat_packet(
-                    state,
-                    attacker,
-                    current_controller(state, attacker),
-                    TargetRef::Object {
-                        id: blockers[next_blocker_idx],
-                    },
-                    new_remaining,
-                    is_commander_object(state, attacker),
-                );
-                pending.packets.push(pkt);
+            let dealer = Dealer {
+                id: attacker,
+                attacks: true,
+            };
+            let (left, value) = (remaining_damage, value as u32);
+            let asked = decided(
+                state,
+                &mut pending,
+                is_first_strike,
+                dealer,
+                blocker_idx,
+                left,
+                value,
+            );
+            if let Some(paused) = asked {
+                return Ok(paused);
             }
             pending.attacker_cursor += 1;
             continue_combat_damage_assignment(state, *pending, is_first_strike)
@@ -888,34 +789,21 @@ pub fn resume_combat_prompt(
                     "missing pending combat damage state".into(),
                 ));
             };
-            let assigned = value as u32;
-            let blocked_list = attackers_blocked_by(state, blocker);
-            let atk_id = blocked_list[attacker_idx];
-            if assigned > 0 {
-                let pkt = make_combat_packet(
-                    state,
-                    blocker,
-                    current_controller(state, blocker),
-                    TargetRef::Object { id: atk_id },
-                    assigned,
-                    false,
-                );
-                pending.packets.push(pkt);
-            }
-            let new_remaining = remaining_damage.saturating_sub(assigned);
-            let next_idx = attacker_idx + 1;
-            if next_idx < blocked_list.len()
-                && new_remaining > 0
-                && let Some(paused) = drive_blocker_attacker_division(
-                    state,
-                    &mut pending,
-                    is_first_strike,
-                    blocker,
-                    &blocked_list,
-                    next_idx,
-                    new_remaining,
-                )
-            {
+            let dealer = Dealer {
+                id: blocker,
+                attacks: false,
+            };
+            let (left, value) = (remaining_damage, value as u32);
+            let asked = decided(
+                state,
+                &mut pending,
+                is_first_strike,
+                dealer,
+                attacker_idx,
+                left,
+                value,
+            );
+            if let Some(paused) = asked {
                 return Ok(paused);
             }
             pending.blocker_cursor += 1;
@@ -976,17 +864,6 @@ pub(crate) fn resume_combat_prompt_on_concede(
     kind: CombatPromptKind,
 ) -> Result<CombatOutcome, EngineError> {
     match kind {
-        CombatPromptKind::DamageAssignmentOrder { .. } => {
-            if state.player(state.active_player()).is_some_and(|p| p.lost)
-                || state.combat().attackers.is_empty()
-            {
-                return finalize_declare_blockers(state);
-            }
-            if let Some(paused) = maybe_prompt_next_damage_assignment_order(state) {
-                return Ok(paused);
-            }
-            finalize_declare_blockers(state)
-        }
         CombatPromptKind::SuperTrampleAsUnblocked {
             is_first_strike, ..
         }
@@ -1100,7 +977,7 @@ fn filter_pending_combat_damage_on_concede(
 }
 
 #[inline]
-fn attacker_has_any_trample(state: &GameState, atk: ObjectId) -> bool {
+pub(crate) fn attacker_has_any_trample(state: &GameState, atk: ObjectId) -> bool {
     has_trample(state, atk) || has_trample_over_planeswalkers(state, atk)
 }
 
@@ -1109,7 +986,9 @@ fn continue_combat_damage_assignment(
     mut pending: PendingCombatDamageState,
     is_first_strike_step: bool,
 ) -> Result<CombatOutcome, EngineError> {
-    let attackers = state.combat().attackers.clone();
+    let mut attackers = state.combat().attackers.clone();
+    // What tramples comes last: it's enough if others deal a blocker lethal damage (CR 702.19b).
+    attackers.sort_by_key(|a| attacker_has_any_trample(state, a.attacker));
     while pending.attacker_cursor < attackers.len() {
         let idx = pending.attacker_cursor;
         let entry = attackers[idx];
@@ -1128,7 +1007,10 @@ fn continue_combat_damage_assignment(
         }
 
         let is_blocked = state.combat().blocked_attackers.contains(&atk);
-        let ordered_blockers = ordered_blockers_for_attacker(state, atk);
+        let dealer = Dealer {
+            id: atk,
+            attacks: true,
+        };
         let atk_ctrl = current_controller(state, atk);
         let is_cmdr = is_commander_object(state, atk);
 
@@ -1157,7 +1039,7 @@ fn continue_combat_damage_assignment(
         }
 
         // Blocked attacker with empty blockers remaining (`CR 510.1c`): only deals damage if Trample.
-        if ordered_blockers.is_empty() {
+        if dealer.among(state).is_empty() {
             if attacker_has_any_trample(state, atk) {
                 if has_trample_over_planeswalkers(state, atk)
                     && matches!(entry.target, AttackTarget::Planeswalker { .. })
@@ -1235,51 +1117,14 @@ fn continue_combat_damage_assignment(
             }
         }
 
-        if ordered_blockers.len() == 1 {
-            let blk = ordered_blockers[0];
-            if attacker_has_any_trample(state, atk) {
-                let lethal = lethal_damage_required(state, atk, blk);
-                let to_blocker = strike_power.min(lethal);
-                let excess = strike_power.saturating_sub(to_blocker);
-                if to_blocker > 0 {
-                    let pkt = make_combat_packet(
-                        state,
-                        atk,
-                        atk_ctrl,
-                        TargetRef::Object { id: blk },
-                        to_blocker,
-                        is_cmdr,
-                    );
-                    pending.packets.push(pkt);
-                }
-                if excess > 0 {
-                    push_trample_packet_for_attacker(state, &mut pending, atk, excess);
-                }
-            } else {
-                let pkt = make_combat_packet(
-                    state,
-                    atk,
-                    atk_ctrl,
-                    TargetRef::Object { id: blk },
-                    strike_power,
-                    is_cmdr,
-                );
-                pending.packets.push(pkt);
-            }
-            pending.attacker_cursor += 1;
-            continue;
-        }
-
-        // Multiple blockers: drive damage division sequentially.
-        if let Some(paused) = drive_attacker_blocker_division(
+        if let Some(paused) = divide(
             state,
             &mut pending,
             is_first_strike_step,
-            atk,
-            &ordered_blockers,
+            dealer,
             0,
             strike_power,
-        )? {
+        ) {
             return Ok(paused);
         }
         pending.attacker_cursor += 1;
@@ -1306,33 +1151,15 @@ fn continue_combat_damage_assignment(
             pending.blocker_cursor += 1;
             continue;
         }
-        let blocked_attackers = attackers_blocked_by(state, blk);
-        if blocked_attackers.is_empty() {
-            pending.blocker_cursor += 1;
-            continue;
-        }
-        if blocked_attackers.len() == 1 {
-            let pkt = make_combat_packet(
-                state,
-                blk,
-                current_controller(state, blk),
-                TargetRef::Object {
-                    id: blocked_attackers[0],
-                },
-                strike_power,
-                false,
-            );
-            pending.packets.push(pkt);
-            pending.blocker_cursor += 1;
-            continue;
-        }
-
-        if let Some(paused) = drive_blocker_attacker_division(
+        let dealer = Dealer {
+            id: blk,
+            attacks: false,
+        };
+        if let Some(paused) = divide(
             state,
             &mut pending,
             is_first_strike_step,
-            blk,
-            &blocked_attackers,
+            dealer,
             0,
             strike_power,
         ) {
@@ -1342,129 +1169,6 @@ fn continue_combat_damage_assignment(
     }
 
     resolve_and_apply_damage_packets(state, pending)
-}
-
-fn drive_attacker_blocker_division(
-    state: &mut GameState,
-    pending: &mut PendingCombatDamageState,
-    is_first_strike_step: bool,
-    attacker: ObjectId,
-    ordered_blockers: &[ObjectId],
-    idx: usize,
-    mut remaining: u32,
-) -> Result<Option<CombatOutcome>, EngineError> {
-    let atk_ctrl = current_controller(state, attacker);
-    let is_cmdr = is_commander_object(state, attacker);
-    let trample = attacker_has_any_trample(state, attacker);
-
-    if idx < ordered_blockers.len() && remaining > 0 {
-        let blk = ordered_blockers[idx];
-        let lethal = lethal_damage_required(state, attacker, blk);
-        let is_last = idx + 1 == ordered_blockers.len();
-        if remaining <= lethal || (is_last && !trample) {
-            let deal = remaining;
-            let pkt = make_combat_packet(
-                state,
-                attacker,
-                atk_ctrl,
-                TargetRef::Object { id: blk },
-                deal,
-                is_cmdr,
-            );
-            pending.packets.push(pkt);
-            remaining = 0;
-        } else {
-            // Player has a genuine choice in [lethal ..= remaining].
-            let min_val = lethal.min(remaining) as i32;
-            let max_val = remaining as i32;
-            let prompt_id = state.allocate_prompt_id();
-            let req = ChoiceRequest::ChooseNumber {
-                prompt_id,
-                min: min_val,
-                max: max_val,
-            };
-            let boxed = Box::new(std::mem::take(pending));
-            state.combat_mut().pending_damage = Some(boxed);
-            state.set_decision(DecisionState::Prompt {
-                request: req.clone(),
-            });
-            state.set_pending_prompt(Some(PendingPromptContext {
-                prompt_id,
-                chooser: atk_ctrl,
-                request: req,
-                owner: PromptOwner::Combat(CombatPromptKind::AttackerDamageDivide {
-                    is_first_strike: is_first_strike_step,
-                    attacker,
-                    blocker_idx: idx,
-                    remaining_damage: remaining,
-                }),
-            }));
-            return Ok(Some(CombatOutcome::Paused {
-                prompt_id,
-                chooser: atk_ctrl,
-            }));
-        }
-    }
-
-    if remaining > 0 && trample {
-        push_trample_packet_for_attacker(state, pending, attacker, remaining);
-    }
-    Ok(None)
-}
-
-fn drive_blocker_attacker_division(
-    state: &mut GameState,
-    pending: &mut PendingCombatDamageState,
-    is_first_strike_step: bool,
-    blocker: ObjectId,
-    blocked_attackers: &[ObjectId],
-    idx: usize,
-    remaining: u32,
-) -> Option<CombatOutcome> {
-    if remaining == 0 || idx >= blocked_attackers.len() {
-        return None;
-    }
-    let blk_ctrl = current_controller(state, blocker);
-    if idx + 1 == blocked_attackers.len() {
-        let pkt = make_combat_packet(
-            state,
-            blocker,
-            blk_ctrl,
-            TargetRef::Object {
-                id: blocked_attackers[idx],
-            },
-            remaining,
-            false,
-        );
-        pending.packets.push(pkt);
-        return None;
-    }
-    let prompt_id = state.allocate_prompt_id();
-    let req = ChoiceRequest::ChooseNumber {
-        prompt_id,
-        min: 0,
-        max: remaining as i32,
-    };
-    let boxed = Box::new(std::mem::take(pending));
-    state.combat_mut().pending_damage = Some(boxed);
-    state.set_decision(DecisionState::Prompt {
-        request: req.clone(),
-    });
-    state.set_pending_prompt(Some(PendingPromptContext {
-        prompt_id,
-        chooser: blk_ctrl,
-        request: req,
-        owner: PromptOwner::Combat(CombatPromptKind::BlockerDamageDivide {
-            is_first_strike: is_first_strike_step,
-            blocker,
-            attacker_idx: idx,
-            remaining_damage: remaining,
-        }),
-    }));
-    Some(CombatOutcome::Paused {
-        prompt_id,
-        chooser: blk_ctrl,
-    })
 }
 
 fn resolve_and_apply_damage_packets(
@@ -1595,7 +1299,7 @@ fn apply_resolved_lifelink_gain(state: &mut GameState, outcome: ReplacementOutco
     }
 }
 
-fn make_combat_packet(
+pub(crate) fn make_combat_packet(
     state: &GameState,
     source: ObjectId,
     source_controller: PlayerId,
@@ -3765,100 +3469,7 @@ fn finalize_declare_blockers(state: &mut GameState) -> Result<CombatOutcome, Eng
     Ok(grant_priority_with_sba_and_triggers(state)?.into())
 }
 
-fn maybe_prompt_next_damage_assignment_order(state: &mut GameState) -> Option<CombatOutcome> {
-    let active = state.active_player();
-    for entry in &state.combat().attackers {
-        let atk = entry.attacker;
-        if state
-            .combat()
-            .damage_assignment_order
-            .iter()
-            .any(|(a, _)| *a == atk)
-        {
-            continue;
-        }
-        let blks: Vec<ObjectId> = state
-            .combat()
-            .blockers
-            .iter()
-            .filter(|b| b.attacker == atk)
-            .map(|b| b.blocker)
-            .collect();
-        if blks.len() >= 2 {
-            let prompt_id = state.allocate_prompt_id();
-            let req = ChoiceRequest::OrderObjects {
-                prompt_id,
-                objects: blks.clone(),
-            };
-            state.set_decision(DecisionState::Prompt {
-                request: req.clone(),
-            });
-            state.set_pending_prompt(Some(PendingPromptContext {
-                prompt_id,
-                chooser: active,
-                request: req,
-                owner: PromptOwner::Combat(CombatPromptKind::DamageAssignmentOrder {
-                    attacker: atk,
-                    unordered_blockers: blks,
-                    ordered_blockers: Vec::new(),
-                }),
-            }));
-            return Some(CombatOutcome::Paused {
-                prompt_id,
-                chooser: active,
-            });
-        }
-    }
-    None
-}
-
-fn ordered_blockers_for_attacker(state: &GameState, attacker: ObjectId) -> SmallVec<[ObjectId; 4]> {
-    if let Some((_, ord)) = state
-        .combat()
-        .damage_assignment_order
-        .iter()
-        .find(|(a, _)| *a == attacker)
-    {
-        return ord
-            .iter()
-            .copied()
-            .filter(|&id| {
-                state
-                    .object(id)
-                    .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-            })
-            .collect();
-    }
-    state
-        .combat()
-        .blockers
-        .iter()
-        .filter(|b| b.attacker == attacker)
-        .map(|b| b.blocker)
-        .filter(|&id| {
-            state
-                .object(id)
-                .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-        })
-        .collect()
-}
-
-fn attackers_blocked_by(state: &GameState, blocker: ObjectId) -> SmallVec<[ObjectId; 4]> {
-    state
-        .combat()
-        .blockers
-        .iter()
-        .filter(|b| b.blocker == blocker)
-        .map(|b| b.attacker)
-        .filter(|&id| {
-            state
-                .object(id)
-                .is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
-        })
-        .collect()
-}
-
-fn push_trample_packet_for_attacker(
+pub(crate) fn push_trample_packet_for_attacker(
     state: &GameState,
     pending: &mut PendingCombatDamageState,
     attacker: ObjectId,
@@ -3926,17 +3537,9 @@ fn push_trample_packet_for_attacker(
     pending.packets.push(pkt);
 }
 
-fn lethal_damage_required(state: &GameState, attacker: ObjectId, blocker: ObjectId) -> u32 {
-    if has_deathtouch(state, attacker) {
-        return 1;
-    }
-    let toughness = state
-        .evaluate_board()
-        .get(blocker)
-        .and_then(|e| e.pt)
-        .map_or(0, |pt| pt.toughness);
-    let marked = state.object(blocker).map_or(0, |o| o.damage_marked);
-    (toughness - marked).max(0) as u32
+pub(crate) fn on_the_table(state: &GameState, id: ObjectId) -> bool {
+    let object = state.object(id);
+    object.is_some_and(|o| o.zone == Zone::Battlefield && !o.is_phased_out())
 }
 
 fn combatant_deals_damage_in_step(
@@ -3980,7 +3583,7 @@ fn creature_combat_damage_amount(state: &GameState, id: ObjectId) -> u32 {
 }
 
 #[inline]
-fn current_controller(state: &GameState, id: ObjectId) -> PlayerId {
+pub(crate) fn current_controller(state: &GameState, id: ObjectId) -> PlayerId {
     current_controller_with_cache(state, state.evaluate_board(), id)
 }
 
@@ -5681,7 +5284,13 @@ mod tests {
             .map(|id| (id, AttackTarget::Player { id: PlayerId(1) }))
             .collect();
         session
-            .apply_macro_action(PlayerId(0), MacroAction::DeclareAttackers { assignments })
+            .apply_macro_action(
+                PlayerId(0),
+                MacroAction::DeclareAttackers {
+                    assignments,
+                    bands: vec![],
+                },
+            )
             .unwrap();
         while session.decision_info().state_kind != DecisionKind::DeclareBlockers {
             let actor = session.current_actor().unwrap();
@@ -7977,46 +7586,8 @@ mod tests {
         )
         .unwrap();
         let out = apply_combat_action(&mut state, PlayerId(1), &Action::ConfirmBlockers).unwrap();
-        let CombatOutcome::Paused { prompt_id, chooser } = out else {
-            panic!("expected DamageAssignmentOrder pause, got {out:?}");
-        };
-        assert_eq!(chooser, PlayerId(0));
-        let pp = state.pending_prompt().unwrap().clone();
-
-        // Invalid ChoiceAnswer variant + out-of-set candidate preserve prompt & legal actions.
-        for bad in [
-            ChoiceAnswer::YesNo { value: true },
-            ChoiceAnswer::OrderNext { id: atk },
-        ] {
-            assert!(
-                crate::choices::apply_choice_answer(&mut state, PlayerId(0), prompt_id, bad)
-                    .is_err()
-            );
-            assert!(crate::choices::is_prompt_active(&state));
-            assert_eq!(state.pending_prompt(), Some(&pp));
-            assert!(matches!(state.decision(), DecisionState::Prompt { .. }));
-            let legal = crate::choices::legal_choice_actions(&state, PlayerId(0));
-            let order_ids: Vec<ObjectId> = legal
-                .iter()
-                .filter_map(|a| match a {
-                    Action::Answer {
-                        answer: ChoiceAnswer::OrderNext { id },
-                        ..
-                    } => Some(*id),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(order_ids, vec![b1, b2]);
-        }
-
-        // Valid answer completes ordering, clears DecisionState::Prompt -> Priority, and flushes BecomesBlocked trigger!
-        crate::choices::apply_choice_answer(
-            &mut state,
-            PlayerId(0),
-            prompt_id,
-            ChoiceAnswer::OrderNext { id: b1 },
-        )
-        .unwrap();
+        // Nobody puts the blockers in an order any more (CR 510.1c).
+        assert!(!matches!(out, CombatOutcome::Paused { .. }), "{out:?}");
         assert!(state.pending_prompt().is_none());
         assert_eq!(state.decision(), &DecisionState::Priority);
         assert_eq!(state.stack().len(), 1);
@@ -8207,20 +7778,7 @@ mod tests {
             },
         )
         .unwrap();
-        let out_blk =
-            apply_combat_action(&mut state, PlayerId(1), &Action::ConfirmBlockers).unwrap();
-        let CombatOutcome::Paused {
-            prompt_id: ord_pid, ..
-        } = out_blk
-        else {
-            panic!("expected DamageAssignmentOrder pause");
-        };
-        apply_combat_prompt_answer(
-            &mut state,
-            PlayerId(0),
-            ord_pid,
-            ChoiceAnswer::OrderNext { id: b1 },
-        );
+        apply_combat_action(&mut state, PlayerId(1), &Action::ConfirmBlockers).unwrap();
 
         state.set_phase(magic_ir::GamePhase::CombatDamage);
         let out_dmg = execute_combat_damage_step(&mut state, false).unwrap();
@@ -8240,7 +7798,7 @@ mod tests {
 
         for bad in [
             ChoiceAnswer::YesNo { value: true },
-            ChoiceAnswer::PickNumber { value: 1 },
+            ChoiceAnswer::PickNumber { value: -1 },
             ChoiceAnswer::PickNumber { value: 99 },
         ] {
             assert!(
@@ -8265,14 +7823,5 @@ mod tests {
         assert!(state.combat().pending_damage.is_none());
         assert_eq!(state.stack().len(), 1);
         assert!(state.pending_triggers().is_empty());
-    }
-
-    fn apply_combat_prompt_answer(
-        state: &mut GameState,
-        actor: PlayerId,
-        prompt_id: u32,
-        answer: ChoiceAnswer,
-    ) {
-        crate::choices::apply_choice_answer(state, actor, prompt_id, answer).unwrap();
     }
 }

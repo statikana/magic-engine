@@ -6,6 +6,7 @@
 pub mod action;
 pub mod ask;
 pub mod auto_tap;
+mod banding;
 mod became;
 pub mod casting;
 pub mod choices;
@@ -16,6 +17,7 @@ mod copying;
 pub mod costs;
 pub mod determinize;
 pub mod did;
+pub mod dividing;
 pub mod effects;
 pub mod eval;
 pub mod events;

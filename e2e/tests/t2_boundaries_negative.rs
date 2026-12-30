@@ -342,6 +342,7 @@ fn t2_f05_02_token_leaves_battlefield_ceases_to_exist_at_sba() {
                             tapped: false,
                             quoted_abilities: vec![],
                             legendary: false,
+                            other_side: None,
                         })),
                         dynamic_pt: None,
                         tapped_and_attacking: false,
@@ -1015,6 +1016,7 @@ fn t2_f06_03_commander_combat_damage_tracked_separately_per_commander() {
                 (bf1, AttackTarget::Player { id: PlayerId(1) }),
                 (bf2, AttackTarget::Player { id: PlayerId(1) }),
             ],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -2444,6 +2446,7 @@ fn t2_f13_04_x_equals_zero_tokens_or_damage_does_nothing() {
                             tapped: false,
                             quoted_abilities: vec![],
                             legendary: false,
+                            other_side: None,
                         })),
                         dynamic_pt: None,
                         tapped_and_attacking: false,
@@ -2522,6 +2525,7 @@ fn t2_f13_05_negative_power_creature_deals_zero_combat_damage() {
         PlayerId(0),
         MacroAction::DeclareAttackers {
             assignments: vec![(n_bf, AttackTarget::Player { id: PlayerId(1) })],
+            bands: vec![],
         },
     )
     .unwrap();

@@ -30,11 +30,17 @@ fn is_prepared(state: &GameState, permanent: ObjectId) -> bool {
     })
 }
 
+/// It's a prepare spell, in exile or on the stack.
+pub(crate) fn is_copy(state: &GameState, id: ObjectId) -> bool {
+    state.object(id).is_some_and(|o| {
+        let there = matches!(o.zone, Zone::Exile | Zone::Stack);
+        there && o.is_token() && o.flags.contains(ObjectFlags::PREPARED)
+    })
+}
+
 /// The permanent this is the prepare spell of, for as long as that's there and prepared.
 pub(crate) fn belongs_to(state: &GameState, copy: ObjectId) -> Option<ObjectId> {
-    let object = state.object(copy)?;
-    let there = matches!(object.zone, Zone::Exile | Zone::Stack);
-    if !there || !object.is_token() || !object.flags.contains(ObjectFlags::PREPARED) {
+    if !is_copy(state, copy) {
         return None;
     }
     let permanent = state.rare(copy)?.created_by_source?;

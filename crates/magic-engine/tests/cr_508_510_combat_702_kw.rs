@@ -91,6 +91,7 @@ fn synth_cr510_1c_2024_free_damage_division_and_removed_blocker() {
             PlayerId(0),
             MacroAction::DeclareAttackers {
                 assignments: vec![(atk_id, AttackTarget::Player { id: PlayerId(1) })],
+                bands: vec![],
             },
         )
         .unwrap();
@@ -103,20 +104,6 @@ fn synth_cr510_1c_2024_free_damage_division_and_removed_blocker() {
             },
         )
         .unwrap();
-        while let DecisionState::Prompt {
-            request: ChoiceRequest::OrderObjects { prompt_id, objects },
-        } = drv.decision()
-        {
-            drv.step(
-                PlayerId(0),
-                Action::Answer {
-                    prompt_id,
-                    answer: ChoiceAnswer::OrderNext { id: objects[0] },
-                },
-            )
-            .unwrap();
-        }
-
         // During CombatDamage, AttackerDamageDivide prompts ChooseNumber for blocker 0!
         drv.advance_to(3, GamePhase::CombatDamage, 16);
         if let DecisionState::Prompt {
@@ -128,7 +115,8 @@ fn synth_cr510_1c_2024_free_damage_division_and_removed_blocker() {
                 },
         } = drv.decision()
         {
-            assert_eq!(min, 3);
+            // As much or as little as you like (CR 510.1c).
+            assert_eq!(min, 0);
             assert_eq!(max, 5);
             // Assign 4 to blocker 0 (and remaining 1 goes to blocker 1).
             drv.step(
@@ -185,6 +173,7 @@ fn synth_cr510_1c_2024_free_damage_division_and_removed_blocker() {
                     (cr_id, AttackTarget::Player { id: PlayerId(1) }),
                     (tr_id, AttackTarget::Player { id: PlayerId(1) }),
                 ],
+                bands: vec![],
             },
         )
         .unwrap();
@@ -283,6 +272,7 @@ fn synth_cr510_4_first_strike_sba_window_and_double_strike() {
                 (ds_id, AttackTarget::Player { id: PlayerId(1) }),
                 (tw_id, AttackTarget::Player { id: PlayerId(1) }),
             ],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -374,6 +364,7 @@ fn synth_cr702_trample_deathtouch_and_trample_over_planeswalkers() {
             PlayerId(0),
             MacroAction::DeclareAttackers {
                 assignments: vec![(atk, AttackTarget::Player { id: PlayerId(1) })],
+                bands: vec![],
             },
         )
         .unwrap();
@@ -421,6 +412,7 @@ fn synth_cr702_trample_deathtouch_and_trample_over_planeswalkers() {
             PlayerId(0),
             MacroAction::DeclareAttackers {
                 assignments: vec![(atk, AttackTarget::Planeswalker { id: pw_bf })],
+                bands: vec![],
             },
         )
         .unwrap();
@@ -529,6 +521,7 @@ fn synth_cr508_802_multiplayer_combat_goad_restrictions_and_commander_dmg() {
         PlayerId(1),
         MacroAction::DeclareAttackers {
             assignments: vec![(p1_raider, AttackTarget::Player { id: PlayerId(0) })],
+            bands: vec![],
         },
     );
     assert!(
@@ -540,6 +533,7 @@ fn synth_cr508_802_multiplayer_combat_goad_restrictions_and_commander_dmg() {
         PlayerId(1),
         MacroAction::DeclareAttackers {
             assignments: vec![(p1_raider, AttackTarget::Player { id: PlayerId(2) })],
+            bands: vec![],
         },
     )
     .unwrap();
@@ -574,6 +568,7 @@ fn synth_cr508_802_multiplayer_combat_goad_restrictions_and_commander_dmg() {
                 (p0_cmd_bf, AttackTarget::Player { id: PlayerId(1) }),
                 (p0_raider, AttackTarget::Planeswalker { id: pw_bf }),
             ],
+            bands: vec![],
         },
     )
     .unwrap();

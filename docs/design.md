@@ -62,9 +62,10 @@ None of them sees a word that's recognized and then simplified, or a part that's
 | Triggers (CR 603) | `events.rs`, `triggers.rs` | From events, with a look back before a batch of changes, so creatures that die together see each other. What enters together is told once all of it is there, so it sees each other too. Active player's first. What a trigger can ask about its event ("it", "that much", X) is one list, `EventKind::brings` in `magic-ir`, and the compiler reads it too. One event can be several times what a trigger waits for, or for "one or more" once, with how many (`occurrences`) |
 | State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
 | What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2). For casting they look at the spell a card would be, not at the card: `as_the_spell` in `casting.rs` gives the game with it face down, bestowed, bargained or as its other half already (CR 601.3e, 708.4) |
-| Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step |
+| Turns, combat, stack | `turn.rs`, `combat.rs`, `dividing.rs`, `banding.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step. Who divides a creature's combat damage and how much each can get is in `dividing.rs`, banding included (510.1c, 702.19b, 702.22j) |
 | "You may cast it" | `effects/cast_now.rs` | Right then, while the effect resolves (CR 608.2g). The step picks the card, the effect waits for a normal cast without timing rules, and then the same step runs again |
-| Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too. A copy has one face, a token that copies something double-faced has both (707.8a), and what copies something face down is a creature without a name (708.2) |
+| Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too. A copy has one face, a token that copies something double-faced has both (707.8a), and what copies something face down is a creature without a name (708.2). An Incubator token is made of both its sides (111.10i) |
+| Prepared permanents | `prepared.rs` | The copy of the spell is an object in exile, like a token, for as long as its permanent is there and prepared (CR 723.3c) |
 | The game's own abilities | `inherent.rs` | What the monarch and rad counters do. They have no source, and no card says it |
 | Commander | `commander.rs` | Switched on by `GameConfig` |
 
@@ -74,7 +75,7 @@ Text-changing effects (layer 3, CR 612), taking another player's turn, ante and 
 
 ## Moves
 
-A big decision is a series of small ones. Declaring attackers is one `AssignAttacker` per creature and then `ConfirmAttackers`, since "every way to attack with ten creatures" is too many moves to list, for a search or anyone else. `legal_actions()` lists what's possible now, and if one of those is then refused, that's a bug.
+A big decision is a series of small ones. Declaring attackers is one `AssignAttacker` per creature, a `JoinBand` where one joins a band, and then `ConfirmAttackers`, since "every way to attack with ten creatures" is too many moves to list, for a search or anyone else. `legal_actions()` lists what's possible now, and if one of those is then refused, that's a bug.
 
 `DecisionState` says what the game waits for: mulligan, priority, casting, attackers, blockers, combat damage, a prompt, or nothing because it's over. Prompts come in a few shapes (`ChoiceRequest`): yes or no, choose objects, a mode, a number, an order, a replacement effect, or carry out this text by hand.
 
