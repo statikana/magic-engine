@@ -446,6 +446,14 @@ pub fn move_object(
             .ok_or_else(|| EngineError::IllegalAction(format!("object {id:?} does not exist")))?;
         (obj.zone, obj.owner, obj.controller)
     };
+    // CR 111.8: a token that has left the battlefield stays where it is until it's gone.
+    let gone = !matches!(from_zone, Zone::Battlefield | Zone::Stack) && dest != Zone::Stack;
+    if gone && state.object(id).is_some_and(GameObject::is_token) {
+        return Ok(MoveObjectOutcome::Skipped {
+            object: id,
+            zone: from_zone,
+        });
+    }
     let batch_eval = crate::events::pre_batch_lki(state, id).map(|(_, ev)| ev.clone());
     let pre_eval = lki_eval
         .cloned()

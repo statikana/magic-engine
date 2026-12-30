@@ -895,6 +895,17 @@ fn enumerate_cast_options_with_perms_cached(
                 } else {
                     kw.mana_price()
                 };
+                let mut extra_costs = kw.cost_defs.clone();
+                if kind == AltCastKind::JumpStart {
+                    extra_costs.push(CostDef::Discard {
+                        count: Box::new(magic_ir::Amount::Const { n: 1 }),
+                        target: None,
+                        random: false,
+                        same_name_pair: false,
+                        same_name_as_controlled: None,
+                        different_names: false,
+                    });
+                }
                 push_opt(
                     &mut out,
                     CastOption {
@@ -910,7 +921,7 @@ fn enumerate_cast_options_with_perms_cached(
                         spree_required: false,
                         optional_cost_indices: SmallVec::new(),
                         mana_cost_override: cost_override,
-                        extra_costs: kw.cost_defs.clone(),
+                        extra_costs,
                         permission_source: None,
                     },
                 );

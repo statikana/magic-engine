@@ -823,7 +823,45 @@ pub(crate) fn emit_event_with_granted(
         AtomicEventKind::DamageDealt { amount: 0, .. } => return state.event_seq(),
         _ => {}
     }
+    if waits_for_the_others(state, &kind) {
+        state.arrivals_mut().push(kind);
+        return state.event_seq();
+    }
+    tell(state, kind, single_leave_granted)
+}
 
+/// CR 603.6a: when several things enter at once, each of them sees all the others. So whoever listens
+/// hears of it when the last one is there, and of what they came with.
+fn waits_for_the_others(state: &mut GameState, kind: &AtomicEventKind) -> bool {
+    if state.batch_lki_scopes().is_empty() {
+        return false;
+    }
+    match kind {
+        AtomicEventKind::ZoneChange { to, .. } => *to == Zone::Battlefield,
+        AtomicEventKind::CounterChanged { object, .. }
+        | AtomicEventKind::DoorUnlocked { object, .. } => {
+            let new = |a: &AtomicEventKind| matches!(a, AtomicEventKind::ZoneChange { new_id, .. } if *new_id == Some(*object));
+            state.arrivals_mut().iter().any(new)
+        }
+        _ => false,
+    }
+}
+
+/// The outermost batch is about to end: everything is there now.
+fn tell_of_arrivals(state: &mut GameState) {
+    if state.batch_lki_scopes().len() != 1 {
+        return;
+    }
+    for kind in std::mem::take(state.arrivals_mut()) {
+        tell(state, kind, &[]);
+    }
+}
+
+fn tell(
+    state: &mut GameState,
+    kind: AtomicEventKind,
+    single_leave_granted: &[GrantedTriggerLki],
+) -> u64 {
     let seq = state.bump_event_seq();
     let mask = dirty_mask_for_event(&kind);
 
@@ -1533,6 +1571,7 @@ pub fn begin_simultaneous_batch(
 /// Pops the current simultaneous batch LKI scope, clears batch deduplication keys,
 /// and flushes pending triggers in APNAP order if no outer batch remains open.
 pub fn end_simultaneous_batch(state: &mut GameState) {
+    tell_of_arrivals(state);
     let _ = state.batch_lki_scopes_mut().pop();
     let defer = state.defer_flush();
     if defer <= 1 {
@@ -1547,6 +1586,7 @@ pub fn end_simultaneous_batch(state: &mut GameState) {
 /// Several things a resolving ability does at once are done. What they triggered waits until the
 /// ability is done too (CR 603.3).
 pub(crate) fn end_batch_of_a_step(state: &mut GameState) {
+    tell_of_arrivals(state);
     let _ = state.batch_lki_scopes_mut().pop();
     let outer = state.defer_flush().saturating_sub(1);
     state.set_defer_flush(outer);

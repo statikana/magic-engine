@@ -4311,13 +4311,22 @@ fn record_pending_trigger(
     // One or more of them have been noted already: this is one more of those (CR 603.2c).
     let damage = damage_together(alt, sub);
     let together = damage.is_some() || (alt.filter.one_or_more && state.defer_flush() > 0);
+    // "One or more counters are put on a creature": it's the counters, so it's once for each creature.
+    let counters = matches!(
+        alt.event,
+        EventKind::CounterPlaced | EventKind::CounterRemoved
+    );
+    let qualifier = match sub.event_object {
+        Some(on) if counters => on.index + 1,
+        _ => sub.batch_qualifier,
+    };
     let batch = together.then_some(BatchTriggerKey {
         object: cand.source_id,
         zone: cand.source_zone,
         face_index: cand.face_index,
         ability_idx: cand.ability_idx,
         origin,
-        qualifier: sub.batch_qualifier,
+        qualifier,
         damage,
     });
     if let Some(key) = batch

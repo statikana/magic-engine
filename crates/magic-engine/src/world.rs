@@ -183,6 +183,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         event_action_depth: _,
         defer_flush: _,
         batch_lki_scopes: _,
+        arrivals: _,
         turn_history: _,
         batch_triggered_keys: _,
         pending_triggers: _,

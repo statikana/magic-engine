@@ -2264,6 +2264,8 @@ pub struct GameStateSnapshot {
     pub event_action_depth: u16,
     pub defer_flush: u16,
     pub batch_lki_scopes: Vec<Vec<crate::events::BatchLkiEntry>>,
+    #[serde(default)]
+    pub arrivals: Vec<crate::events::AtomicEventKind>,
     #[serde(with = "arc_serde")]
     pub turn_history: Arc<crate::events::TurnEventHistory>,
     pub batch_triggered_keys: Vec<crate::triggers::BatchTriggerKey>,
@@ -2346,6 +2348,8 @@ pub struct GameState {
     event_action_depth: u16,
     defer_flush: u16,
     batch_lki_scopes: Vec<Vec<crate::events::BatchLkiEntry>>,
+    /// What has entered in this batch, told once all of it is there (CR 603.6a).
+    arrivals: Vec<crate::events::AtomicEventKind>,
     turn_history: Arc<crate::events::TurnEventHistory>,
     batch_triggered_keys: Vec<crate::triggers::BatchTriggerKey>,
     pending_triggers: Vec<crate::triggers::PendingTrigger>,
@@ -2422,6 +2426,7 @@ impl Clone for GameState {
             event_action_depth: self.event_action_depth,
             defer_flush: self.defer_flush,
             batch_lki_scopes: self.batch_lki_scopes.clone(),
+            arrivals: self.arrivals.clone(),
             turn_history: Arc::clone(&self.turn_history),
             batch_triggered_keys: self.batch_triggered_keys.clone(),
             pending_triggers: self.pending_triggers.clone(),
@@ -2588,6 +2593,7 @@ impl GameState {
             event_action_depth: 0,
             defer_flush: 0,
             batch_lki_scopes: Vec::new(),
+            arrivals: Vec::new(),
             turn_history: Arc::new(crate::events::TurnEventHistory::default()),
             batch_triggered_keys: Vec::new(),
             pending_triggers: Vec::new(),
@@ -3303,6 +3309,11 @@ impl GameState {
     #[inline]
     pub fn batch_lki_scopes(&self) -> &[Vec<crate::events::BatchLkiEntry>] {
         &self.batch_lki_scopes
+    }
+
+    #[inline]
+    pub(crate) fn arrivals_mut(&mut self) -> &mut Vec<crate::events::AtomicEventKind> {
+        &mut self.arrivals
     }
 
     #[inline]
@@ -4579,6 +4590,7 @@ impl GameState {
             event_action_depth: self.event_action_depth,
             defer_flush: self.defer_flush,
             batch_lki_scopes: self.batch_lki_scopes.clone(),
+            arrivals: self.arrivals.clone(),
             turn_history: Arc::clone(&self.turn_history),
             batch_triggered_keys: self.batch_triggered_keys.clone(),
             pending_triggers: self.pending_triggers.clone(),
@@ -4654,6 +4666,7 @@ impl GameState {
             event_action_depth: snap.event_action_depth,
             defer_flush: snap.defer_flush,
             batch_lki_scopes: snap.batch_lki_scopes,
+            arrivals: snap.arrivals,
             turn_history: snap.turn_history,
             batch_triggered_keys: snap.batch_triggered_keys,
             pending_triggers: snap.pending_triggers,
