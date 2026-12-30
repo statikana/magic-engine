@@ -127,3 +127,68 @@ fn its_own_ability_is_too_late_once_it_has_transformed() {
     t.settle();
     assert_eq!(side(&t), 1, "the spell, and then not the ability");
 }
+
+// ---- 2. Counters that are abilities --------------------------------------------------------------
+
+/// CR 122.1b, 702.83a: each exalted counter is one more.
+#[test]
+fn exalted_counters_count() {
+    let mark = instant(
+        "t_mark",
+        "Test Mark",
+        "Put an exalted counter on target creature.",
+    );
+    let hand = ["t_bear", "t_bear", "t_mark", "t_mark"];
+    let mut t = Table::new(&[bear(), mark], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let both = t.all(ME, "t_bear");
+    t.play(ME, "t_mark", vec![object(both[0])]);
+    t.play(ME, "t_mark", vec![object(both[0])]);
+    t.main(3);
+    // Not only for the one that has them.
+    t.attack(&both[1..]);
+    t.settle();
+    assert_eq!(t.size(both[1]), (4, 4));
+    assert_eq!(t.size(both[0]), (2, 2));
+}
+
+/// CR 702.147a: can't block, and is sacrificed after it attacks.
+#[test]
+fn a_decayed_counter_is_both_abilities() {
+    let mark = instant(
+        "t_mark",
+        "Test Mark",
+        "Put a decayed counter on target creature.",
+    );
+    let mut t = Table::new(
+        &[bear(), mark],
+        &[&["t_bear", "t_bear", "t_mark"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let mine = t.all(ME, "t_bear");
+    t.play(ME, "t_mark", vec![object(mine[0])]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    let theirs = t.on_table(THEM, "t_bear").unwrap();
+    t.drv.advance_to(4, GamePhase::DeclareAttackers, 64);
+    let target = AttackTarget::Player { id: ME };
+    let attacker = theirs;
+    let attack = Action::AssignAttacker { attacker, target };
+    t.drv.step(THEM, attack).unwrap();
+    t.drv.step(THEM, Action::ConfirmAttackers).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::DeclareBlockers) {
+        t.drv.pass_priority();
+    }
+    let blocks = |blocker| Action::AssignBlocker { blocker, attacker };
+    let legal = t.drv.session.legal_actions(ME);
+    assert!(!legal.contains(&blocks(mine[0])) && legal.contains(&blocks(mine[1])));
+    t.drv.step(ME, Action::ConfirmBlockers).unwrap();
+    t.main(5);
+    t.attack(&mine);
+    t.drv.advance_to(5, GamePhase::Main2, 64);
+    assert_eq!(t.all(ME, "t_bear"), mine[1..]);
+}
