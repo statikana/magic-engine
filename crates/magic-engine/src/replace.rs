@@ -1474,7 +1474,8 @@ fn run_replacement_loop(
             _ => false,
         };
         let first = tier_candidates.iter().position(picks_player);
-        if tier_candidates.len() == 1 || first.is_some() {
+        // Two Rest in Peace do the same to it, so it doesn't matter which one does.
+        if tier_candidates.len() == 1 || first.is_some() || all_put_it_there(&tier_candidates) {
             let cand = tier_candidates.remove(first.unwrap_or(0));
             match apply_candidate(
                 state,
@@ -1526,6 +1527,28 @@ fn run_replacement_loop(
         mods,
         applied,
     })))
+}
+
+/// Whether each of them only sends the card to the same other zone.
+fn all_put_it_there(candidates: &[Candidate]) -> bool {
+    let mut zones = candidates.iter().map(|c| match &c.kind {
+        CandidateKind::ReplacementDef { def, .. } => match &def.with {
+            ReplacementWith::ZoneChange { mod_spec } => {
+                let only = magic_ir::ZoneChangeMod {
+                    to: mod_spec.to,
+                    ..Default::default()
+                };
+                mod_spec.to.filter(|_| **mod_spec == only)
+            }
+            _ => None,
+        },
+        CandidateKind::FinalityCounter | CandidateKind::ExileInsteadOfDyingEffect => {
+            Some(Zone::Exile)
+        }
+        _ => None,
+    });
+    let first = zones.next().flatten();
+    first.is_some() && zones.all(|z| z == first)
 }
 
 /// CR 303.4f: settles what an Aura that wasn't cast enters on, or what an effect attaches it to, and

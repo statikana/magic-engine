@@ -6,6 +6,7 @@ use magic_ir::{
 };
 
 use crate::action::{DecisionState, TargetRef};
+use crate::ask::{self, Stop};
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::effects::{FrameOutcome, begin_guided_resolution_frame, begin_resolution_frame};
 use crate::eval::{BoardView, EvalContext};
@@ -88,7 +89,9 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
                     }
                     state.mark_dirty(DirtyMask::DESIGNATIONS);
                 } else {
-                    fizzle_stack_entry(state, &entry)?;
+                    if !fizzle_stack_entry(state, &entry)? {
+                        return Ok(false);
+                    }
                     let _ = check_sbas(state)?;
                     flush_triggers(state);
                     let _ = prepare_next_untargeted_stack_trigger(state)?;
@@ -222,13 +225,13 @@ pub fn finish_or_resume_stack_resolution(state: &mut GameState) -> Result<(), En
 }
 
 /// CR 701.5: Counters a spell or ability on the stack.
-pub fn counter_stack_item(
+pub(crate) fn counter_stack_item(
     state: &mut GameState,
     target: StackItemId,
     replacement_zone: Option<CounterReplacementZone>,
     by_controller: PlayerId,
     by_source: Option<ObjectId>,
-) -> Result<(), EngineError> {
+) -> Result<(), Stop> {
     let Some(pos) = state.stack_entries().iter().position(|e| e.id == target) else {
         return Ok(());
     };
@@ -271,7 +274,12 @@ pub fn counter_stack_item(
                 position: pos_opt,
                 ..Default::default()
             };
-            let _ = move_object(state, object, dest, opts, None)?;
+            let moved = move_object(state, object, dest, opts, None)?;
+            if let MoveObjectOutcome::ExecuteInstead { object, steps, .. } =
+                ask::settled(state, moved)?
+            {
+                ask::instead(state, object, steps);
+            }
         }
     }
 
@@ -648,7 +656,8 @@ pub(crate) fn recheck_targets(
     (specs, chosen_by_spec, reval)
 }
 
-fn fizzle_stack_entry(state: &mut GameState, entry: &StackEntry) -> Result<(), EngineError> {
+/// Says whether it's done: which replacement effect goes first may be asked (CR 616.1).
+fn fizzle_stack_entry(state: &mut GameState, entry: &StackEntry) -> Result<bool, EngineError> {
     remove_stack_entry_by_id(state, entry.id);
     state.remove_stack_trigger_meta(entry.id);
     if let StackEntryKind::Spell { object } = entry.kind {
@@ -660,11 +669,21 @@ fn fizzle_stack_entry(state: &mut GameState, entry: &StackEntry) -> Result<(), E
             } else {
                 Zone::Graveyard
             };
-            let _ = move_object(state, object, dest, MoveRawOptions::default(), None)?;
+            let moved = move_object(state, object, dest, MoveRawOptions::default(), None)?;
+            if matches!(moved, MoveObjectOutcome::Paused { .. }) {
+                state.set_pending_replacement_resume(Some(
+                    ReplacementResumeHook::StackResolutionFinish {
+                        attach_target: None,
+                        is_adventure: false,
+                        shuffle: None,
+                    },
+                ));
+                return Ok(false);
+            }
         }
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    Ok(())
+    Ok(true)
 }
 
 fn remove_stack_entry_by_id(state: &mut GameState, stack_id: StackItemId) {

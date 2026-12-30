@@ -479,3 +479,100 @@ fn another_target_is_another_one() {
     t.play(ME, "t_bear", vec![]);
     assert!(begin(&t).is_some());
 }
+
+// ---- 7. Which replacement goes first -----------------------------------------------------------------
+
+fn peace(id: &str, name: &str) -> RawCardInput {
+    let text = "If a card would be put into a graveyard from anywhere, exile it instead.";
+    free(id, name, "Enchantment", text)
+}
+
+fn counterspell() -> RawCardInput {
+    instant("t_counter", "Test Counter", "Counter target spell.")
+}
+
+/// CR 614.5: one of them exiles it, and there's nothing to ask.
+#[test]
+fn two_that_exile_it_exile_it() {
+    let hand = ["t_peace", "t_peace", "t_bear"];
+    let cards = [peace("t_peace", "Test Peace"), bear(), counterspell()];
+    let mut t = Table::new(&cards, &[&hand, &["t_counter"]]);
+    t.main(1);
+    t.play(ME, "t_peace", vec![]);
+    t.play(ME, "t_peace", vec![]);
+    t.cast(ME, "t_bear", vec![]);
+    let at = spell_on_top(&t);
+    up_to(&mut t, THEM);
+    t.play(THEM, "t_counter", vec![at]);
+    assert!(matches!(t.drv.decision(), DecisionState::Priority));
+    assert_eq!((exiled(&t, ME), exiled(&t, THEM)), (1, 1));
+}
+
+/// CR 616.1: when it matters which one it is, its owner chooses: for a countered spell, and for one
+/// whose target is gone.
+#[test]
+fn its_owner_chooses_what_happens_to_the_spell() {
+    let keep = free(
+        "t_keep",
+        "Test Keep",
+        "Enchantment",
+        "If a card or token would be put into a graveyard from anywhere, exile it instead.\nAt the \
+         beginning of your upkeep, put all creature cards exiled with this enchantment onto the \
+         battlefield under your control.",
+    );
+    let grow = instant(
+        "t_grow",
+        "Test Grow",
+        "Target creature gets +3/+3 until end of turn.",
+    );
+    let bounce = instant(
+        "t_bounce",
+        "Test Bounce",
+        "Return target creature to its owner's hand.",
+    );
+    for counter in [true, false] {
+        let cards = [
+            peace("t_peace", "Test Peace"),
+            keep.clone(),
+            bear(),
+            counterspell(),
+            grow.clone(),
+            bounce.clone(),
+        ];
+        let hand = ["t_peace", "t_keep", "t_bear", "t_grow"];
+        let mut t = Table::new(&cards, &[&hand, &["t_counter", "t_bounce"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_peace", vec![]);
+        t.play(ME, "t_keep", vec![]);
+        let bear = on(&t, ME, "t_bear");
+        t.cast(ME, "t_grow", vec![bear]);
+        let spell = spell_on_top(&t);
+        up_to(&mut t, THEM);
+        match counter {
+            true => t.cast(THEM, "t_counter", vec![spell]),
+            false => t.cast(THEM, "t_bounce", vec![bear]),
+        }
+        let mut asked = Vec::new();
+        for _ in 0..30 {
+            match t.drv.decision().clone() {
+                DecisionState::Prompt {
+                    request: ChoiceRequest::ChooseReplacement { .. },
+                } => {
+                    let who = t.drv.session.current_actor().unwrap();
+                    asked.push(who);
+                    let first = t.drv.session.legal_actions(who)[0].clone();
+                    t.drv.step(who, first).unwrap();
+                }
+                _ if t.drv.session.state().stack().is_empty() => break,
+                _ => {
+                    t.drv.pass_priority();
+                }
+            }
+        }
+        asked.sort();
+        assert_eq!(asked, [ME, THEM], "countered: {counter}");
+        assert!(matches!(t.drv.decision(), DecisionState::Priority));
+        assert_eq!(t.in_graveyard(ME, "t_grow"), None);
+    }
+}

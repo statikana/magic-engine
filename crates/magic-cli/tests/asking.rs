@@ -65,19 +65,25 @@ fn scry() {
     assert_eq!(library[..2], [c, a], "the last one at the very bottom");
 }
 
-/// Two effects would exile it instead: whoever owns it chooses one (CR 616.1), for each card.
-#[test]
-fn a_replacement_in_the_middle() {
-    let rest = card(
+/// Exiles what would go to a graveyard. It matters which of two does: each brings back its own.
+fn rest() -> RawCardInput {
+    card(
         "t_rest",
         "Test Rest",
         "{0}",
         "Enchantment",
-        "If a card or token would be put into a graveyard from anywhere, exile it instead.",
-    );
+        "If a card or token would be put into a graveyard from anywhere, exile it instead.\nAt the \
+         beginning of your upkeep, put all creature cards exiled with this enchantment onto the \
+         battlefield under your control.",
+    )
+}
+
+/// Two effects would exile it instead: whoever owns it chooses one (CR 616.1), for each card.
+#[test]
+fn a_replacement_in_the_middle() {
     let mut t = asks(
         "Surveil 2.",
-        &[rest],
+        &[rest()],
         &[&["t_ask", "t_rest", "t_rest"], &["t_bear"]],
     );
     let cards = top(state(&t), 2);
@@ -239,17 +245,10 @@ fn each_player_at_once() {
 /// What was looked at stays in sight while something else is decided about it.
 #[test]
 fn still_in_sight() {
-    let rest = card(
-        "t_rest",
-        "Test Rest",
-        "{0}",
-        "Enchantment",
-        "If a card or token would be put into a graveyard from anywhere, exile it instead.",
-    );
     let text = "Look at the top three cards of your library. Put one of them into your hand and the rest into your graveyard.";
     let mut t = asks(
         text,
-        &[rest],
+        &[rest()],
         &[&["t_ask", "t_rest", "t_rest"], &["t_bear"]],
     );
     let cards = top(state(&t), 3);
@@ -376,16 +375,9 @@ fn where_in_the_library() {
 /// Two effects that could both apply to the second of three: nothing of the rest is lost.
 #[test]
 fn all_of_them_go() {
-    let rest = card(
-        "t_rest",
-        "Test Rest",
-        "{0}",
-        "Enchantment",
-        "If a card or token would be put into a graveyard from anywhere, exile it instead.",
-    );
     let text = "Destroy all creatures.";
     let hand = ["t_ask", "t_bear", "t_bear", "t_bear", "t_rest", "t_rest"];
-    let mut t = Table::new(&[bear(), rest, spell(text)], &[&hand, &["t_bear"]]);
+    let mut t = Table::new(&[bear(), rest(), spell(text)], &[&hand, &["t_bear"]]);
     t.main(1);
     for id in &hand[1..] {
         t.play(ME, id, vec![]);
