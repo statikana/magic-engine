@@ -1077,6 +1077,12 @@ fn collect_trigger_candidates(
         {
             continue;
         }
+        // "That turn's end step": not the one of the turn before it.
+        if let DelayedExpiry::NextUpkeep { min_turn, .. } = dt.expiry
+            && state.turn_number() < min_turn
+        {
+            continue;
+        }
         let src_id = dt.source_object.unwrap_or(NONE_OBJECT_ID);
         let src_lki = dt.source_lki.clone().unwrap_or_else(|| {
             let card = state.db().get(dt.source_card);
@@ -3779,6 +3785,7 @@ fn matches_event_detail(
         } => {
             let eff_phase = sub.event_phase.unwrap_or_else(|| state.phase());
             if let Some(req_p) = phase
+                && !*any_main_phase
                 && eff_phase != *req_p
             {
                 return false;

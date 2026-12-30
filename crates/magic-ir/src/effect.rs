@@ -1480,8 +1480,6 @@ pub enum EffectOp {
         #[serde(default)]
         next_creature_enters_with_plus_counters: Option<Box<Amount>>,
         #[serde(default)]
-        next_main_phase_add_mana: Option<(ManaColor, Box<Amount>)>,
-        #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]
         flash_cast_condition: Option<Box<Condition>>,

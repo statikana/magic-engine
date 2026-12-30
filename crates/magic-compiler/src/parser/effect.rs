@@ -17306,7 +17306,6 @@ fn parse_what_a_player_does(
                     attack_tax_until_your_next_turn: None,
                     next_spell_cost_reduction_generic: None,
                     next_creature_enters_with_plus_counters: None,
-                    next_main_phase_add_mana: None,
                     double_tokens_this_turn: false,
                     flash_cast_condition: None,
                     next_spell_cascade: None,
@@ -19281,67 +19280,6 @@ fn parse_delayed_trigger_sentence(
             (None, t)
         };
 
-    if dur_inline.is_none()
-        && let Some(after_mp) =
-            strip_prefix_word_ci(trig_text, "at the beginning of your next main phase,")
-        && let Some(after_add) = strip_prefix_word_ci(after_mp, "add an amount of")
-        && let Some(eq_pos) = find_word_ci(after_add, " equal to ")
-    {
-        let pip_s = after_add[..eq_pos].trim();
-        let expr_s = after_add[eq_pos + " equal to ".len()..].trim();
-        let syms = parse_mana_pip_sequence(pip_s);
-        if let Some(syms) = syms
-            && syms.len() == 1
-        {
-            let prev_len = state.steps.len();
-            if prev_len > 0
-                && matches!(state.steps[prev_len - 1].op, EffectOp::CounterSpell { .. })
-                && state.steps[prev_len - 1].bind_as.is_none()
-                && (contains_word_ci(expr_s, "that spell") || contains_word_ci(expr_s, "its"))
-            {
-                let bname = state.alloc_bind_name("b");
-                state.steps[prev_len - 1].bind_as = Some(bname.clone());
-                state.set_last(Some((Ref::Binding { name: bname }, prev_len - 1)));
-            }
-            if let Some(mut amt) = parse_amount_str(expr_s, ctx, state) {
-                if let Amount::Stat { ref mut lki, .. } = amt
-                    && state
-                        .steps
-                        .last()
-                        .is_some_and(|s| matches!(s.op, EffectOp::CounterSpell { .. }))
-                {
-                    *lki = true;
-                }
-                state.push_step(
-                    make_step(
-                        EffectOp::GrantPlayer {
-                            rules: Vec::new(),
-                            duration: None,
-                            extra_land_plays: None,
-                            next_spell_types: None,
-                            spend_mana_as_any_color_top_of_library: false,
-                            steal_opponent_entering_creatures_until_eot: false,
-                            opponents_spells_cost_more_until_next_turn: None,
-                            attack_tax_until_your_next_turn: None,
-                            next_spell_cost_reduction_generic: None,
-                            next_creature_enters_with_plus_counters: None,
-                            next_main_phase_add_mana: Some((syms[0], Box::new(amt))),
-                            double_tokens_this_turn: false,
-                            flash_cast_condition: None,
-                            next_spell_cascade: None,
-                            extra_loyalty_activations_this_turn: None,
-                            planar_action: None,
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-        }
-    }
-
     if state.delayed_depth >= 4 || state.clause_split_budget == 0 {
         return false;
     }
@@ -19367,6 +19305,7 @@ fn parse_delayed_trigger_sentence(
             "at the beginning of the upkeep",
             "at the beginning of your next first main phase",
             "at the beginning of your next precombat main phase",
+            "at the beginning of your next main phase",
             "at the beginning of your next combat phase",
             "at the beginning of the next combat phase",
             "at the beginning of that combat",
@@ -19597,6 +19536,9 @@ fn parse_delayed_trigger_sentence(
 
 fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
     let low = hdr.trim().to_ascii_lowercase();
+    // The second one too: a spell cast in the first main phase doesn't wait for the next turn.
+    let any_main_phase = low == "at the beginning of your next main phase";
+    // "Your next ..." needn't be this turn. With a step, `ThisTurn` is the next time it comes.
     let (phase, scope, spell_delayed, next_turn) = if low == "at the beginning of the next end step"
         || low == "at the beginning of the end step"
     {
@@ -19606,13 +19548,18 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
             Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
-    } else if low == "at the beginning of your next end step"
-        || low == "at the beginning of that turn's end step"
-    {
+    } else if low == "at the beginning of that turn's end step" {
         (
             GamePhase::EndStep,
             Some(magic_ir::TriggerScope::ControllerTurn),
             None,
+            true,
+        )
+    } else if low == "at the beginning of your next end step" {
+        (
+            GamePhase::EndStep,
+            Some(magic_ir::TriggerScope::ControllerTurn),
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else if low == "at the beginning of the next turn's upkeep"
@@ -19636,12 +19583,13 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
             false,
         )
     } else if low == "at the beginning of your next first main phase"
+        || any_main_phase
         || low == "at the beginning of your next precombat main phase"
     {
         (
             GamePhase::Main1,
             Some(magic_ir::TriggerScope::ControllerTurn),
-            None,
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else if low == "at end of combat"
@@ -19658,7 +19606,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
         (
             GamePhase::BeginCombat,
             Some(magic_ir::TriggerScope::ControllerTurn),
-            None,
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else {
@@ -19667,7 +19615,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
     let filter = EventFilter {
         detail: Some(EventDetail::Phase {
             phase: Some(phase),
-            any_main_phase: false,
+            any_main_phase,
             enchanted_controller_upkeep: false,
             enchanted_player_upkeep: false,
             enchanted_opponent_end_step: false,
@@ -23965,7 +23913,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24030,7 +23977,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24066,7 +24012,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24113,7 +24058,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24148,7 +24092,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24189,7 +24132,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24230,7 +24172,6 @@ fn parse_extra_precon_ops(
                         next_creature_enters_with_plus_counters: Some(Box::new(Amount::Const {
                             n,
                         })),
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24300,7 +24241,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24335,7 +24275,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: true,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24373,7 +24312,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: Some(n),
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24433,7 +24371,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: Some(Box::new(cond)),
                         next_spell_cascade: None,
@@ -24484,7 +24421,6 @@ fn parse_extra_precon_ops(
                             attack_tax_until_your_next_turn: None,
                             next_spell_cost_reduction_generic: Some(Box::new(final_amt)),
                             next_creature_enters_with_plus_counters: None,
-                            next_main_phase_add_mana: None,
                             double_tokens_this_turn: false,
                             flash_cast_condition: None,
                             next_spell_cascade: None,
@@ -24523,7 +24459,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -26958,7 +26893,6 @@ fn parse_sentences_into(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,

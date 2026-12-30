@@ -2301,7 +2301,6 @@ fn remap_effect_op_ids(
         EffectOp::GrantPlayer {
             next_spell_cost_reduction_generic,
             next_creature_enters_with_plus_counters,
-            next_main_phase_add_mana,
             flash_cast_condition,
             ..
         } => {
@@ -2309,9 +2308,6 @@ fn remap_effect_op_ids(
                 remap_amount_ids(amt, remapper)?;
             }
             if let Some(amt) = next_creature_enters_with_plus_counters {
-                remap_amount_ids(amt, remapper)?;
-            }
-            if let Some((_, amt)) = next_main_phase_add_mana {
                 remap_amount_ids(amt, remapper)?;
             }
             if let Some(cond) = flash_cast_condition {

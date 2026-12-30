@@ -1818,7 +1818,6 @@ pub struct RareTurnState {
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
     pub regeneration_shields: Vec<(ObjectId, u16)>,
     pub pending_delayed_next_spell_copies: Vec<DelayedSpellCopyGrant>,
-    pub pending_next_main_phase_mana: Vec<(PlayerId, ManaColor, u32)>,
     pub must_attack_next_combat: Vec<ObjectId>,
     pub must_attack_player_this_turn: Vec<(ObjectId, PlayerId)>,
     pub timed_copiable_backups: Vec<TimedCopiableBackup>,
@@ -1836,7 +1835,6 @@ impl RareTurnState {
             && self.cant_be_regenerated_this_turn.is_empty()
             && self.regeneration_shields.is_empty()
             && self.pending_delayed_next_spell_copies.is_empty()
-            && self.pending_next_main_phase_mana.is_empty()
             && self.must_attack_next_combat.is_empty()
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()

@@ -576,3 +576,101 @@ fn its_owner_chooses_what_happens_to_the_spell() {
         assert_eq!(t.in_graveyard(ME, "t_grow"), None);
     }
 }
+
+// ---- 8. The next main phase ----------------------------------------------------------------------
+
+/// "At the beginning of your next main phase": the second one, when it's cast before that.
+#[test]
+fn mana_comes_in_the_next_main_phase() {
+    let drain = |phase: &str| {
+        let text = format!(
+            "Counter target spell. At the beginning of your next {phase}, add an amount of {{C}} equal \
+             to that spell's mana value."
+        );
+        instant("t_drain", "Test Drain", &text)
+    };
+    let two = card("t_two", "Test Two", "{2}", "Instant", "Draw a card.");
+    // Whose turn, when, and where the mana comes.
+    let cases = [
+        ("main phase", 1, GamePhase::Main1, (1, GamePhase::Main2)),
+        (
+            "main phase",
+            1,
+            GamePhase::BeginCombat,
+            (1, GamePhase::Main2),
+        ),
+        ("main phase", 1, GamePhase::Main2, (3, GamePhase::Main1)),
+        ("main phase", 2, GamePhase::Main1, (3, GamePhase::Main1)),
+        (
+            "first main phase",
+            1,
+            GamePhase::Main1,
+            (3, GamePhase::Main1),
+        ),
+        (
+            "first main phase",
+            2,
+            GamePhase::Main1,
+            (3, GamePhase::Main1),
+        ),
+    ];
+    for (which, turn, phase, comes) in cases {
+        let hand = ["t_mana", "t_two", "t_drain"];
+        let mut t = table(&[drain(which), two.clone(), mana()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_mana", vec![]);
+        t.drv.advance_to(turn, phase, 64);
+        up_to(&mut t, ME);
+        let object = t.on_table(ME, "t_mana").unwrap();
+        let tap = Action::TapMana {
+            object,
+            ability_index: 0,
+            preferred_color: None,
+        };
+        t.drv.step(ME, tap).unwrap();
+        t.cast(ME, "t_two", vec![]);
+        let at = spell_on_top(&t);
+        t.play(ME, "t_drain", vec![at]);
+        let mut came = Vec::new();
+        for _ in 0..80 {
+            let s = t.drv.session.state();
+            let now = (s.turn_number(), s.phase());
+            if now.0 > 3 {
+                break;
+            }
+            // What's left of the five is black.
+            let p = s.player(ME).unwrap();
+            if p.mana_pool[5] == 2 && !came.contains(&now) {
+                came.push(now);
+            }
+            let who = t.drv.session.current_actor().unwrap();
+            let on = match t.drv.decision() {
+                DecisionState::DeclareAttackers => Action::ConfirmAttackers,
+                DecisionState::DeclareBlockers => Action::ConfirmBlockers,
+                _ => Action::PassPriority,
+            };
+            t.drv.step(who, on).unwrap();
+        }
+        assert_eq!(came, [comes], "next {which}, cast in {turn} {phase:?}");
+    }
+}
+
+/// "At the beginning of that turn's end step" isn't about this turn (CR 603.7b).
+#[test]
+fn the_end_step_of_the_extra_turn() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Sorcery",
+        "Take an extra turn after this one. At the beginning of that turn's end step, you lose 5 life.",
+    );
+    let mut t = table(&[it], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(2);
+    let turn = t.drv.session.state().active_player();
+    assert_eq!((turn, t.life(ME)), (ME, 20));
+    t.main(3);
+    assert_eq!(t.life(ME), 15);
+}
