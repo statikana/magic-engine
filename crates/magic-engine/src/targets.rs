@@ -137,7 +137,7 @@ pub(crate) fn build_spell_target_source_info_cached<'a>(
     targets_by_spec: &'a [Vec<TargetRef>],
     cache: &LayerCache,
 ) -> TargetSourceInfo<'a> {
-    let eval = cache.get(spell_obj);
+    let eval = state.worked_out(cache, spell_obj);
     let (source_colors, source_types, source_subtypes) = if let Some(ev) = eval {
         (ev.colors, ev.types, ev.subtypes.clone())
     } else if let (Some(obj), Some(opts)) = (
@@ -367,35 +367,37 @@ fn source_has_protection_quality(
     cache: &LayerCache,
 ) -> bool {
     let live_obj = info.source_object.and_then(|id| state.object(id));
-    let (supertypes, has_all_creature_types, mana_value, controller) =
-        if let Some(ev) = info.source_object.and_then(|id| cache.get(id)) {
-            (
-                ev.supertypes,
-                ev.has_all_creature_types,
-                ev.mana_value,
-                ev.controller,
-            )
-        } else if let Some(id) = info.source_object
-            && let Some(obj) = live_obj
-        {
-            let ctx = EvalContext::new(info.caster).with_board(BoardView::Cached(cache));
-            let off = crate::eval::off_battlefield_characteristics(state, id, obj, obj.zone, &ctx);
-            (
-                off.supertypes,
-                off.has_all_creature_types,
-                off.mana_value,
-                obj.controller,
-            )
-        } else if let Some(lki) = info.source_lki {
-            (
-                lki.supertypes,
-                lki.has_all_creature_types,
-                lki.mana_value,
-                lki.controller,
-            )
-        } else {
-            (magic_ir::SupertypeMask::empty(), false, 0, info.caster)
-        };
+    let (supertypes, has_all_creature_types, mana_value, controller) = if let Some(ev) = info
+        .source_object
+        .and_then(|id| state.worked_out(cache, id))
+    {
+        (
+            ev.supertypes,
+            ev.has_all_creature_types,
+            ev.mana_value,
+            ev.controller,
+        )
+    } else if let Some(id) = info.source_object
+        && let Some(obj) = live_obj
+    {
+        let ctx = EvalContext::new(info.caster).with_board(BoardView::Cached(cache));
+        let off = crate::eval::off_battlefield_characteristics(state, id, obj, obj.zone, &ctx);
+        (
+            off.supertypes,
+            off.has_all_creature_types,
+            off.mana_value,
+            obj.controller,
+        )
+    } else if let Some(lki) = info.source_lki {
+        (
+            lki.supertypes,
+            lki.has_all_creature_types,
+            lki.mana_value,
+            lki.controller,
+        )
+    } else {
+        (magic_ir::SupertypeMask::empty(), false, 0, info.caster)
+    };
     let counters: &[(magic_ir::CounterId, u32)] = if let Some(id) = info.source_object
         && live_obj.is_some()
     {

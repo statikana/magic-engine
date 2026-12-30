@@ -3175,16 +3175,15 @@ fn spell_has_type_cached(
     mask: CardTypeMask,
     cache: &LayerCache,
 ) -> bool {
-    if from_zone == Zone::Stack
-        && let Some(ev) = cache.get(id)
-    {
-        return ev.types.intersects(mask);
-    }
     let Some(obj) = state.object(id) else {
         return false;
     };
+    let on_stack = obj.zone == Zone::Stack || from_zone == Zone::Stack;
+    if on_stack && let Some(ev) = state.worked_out(cache, id) {
+        return ev.types.intersects(mask);
+    }
     let mut opts = face_opts_for_object(state, id).unwrap_or_default();
-    opts.zone = from_zone;
+    opts.zone = if on_stack { Zone::Stack } else { from_zone };
     opts.face_index = face_idx;
     resolve_object_faces(state.db(), obj.card_def, &opts).is_some_and(|r| r.types.intersects(mask))
 }

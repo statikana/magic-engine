@@ -19,7 +19,7 @@ use crate::eval::{
     object_mana_value,
 };
 use crate::events::{AtomicEventKind, emit_event};
-use crate::faces::{active_abilities_with_card_for_object, face_prototype_spec};
+use crate::faces::{NO_TEXT, active_abilities_with_card_for_object, face_prototype_spec};
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::mana::{self, ManaSpendContext, color_to_index, matches_affected};
@@ -486,6 +486,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     chosen_targets: &[TargetRef],
     cache: &LayerCache,
 ) -> Result<EffectiveCostBreakdown, EngineError> {
+    let as_spell = crate::casting::as_the_spell(state, caster, object, option);
+    let state = as_spell.as_ref().unwrap_or(state);
     let obj = state
         .object(object)
         .ok_or_else(|| EngineError::IllegalAction(format!("spell object {object:?} missing")))?;
@@ -497,6 +499,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         .faces
         .get(option.face_idx as usize)
         .ok_or_else(|| EngineError::IllegalAction("invalid spell face index".into()))?;
+    let face = if obj.is_face_down() { &NO_TEXT } else { face };
 
     let is_special_alt_base = matches!(
         option.alt_kind,

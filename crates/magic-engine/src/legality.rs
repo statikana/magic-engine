@@ -19,7 +19,7 @@ use crate::costs::{
 };
 use crate::eval::{BoardView, EvalContext, evaluate_condition};
 use crate::faces::{
-    ActiveAbilityWithCardRef, active_abilities_with_card_for_object, castable_faces,
+    ActiveAbilityWithCardRef, NO_TEXT, active_abilities_with_card_for_object, castable_faces,
     face_opts_for_object, is_room_card, playable_land_faces, resolve_object_faces,
 };
 use crate::filter::matches_object_filter;
@@ -645,52 +645,55 @@ fn enumerate_cast_options_with_perms_cached(
         );
     }
 
-    // 3. Face-down Morph / Megamorph / Disguise from Hand/ZonePerm
-    if base_zone_allowed
-        && let Some(f0) = card.faces.first()
-        && !f0.characteristics.types.contains(CardTypeMask::LAND)
-    {
-        if has_keyword(f0, db, "morph") || has_keyword(f0, db, "megamorph") {
-            push_opt(
-                &mut out,
-                CastOption {
-                    option_id: 0,
-                    face_idx: 0,
-                    from_zone: zone,
-                    alt_kind: AltCastKind::MorphFaceDown,
-                    kicker_indices: SmallVec::new(),
-                    is_kicked: false,
-                    gift_promised: false,
-                    fused: false,
-                    cleaved: false,
-                    spree_required: false,
-                    optional_cost_indices: SmallVec::new(),
-                    mana_cost_override: Some(ManaCost::parse("{3}")),
-                    extra_costs: base_extra_costs.clone(),
-                    permission_source: base_perm_source,
-                },
-            );
+    // 3. Face down (CR 702.37c, 702.168b). A land can be cast like that, too.
+    let face_down = card.faces.first().and_then(|front| {
+        if has_keyword(front, db, "morph") || has_keyword(front, db, "megamorph") {
+            Some(AltCastKind::MorphFaceDown)
+        } else {
+            let disguise = has_keyword(front, db, "disguise");
+            disguise.then_some(AltCastKind::DisguiseFaceDown)
         }
-        if has_keyword(f0, db, "disguise") {
-            push_opt(
-                &mut out,
-                CastOption {
-                    option_id: 0,
-                    face_idx: 0,
-                    from_zone: zone,
-                    alt_kind: AltCastKind::DisguiseFaceDown,
-                    kicker_indices: SmallVec::new(),
-                    is_kicked: false,
-                    gift_promised: false,
-                    fused: false,
-                    cleaved: false,
-                    spree_required: false,
-                    optional_cost_indices: SmallVec::new(),
-                    mana_cost_override: Some(ManaCost::parse("{3}")),
-                    extra_costs: base_extra_costs.clone(),
-                    permission_source: base_perm_source,
-                },
-            );
+    });
+    if let Some(alt_kind) = face_down {
+        let mut option = CastOption {
+            option_id: 0,
+            face_idx: 0,
+            from_zone: zone,
+            alt_kind,
+            kicker_indices: SmallVec::new(),
+            is_kicked: false,
+            gift_promised: false,
+            fused: false,
+            cleaved: false,
+            spree_required: false,
+            optional_cost_indices: SmallVec::new(),
+            mana_cost_override: Some(ManaCost::parse("{3}")),
+            extra_costs: base_extra_costs.clone(),
+            permission_source: base_perm_source,
+        };
+        let by_permission = match zone {
+            Zone::Hand | Zone::Command => false,
+            _ => !base_zone_allowed || base_perm_source.is_some(),
+        };
+        // Whoever may cast creature spells from there may cast this, whatever card it is.
+        let allowed = if by_permission {
+            let as_spell = crate::casting::as_the_spell(state, player, object, &option);
+            let by = as_spell.map(|then| {
+                matching_zone_play_permissions_cached(&then, player, object, zone, false, cache)
+            });
+            let by = by.and_then(|all| all.into_iter().next());
+            let there = state.player(obj.owner).and_then(|p| p.library.last());
+            by.filter(|_| zone != Zone::Library || there == Some(&object))
+                .map(|(source, _, _, costs)| {
+                    option.permission_source = Some(source);
+                    option.extra_costs = costs;
+                })
+                .is_some()
+        } else {
+            base_zone_allowed
+        };
+        if allowed {
+            push_opt(&mut out, option);
         }
     }
 
@@ -1650,6 +1653,8 @@ fn can_cast_spell_option_with_bound(
         return None;
     }
 
+    let as_spell = crate::casting::as_the_spell(state, player, object, &opt);
+    let state = as_spell.as_ref().unwrap_or(state);
     let obj = state.object(object)?;
     let eff_def = state
         .rare(object)
@@ -1657,6 +1662,7 @@ fn can_cast_spell_option_with_bound(
         .map_or(obj.card_def, |c| c.card_def);
     let card = state.db().get(eff_def)?;
     let face = card.faces.get(usize::from(opt.face_idx))?;
+    let face: &FaceDef = if obj.is_face_down() { &NO_TEXT } else { face };
 
     let ep = cache.player(player);
 
@@ -1757,12 +1763,6 @@ fn can_cast_spell_option_with_bound(
 
     // Timing check
     let mut face_opts = face_opts_for_object(state, object).unwrap_or_default();
-    if !matches!(
-        opt.alt_kind,
-        AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
-    ) {
-        face_opts.is_face_down = false;
-    }
     face_opts.zone = Zone::Stack;
     face_opts.face_index = opt.face_idx;
     face_opts.fused = opt.fused;

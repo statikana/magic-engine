@@ -1176,30 +1176,13 @@ pub fn begin_cast_spell(
             obj.zone
         )));
     }
-    let obj_card_def = obj.card_def;
     let Some(opt) = can_cast_spell_option(state, caster, object, option_id) else {
         return Err(EngineError::IllegalAction(format!(
             "cannot cast {object:?} with option_id {option_id} from {from_zone:?}"
         )));
     };
 
-    let kicked_tags = {
-        let mut tags = SmallVec::new();
-        if let Some(card) = state.db().get(obj_card_def)
-            && let Some(face) = card.faces.get(usize::from(opt.face_idx))
-        {
-            for ab in &face.abilities {
-                if let AbilityDef::Keyword(k) = ab {
-                    for &ki in &opt.kicker_indices {
-                        if let Some(kc) = k.keyword.kicker_costs.get(usize::from(ki)) {
-                            tags.extend(kc.tags.iter().cloned());
-                        }
-                    }
-                }
-            }
-        }
-        tags
-    };
+    let kicked_tags = kicked_tags(state, object, &opt);
 
     let pre_cast_exile = if from_zone == Zone::Exile {
         let flags = state
@@ -1222,50 +1205,14 @@ pub fn begin_cast_spell(
         None
     };
 
-    let eff_def = state
-        .rare(object)
-        .and_then(|r| r.copiable.as_deref())
-        .map_or(obj_card_def, |c| c.card_def);
-
     // Move card onto Stack (CR 601.2a)
-    let mut mv_opts = MoveRawOptions {
+    let mv_opts = MoveRawOptions {
         to_player: Some(caster),
         controller: Some(caster),
         preserve_cast_state: false,
+        enter_face_down: put_face_down(state, object, opt.alt_kind),
         ..Default::default()
     };
-    if matches!(
-        opt.alt_kind,
-        AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
-    ) {
-        let f0 = state.db().get(eff_def).and_then(|c| c.faces.first());
-        let (kind, kw) = if opt.alt_kind == AltCastKind::DisguiseFaceDown {
-            (
-                FaceDownKind::Disguise,
-                f0.and_then(|f| find_keyword(f, state.db(), "disguise")),
-            )
-        } else if let Some(mega_kw) = f0.and_then(|f| find_keyword(f, state.db(), "megamorph")) {
-            (FaceDownKind::Megamorph, Some(mega_kw))
-        } else {
-            (
-                FaceDownKind::Morph,
-                f0.and_then(|f| find_keyword(f, state.db(), "morph")),
-            )
-        };
-        let turn_up_mana_cost = kw.and_then(|k| k.cost.clone());
-        let turn_up_cost_defs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
-        mv_opts.enter_face_down = Some(FaceDownSpec {
-            kind,
-            turn_up_mana_cost,
-            turn_up_cost_defs,
-            ward_cost: if kind == FaceDownKind::Disguise {
-                Some(ManaCost::parse("{2}"))
-            } else {
-                None
-            },
-            ..Default::default()
-        });
-    }
 
     let saved_opt = Box::new(opt.clone());
     let mv = move_object(state, object, Zone::Stack, mv_opts, None)?;
@@ -1368,12 +1315,89 @@ pub fn begin_cast_spell(
     advance_casting_state_machine(state)
 }
 
-fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &CastOption) {
+/// How it looks if it's cast face down (CR 702.37c, 702.168b).
+fn put_face_down(state: &GameState, card: ObjectId, how: AltCastKind) -> Option<FaceDownSpec> {
+    let disguised = match how {
+        AltCastKind::MorphFaceDown => false,
+        AltCastKind::DisguiseFaceDown => true,
+        _ => return None,
+    };
+    let (shown, _) = crate::faces::shown(state, card)?;
+    let front = state.db().get(shown).and_then(|c| c.faces.first());
+    let keyword = |name| front.and_then(|f| find_keyword(f, state.db(), name));
+    let (kind, keyword) = if disguised {
+        (FaceDownKind::Disguise, keyword("disguise"))
+    } else if let Some(mega) = keyword("megamorph") {
+        (FaceDownKind::Megamorph, Some(mega))
+    } else {
+        (FaceDownKind::Morph, keyword("morph"))
+    };
+    Some(FaceDownSpec {
+        kind,
+        turn_up_mana_cost: keyword.and_then(|k| k.cost.clone()),
+        turn_up_cost_defs: keyword.map(|k| k.cost_defs.clone()).unwrap_or_default(),
+        ward_cost: disguised.then(|| ManaCost::parse("{2}")),
+        ..Default::default()
+    })
+}
+
+/// The game as if this card were already the spell that casting it this way makes: face down, bestowed,
+/// its other face, kicked, from that zone. Whether it can be cast and what it costs goes by the spell and
+/// not by the card (CR 601.3e, 702.37c, 702.103d, 708.4, 712.8c). `None` when the two are the same.
+pub(crate) fn as_the_spell(
+    state: &GameState,
+    caster: PlayerId,
+    card: ObjectId,
+    opt: &CastOption,
+) -> Option<GameState> {
+    let object = state.object(card)?;
+    if object.zone == Zone::Stack {
+        return None;
+    }
+    let (shown, _) = crate::faces::shown(state, card)?;
+    let halves = state.db().get(shown)?.layout == magic_ir::CardLayout::Split;
+    let usual = matches!(
+        opt.alt_kind,
+        AltCastKind::Normal | AltCastKind::CommandZoneCast
+    );
+    let looks_the_same = usual && opt.face_idx == 0 && !opt.fused && !halves;
+    if looks_the_same && !opt.is_kicked && opt.from_zone == Zone::Hand {
+        return None;
+    }
+    let mut then = state.clone();
+    // It has left where it was (CR 601.2a): it can't be exiled from there to pay for itself.
+    if let Some(owner) = then.player_mut(object.owner) {
+        let from = match object.zone {
+            Zone::Hand => &mut owner.hand,
+            Zone::Library => &mut owner.library,
+            Zone::Graveyard => &mut owner.graveyard,
+            Zone::Exile => &mut owner.exile,
+            _ => &mut owner.command,
+        };
+        from.retain(|&id| id != card);
+    }
+    let face_down = put_face_down(state, card, opt.alt_kind);
+    if !looks_the_same {
+        then.suppose(card);
+    }
+    let spell = then.object_mut(card)?;
+    spell.zone = Zone::Stack;
+    spell.controller = caster;
+    spell.flags.set(ObjectFlags::FACE_DOWN, face_down.is_some());
+    if let Some(rare) = then.rare_or_default(card) {
+        rare.face_down = face_down.map(Arc::new);
+    }
+    becomes_the_spell(&mut then, card, opt);
+    Some(then)
+}
+
+/// What the way it's cast makes of the object.
+fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
     let is_face_down_cast = matches!(
         opt.alt_kind,
         AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
     );
-    if let Some(o) = state.object_mut(stack_obj) {
+    if let Some(o) = state.object_mut(spell) {
         o.active_face_index = opt.face_idx;
         o.flags.insert(ObjectFlags::WAS_CAST);
         if !is_face_down_cast {
@@ -1390,7 +1414,8 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
             _ => {}
         }
     }
-    if let Some(rare) = state.rare_or_default(stack_obj) {
+    let bargained = opt.is_kicked && kicked_tags(state, spell, opt).iter().any(|t| is_bargain(t));
+    if let Some(rare) = state.rare_or_default(spell) {
         rare.cast_from_zone = Some(opt.from_zone);
         rare.alt_cast_kind = opt.alt_kind;
         rare.fused = opt.fused;
@@ -1402,7 +1427,41 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
         if opt.alt_kind == AltCastKind::Prototype {
             rare.prototyped_face = Some(opt.face_idx);
         }
+        // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
+        rare.bargained = bargained;
+        rare.kicked_count = if opt.is_kicked {
+            opt.kicker_indices.len().max(1) as u16
+        } else {
+            0
+        };
     }
+}
+
+fn is_bargain(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("bargain")
+}
+
+/// Which of its kickers those are ("if it was kicked with its {G} kicker").
+fn kicked_tags(state: &GameState, card: ObjectId, opt: &CastOption) -> SmallVec<[String; 2]> {
+    let mut tags = SmallVec::new();
+    let card = state.object(card).and_then(|o| state.db().get(o.card_def));
+    let Some(face) = card.and_then(|c| c.faces.get(usize::from(opt.face_idx))) else {
+        return tags;
+    };
+    for ab in &face.abilities {
+        if let AbilityDef::Keyword(k) = ab {
+            for &ki in &opt.kicker_indices {
+                if let Some(kc) = k.keyword.kicker_costs.get(usize::from(ki)) {
+                    tags.extend(kc.tags.iter().cloned());
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &CastOption) {
+    becomes_the_spell(state, stack_obj, opt);
     if let Some(idx) = state.stack().iter().position(|&id| id == stack_obj)
         && let Some(se) = state.stack_entries_mut().get_mut(idx)
     {
@@ -2158,10 +2217,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     cs.additional_cost_paid = !breakdown.non_mana_costs.is_empty()
                         || !cs.optional_costs.is_empty()
                         || cs.is_kicked;
-                    cs.bargained = cs
-                        .kicked_tags
-                        .iter()
-                        .any(|t| t.eq_ignore_ascii_case("bargain"));
+                    cs.bargained = cs.kicked_tags.iter().any(|t| is_bargain(t));
                     let plan = PendingCostPaymentPlan {
                         waterbend: breakdown.waterbend,
                         locked_mana_cost: breakdown.locked_mana.clone(),

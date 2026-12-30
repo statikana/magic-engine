@@ -19,12 +19,12 @@ pub fn name(state: &GameState, id: ObjectId) -> String {
     }
     let rare = state.rare(id);
     if let Some(t) = rare.and_then(|r| r.token_spec.as_ref()) {
-        return t.name.trim_end_matches(" Token").to_string();
+        let name = t.name.trim_end_matches(" Token");
+        return if name.is_empty() { "nameless" } else { name }.to_string();
     }
-    let copied = rare.and_then(|r| r.copiable.as_ref());
-    let card = state.db().get(copied.map_or(o.card_def, |c| c.card_def));
-    card.map_or_else(String::new, |c| {
-        let up = c.faces.get(usize::from(o.active_face_index()));
+    let (card, side) = crate::faces::shown(state, id).unwrap_or((o.card_def, 0));
+    state.db().get(card).map_or_else(String::new, |c| {
+        let up = c.faces.get(usize::from(side));
         up.or(c.faces.first())
             .map_or(&c.name, |f| &f.name)
             .to_string()

@@ -5,6 +5,7 @@ use magic_ir::{
     Zone,
 };
 use smallvec::SmallVec;
+use std::sync::LazyLock;
 
 use crate::id::ObjectId;
 use crate::state::{
@@ -23,7 +24,6 @@ pub struct FaceResolveOpts<'a> {
     pub is_face_down: bool,
     pub face_down_spec: Option<&'a FaceDownSpec>,
     pub copiable_state: Option<&'a CopiableState>,
-    pub is_single_face_copy: bool,
     pub prototyped: bool,
     pub prototyped_face: Option<u8>,
     pub bestowed: bool,
@@ -43,7 +43,6 @@ impl Default for FaceResolveOpts<'_> {
             is_face_down: false,
             face_down_spec: None,
             copiable_state: None,
-            is_single_face_copy: false,
             prototyped: false,
             prototyped_face: None,
             bestowed: false,
@@ -130,7 +129,6 @@ pub fn face_opts_for_game_object<'a>(
         is_face_down: obj.is_face_down(),
         face_down_spec: rare.and_then(|r| r.face_down.as_deref()),
         copiable_state: rare.and_then(|r| r.copiable.as_deref()),
-        is_single_face_copy: rare.is_some_and(|r| r.is_single_face_copy),
         prototyped,
         prototyped_face,
         bestowed: obj.flags.contains(ObjectFlags::BESTOWED),
@@ -184,6 +182,59 @@ pub fn face_prototype_spec(face: &FaceDef, db: &CardDatabase) -> Option<Prototyp
     }
     None
 }
+
+/// The card it shows, its own or the one it copies, and which face of it.
+pub(crate) fn shown(state: &GameState, id: ObjectId) -> Option<(CardDefId, u8)> {
+    let object = state.object(id)?;
+    let own = object.active_face_index();
+    let copied = state.rare(id).and_then(|r| r.copiable.as_deref());
+    Some(match copied {
+        Some(c) => (c.card_def, c.face_index.unwrap_or(own)),
+        None => (object.card_def, own),
+    })
+}
+
+/// Has a face on its other side to turn to: a double-faced card, or a token that copies one (CR 701.27a,
+/// 707.8a). Anything else that copies one has only the face it copied.
+pub(crate) fn two_sided(state: &GameState, id: ObjectId) -> bool {
+    let Some(object) = state.object(id) else {
+        return false;
+    };
+    let rare = state.rare(id);
+    let copied = rare.and_then(|r| r.copiable.as_deref());
+    let one_face = object.is_token() && copied.is_some_and(|c| c.face_index.is_some());
+    let melded = rare.is_some_and(|r| r.melded_components.is_some());
+    !one_face && !melded && card_is_two_sided(state.db(), object.card_def)
+}
+
+pub(crate) fn card_is_two_sided(db: &CardDatabase, card: CardDefId) -> bool {
+    db.get(card).is_some_and(|c| {
+        matches!(c.layout, CardLayout::Transform | CardLayout::ModalDfc) && c.faces.len() > 1
+    })
+}
+
+/// What there is to read on a face-down spell: nothing (CR 708.2).
+pub(crate) static NO_TEXT: LazyLock<FaceDef> = LazyLock::new(|| FaceDef {
+    name: String::new(),
+    characteristics: Characteristics {
+        mana_cost: ManaCost::default(),
+        types: CardTypeMask::CREATURE,
+        subtypes: SmallVec::new(),
+        supertypes: SupertypeMask::empty(),
+        colors: ColorMask::empty(),
+        color_indicator: None,
+        pt: None,
+        loyalty: None,
+        defense: None,
+    },
+    abilities: Vec::new(),
+    has_read_ahead: false,
+    prototype_spec: None,
+    cleaved_spell_spec: None,
+    fused_spell_spec: None,
+    gift_promised_spell_spec: None,
+    counts_which_mana: false,
+});
 
 /// Zone-aware multi-face and Layer 1a/1b resolution (CR 707–715, 719, 721–723).
 pub fn resolve_object_faces(
@@ -265,8 +316,7 @@ pub fn resolve_object_faces(
         .copiable_state
         .and_then(|c| c.face_index)
         .unwrap_or(opts.face_index);
-    let eff_single_face_copy =
-        opts.is_single_face_copy || opts.copiable_state.is_some_and(|c| c.is_single_face_copy);
+    let one_face = opts.copiable_state.is_some_and(|c| c.face_index.is_some());
     let max_idx = card.faces.len() - 1;
     let clamped_idx = (req_idx as usize).min(max_idx);
 
@@ -294,8 +344,8 @@ pub fn resolve_object_faces(
             };
             let face = &card.faces[idx];
             // CR 712.8d/e: Back face of a transforming DFC uses front face's mana value,
-            // unless it is a single-face copy (CR 707.2 / 712.8f).
-            let mv = if idx == 1 && !eff_single_face_copy {
+            // unless it only copies that face (CR 202.3b).
+            let mv = if idx == 1 && !one_face {
                 card.faces[0].characteristics.mana_cost.mana_value()
             } else {
                 face.characteristics.mana_cost.mana_value()
@@ -347,7 +397,7 @@ pub fn resolve_object_faces(
             let is_melded_back =
                 opts.zone == Zone::Battlefield && (idx == 1 || opts.melded_components.is_some());
             let mv = if is_melded_back {
-                if eff_single_face_copy || opts.copiable_state.is_some() {
+                if opts.copiable_state.is_some() {
                     0
                 } else if let Some([c1, c2]) = opts.melded_components {
                     let mv1 = db
@@ -1301,43 +1351,21 @@ pub fn playable_land_faces(db: &CardDatabase, card_def: CardDefId) -> SmallVec<[
     out
 }
 
-/// CR 701.28 / 712.12a: Checks whether `id` is a transforming double-faced permanent on the battlefield
-/// that can currently transform.
+/// Whether it can transform: it's double-faced, face up, and its other face can be on the battlefield
+/// (CR 701.27a and e, 712.12a).
 pub fn can_transform_permanent(state: &GameState, id: ObjectId) -> bool {
     let Some(obj) = state.object(id) else {
         return false;
     };
-    if obj.zone != Zone::Battlefield || obj.is_face_down() {
+    if obj.zone != Zone::Battlefield || obj.is_face_down() || !two_sided(state, id) {
         return false;
     }
-    let rare = state.rare(id);
-    if rare.is_some_and(|r| {
-        r.is_single_face_copy
-            || r.copiable.as_deref().is_some_and(|c| c.is_single_face_copy)
-            || r.melded_components.is_some()
-    }) {
-        return false;
-    }
-    let eff_def = rare
-        .and_then(|r| r.copiable.as_deref())
-        .map_or(obj.card_def, |c| c.card_def);
-    let Some(card) = state.db().get(eff_def) else {
-        return false;
-    };
-    if card.layout != CardLayout::Transform || card.faces.len() < 2 {
-        return false;
-    }
-    let next_idx = if obj.active_face_index() == 0 {
-        1u8
-    } else {
-        0u8
-    };
-    let next_face = &card.faces[next_idx as usize];
-    // CR 701.28e: If the face it would transform into is an instant or sorcery, nothing happens.
-    !next_face
-        .characteristics
-        .types
-        .intersects(CardTypeMask::INSTANT | CardTypeMask::SORCERY)
+    let other = usize::from(obj.active_face_index() == 0);
+    let card = state.db().get(obj.card_def);
+    card.and_then(|c| c.faces.get(other)).is_some_and(|f| {
+        let spell = CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+        !f.characteristics.types.intersects(spell)
+    })
 }
 
 /// CR 701.28a: Transforms a double-faced permanent in place, preserving `ObjectId`.
@@ -2204,13 +2232,22 @@ mod tests {
         assert_eq!(dfc_back.colors, ColorMask::B);
         assert_eq!(dfc_back.mana_value, 2);
 
+        let one_face = CopiableState {
+            card_def: CardDefId(0),
+            face_index: Some(1),
+            fused: false,
+            prototyped: false,
+            merged_components: SmallVec::new(),
+            except: None,
+            modifications: None,
+        };
         let dfc_copy = resolve_object_faces(
             &db,
             CardDefId(0),
             &FaceResolveOpts {
                 zone: Zone::Battlefield,
                 face_index: 1,
-                is_single_face_copy: true,
+                copiable_state: Some(&one_face),
                 ..Default::default()
             },
         )
@@ -2378,13 +2415,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(meld.mana_value, 7);
+        let one_face = CopiableState {
+            card_def: CardDefId(9),
+            face_index: Some(1),
+            fused: false,
+            prototyped: false,
+            merged_components: SmallVec::new(),
+            except: None,
+            modifications: None,
+        };
         let meld_copy = resolve_object_faces(
             &db,
             CardDefId(9),
             &FaceResolveOpts {
                 zone: Zone::Battlefield,
                 face_index: 1,
-                is_single_face_copy: true,
+                copiable_state: Some(&one_face),
                 melded_components: Some([CardDefId(9), CardDefId(10)]),
                 ..Default::default()
             },
@@ -2864,7 +2910,6 @@ mod tests {
             card_def: CardDefId(6), // 3/3 Giant
             face_index: Some(0),
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: None,
@@ -2899,7 +2944,6 @@ mod tests {
             card_def: CardDefId(8),
             face_index: Some(1),
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: Some(CopyExceptions {
@@ -3060,12 +3104,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(meld_1f.mana_value, 11);
+        let one_face = CopiableState {
+            card_def: CardDefId(base + 2),
+            face_index: Some(1),
+            fused: false,
+            prototyped: false,
+            merged_components: SmallVec::new(),
+            except: None,
+            modifications: None,
+        };
         let meld_1f_copy = resolve_object_faces(
             &db,
             CardDefId(base + 2),
             &FaceResolveOpts {
                 zone: Zone::Battlefield,
-                is_single_face_copy: true,
+                copiable_state: Some(&one_face),
                 melded_components: Some([CardDefId(base), CardDefId(base + 1)]),
                 ..Default::default()
             },
@@ -3116,11 +3169,10 @@ mod tests {
         assert!(bestow_so.subtypes.contains(&st_omen));
         assert!(!bestow_so.subtypes.contains(&SubtypeId(5)));
 
-        // 6. Runtime copiable checks: copiable.is_single_face_copy blocks transform,
-        //    copiable.card_def enables unlock_room_door on Clones.
+        // 6. What copies one face has no other to turn to, and what copies a Room can be unlocked.
         let deck = DeckSpec {
             commanders: vec![],
-            mainboard: vec![CardDefId(0); 20],
+            mainboard: vec![CardDefId(6); 20],
             sideboard: vec![],
         };
         let mut state = GameState::new(
@@ -3146,7 +3198,6 @@ mod tests {
             card_def: CardDefId(0),
             face_index: Some(1),
             fused: false,
-            is_single_face_copy: true,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: None,
@@ -3170,7 +3221,6 @@ mod tests {
             card_def: CardDefId(5), // Room
             face_index: None,
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: None,
@@ -3194,7 +3244,6 @@ mod tests {
             card_def: CardDefId(14), // Class on face 0
             face_index: Some(0),
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: None,

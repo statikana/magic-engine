@@ -61,10 +61,10 @@ None of them sees a word that's recognized and then simplified, or a part that's
 | Replacement and prevention (CR 614 to 616) | `replace.rs` | One pipeline for every event. Each effect applies once (614.5), in the order of 616.1: self-replacement, who controls it, copies, the rest. When several fit, the affected player chooses |
 | Triggers (CR 603) | `events.rs`, `triggers.rs` | From events, with a look back before a batch of changes, so creatures that die together see each other. What enters together is told once all of it is there, so it sees each other too. Active player's first. What a trigger can ask about its event ("it", "that much", X) is one list, `EventKind::brings` in `magic-ir`, and the compiler reads it too. One event can be several times what a trigger waits for, or for "one or more" once, with how many (`occurrences`) |
 | State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
-| What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2) |
+| What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2). For casting they look at the spell a card would be, not at the card: `as_the_spell` in `casting.rs` gives the game with it face down, bestowed, bargained or as its other half already (CR 601.3e, 708.4) |
 | Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step |
 | "You may cast it" | `effects/cast_now.rs` | Right then, while the effect resolves (CR 608.2g). The step picks the card, the effect waits for a normal cast without timing rules, and then the same step runs again |
-| Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too |
+| Copies | `copying.rs` | What a copy is, and the abilities it has on top (CR 707). They belong to what it is, so what copies the copy has them too. A copy has one face, a token that copies something double-faced has both (707.8a), and what copies something face down is a creature without a name (708.2) |
 | The game's own abilities | `inherent.rs` | What the monarch and rad counters do. They have no source, and no card says it |
 | Commander | `commander.rs` | Switched on by `GameConfig` |
 

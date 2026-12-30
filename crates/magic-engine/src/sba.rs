@@ -1268,12 +1268,10 @@ fn check_permanent_destruction_sbas(
 
 /// CR 704.5s: a Saga with its last chapter behind it.
 fn told_to_the_end(state: &GameState, id: ObjectId) -> bool {
-    let Some(obj) = state.object(id).filter(|o| !o.is_face_down()) else {
+    let face_up = state.object(id).is_some_and(|o| !o.is_face_down());
+    let Some((card, side)) = crate::faces::shown(state, id).filter(|_| face_up) else {
         return false;
     };
-    let copied = state.rare(id).and_then(|r| r.copiable.as_deref());
-    let card = copied.map_or(obj.card_def, |c| c.card_def);
-    let side = obj.active_face_index();
     if !is_saga_card(state.db(), card, side) {
         return false;
     }

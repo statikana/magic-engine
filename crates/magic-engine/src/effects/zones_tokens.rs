@@ -1311,7 +1311,7 @@ pub(crate) fn exec_become_copy(
     let there = state.object(donor).map(|o| o.zone);
     let was = resolve_copy_lki(state, donor).filter(|_| there != Some(Zone::Battlefield));
     let of = match was {
-        Some(was) => Some(crate::copying::as_it_was(&was, copy_mod)),
+        Some(was) => Some(crate::copying::as_it_was(state, &was, copy_mod)),
         None => crate::copying::of(state, donor, copy_mod),
     };
     let Some(of) = of else {
