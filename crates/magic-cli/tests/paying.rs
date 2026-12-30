@@ -227,3 +227,158 @@ fn a_copied_or_given_ability_too() {
     assert_eq!(t.offered(THEM, copy).len(), 1, "copied");
     assert_eq!(t.offered(THEM, ooze).len(), 2, "given by both");
 }
+
+fn costing(id: &str, name: &str, cost: &str, color: &str) -> RawCardInput {
+    let mut c = card(id, name, cost, "Sorcery", "You gain 1 life.");
+    c.colors = color.chars().map(String::from).collect();
+    c
+}
+
+fn shoal() -> RawCardInput {
+    let text = "You may exile a black card with mana value X from your hand rather than pay this \
+                spell's mana cost.\nYou gain X life.";
+    card(
+        "t_shoal",
+        "Test Shoal",
+        "{X}{B}{B}",
+        "Instant — Arcane",
+        text,
+    )
+}
+
+/// The numbers that can be said now.
+fn numbers(t: &Table) -> Vec<i32> {
+    let who = t.drv.session.current_actor().unwrap();
+    let legal = t.drv.session.legal_actions(who).into_iter();
+    let number = |a| match a {
+        Action::Answer {
+            answer: ChoiceAnswer::PickNumber { value },
+            ..
+        } => Some(value),
+        _ => None,
+    };
+    legal.filter_map(number).collect()
+}
+
+/// A card with mana value 7 that only the other player has. It's no help.
+fn seven() -> RawCardInput {
+    costing("t_seven", "Test Seven", "{6}{B}", "B")
+}
+
+/// CR 601.2b: X is chosen first, and then a card with exactly that mana value goes.
+#[test]
+fn exile_a_card_with_mana_value_x() {
+    let cards = [
+        shoal(),
+        costing("t_one", "Test One", "{B}", "B"),
+        costing("t_five", "Test Five", "{4}{B}", "B"),
+        costing("t_red", "Test Red", "{3}", ""),
+        seven(),
+    ];
+    let hand = ["t_shoal", "t_one", "t_five", "t_red"];
+    let mut t = Table::new(&cards, &[&hand, &["t_seven"]]);
+    t.main(1);
+    let (it, five) = (t.in_hand(ME, "t_shoal"), t.def("t_five"));
+    let had = t.hand(ME);
+    let offered = t.offered(ME, it);
+    assert_eq!(offered.len(), 1, "without any mana");
+    t.drv.step(ME, offered[0].clone()).unwrap();
+    // Another one of it in the hand has 2 (CR 107.3g).
+    assert!([vec![1, 5], vec![1, 2, 5]].contains(&numbers(&t)));
+    t.say(ChoiceAnswer::PickNumber { value: 5 });
+    t.pick();
+    t.settle();
+    assert_eq!((t.life(ME), t.hand(ME)), (25, had - 2));
+    let state = t.drv.session.state();
+    let exile = &state.player(ME).unwrap().exile;
+    assert_eq!(exile.len(), 1);
+    assert_eq!(state.object(exile[0]).unwrap().card_def, five);
+}
+
+/// It can't be exiled for itself, and it needs one.
+#[test]
+fn no_card_with_mana_value_x() {
+    let mut t = Table::new(&[shoal(), seven()], &[&["t_shoal"], &["t_seven"]]);
+    t.main(1);
+    assert_eq!(t.hand(ME), 1);
+    let it = t.in_hand(ME, "t_shoal");
+    assert_eq!(t.offered(ME, it), vec![]);
+}
+
+/// With mana, both ways to cast it are there, and each has its own X.
+#[test]
+fn x_is_mana_or_a_card() {
+    let one = costing("t_one", "Test One", "{B}", "B");
+    let hand = ["t_shoal", "t_mana", "t_one"];
+    let mut t = Table::new(&[shoal(), one, mana()], &[&hand, &["t_mana"]]);
+    t.main(1);
+    t.mana(ME);
+    let it = t.in_hand(ME, "t_shoal");
+    let offered = t.offered(ME, it);
+    assert_eq!(offered.len(), 2);
+    t.drv.step(ME, offered[0].clone()).unwrap();
+    assert_eq!(numbers(&t), [0, 1, 2, 3]);
+}
+
+/// CR 202.3d: a split card has the mana value of both halves together.
+#[test]
+fn a_split_card_for_x() {
+    let half = |name: &str, cost: &str| magic_compiler::RawFaceInput {
+        name: name.into(),
+        mana_cost: cost.into(),
+        type_line: "Sorcery".into(),
+        oracle_text: "You gain 1 life.".into(),
+        colors: vec!["B".into()],
+        ..Default::default()
+    };
+    let mut split = costing("t_split", "Test Far // Test Away", "{1}{B} // {2}{B}", "B");
+    split.layout = Some("split".into());
+    split.oracle_text = String::new();
+    split.type_line = "Sorcery // Sorcery".into();
+    split.faces = vec![half("Test Far", "{1}{B}"), half("Test Away", "{2}{B}")];
+    let cards = [shoal(), split, seven()];
+    let mut t = Table::new(&cards, &[&["t_shoal", "t_split"], &["t_seven"]]);
+    t.main(1);
+    let it = t.in_hand(ME, "t_shoal");
+    let offered = t.offered(ME, it);
+    t.drv.step(ME, offered[0].clone()).unwrap();
+    let said = numbers(&t);
+    assert!(said.contains(&5) && !said.contains(&3), "{said:?}");
+}
+
+/// The same for what an ability takes.
+#[test]
+fn sacrifice_or_discard_one_with_mana_value_x() {
+    let text = "Sacrifice an artifact with mana value X: You gain X life.\n\
+                Discard a card with mana value X: You gain X life.";
+    let it = free("t_it", "Test It", "Enchantment", text);
+    let rock = card("t_rock", "Test Rock", "{3}", "Artifact", "");
+    let five = costing("t_five", "Test Five", "{4}{B}", "B");
+    let hand = ["t_it", "t_rock", "t_mana", "t_five"];
+    let cards = [it, rock, five, mana(), seven()];
+    let mut t = Table::new(&cards, &[&hand, &["t_seven"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!(t.offered(ME, it).len(), 1, "no artifact yet");
+    t.mana(ME);
+    t.cast(ME, "t_rock", vec![]);
+    t.settle();
+    let offered = t.offered(ME, it);
+    assert_eq!(offered.len(), 2);
+    t.drv.step(ME, offered[0].clone()).unwrap();
+    // The mana artifact for 0, the other for 3.
+    assert_eq!(numbers(&t), [0, 3]);
+    t.say(ChoiceAnswer::PickNumber { value: 3 });
+    t.finish();
+    assert_eq!((t.life(ME), t.count(ME, "t_rock")), (23, 0));
+    let had = t.hand(ME);
+    let offered = t.offered(ME, it);
+    t.drv.step(ME, offered[1].clone()).unwrap();
+    let said = numbers(&t);
+    assert!(said.contains(&5) && !said.contains(&7), "{said:?}");
+    t.say(ChoiceAnswer::PickNumber { value: 5 });
+    t.pick();
+    t.finish();
+    assert_eq!((t.life(ME), t.hand(ME)), (28, had - 1));
+}

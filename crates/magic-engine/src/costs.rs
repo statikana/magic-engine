@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Amount, CardTypeMask, ColorMask, CostDef, CostDelta, CostDeltaMode,
+    AbilityDef, Amount, CardTypeMask, ColorMask, CompareOp, CostDef, CostDelta, CostDeltaMode,
     CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId, LoyaltySign,
     ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind, ManaSpendScope, PlayerFilter,
     RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter, StaticBody, Zone, ZoneMask,
@@ -1004,6 +1004,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     let cmd_tax = commander::commander_tax_generic(state, object, option.from_zone);
     acc.apply_to_cost(&mut working, &additional_mana, cmd_tax);
     non_mana_costs.extend(acc.extra_non_mana_costs);
+    if let Some(x) = x_value {
+        say_x_in_filters(&mut non_mana_costs, x);
+    }
 
     Ok(EffectiveCostBreakdown {
         base_mana,
@@ -1283,6 +1286,9 @@ pub(crate) fn compute_effective_ability_cost_cached(
 
     acc.apply_to_cost(&mut working, &ManaCost::default(), 0);
     non_mana_costs.extend(acc.extra_non_mana_costs);
+    if let Some(x) = x_value {
+        say_x_in_filters(&mut non_mana_costs, x);
+    }
 
     Ok(EffectiveCostBreakdown {
         base_mana,
@@ -1771,7 +1777,156 @@ pub(crate) fn amount_uses_x(amt: &Amount) -> bool {
     }
 }
 
+/// What it takes has to be like this, and is here.
+fn cost_filter(cost: &CostDef) -> Option<(&magic_ir::ObjectFilter, Zone)> {
+    use CostObjectTarget::Filter;
+    match cost {
+        CostDef::ExileFrom {
+            zone,
+            target: Some(Filter { filter }),
+            ..
+        } => Some((filter.as_ref(), *zone)),
+        CostDef::Discard {
+            target: Some(Filter { filter }),
+            ..
+        }
+        | CostDef::RevealFromHand {
+            target: Some(Filter { filter }),
+            ..
+        } => Some((filter.as_ref(), Zone::Hand)),
+        CostDef::Sacrifice {
+            target: Filter { filter },
+            ..
+        }
+        | CostDef::ReturnToHand {
+            target: Filter { filter },
+            ..
+        } => Some((filter.as_ref(), Zone::Battlefield)),
+        _ => None,
+    }
+}
+
+fn filter_uses_x(filter: &magic_ir::ObjectFilter) -> bool {
+    let numbers = [&filter.mana_value, &filter.power, &filter.toughness];
+    let mut numbers = numbers.into_iter().flatten();
+    numbers.any(|c| amount_uses_x(&c.value))
+}
+
+fn say_x(amt: &mut Amount, x: i32) {
+    match amt {
+        Amount::X => *amt = Amount::Const { n: x },
+        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => say_x(of, x),
+        Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
+            args.iter_mut().for_each(|a| say_x(a, x));
+        }
+        Amount::Difference { left, right } => {
+            say_x(left, x);
+            say_x(right, x);
+        }
+        Amount::Conditional {
+            then_amt, else_amt, ..
+        } => {
+            say_x(then_amt, x);
+            say_x(else_amt, x);
+        }
+        _ => {}
+    }
+}
+
+/// "Exile a blue card with mana value X": once X is chosen (CR 601.2b), it's that number.
+fn say_x_in_filters(costs: &mut [CostDef], x: u32) {
+    for cost in costs {
+        let filter = match cost {
+            CostDef::Choice { options, .. } => {
+                options.iter_mut().for_each(|o| say_x_in_filters(o, x));
+                continue;
+            }
+            CostDef::Optional { cost } => {
+                say_x_in_filters(cost, x);
+                continue;
+            }
+            CostDef::ExileFrom {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::Discard {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::RevealFromHand {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::Sacrifice {
+                target: CostObjectTarget::Filter { filter },
+                ..
+            }
+            | CostDef::ReturnToHand {
+                target: CostObjectTarget::Filter { filter },
+                ..
+            } => filter,
+            _ => continue,
+        };
+        let numbers = [
+            &mut filter.mana_value,
+            &mut filter.power,
+            &mut filter.toughness,
+        ];
+        for number in numbers.into_iter().flatten() {
+            say_x(&mut number.value, x as i32);
+        }
+    }
+}
+
+/// The largest X there could be something for, when what it takes has to have mana value X. Not every
+/// smaller one has something too.
+fn max_x_in_filter(
+    state: &GameState,
+    (filter, zone): (&magic_ir::ObjectFilter, Zone),
+    source: ObjectId,
+    self_ctx: CostListSelfContext,
+    ctx: &EvalContext<'_>,
+) -> i32 {
+    let mut like = filter.clone();
+    like.zones = ZoneMask::from_zone(zone);
+    if like.controller.is_none() && like.owner.is_none() {
+        like.controller = Some(magic_ir::RelativeControl::You);
+    }
+    let mana_value = |id| object_mana_value(state, id, ctx) as i32;
+    let pt = |id| crate::eval::object_pt(state, id, ctx);
+    let power = |id| pt(id).map_or(0, |pt| pt.power);
+    let toughness = |id| pt(id).map_or(0, |pt| pt.toughness);
+    let numbers: [(_, &dyn Fn(ObjectId) -> i32); 3] = [
+        (&mut like.mana_value, &mana_value),
+        (&mut like.power, &power),
+        (&mut like.toughness, &toughness),
+    ];
+    let mut with_x = Vec::new();
+    for (number, of) in numbers {
+        if let Some(c) = number.take_if(|c| amount_uses_x(&c.value)) {
+            with_x.push((c, of));
+        }
+    }
+    let there = find_objects(state, &like, ctx);
+    let there = there
+        .into_iter()
+        .filter(|&id| !self_ctx.excludes_object_in_zone(source, zone, None, id));
+    let there: Vec<ObjectId> = there.collect();
+    let most = |(c, of): &(magic_ir::Compare, &dyn Fn(ObjectId) -> i32)| match c.op {
+        // The larger X, the more there is.
+        CompareOp::Le | CompareOp::Lt => i32::MAX,
+        CompareOp::Eq | CompareOp::Ge | CompareOp::Gt => {
+            let largest = there.iter().map(|&id| of(id)).max().unwrap_or(0);
+            invert_amount_x_bound(state, &c.value, largest, ctx)
+        }
+    };
+    with_x.iter().map(most).min().unwrap_or(i32::MAX)
+}
+
 pub(crate) fn cost_uses_x(cost: &CostDef) -> bool {
+    if cost_filter(cost).is_some_and(|(f, _)| filter_uses_x(f)) {
+        return true;
+    }
     match cost {
         CostDef::Mana { cost, .. } | CostDef::Waterbend { cost } => cost.x_count > 0,
         CostDef::Loyalty { is_x, .. } => *is_x,
@@ -2106,6 +2261,9 @@ pub(crate) fn max_x_for_cost_list_with_ctx_cached(
     let mut best = i32::MAX;
 
     for cost in costs {
+        if let Some(what) = cost_filter(cost).filter(|(f, _)| filter_uses_x(f)) {
+            best = best.min(max_x_in_filter(state, what, source, self_ctx, &ctx));
+        }
         match cost {
             CostDef::Mana { .. } | CostDef::Waterbend { .. } | CostDef::Optional { .. } => {}
             CostDef::Choice { options, forage } => {
