@@ -912,7 +912,8 @@ fn each_price_is_paid_once() {
     ];
     let from_the_graveyard = [
         ("Sorcery", dear, "Flashback {2}\nYou gain 1 life."),
-        ("Sorcery", dear, "Harmonize {2}\nYou gain 1 life."),
+        // The bear on the table can be tapped for two of it.
+        ("Sorcery", dear, "Harmonize {4}\nYou gain 1 life."),
         ("Sorcery", "{2}", "Jump-start\nYou gain 1 life."),
         (
             "Creature — Bear",

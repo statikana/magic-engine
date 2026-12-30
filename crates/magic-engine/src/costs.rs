@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Amount, CardTypeMask, ColorMask, CostDef, CostDelta, CostDeltaMode,
+    AbilityDef, Amount, CardTypeMask, ColorMask, CompareOp, CostDef, CostDelta, CostDeltaMode,
     CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId, LoyaltySign,
     ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind, ManaSpendScope, PlayerFilter,
     RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter, StaticBody, Zone, ZoneMask,
@@ -42,6 +42,7 @@ pub struct EffectiveCostBreakdown {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    pub allows_harmonize: bool,
     /// How much of the generic mana tapped artifacts and creatures can pay for.
     pub waterbend: u32,
     pub x_spend_colors: ColorMask,
@@ -1007,6 +1008,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     let cmd_tax = commander::commander_tax_generic(state, object, option.from_zone);
     acc.apply_to_cost(&mut working, &additional_mana, cmd_tax);
     non_mana_costs.extend(acc.extra_non_mana_costs);
+    if let Some(x) = x_value {
+        say_x_in_filters(&mut non_mana_costs, x);
+    }
 
     Ok(EffectiveCostBreakdown {
         base_mana,
@@ -1017,6 +1021,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         allows_improvise,
         allows_delve,
         allows_emerge,
+        allows_harmonize: option.alt_kind == AltCastKind::Harmonize,
         waterbend,
         x_spend_colors,
         x_colored_only,
@@ -1102,6 +1107,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
             allows_improvise: false,
             allows_delve: false,
             allows_emerge: false,
+            allows_harmonize: false,
             waterbend: 0,
             x_spend_colors: ColorMask::empty(),
             x_colored_only: false,
@@ -1271,18 +1277,24 @@ pub(crate) fn compute_effective_ability_cost_cached(
 
     // Check activation_cost_reduction on the ability itself unless an identical paired
     // self-source StaticBody::CostModifier on this object already covers it.
+    // "You" in it is who activates it (CR 109.5), who needn't be its controller.
+    let mut activator = ctx;
+    activator.controller = controller;
     if !paired_static_handles_reduction
         && let Some(red) = &act.activation_cost_reduction
         && red
             .condition
             .as_deref()
-            .is_none_or(|c| evaluate_condition(state, c, &ctx))
+            .is_none_or(|c| evaluate_condition(state, c, &activator))
     {
-        acc.push_delta(state, &red.delta, &ctx, chosen_targets);
+        acc.push_delta(state, &red.delta, &activator, chosen_targets);
     }
 
     acc.apply_to_cost(&mut working, &ManaCost::default(), 0);
     non_mana_costs.extend(acc.extra_non_mana_costs);
+    if let Some(x) = x_value {
+        say_x_in_filters(&mut non_mana_costs, x);
+    }
 
     Ok(EffectiveCostBreakdown {
         base_mana,
@@ -1293,6 +1305,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
         allows_improvise: false,
         allows_delve: false,
         allows_emerge: false,
+        allows_harmonize: false,
         waterbend,
         x_spend_colors,
         x_colored_only,
@@ -1311,8 +1324,8 @@ fn ability_matches_cost_mod_filter(
     mod_ctx: &EvalContext<'_>,
 ) -> bool {
     match affects {
-        SpellOrAbilityFilter::SelfObj => mod_ctx.source == Some(source_obj),
-        SpellOrAbilityFilter::Spell { .. } => false,
+        // "This spell costs {1} less" is about casting it, not about what it can do later (CR 601.2f).
+        SpellOrAbilityFilter::SelfObj | SpellOrAbilityFilter::Spell { .. } => false,
         SpellOrAbilityFilter::Ability {
             keyword,
             filter,
@@ -1603,6 +1616,7 @@ pub(crate) struct CostAidCaps {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    pub allows_harmonize: bool,
     pub waterbend: u32,
 }
 
@@ -1613,6 +1627,7 @@ impl CostAidCaps {
             allows_improvise: bd.allows_improvise,
             allows_delve: bd.allows_delve,
             allows_emerge: bd.allows_emerge,
+            allows_harmonize: bd.allows_harmonize,
             waterbend: bd.waterbend,
         }
     }
@@ -1622,6 +1637,7 @@ impl CostAidCaps {
             || self.allows_improvise
             || self.allows_delve
             || self.allows_emerge
+            || self.allows_harmonize
             || self.waterbend > 0
     }
 }
@@ -1771,7 +1787,156 @@ pub(crate) fn amount_uses_x(amt: &Amount) -> bool {
     }
 }
 
+/// What it takes has to be like this, and is here.
+fn cost_filter(cost: &CostDef) -> Option<(&magic_ir::ObjectFilter, Zone)> {
+    use CostObjectTarget::Filter;
+    match cost {
+        CostDef::ExileFrom {
+            zone,
+            target: Some(Filter { filter }),
+            ..
+        } => Some((filter.as_ref(), *zone)),
+        CostDef::Discard {
+            target: Some(Filter { filter }),
+            ..
+        }
+        | CostDef::RevealFromHand {
+            target: Some(Filter { filter }),
+            ..
+        } => Some((filter.as_ref(), Zone::Hand)),
+        CostDef::Sacrifice {
+            target: Filter { filter },
+            ..
+        }
+        | CostDef::ReturnToHand {
+            target: Filter { filter },
+            ..
+        } => Some((filter.as_ref(), Zone::Battlefield)),
+        _ => None,
+    }
+}
+
+fn filter_uses_x(filter: &magic_ir::ObjectFilter) -> bool {
+    let numbers = [&filter.mana_value, &filter.power, &filter.toughness];
+    let mut numbers = numbers.into_iter().flatten();
+    numbers.any(|c| amount_uses_x(&c.value))
+}
+
+fn say_x(amt: &mut Amount, x: i32) {
+    match amt {
+        Amount::X => *amt = Amount::Const { n: x },
+        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => say_x(of, x),
+        Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
+            args.iter_mut().for_each(|a| say_x(a, x));
+        }
+        Amount::Difference { left, right } => {
+            say_x(left, x);
+            say_x(right, x);
+        }
+        Amount::Conditional {
+            then_amt, else_amt, ..
+        } => {
+            say_x(then_amt, x);
+            say_x(else_amt, x);
+        }
+        _ => {}
+    }
+}
+
+/// "Exile a blue card with mana value X": once X is chosen (CR 601.2b), it's that number.
+fn say_x_in_filters(costs: &mut [CostDef], x: u32) {
+    for cost in costs {
+        let filter = match cost {
+            CostDef::Choice { options, .. } => {
+                options.iter_mut().for_each(|o| say_x_in_filters(o, x));
+                continue;
+            }
+            CostDef::Optional { cost } => {
+                say_x_in_filters(cost, x);
+                continue;
+            }
+            CostDef::ExileFrom {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::Discard {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::RevealFromHand {
+                target: Some(CostObjectTarget::Filter { filter }),
+                ..
+            }
+            | CostDef::Sacrifice {
+                target: CostObjectTarget::Filter { filter },
+                ..
+            }
+            | CostDef::ReturnToHand {
+                target: CostObjectTarget::Filter { filter },
+                ..
+            } => filter,
+            _ => continue,
+        };
+        let numbers = [
+            &mut filter.mana_value,
+            &mut filter.power,
+            &mut filter.toughness,
+        ];
+        for number in numbers.into_iter().flatten() {
+            say_x(&mut number.value, x as i32);
+        }
+    }
+}
+
+/// The largest X there could be something for, when what it takes has to have mana value X. Not every
+/// smaller one has something too.
+fn max_x_in_filter(
+    state: &GameState,
+    (filter, zone): (&magic_ir::ObjectFilter, Zone),
+    source: ObjectId,
+    self_ctx: CostListSelfContext,
+    ctx: &EvalContext<'_>,
+) -> i32 {
+    let mut like = filter.clone();
+    like.zones = ZoneMask::from_zone(zone);
+    if like.controller.is_none() && like.owner.is_none() {
+        like.controller = Some(magic_ir::RelativeControl::You);
+    }
+    let mana_value = |id| object_mana_value(state, id, ctx) as i32;
+    let pt = |id| crate::eval::object_pt(state, id, ctx);
+    let power = |id| pt(id).map_or(0, |pt| pt.power);
+    let toughness = |id| pt(id).map_or(0, |pt| pt.toughness);
+    let numbers: [(_, &dyn Fn(ObjectId) -> i32); 3] = [
+        (&mut like.mana_value, &mana_value),
+        (&mut like.power, &power),
+        (&mut like.toughness, &toughness),
+    ];
+    let mut with_x = Vec::new();
+    for (number, of) in numbers {
+        if let Some(c) = number.take_if(|c| amount_uses_x(&c.value)) {
+            with_x.push((c, of));
+        }
+    }
+    let there = find_objects(state, &like, ctx);
+    let there = there
+        .into_iter()
+        .filter(|&id| !self_ctx.excludes_object_in_zone(source, zone, None, id));
+    let there: Vec<ObjectId> = there.collect();
+    let most = |(c, of): &(magic_ir::Compare, &dyn Fn(ObjectId) -> i32)| match c.op {
+        // The larger X, the more there is.
+        CompareOp::Le | CompareOp::Lt => i32::MAX,
+        CompareOp::Eq | CompareOp::Ge | CompareOp::Gt => {
+            let largest = there.iter().map(|&id| of(id)).max().unwrap_or(0);
+            invert_amount_x_bound(state, &c.value, largest, ctx)
+        }
+    };
+    with_x.iter().map(most).min().unwrap_or(i32::MAX)
+}
+
 pub(crate) fn cost_uses_x(cost: &CostDef) -> bool {
+    if cost_filter(cost).is_some_and(|(f, _)| filter_uses_x(f)) {
+        return true;
+    }
     match cost {
         CostDef::Mana { cost, .. } | CostDef::Waterbend { cost } => cost.x_count > 0,
         CostDef::Loyalty { is_x, .. } => *is_x,
@@ -2106,6 +2271,9 @@ pub(crate) fn max_x_for_cost_list_with_ctx_cached(
     let mut best = i32::MAX;
 
     for cost in costs {
+        if let Some(what) = cost_filter(cost).filter(|(f, _)| filter_uses_x(f)) {
+            best = best.min(max_x_in_filter(state, what, source, self_ctx, &ctx));
+        }
         match cost {
             CostDef::Mana { .. } | CostDef::Waterbend { .. } | CostDef::Optional { .. } => {}
             CostDef::Choice { options, forage } => {
@@ -2888,6 +3056,7 @@ fn can_pay_mana_with_cost_aids_cached(
         }
     }
 
+    // Emerge sacrifices one of these, harmonize taps one or none.
     let mut emerge_choices: SmallVec<[Option<(ObjectId, u32)>; 8]> = SmallVec::new();
     if !must_emerge {
         emerge_choices.push(None);
@@ -2921,6 +3090,19 @@ fn can_pay_mana_with_cost_aids_cached(
     }
 
     let mana_cands = mana::enumerate_mana_abilities_cached(state, player, cache);
+    if aids.allows_harmonize {
+        let mut seen: SmallVec<[u32; 8]> = SmallVec::new();
+        for (id, power) in can_tap_to_harmonize(state, player, constraints, cache) {
+            // Of several that are only worth their power, one is enough to look at.
+            let for_mana = mana_cands.iter().any(|c| c.object == id);
+            if power > 0 && (for_mana || !seen.contains(&power)) {
+                if !for_mana {
+                    seen.push(power);
+                }
+                emerge_choices.push(Some((id, power)));
+            }
+        }
+    }
     let has_pool = mana::SimulatedManaPool::from_state_cached(state, player, spend_ctx, cache)
         .total_available()
         > 0;
@@ -2930,15 +3112,19 @@ fn can_pay_mana_with_cost_aids_cached(
         let mut working_cost = cost_after_delve.clone();
         let mut working_constraints = constraints.clone();
         let mut excluded_sac: Option<ObjectId> = None;
-        if let Some((sac_id, mv)) = emerge_choice {
-            excluded_sac = Some(sac_id);
-            working_cost.generic = working_cost.generic.saturating_sub(mv);
-            push_unique_oid(&mut working_constraints.keep_on_battlefield, sac_id);
-            for grp in &mut working_constraints.reserved_groups {
-                grp.candidates.retain(|c| *c != sac_id);
-            }
-            for tss in &mut working_constraints.tap_subset_sum {
-                tss.candidates.retain(|(c, _)| *c != sac_id);
+        if let Some((id, less)) = emerge_choice {
+            working_cost.generic = working_cost.generic.saturating_sub(less);
+            if aids.allows_harmonize {
+                commit_aid_tap(&mut working_constraints, id);
+            } else {
+                excluded_sac = Some(id);
+                push_unique_oid(&mut working_constraints.keep_on_battlefield, id);
+                for grp in &mut working_constraints.reserved_groups {
+                    grp.candidates.retain(|c| *c != id);
+                }
+                for tss in &mut working_constraints.tap_subset_sum {
+                    tss.candidates.retain(|(c, _)| *c != id);
+                }
             }
             if can_pay_mana_directly_cached(
                 state,
@@ -5171,6 +5357,53 @@ pub(crate) fn apply_cost_aid_with_constraints(
             Ok(())
         }
     }
+}
+
+/// The creatures that can be tapped for a harmonize cost (CR 702.180a), and how much less it is then.
+/// It isn't a {T} ability, so it doesn't matter how long they've been there.
+pub(crate) fn can_tap_to_harmonize(
+    state: &GameState,
+    player: PlayerId,
+    constraints: &AutoTapConstraints,
+    cache: &LayerCache,
+) -> Vec<(ObjectId, u32)> {
+    let ctx = EvalContext::new(player).with_board(BoardView::Cached(cache));
+    let all = state.player(player).map_or(&[][..], |p| &p.battlefield);
+    let can = |&id: &ObjectId| {
+        let o = state.object(id)?;
+        let e = cache.get(id)?;
+        let can = !o.is_phased_out()
+            && !o.flags.contains(ObjectFlags::TAPPED)
+            && e.controller == player
+            && e.types.contains(CardTypeMask::CREATURE)
+            && constraints.allows_tap(id);
+        let power = crate::eval::object_pt(state, id, &ctx).map_or(0, |pt| pt.power);
+        can.then_some((id, power.max(0) as u32))
+    };
+    all.iter().filter_map(can).collect()
+}
+
+/// Taps this creature for the harmonize cost. How much less that is was decided before (CR 601.2f).
+pub(crate) fn tap_to_harmonize(
+    state: &mut GameState,
+    payer: PlayerId,
+    plan: &mut PendingCostPaymentPlan,
+    (creature, power): (ObjectId, u32),
+) {
+    plan.remaining_mana.generic = plan.remaining_mana.generic.saturating_sub(power);
+    plan.harmonize_tapped = Some(creature);
+    if let Some(o) = state.object_mut(creature) {
+        o.flags.insert(ObjectFlags::TAPPED);
+    }
+    state.mark_dirty(DirtyMask::TAPPED);
+    emit_event(
+        state,
+        AtomicEventKind::TapStateChanged {
+            object: creature,
+            now_tapped: true,
+            actor: Some(payer),
+        },
+    );
 }
 
 /// CR 702.122a: for "tap creatures with total power 3 or greater" it's not how many that counts.
@@ -7995,6 +8228,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -8090,6 +8325,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -8750,6 +8987,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -10018,6 +10257,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),

@@ -123,11 +123,12 @@ fn activation_restriction_holds(
     let phase = state.phase();
     let ord = phase_ordinal(phase);
     match r {
-        ActivationRestriction::OnceEachTurn => state.player(player).is_some_and(|p| {
+        // For the permanent, whoever used it (CR 602.5b).
+        ActivationRestriction::OnceEachTurn => state.players().iter().all(|p| {
             !p.once_per_turn_abilities_used()
                 .contains(&(object, ability_index))
         }),
-        ActivationRestriction::OncePerGame => state.player(player).is_some_and(|p| {
+        ActivationRestriction::OncePerGame => state.players().iter().all(|p| {
             !p.once_per_game_abilities_used()
                 .contains(&(object, ability_index))
         }),
@@ -1490,6 +1491,7 @@ impl PlayerManaUpperBound {
             || breakdown.waterbend > 0
             || breakdown.allows_delve
             || breakdown.allows_emerge
+            || breakdown.allows_harmonize
             || breakdown.defiler_phyrexian_available.is_some()
             || breakdown.commander_tax_as_life_available.is_some()
             || breakdown.locked_mana.x_count > 0
@@ -2984,6 +2986,39 @@ fn might_have_non_mana_activated_ability(
     })
 }
 
+/// Whether it has an ability, itself or given to it, that somebody other than its controller may
+/// activate (CR 602.2). It's asked about everything on the other side of the table, all the time, so
+/// it only looks at what's written. `can_activate_ability_cached` decides.
+fn others_may_activate(state: &GameState, oid: ObjectId, cache: &LayerCache) -> bool {
+    let others = |ab: &AbilityDef| {
+        matches!(ab, AbilityDef::Activated(act)
+            if !act.is_mana
+                && act.timing != Timing::Mana
+                && !matches!(act.activator_who, None | Some(magic_ir::ActivatorWho::You)))
+    };
+    let on_card = |def: magic_ir::CardDefId| {
+        let card = state.db().get(def);
+        card.is_some_and(|c| c.faces.iter().flat_map(|f| &f.abilities).any(others))
+    };
+    let Some(obj) = state.object(oid) else {
+        return false;
+    };
+    let given = cache.extra(oid).map_or(&[][..], |e| &e.granted_abilities);
+    given.iter().any(|g| match g {
+        GrantedAbilityEntry::Inline { ability, .. } => others(ability),
+        GrantedAbilityEntry::CardAbility { card_def, .. } => on_card(*card_def),
+        GrantedAbilityEntry::IntrinsicBasicMana { .. }
+        | GrantedAbilityEntry::DynamicWard { .. } => false,
+    }) || on_card(obj.card_def)
+        || state.rare(oid).is_some_and(|r| {
+            let copied = r.copiable.as_deref();
+            let merged = r.merged_components.iter().map(|m| m.card_def);
+            let of_copied = copied.map_or(&[][..], |c| &c.merged_components);
+            copied.is_some_and(|c| on_card(c.card_def))
+                || merged.chain(of_copied.iter().copied()).any(on_card)
+        })
+}
+
 /// Cards of other players that this one may play: "you may cast that card for as long as it remains
 /// exiled".
 fn cards_of_others(
@@ -3105,13 +3140,13 @@ pub fn collect_priority_actions(state: &GameState, player: PlayerId) -> Vec<Acti
         }
     }
 
-    // 4. Activated non-mana abilities on Battlefield, Graveyard, Hand
-    for &oid in p
-        .battlefield
-        .iter()
-        .chain(p.graveyard.iter())
-        .chain(p.hand.iter())
-    {
+    // 4. Activated non-mana abilities on Battlefield, Graveyard, Hand, and what others may activate
+    let own = p.battlefield.iter().chain(&p.graveyard).chain(&p.hand);
+    let others = state.players().iter().filter(|o| o.id != player);
+    let others = others
+        .flat_map(|o| &o.battlefield)
+        .filter(|&&id| others_may_activate(state, id, cache));
+    for &oid in own.chain(others) {
         if !might_have_non_mana_activated_ability(state, oid, cache) {
             continue;
         }
@@ -6150,6 +6185,13 @@ mod tests {
             .iter()
             .chain(p.hand.iter())
             .chain(p.graveyard.iter())
+            .chain(
+                state
+                    .players()
+                    .iter()
+                    .filter(|o| o.id != player)
+                    .flat_map(|o| &o.battlefield),
+            )
         {
             for res in resolve_activated_abilities_cached(state, oid, cache) {
                 if can_activate_ability_cached(state, player, oid, res.ability_index, cache)

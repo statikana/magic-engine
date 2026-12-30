@@ -684,26 +684,29 @@ pub(crate) fn check_activation_restrictions(
     restrictions: &[ActivationRestriction],
     grant_once_each_turn: bool,
 ) -> bool {
-    let Some(pstate) = state.player(player) else {
+    if state.player(player).is_none() {
         return false;
+    }
+    // For the permanent, whoever used it (CR 602.5b).
+    let used = (object, ability_index);
+    let all = state.players();
+    let used_this_turn = || {
+        let mut all = all.iter();
+        all.any(|p| p.once_per_turn_abilities_used().contains(&used))
     };
-    if grant_once_each_turn
-        && pstate
-            .once_per_turn_abilities_used()
-            .contains(&(object, ability_index))
-    {
+    let used_this_game = || {
+        let mut all = all.iter();
+        all.any(|p| p.once_per_game_abilities_used().contains(&used))
+    };
+    if grant_once_each_turn && used_this_turn() {
         return false;
     }
     let phase = state.phase();
     let is_own_turn = state.active_player() == player;
     for r in restrictions {
         let ok = match r {
-            ActivationRestriction::OnceEachTurn => !pstate
-                .once_per_turn_abilities_used()
-                .contains(&(object, ability_index)),
-            ActivationRestriction::OncePerGame => !pstate
-                .once_per_game_abilities_used()
-                .contains(&(object, ability_index)),
+            ActivationRestriction::OnceEachTurn => !used_this_turn(),
+            ActivationRestriction::OncePerGame => !used_this_game(),
             ActivationRestriction::DuringYourTurn => is_own_turn,
             ActivationRestriction::DuringOpponentsTurn => !is_own_turn,
             ActivationRestriction::DuringYourUpkeep => is_own_turn && phase == GamePhase::Upkeep,
