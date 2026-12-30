@@ -251,7 +251,13 @@ fn cheaper_if_bargained() {
     assert!(casts(&t, ME, it).is_empty());
     t.play(ME, "t_stone", vec![]);
     let way = casts(&t, ME, it).pop().expect("three is enough now");
+    // Taken back, it isn't bargained any more.
     t.drv.step(ME, way).unwrap();
+    t.drv.step(ME, Action::CancelCast).unwrap();
+    let it = t.in_hand(ME, "t_it");
+    let mut ways = casts(&t, ME, it);
+    assert_eq!(ways.len(), 1);
+    t.drv.step(ME, ways.remove(0)).unwrap();
     t.finish();
     assert_eq!((t.count(ME, "t_it"), t.count(ME, "t_stone")), (1, 0));
 }

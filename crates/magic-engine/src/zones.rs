@@ -1718,6 +1718,7 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.bargained = false;
     rare.chosen_color = None;
     rare.chosen_subtype = None;
     rare.chosen_card_name = None;
@@ -1758,6 +1759,7 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.bargained = false;
 }
 
 fn has_counters_remain_in_non_hidden_zones(
