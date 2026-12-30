@@ -6164,13 +6164,13 @@ pub fn execute_non_mana_cost_step(
                 *delta
             };
             if eff_delta > 0 {
-                match replace::resolve_put_counters(
+                match replace::resolve_put_counters_without_effect(
                     state,
                     source,
                     loy_cid,
                     eff_delta as u32,
-                    Some(payer),
-                    Some(source),
+                    payer,
+                    source,
                 )? {
                     ReplacementResult::Paused { prompt_id, chooser } => {
                         if let Some(p) = plan.as_deref_mut() {
@@ -6349,13 +6349,8 @@ pub fn execute_non_mana_cost_step(
                 };
                 (amt, target)
             };
-            match replace::resolve_put_counters(
-                state,
-                target,
-                *counter,
-                amt,
-                Some(payer),
-                Some(source),
+            match replace::resolve_put_counters_without_effect(
+                state, target, *counter, amt, payer, source,
             )? {
                 ReplacementResult::Paused { prompt_id, chooser } => {
                     if let Some(p) = plan.as_deref_mut() {

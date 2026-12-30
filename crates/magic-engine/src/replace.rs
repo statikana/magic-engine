@@ -201,6 +201,33 @@ pub fn resolve_put_counters(
     )
 }
 
+/// The same for a cost, or for a Saga's lore counter in the main phase (CR 714.3c). "If an effect would
+/// put counters" isn't about those.
+pub(crate) fn resolve_put_counters_without_effect(
+    state: &mut GameState,
+    object: ObjectId,
+    counter: CounterId,
+    count: u32,
+    who: PlayerId,
+    source: ObjectId,
+) -> Result<ReplacementResult, EngineError> {
+    resolve_replacements(
+        state,
+        ReplaceableEventKind::PutCounters {
+            object,
+            counter,
+            count,
+            placer: Some(who),
+            source: Some(source),
+        },
+        ReplacementAccumulatedMods {
+            no_effect: true,
+            ..Default::default()
+        },
+        ReplacementContinuation::PutCountersEffect,
+    )
+}
+
 pub(crate) fn resolve_put_counters_with_continuation(
     state: &mut GameState,
     object: ObjectId,
@@ -2261,7 +2288,11 @@ fn collect_ability_candidate(
                     extra_token,
                     extra_token_matching_count,
                     trigger_source_attached_to: _,
+                    by_effects_only,
                 } => {
+                    if *by_effects_only && mods.no_effect {
+                        return;
+                    }
                     if cause.is_some() || !cause_or.is_empty() {
                         return;
                     }
@@ -8412,6 +8443,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -11663,6 +11695,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },

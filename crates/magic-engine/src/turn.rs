@@ -26,7 +26,8 @@ use crate::layers::predicates::GrantedAbilityEntry;
 use crate::mana::{clear_mana_pools_at_cleanup, empty_mana_pools_for_step};
 use crate::replace::{
     ReplacementOutcome, ReplacementResult, clear_eot_prevention_shields,
-    prune_stale_prevention_shields, resolve_draw, resolve_put_counters, resolve_untap,
+    prune_stale_prevention_shields, resolve_draw, resolve_put_counters_without_effect,
+    resolve_untap,
 };
 use crate::sba::{SbaOutcome, check_sbas, check_sbas_with_cleanup, cleanup_eliminated_player};
 use crate::stack::resolve_top_of_stack;
@@ -1577,7 +1578,7 @@ fn advance_saga_lore_counters(state: &mut GameState, active: PlayerId) -> Result
 
     for saga_id in sagas {
         if let ReplacementResult::Resolved(outcome) =
-            resolve_put_counters(state, saga_id, lore_cid, 1, Some(active), Some(saga_id))?
+            resolve_put_counters_without_effect(state, saga_id, lore_cid, 1, active, saga_id)?
             && !outcome.mods.skipped
         {
             let count = match outcome.event {

@@ -642,6 +642,9 @@ pub enum StaticBody {
         extra_token_matching_count: bool,
         #[serde(default)]
         trigger_source_attached_to: bool,
+        /// "If an effect would": not a cost, and not what the game itself does (CR 614.16).
+        #[serde(default)]
+        by_effects_only: bool,
     },
     PregameBeginOnBattlefield,
     CombatRule {

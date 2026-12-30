@@ -5575,6 +5575,7 @@ fn parse_multiplier_sentence(
                 extra_token: Some(Box::new(extra_tok)),
                 extra_token_matching_count: matching,
                 trigger_source_attached_to: false,
+                by_effects_only: false,
             },
             condition,
         ));
@@ -5603,6 +5604,7 @@ fn parse_multiplier_sentence(
                 extra_token: None,
                 extra_token_matching_count: false,
                 trigger_source_attached_to: false,
+                by_effects_only: false,
             },
             condition,
         ));
@@ -5683,6 +5685,7 @@ fn parse_multiplier_sentence(
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition,
             ));
@@ -5750,6 +5753,7 @@ fn parse_multiplier_sentence(
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: true,
                     },
                     condition,
                 ));
@@ -5816,6 +5820,7 @@ fn parse_multiplier_sentence(
                 extra_token: None,
                 extra_token_matching_count: false,
                 trigger_source_attached_to: false,
+                by_effects_only: false,
             },
             condition,
         ));
@@ -5883,6 +5888,7 @@ fn parse_multiplier_sentence(
                 extra_token: None,
                 extra_token_matching_count: false,
                 trigger_source_attached_to: false,
+                by_effects_only: false,
             },
             condition,
         ));
@@ -5966,6 +5972,7 @@ fn parse_multiplier_sentence(
                 extra_token: None,
                 extra_token_matching_count: false,
                 trigger_source_attached_to: false,
+                by_effects_only: false,
             },
             condition,
         ));

@@ -955,6 +955,7 @@ fn synth_cr605_triggered_mana_abilities_and_multipliers() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });
@@ -992,6 +993,7 @@ fn synth_cr605_triggered_mana_abilities_and_multipliers() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });

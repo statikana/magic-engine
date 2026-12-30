@@ -716,3 +716,71 @@ fn what_it_is_counts_as_it_enters() {
         assert_eq!(types.len(), 2, "still a Bear");
     }
 }
+
+// ---- 10. "If an effect would put counters" ----------------------------------------------------------
+
+/// CR 614.16: a cost isn't an effect, and what something enters with is.
+#[test]
+fn an_effect_and_not_a_cost() {
+    let by_effect = "If an effect would put one or more counters on a permanent you control, it puts \
+                     twice that many of those counters on that permanent instead.";
+    let any = "If one or more +1/+1 counters would be put on a creature you control, that many plus \
+               one +1/+1 counters are put on it instead.";
+    let it = creature(
+        "t_it",
+        "Test It",
+        "2",
+        "This creature enters with a +1/+1 counter on it.\nPut a +1/+1 counter on this creature: You \
+         gain 1 life.\n{0}: Put a +1/+1 counter on this creature.",
+    );
+    // With what it enters, after the cost, and after the effect.
+    for (says, sizes) in [(by_effect, [4, 5, 7]), (any, [4, 6, 8])] {
+        let double = free("t_double", "Test Double", "Enchantment", says);
+        let mut t = table(&[double, it.clone()], &[&["t_double", "t_it"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_double", vec![]);
+        t.play(ME, "t_it", vec![]);
+        let it = t.on_table(ME, "t_it").unwrap();
+        let mut had = vec![t.size(it).0];
+        for n in 0..2 {
+            let all = t.offered(ME, it);
+            let ability = |a: &&Action| matches!(a, Action::BeginActivate { .. });
+            let a = all.iter().filter(ability).nth(n).unwrap().clone();
+            t.drv.step(ME, a).unwrap();
+            t.finish();
+            had.push(t.size(it).0);
+        }
+        assert_eq!(had, sizes, "{says}");
+        assert_eq!(t.life(ME), 21);
+    }
+}
+
+/// CR 714.3c: the lore counter in the main phase is nobody's effect. The first one is.
+#[test]
+fn a_saga_goes_on_one_by_one() {
+    let double = free(
+        "t_double",
+        "Test Double",
+        "Enchantment",
+        "If an effect would put one or more counters on a permanent you control, it puts twice that \
+         many of those counters on that permanent instead.",
+    );
+    let saga = free(
+        "t_saga",
+        "Test Saga",
+        "Enchantment — Saga",
+        "I, II, III, IV, V — You gain 1 life.",
+    );
+    let mut t = table(&[double, saga], &[&["t_double", "t_saga"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_double", vec![]);
+    t.play(ME, "t_saga", vec![]);
+    let saga = t.on_table(ME, "t_saga").unwrap();
+    let lore = |t: &Table| {
+        let state = t.drv.session.state();
+        state.counter_count(saga, state.db().counter_id("lore").unwrap())
+    };
+    assert_eq!(lore(&t), 2);
+    t.main(3);
+    assert_eq!(lore(&t), 3);
+}

@@ -47,6 +47,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });
@@ -70,6 +71,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });

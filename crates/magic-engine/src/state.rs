@@ -1191,6 +1191,8 @@ pub enum PendingReplacementPrompt {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReplacementAccumulatedMods {
     pub skipped: bool,
+    /// It's a cost or what the game itself does, and no effect (CR 118, 703).
+    pub no_effect: bool,
     pub execute_instead: Option<Vec<EffectStep>>,
     pub shuffle_into_library: bool,
     pub enter_tapped: Option<bool>,
