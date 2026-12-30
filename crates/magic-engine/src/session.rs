@@ -881,7 +881,11 @@ impl MatchSession {
                         .or_else(|| {
                             rare.filter(|_| !hide_identity && card_def == TOKEN_CARD_DEF_ID)
                                 .and_then(|r| r.token_spec.as_ref())
-                                .map(|spec| spec.name.clone())
+                                .map(|spec| match &*spec.name {
+                                    // A copy of something face down.
+                                    "" => "Nameless".to_string(),
+                                    name => name.to_string(),
+                                })
                         }),
                     token_text: if hide_identity {
                         None

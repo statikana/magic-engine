@@ -272,9 +272,9 @@ pub struct CopyExceptions {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CopiableState {
     pub card_def: CardDefId,
+    /// Only this face of it. `None` if it has both, and shows the one that it has up itself.
     pub face_index: Option<u8>,
     pub fused: bool,
-    pub is_single_face_copy: bool,
     pub prototyped: bool,
     pub merged_components: SmallVec<[CardDefId; 4]>,
     pub except: Option<CopyExceptions>,
@@ -379,7 +379,6 @@ pub struct RareObjectState {
     pub unlocked_faces: SmallVec<[u8; 2]>,
     pub class_level: Option<u16>,
     pub fused: bool,
-    pub is_single_face_copy: bool,
     pub prototyped_face: Option<u8>,
     pub melded_components: Option<[CardDefId; 2]>,
     pub merged_components: Vec<MergedComponent>,
@@ -445,7 +444,6 @@ impl RareObjectState {
         self.unlocked_faces.is_empty()
             && self.class_level.is_none()
             && !self.fused
-            && !self.is_single_face_copy
             && self.prototyped_face.is_none()
             && self.melded_components.is_none()
             && self.merged_components.is_empty()
@@ -1379,6 +1377,11 @@ pub struct PendingCostPaymentPlan {
     pub improvise_tapped: SmallVec<[ObjectId; 4]>,
     pub delve_exiled: SmallVec<[ObjectId; 4]>,
     pub emerge_sacrificed: Option<ObjectId>,
+    /// Whether the player has said which creature to tap for harmonize, or none.
+    #[serde(default)]
+    pub harmonize_asked: bool,
+    #[serde(default)]
+    pub harmonize_tapped: Option<ObjectId>,
     pub waterbend_tapped: SmallVec<[ObjectId; 4]>,
     /// How many can be tapped to waterbend.
     #[serde(default)]
@@ -2397,6 +2400,8 @@ pub struct GameState {
     pending_sba_in_cleanup: bool,
     asking: Option<Box<crate::ask::Asking>>,
     rare_turn_state: Option<Box<RareTurnState>>,
+    /// Looked at as the spell it isn't yet, so what the board says about it doesn't count.
+    supposed: Option<ObjectId>,
     layer_cache: OnceLock<LayerCache>,
 }
 
@@ -2474,6 +2479,7 @@ impl Clone for GameState {
             pending_sba_in_cleanup: self.pending_sba_in_cleanup,
             asking: self.asking.clone(),
             rare_turn_state: self.rare_turn_state.clone(),
+            supposed: self.supposed,
             layer_cache: OnceLock::new(),
         }
     }
@@ -2641,6 +2647,7 @@ impl GameState {
             pending_sba_in_cleanup: false,
             asking: None,
             rare_turn_state: None,
+            supposed: None,
             layer_cache: OnceLock::new(),
         })
     }
@@ -2673,6 +2680,21 @@ impl GameState {
     #[inline]
     pub fn object(&self, id: ObjectId) -> Option<&GameObject> {
         self.objects.get(id)
+    }
+
+    /// What the board says about it.
+    #[inline]
+    pub(crate) fn worked_out<'a>(
+        &self,
+        board: &'a LayerCache,
+        id: ObjectId,
+    ) -> Option<&'a EvaluatedObject> {
+        board.get(id).filter(|_| self.supposed != Some(id))
+    }
+
+    /// From here on it's looked at as something it isn't yet.
+    pub(crate) fn suppose(&mut self, id: ObjectId) {
+        self.supposed = Some(id);
     }
 
     #[inline]
@@ -4365,7 +4387,11 @@ impl GameState {
                 {
                     push_oid(&mut keep, id);
                 }
-                if let Some(es) = plan.emerge_sacrificed {
+                for es in plan
+                    .emerge_sacrificed
+                    .into_iter()
+                    .chain(plan.harmonize_tapped)
+                {
                     push_oid(&mut keep, es);
                 }
                 for lki in &plan.sacrificed_lki {
@@ -4715,6 +4741,7 @@ impl GameState {
             pending_sba_in_cleanup: snap.pending_sba_in_cleanup,
             asking: snap.asking,
             rare_turn_state: snap.rare_turn_state,
+            supposed: None,
             layer_cache: OnceLock::new(),
         }
     }
@@ -5136,7 +5163,6 @@ mod tests {
                 card_def: TOKEN_CARD_DEF_ID,
                 face_index: Some(0),
                 fused: false,
-                is_single_face_copy: false,
                 prototyped: false,
                 merged_components: SmallVec::new(),
                 except: None,
@@ -5238,8 +5264,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 2950,
-            "GameState size {} exceeded 2950 B",
+            std::mem::size_of::<GameState>() <= 2970,
+            "GameState size {} exceeded 2970 B",
             std::mem::size_of::<GameState>()
         );
 
@@ -5366,6 +5392,8 @@ mod tests {
                 improvise_tapped: SmallVec::new(),
                 delve_exiled: SmallVec::new(),
                 emerge_sacrificed: None,
+                harmonize_asked: false,
+                harmonize_tapped: None,
                 waterbend_tapped: SmallVec::new(),
                 waterbend: 0,
                 sacrificed_lki: vec![],

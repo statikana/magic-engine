@@ -361,14 +361,8 @@ pub fn move_object_raw(
             rare.default_controller = Some(ctrl);
         }
 
-        let (active_fi, is_face_down) = state.object(id).map_or((0, false), |o| {
-            let fi = state
-                .rare(id)
-                .and_then(|r| r.copiable.as_deref())
-                .and_then(|c| c.face_index)
-                .unwrap_or_else(|| o.active_face_index());
-            (fi, o.is_face_down())
-        });
+        let active_fi = crate::faces::shown(state, id).map_or(0, |(_, face)| face);
+        let is_face_down = state.object(id).is_some_and(GameObject::is_face_down);
         if !is_face_down
             && crate::faces::is_class_card(state.db(), eff_def, active_fi)
             && state.rare(id).and_then(|r| r.class_level).is_none()
@@ -678,22 +672,7 @@ pub(crate) fn compute_intrinsic_etb_counters(
     if view.is_face_down {
         return out;
     }
-    let eff_def = state
-        .rare(id)
-        .and_then(|r| r.copiable.as_deref())
-        .map_or_else(
-            || {
-                state
-                    .object(id)
-                    .map_or(magic_ir::CardDefId(0), |o| o.card_def)
-            },
-            |c| c.card_def,
-        );
-    let fi = state
-        .rare(id)
-        .and_then(|r| r.copiable.as_deref())
-        .and_then(|c| c.face_index)
-        .unwrap_or_else(|| state.object(id).map_or(0, |o| o.active_face_index()));
+    let (eff_def, fi) = crate::faces::shown(state, id).unwrap_or((magic_ir::CardDefId(0), 0));
     if crate::faces::is_saga_card(state.db(), eff_def, fi)
         && let Some(lore_cid) = state.db().counter_id("lore")
     {
@@ -1011,7 +990,7 @@ pub fn create_token_copy_from_lki_raw(
     modifications: Option<CopyModificationSpec>,
     tapped: bool,
 ) -> Result<ObjectId, EngineError> {
-    let of = crate::copying::as_it_was(lki, modifications.as_ref());
+    let of = crate::copying::as_it_was(state, lki, modifications.as_ref());
     token_that_copies(state, controller, lki.object_id, &of, tapped)
 }
 
@@ -1030,9 +1009,12 @@ fn token_that_copies(
     let mut flags =
         ObjectFlags::IS_TOKEN | ObjectFlags::SUMMONING_SICK | ObjectFlags::ENTERED_THIS_TURN;
     flags.set(ObjectFlags::TAPPED, tapped);
-    let transformed = |o: &GameObject| o.flags.contains(ObjectFlags::TRANSFORMED);
-    let transformed = state.object(source).is_some_and(transformed);
-    flags.set(ObjectFlags::TRANSFORMED, transformed);
+    let mut of = of.clone();
+    let face = of.copiable.face_index.unwrap_or(0);
+    if of.two_sided {
+        flags.set(ObjectFlags::TRANSFORMED, face == 1);
+        Arc::make_mut(&mut of.copiable).face_index = None;
+    }
     let ts = state.allocate_timestamp();
     let rare = RareObjectState {
         created_by_source: Some(source),
@@ -1040,13 +1022,13 @@ fn token_that_copies(
     };
     let card_def = of.copiable.card_def;
     let mut obj = GameObject::new(card_def, controller, Zone::Battlefield, ts, flags);
-    obj.active_face_index = of.copiable.face_index.unwrap_or(0);
+    obj.active_face_index = face;
     let oid = state.insert_object(obj, Some(Arc::new(rare)));
     if let Some(p) = state.player_mut(controller) {
         p.battlefield.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    crate::copying::become_copy(state, oid, of);
+    crate::copying::become_copy(state, oid, &of);
     Ok(oid)
 }
 /// Removes all tokens currently in any zone other than `Zone::Battlefield` (CR 704.5d).
@@ -1725,7 +1707,6 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.unlocked_faces.clear();
     rare.class_level = None;
     rare.fused = false;
-    rare.is_single_face_copy = false;
     rare.prototyped_face = None;
     rare.melded_components = None;
     rare.merged_components.clear();
@@ -1768,7 +1749,6 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
 
 fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.fused = false;
-    rare.is_single_face_copy = false;
     rare.prototyped_face = None;
     rare.copiable = None;
     rare.face_down = None;
@@ -2716,7 +2696,6 @@ mod tests {
             card_def: CardDefId(0), // 2/2 Green Bear
             face_index: Some(0),
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: None,

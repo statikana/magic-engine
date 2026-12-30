@@ -2,13 +2,17 @@
 
 use std::sync::Arc;
 
-use magic_ir::{CopyModificationSpec, Duration, Layer, LayerMod, RoundMode, TokenSpec};
+use magic_ir::{
+    CardDef, CardDefId, CardLayout, CopyModificationSpec, Duration, FACE_DOWN_WARD, Layer,
+    LayerMod, RoundMode, TokenSpec,
+};
 use smallvec::SmallVec;
 
+use crate::faces::{card_is_two_sided, two_sided};
 use crate::id::{ObjectId, PlayerId};
 use crate::layers::predicates::{ContinuousTarget, TimedContinuousEffect};
 use crate::state::{
-    CopiableState, DirtyMask, GameState, LkiSnapshot, ObjectFlags, TOKEN_CARD_DEF_ID,
+    CopiableState, DirtyMask, FaceDownSpec, GameState, LkiSnapshot, ObjectFlags, TOKEN_CARD_DEF_ID,
 };
 
 /// What gets copied. A token has no card, only what it was made with.
@@ -16,6 +20,8 @@ use crate::state::{
 pub(crate) struct Original {
     pub copiable: Arc<CopiableState>,
     pub token: Option<Arc<TokenSpec>>,
+    /// It has two faces, and a token that copies it has both (CR 707.8a).
+    pub two_sided: bool,
 }
 
 /// As it is now, wherever it is.
@@ -26,37 +32,105 @@ pub(crate) fn of(
 ) -> Option<Original> {
     let object = state.object(id)?;
     let rare = state.rare(id);
-    let transformed = object.flags.contains(ObjectFlags::TRANSFORMED);
+    if object.is_face_down() {
+        let (copiable, token) = face_down(rare.and_then(|r| r.face_down.as_deref()));
+        return Some(changed(copiable, Some(token), except));
+    }
+    let two_sided = two_sided(state, id);
+    let own = object.active_face_index();
     let merged = rare.map(|r| r.merged_components.iter().map(|m| m.card_def).collect());
     let printed = CopiableState {
-        card_def: object.card_def,
-        face_index: Some(object.active_face_index()),
         fused: rare.is_some_and(|r| r.fused),
-        is_single_face_copy: transformed || rare.is_some_and(|r| r.is_single_face_copy),
         prototyped: object.flags.contains(ObjectFlags::PROTOTYPED),
         merged_components: merged.unwrap_or_default(),
-        except: None,
-        modifications: None,
+        ..face_of(state, object.card_def, own)
     };
     let copied = rare.and_then(|r| r.copiable.as_deref()).cloned();
+    let copied = copied.map(|c| CopiableState {
+        face_index: c.face_index.or(two_sided.then_some(own)),
+        ..c
+    });
     let token = rare.and_then(|r| r.token_spec.clone());
-    Some(changed(copied.unwrap_or(printed), token, except))
+    Some(Original {
+        two_sided,
+        ..changed(copied.unwrap_or(printed), token, except)
+    })
 }
 
 /// As it last was (CR 608.2h).
-pub(crate) fn as_it_was(lki: &LkiSnapshot, except: Option<&CopyModificationSpec>) -> Original {
-    let printed = CopiableState {
-        card_def: lki.card_def,
-        face_index: (lki.card_def != TOKEN_CARD_DEF_ID).then_some(lki.active_face_index),
+pub(crate) fn as_it_was(
+    state: &GameState,
+    lki: &LkiSnapshot,
+    except: Option<&CopyModificationSpec>,
+) -> Original {
+    let own = lki.active_face_index;
+    let copied = lki.copiable.as_deref().cloned();
+    let one_face = copied.as_ref().is_some_and(|c| c.face_index.is_some());
+    let two_sided = !one_face && card_is_two_sided(state.db(), lki.card_def);
+    let shown = match copied {
+        Some(c) => CopiableState {
+            face_index: c.face_index.or(two_sided.then_some(own)),
+            ..c
+        },
+        None => face_of(state, lki.card_def, own),
+    };
+    Original {
+        two_sided,
+        ..changed(shown, lki.token_spec.clone(), except)
+    }
+}
+
+/// One face of a card, as it's printed.
+fn face_of(state: &GameState, card: CardDefId, face: u8) -> CopiableState {
+    // Being flipped is a status, and those aren't copied (CR 707.2). The copy can flip by itself.
+    let flips = |c: &CardDef| c.layout == CardLayout::Flip;
+    let flips = state.db().get(card).is_some_and(flips);
+    let nothing = card == TOKEN_CARD_DEF_ID;
+    CopiableState {
+        card_def: card,
+        face_index: (!nothing && !flips).then_some(face),
         fused: false,
-        is_single_face_copy: false,
+        prototyped: false,
+        merged_components: SmallVec::new(),
+        except: None,
+        modifications: None,
+    }
+}
+
+/// What a face-down object has to copy: a creature without a name, face up (CR 707.2, 708.2). Not which card
+/// it is.
+pub(crate) fn face_down(looks: Option<&FaceDownSpec>) -> (CopiableState, Arc<TokenSpec>) {
+    let plain = FaceDownSpec::default();
+    let looks = looks.unwrap_or(&plain);
+    let size = looks.pt;
+    let ward = looks.ward_cost.is_some();
+    let token = TokenSpec {
+        name: String::new(),
+        power: size.map_or(0, |s| s.power),
+        toughness: size.map_or(0, |s| s.toughness),
+        colors: looks.colors,
+        types: looks.types,
+        supertypes: looks.supertypes,
+        subtypes: looks.subtypes.iter().copied().collect(),
+        type_line: String::new(),
+        keywords: SmallVec::new(),
+        tapped: false,
+        quoted_abilities: ward
+            .then(|| FACE_DOWN_WARD.to_string())
+            .into_iter()
+            .collect(),
+        legendary: false,
+    };
+    let copiable = CopiableState {
+        card_def: TOKEN_CARD_DEF_ID,
+        face_index: None,
+        fused: false,
         prototyped: false,
         merged_components: SmallVec::new(),
         except: None,
         modifications: None,
     };
-    let copied = lki.copiable.as_deref().cloned();
-    changed(copied.unwrap_or(printed), lki.token_spec.clone(), except)
+    (copiable, Arc::new(token))
 }
 
 /// "Except it's a Bird": on top of what the original was except (CR 707.9b).
@@ -75,6 +149,7 @@ fn changed(
     Original {
         copiable: Arc::new(copiable),
         token,
+        two_sided: false,
     }
 }
 

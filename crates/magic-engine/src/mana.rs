@@ -684,26 +684,29 @@ pub(crate) fn check_activation_restrictions(
     restrictions: &[ActivationRestriction],
     grant_once_each_turn: bool,
 ) -> bool {
-    let Some(pstate) = state.player(player) else {
+    if state.player(player).is_none() {
         return false;
+    }
+    // For the permanent, whoever used it (CR 602.5b).
+    let used = (object, ability_index);
+    let all = state.players();
+    let used_this_turn = || {
+        let mut all = all.iter();
+        all.any(|p| p.once_per_turn_abilities_used().contains(&used))
     };
-    if grant_once_each_turn
-        && pstate
-            .once_per_turn_abilities_used()
-            .contains(&(object, ability_index))
-    {
+    let used_this_game = || {
+        let mut all = all.iter();
+        all.any(|p| p.once_per_game_abilities_used().contains(&used))
+    };
+    if grant_once_each_turn && used_this_turn() {
         return false;
     }
     let phase = state.phase();
     let is_own_turn = state.active_player() == player;
     for r in restrictions {
         let ok = match r {
-            ActivationRestriction::OnceEachTurn => !pstate
-                .once_per_turn_abilities_used()
-                .contains(&(object, ability_index)),
-            ActivationRestriction::OncePerGame => !pstate
-                .once_per_game_abilities_used()
-                .contains(&(object, ability_index)),
+            ActivationRestriction::OnceEachTurn => !used_this_turn(),
+            ActivationRestriction::OncePerGame => !used_this_game(),
             ActivationRestriction::DuringYourTurn => is_own_turn,
             ActivationRestriction::DuringOpponentsTurn => !is_own_turn,
             ActivationRestriction::DuringYourUpkeep => is_own_turn && phase == GamePhase::Upkeep,
@@ -3175,16 +3178,15 @@ fn spell_has_type_cached(
     mask: CardTypeMask,
     cache: &LayerCache,
 ) -> bool {
-    if from_zone == Zone::Stack
-        && let Some(ev) = cache.get(id)
-    {
-        return ev.types.intersects(mask);
-    }
     let Some(obj) = state.object(id) else {
         return false;
     };
+    let on_stack = obj.zone == Zone::Stack || from_zone == Zone::Stack;
+    if on_stack && let Some(ev) = state.worked_out(cache, id) {
+        return ev.types.intersects(mask);
+    }
     let mut opts = face_opts_for_object(state, id).unwrap_or_default();
-    opts.zone = from_zone;
+    opts.zone = if on_stack { Zone::Stack } else { from_zone };
     opts.face_index = face_idx;
     resolve_object_faces(state.db(), obj.card_def, &opts).is_some_and(|r| r.types.intersects(mask))
 }

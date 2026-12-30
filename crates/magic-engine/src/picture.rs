@@ -167,6 +167,14 @@ pub(crate) fn elsewhere(
 fn itself(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
     let obj = state.object(id)?;
     let rare = state.rare(id);
+    let (copiable, token_spec) = if obj.is_face_down() {
+        let looks = rare.and_then(|r| r.face_down.as_deref());
+        let (copiable, token) = crate::copying::face_down(looks);
+        (Some(Arc::new(copiable)), Some(token))
+    } else {
+        let copiable = rare.and_then(|r| r.copiable.clone());
+        (copiable, rare.and_then(|r| r.token_spec.clone()))
+    };
     Some(LkiSnapshot {
         card_def: obj.card_def,
         owner: obj.owner,
@@ -183,8 +191,8 @@ fn itself(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
         chosen_subtype: rare.and_then(|r| r.chosen_subtype),
         chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
         active_face_index: obj.active_face_index(),
-        copiable: rare.and_then(|r| r.copiable.clone()),
-        token_spec: rare.and_then(|r| r.token_spec.clone()),
+        copiable,
+        token_spec,
         ..nothing(id, obj.controller)
     })
 }

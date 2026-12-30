@@ -1132,16 +1132,22 @@ pub fn matches_plain_mana_filter(
             return false;
         }
     }
-    let stack_entry = if from_zone == Zone::Stack {
+    // It's the spell that counts, face down or its other half, and not the card it was (CR 601.2a).
+    let seen_in = if obj.zone == Zone::Stack {
+        Zone::Stack
+    } else {
+        from_zone
+    };
+    let stack_entry = if seen_in == Zone::Stack {
         stack_entry_for_object(state, id)
     } else {
         None
     };
     let mut opts = face_opts_for_game_object(obj, rare, stack_entry);
-    opts.zone = from_zone;
+    opts.zone = seen_in;
     opts.face_index = face_index;
 
-    let chars = resolve_filter_chars(state, id, obj, from_zone, ctx);
+    let chars = resolve_filter_chars(state, id, obj, seen_in, ctx);
     let db = state.db();
 
     if !filter.types_any.is_empty() && !chars.types().intersects(filter.types_any) {

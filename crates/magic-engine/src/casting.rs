@@ -19,12 +19,12 @@ use crate::costs::{
     CostAidCaps, CostListSelfContext, CostStepOutcome, amount_uses_x,
     apply_cost_aid_with_constraints, auto_tap_constraints_for_costs_cached,
     can_pay_costs_and_mana_with_self_ctx_cached, can_pay_non_mana_costs_cached,
-    cant_sacrifice_object_cached, compute_effective_ability_cost_cached,
+    can_tap_to_harmonize, cant_sacrifice_object_cached, compute_effective_ability_cost_cached,
     compute_effective_spell_cost_with_modes_cached, convoke_can_reduce_mana, cost_uses_x,
     delve_reserved_gy_cards_cached, execute_non_mana_cost_step,
     max_x_for_cost_list_with_ctx_cached, non_mana_cost_candidates_in_list_with_ctx_cached,
     resume_cost_prompt, resume_paused_non_mana_cost_effect_step,
-    resume_paused_non_mana_cost_zone_step,
+    resume_paused_non_mana_cost_zone_step, tap_to_harmonize,
 };
 use crate::effects::cast_now;
 use crate::eval::{BoardView, EvalContext, evaluate_amount, evaluate_condition};
@@ -47,9 +47,10 @@ use crate::replace::ReplacementOutcome;
 use crate::state::CastHow;
 use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
-    CostPaymentPromptState, DirtyMask, EngineError, FaceDownKind, FaceDownSpec, GameState,
-    GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan, PendingNonManaCostStep,
-    PendingPromptContext, PreCastExileState, PromptOwner, StackChoices, StackEntry, StackEntryKind,
+    CostPaymentPromptState, CostSelectionKind, DirtyMask, EngineError, FaceDownKind, FaceDownSpec,
+    GameState, GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan,
+    PendingNonManaCostStep, PendingPromptContext, PreCastExileState, PromptOwner, StackChoices,
+    StackEntry, StackEntryKind,
 };
 use crate::targets::{
     EffectiveModalBounds, TargetSourceInfo, build_ability_target_source_info_cached,
@@ -426,6 +427,9 @@ fn casting_cost_aid_caps(
         allows_emerge: (breakdown.is_some_and(|b| b.allows_emerge)
             || (is_spell && cs.alt_kind == AltCastKind::Emerge))
             && emerge_unused,
+        allows_harmonize: is_spell
+            && cs.alt_kind == AltCastKind::Harmonize
+            && cs.payment_plan.as_ref().is_none_or(|p| !p.harmonize_asked),
     }
 }
 
@@ -592,6 +596,12 @@ fn estimate_max_affordable_x_with_aids_cached(
             }
         }
         aid_extra = aid_extra.saturating_add(emerge_max);
+    }
+    if caps.allows_harmonize {
+        let free = AutoTapConstraints::default();
+        let all = can_tap_to_harmonize(state, cs.caster, &free, cache);
+        let most = all.into_iter().map(|(_, power)| power).max();
+        aid_extra = aid_extra.saturating_add(most.unwrap_or(0));
     }
 
     let total_avail = pool_sum.saturating_add(tap_mana).saturating_add(aid_extra);
@@ -1176,30 +1186,13 @@ pub fn begin_cast_spell(
             obj.zone
         )));
     }
-    let obj_card_def = obj.card_def;
     let Some(opt) = can_cast_spell_option(state, caster, object, option_id) else {
         return Err(EngineError::IllegalAction(format!(
             "cannot cast {object:?} with option_id {option_id} from {from_zone:?}"
         )));
     };
 
-    let kicked_tags = {
-        let mut tags = SmallVec::new();
-        if let Some(card) = state.db().get(obj_card_def)
-            && let Some(face) = card.faces.get(usize::from(opt.face_idx))
-        {
-            for ab in &face.abilities {
-                if let AbilityDef::Keyword(k) = ab {
-                    for &ki in &opt.kicker_indices {
-                        if let Some(kc) = k.keyword.kicker_costs.get(usize::from(ki)) {
-                            tags.extend(kc.tags.iter().cloned());
-                        }
-                    }
-                }
-            }
-        }
-        tags
-    };
+    let kicked_tags = kicked_tags(state, object, &opt);
 
     let pre_cast_exile = if from_zone == Zone::Exile {
         let flags = state
@@ -1222,50 +1215,14 @@ pub fn begin_cast_spell(
         None
     };
 
-    let eff_def = state
-        .rare(object)
-        .and_then(|r| r.copiable.as_deref())
-        .map_or(obj_card_def, |c| c.card_def);
-
     // Move card onto Stack (CR 601.2a)
-    let mut mv_opts = MoveRawOptions {
+    let mv_opts = MoveRawOptions {
         to_player: Some(caster),
         controller: Some(caster),
         preserve_cast_state: false,
+        enter_face_down: put_face_down(state, object, opt.alt_kind),
         ..Default::default()
     };
-    if matches!(
-        opt.alt_kind,
-        AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
-    ) {
-        let f0 = state.db().get(eff_def).and_then(|c| c.faces.first());
-        let (kind, kw) = if opt.alt_kind == AltCastKind::DisguiseFaceDown {
-            (
-                FaceDownKind::Disguise,
-                f0.and_then(|f| find_keyword(f, state.db(), "disguise")),
-            )
-        } else if let Some(mega_kw) = f0.and_then(|f| find_keyword(f, state.db(), "megamorph")) {
-            (FaceDownKind::Megamorph, Some(mega_kw))
-        } else {
-            (
-                FaceDownKind::Morph,
-                f0.and_then(|f| find_keyword(f, state.db(), "morph")),
-            )
-        };
-        let turn_up_mana_cost = kw.and_then(|k| k.cost.clone());
-        let turn_up_cost_defs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
-        mv_opts.enter_face_down = Some(FaceDownSpec {
-            kind,
-            turn_up_mana_cost,
-            turn_up_cost_defs,
-            ward_cost: if kind == FaceDownKind::Disguise {
-                Some(ManaCost::parse("{2}"))
-            } else {
-                None
-            },
-            ..Default::default()
-        });
-    }
 
     let saved_opt = Box::new(opt.clone());
     let mv = move_object(state, object, Zone::Stack, mv_opts, None)?;
@@ -1368,12 +1325,89 @@ pub fn begin_cast_spell(
     advance_casting_state_machine(state)
 }
 
-fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &CastOption) {
+/// How it looks if it's cast face down (CR 702.37c, 702.168b).
+fn put_face_down(state: &GameState, card: ObjectId, how: AltCastKind) -> Option<FaceDownSpec> {
+    let disguised = match how {
+        AltCastKind::MorphFaceDown => false,
+        AltCastKind::DisguiseFaceDown => true,
+        _ => return None,
+    };
+    let (shown, _) = crate::faces::shown(state, card)?;
+    let front = state.db().get(shown).and_then(|c| c.faces.first());
+    let keyword = |name| front.and_then(|f| find_keyword(f, state.db(), name));
+    let (kind, keyword) = if disguised {
+        (FaceDownKind::Disguise, keyword("disguise"))
+    } else if let Some(mega) = keyword("megamorph") {
+        (FaceDownKind::Megamorph, Some(mega))
+    } else {
+        (FaceDownKind::Morph, keyword("morph"))
+    };
+    Some(FaceDownSpec {
+        kind,
+        turn_up_mana_cost: keyword.and_then(|k| k.cost.clone()),
+        turn_up_cost_defs: keyword.map(|k| k.cost_defs.clone()).unwrap_or_default(),
+        ward_cost: disguised.then(|| ManaCost::parse("{2}")),
+        ..Default::default()
+    })
+}
+
+/// The game as if this card were already the spell that casting it this way makes: face down, bestowed,
+/// its other face, kicked, from that zone. Whether it can be cast and what it costs goes by the spell and
+/// not by the card (CR 601.3e, 702.37c, 702.103d, 708.4, 712.8c). `None` when the two are the same.
+pub(crate) fn as_the_spell(
+    state: &GameState,
+    caster: PlayerId,
+    card: ObjectId,
+    opt: &CastOption,
+) -> Option<GameState> {
+    let object = state.object(card)?;
+    if object.zone == Zone::Stack {
+        return None;
+    }
+    let (shown, _) = crate::faces::shown(state, card)?;
+    let halves = state.db().get(shown)?.layout == magic_ir::CardLayout::Split;
+    let usual = matches!(
+        opt.alt_kind,
+        AltCastKind::Normal | AltCastKind::CommandZoneCast
+    );
+    let looks_the_same = usual && opt.face_idx == 0 && !opt.fused && !halves;
+    if looks_the_same && !opt.is_kicked && opt.from_zone == Zone::Hand {
+        return None;
+    }
+    let mut then = state.clone();
+    // It has left where it was (CR 601.2a): it can't be exiled from there to pay for itself.
+    if let Some(owner) = then.player_mut(object.owner) {
+        let from = match object.zone {
+            Zone::Hand => &mut owner.hand,
+            Zone::Library => &mut owner.library,
+            Zone::Graveyard => &mut owner.graveyard,
+            Zone::Exile => &mut owner.exile,
+            _ => &mut owner.command,
+        };
+        from.retain(|&id| id != card);
+    }
+    let face_down = put_face_down(state, card, opt.alt_kind);
+    if !looks_the_same {
+        then.suppose(card);
+    }
+    let spell = then.object_mut(card)?;
+    spell.zone = Zone::Stack;
+    spell.controller = caster;
+    spell.flags.set(ObjectFlags::FACE_DOWN, face_down.is_some());
+    if let Some(rare) = then.rare_or_default(card) {
+        rare.face_down = face_down.map(Arc::new);
+    }
+    becomes_the_spell(&mut then, card, opt);
+    Some(then)
+}
+
+/// What the way it's cast makes of the object.
+fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
     let is_face_down_cast = matches!(
         opt.alt_kind,
         AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
     );
-    if let Some(o) = state.object_mut(stack_obj) {
+    if let Some(o) = state.object_mut(spell) {
         o.active_face_index = opt.face_idx;
         o.flags.insert(ObjectFlags::WAS_CAST);
         if !is_face_down_cast {
@@ -1390,7 +1424,8 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
             _ => {}
         }
     }
-    if let Some(rare) = state.rare_or_default(stack_obj) {
+    let bargained = opt.is_kicked && kicked_tags(state, spell, opt).iter().any(|t| is_bargain(t));
+    if let Some(rare) = state.rare_or_default(spell) {
         rare.cast_from_zone = Some(opt.from_zone);
         rare.alt_cast_kind = opt.alt_kind;
         rare.fused = opt.fused;
@@ -1402,7 +1437,41 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
         if opt.alt_kind == AltCastKind::Prototype {
             rare.prototyped_face = Some(opt.face_idx);
         }
+        // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
+        rare.bargained = bargained;
+        rare.kicked_count = if opt.is_kicked {
+            opt.kicker_indices.len().max(1) as u16
+        } else {
+            0
+        };
     }
+}
+
+fn is_bargain(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("bargain")
+}
+
+/// Which of its kickers those are ("if it was kicked with its {G} kicker").
+fn kicked_tags(state: &GameState, card: ObjectId, opt: &CastOption) -> SmallVec<[String; 2]> {
+    let mut tags = SmallVec::new();
+    let card = state.object(card).and_then(|o| state.db().get(o.card_def));
+    let Some(face) = card.and_then(|c| c.faces.get(usize::from(opt.face_idx))) else {
+        return tags;
+    };
+    for ab in &face.abilities {
+        if let AbilityDef::Keyword(k) = ab {
+            for &ki in &opt.kicker_indices {
+                if let Some(kc) = k.keyword.kicker_costs.get(usize::from(ki)) {
+                    tags.extend(kc.tags.iter().cloned());
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &CastOption) {
+    becomes_the_spell(state, stack_obj, opt);
     if let Some(idx) = state.stack().iter().position(|&id| id == stack_obj)
         && let Some(se) = state.stack_entries_mut().get_mut(idx)
     {
@@ -2158,10 +2227,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     cs.additional_cost_paid = !breakdown.non_mana_costs.is_empty()
                         || !cs.optional_costs.is_empty()
                         || cs.is_kicked;
-                    cs.bargained = cs
-                        .kicked_tags
-                        .iter()
-                        .any(|t| t.eq_ignore_ascii_case("bargain"));
+                    cs.bargained = cs.kicked_tags.iter().any(|t| is_bargain(t));
                     let plan = PendingCostPaymentPlan {
                         waterbend: breakdown.waterbend,
                         locked_mana_cost: breakdown.locked_mana.clone(),
@@ -2174,6 +2240,8 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         improvise_tapped: SmallVec::new(),
                         delve_exiled: SmallVec::new(),
                         emerge_sacrificed: None,
+                        harmonize_asked: false,
+                        harmonize_tapped: None,
                         waterbend_tapped: SmallVec::new(),
                         sacrificed_lki: Vec::new(),
                         revealed_cards: Vec::new(),
@@ -2188,6 +2256,34 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                             .then(|| (cs.object, cs.x_value.unwrap_or(0))),
                     };
                     cs.payment_plan = Some(Box::new(plan));
+                }
+
+                if let Some((candidates, min)) = to_tap_for_harmonize(state, &mut cs) {
+                    let prompt_id = state.allocate_prompt_id();
+                    let req = ChoiceRequest::ChooseObjects {
+                        prompt_id,
+                        candidates: candidates.clone(),
+                        min,
+                        max: 1,
+                    };
+                    let chooser = cs.caster;
+                    state.set_pending_prompt(Some(PendingPromptContext {
+                        prompt_id,
+                        chooser,
+                        request: req.clone(),
+                        owner: PromptOwner::Casting(CastingPromptKind::CostObjectSelection {
+                            cost_index: FOR_HARMONIZE,
+                            kind: CostSelectionKind::TapUntapped,
+                            candidates,
+                            min,
+                            max: 1,
+                            picked: Vec::new(),
+                        }),
+                    }));
+                    state.set_casting(Some(cs));
+                    state.set_priority_player(chooser);
+                    state.set_decision(DecisionState::Prompt { request: req });
+                    return Ok(());
                 }
 
                 // Step 1: Mana payment (wait for PayFromPool / TapMana / AutoPayMana / SelectCostAid)
@@ -2408,6 +2504,54 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
             }
         }
     }
+}
+
+/// The `cost_index` of the creature for harmonize: it isn't one of the costs that are paid after the
+/// mana.
+const FOR_HARMONIZE: u16 = u16::MAX;
+
+/// CR 702.180b: the creatures to choose from for a harmonize cost, before any mana is paid, and how
+/// many it takes at least. That's none if it can be paid without. Only those are there with which it
+/// can be paid. Nothing if there's nothing to ask.
+fn to_tap_for_harmonize(state: &GameState, cs: &mut CastingState) -> Option<(Vec<ObjectId>, u16)> {
+    let asks = cs.kind == CastKind::Spell && cs.alt_kind == AltCastKind::Harmonize;
+    let plan = cs.payment_plan.as_deref_mut()?;
+    if !asks || plan.harmonize_asked {
+        return None;
+    }
+    // From here on it's paid like anything else.
+    plan.harmonize_asked = true;
+    let can_pay = |state: &GameState, plan: &PendingCostPaymentPlan| {
+        let cache = state.evaluate_board();
+        let breakdown = casting_breakdown_cached(state, cs, cs.x_value, cache);
+        let mut spend_ctx = build_casting_spend_ctx_cached(state, cs, cache);
+        if let Some(bd) = &breakdown {
+            spend_ctx = sync_spend_ctx_with_breakdown(spend_ctx, bd);
+        }
+        can_pay_costs_and_mana_with_self_ctx_cached(
+            state,
+            cs.caster,
+            cs.object,
+            &plan.remaining_mana,
+            &plan.remaining_non_mana_costs,
+            &spend_ctx,
+            casting_cost_aid_caps(state, cs, breakdown.as_ref(), cache),
+            cs.x_value,
+            casting_self_ctx(cs),
+            cache,
+        )
+    };
+    let plan = cs.payment_plan.as_deref()?;
+    let free = AutoTapConstraints::default();
+    let mut all = can_tap_to_harmonize(state, cs.caster, &free, state.evaluate_board());
+    all.retain(|&creature| {
+        let (mut then, mut plan) = (state.clone(), plan.clone());
+        tap_to_harmonize(&mut then, cs.caster, &mut plan, creature);
+        can_pay(&then, &plan)
+    });
+    let min = u16::from(!can_pay(state, plan));
+    let candidates: Vec<ObjectId> = all.into_iter().map(|(id, _)| id).collect();
+    (!candidates.is_empty()).then_some((candidates, min))
 }
 
 fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), EngineError> {
@@ -2977,6 +3121,20 @@ pub fn resume_casting_prompt(
                     "missing payment plan on cost selection resume".into(),
                 ));
             };
+            if *cost_index == FOR_HARMONIZE {
+                let free = AutoTapConstraints::default();
+                let all = can_tap_to_harmonize(state, cs.caster, &free, state.evaluate_board());
+                let chosen = all.into_iter().find(|(id, _)| final_picked.contains(id));
+                if let Some(creature) = chosen {
+                    tap_to_harmonize(state, cs.caster, &mut plan, creature);
+                }
+                plan.harmonize_asked = true;
+                state.set_priority_player(cs.caster);
+                state.set_decision(DecisionState::CastingSequence);
+                cs.payment_plan = Some(plan);
+                state.set_casting(Some(cs));
+                return advance_casting_state_machine(state);
+            }
             let Some(cost_def) = plan.remaining_non_mana_costs.get(c_idx).cloned() else {
                 cs.payment_plan = Some(plan);
                 state.set_casting(Some(cs));
@@ -4343,6 +4501,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             .into_iter()
             .chain(plan.improvise_tapped)
             .chain(plan.waterbend_tapped)
+            .chain(plan.harmonize_tapped)
         {
             if let Some(o) = state.object_mut(id) {
                 o.flags.remove(ObjectFlags::TAPPED);

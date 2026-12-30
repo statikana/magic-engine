@@ -8,9 +8,11 @@ use magic_ir::{
 use crate::action::{DecisionState, TargetRef};
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::effects::{FrameOutcome, begin_guided_resolution_frame, begin_resolution_frame};
+use crate::eval::{BoardView, EvalContext};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
-    active_face_view, active_stack_spell_ability, face_opts_for_object, resolve_object_faces,
+    active_abilities_for_object, active_face_view, active_stack_spell_ability,
+    face_opts_for_object, resolve_object_faces,
 };
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::resolve_activated_abilities;
@@ -287,6 +289,16 @@ pub fn counter_stack_item(
     Ok(())
 }
 
+/// What was decided about a spell, and its copy has too: bestowed, face down, cast for its evoke cost
+/// (CR 707.10).
+const HOW_IT_WAS_CAST: ObjectFlags = ObjectFlags::FACE_DOWN
+    .union(ObjectFlags::BESTOWED)
+    .union(ObjectFlags::PROTOTYPED)
+    .union(ObjectFlags::TRANSFORMED)
+    .union(ObjectFlags::EVOKED)
+    .union(ObjectFlags::BLITZED)
+    .union(ObjectFlags::DASHED);
+
 /// CR 707.10: Copies a spell or ability on the stack.
 pub fn copy_stack_item(
     state: &mut GameState,
@@ -325,6 +337,7 @@ pub fn copy_stack_item(
                 .ok_or_else(|| EngineError::IllegalAction("stack spell object missing".into()))?;
             let card_def = orig_obj.card_def;
             let active_face = orig_obj.active_face_index();
+            let how_cast = orig_obj.flags & HOW_IT_WAS_CAST;
             let mut orig_rare = state.rare(*object).cloned();
             // It wasn't cast, so no mana was spent on it: converge finds none.
             if let Some(r) = &mut orig_rare {
@@ -338,7 +351,7 @@ pub fn copy_stack_item(
                 new_controller,
                 Zone::Stack,
                 ts,
-                ObjectFlags::IS_TOKEN,
+                ObjectFlags::IS_TOKEN | how_cast,
             );
             copy_obj.active_face_index = active_face;
             let copy_oid = state.insert_object(copy_obj, orig_rare.map(Arc::new));
@@ -449,6 +462,11 @@ fn finalize_resolved_stack_entry(
                 if is_permanent {
                     let token_id =
                         create_token_copy_raw(state, entry.controller, object, None, false)?;
+                    let how = state.object(object).map(|o| o.flags & HOW_IT_WAS_CAST);
+                    if let (Some(how), Some(token)) = (how, state.object_mut(token_id)) {
+                        // It's face up, but still looks like what it copied (CR 707.2).
+                        token.flags |= how - ObjectFlags::FACE_DOWN;
+                    }
                     attach_as_it_enters(state, token_id, attach_target);
                     enters_as_a_token(state, token_id, entry.controller)?;
                 }
@@ -1237,13 +1255,13 @@ fn is_stack_item_uncounterable(state: &GameState, entry: &StackEntry) -> bool {
     {
         return true;
     }
-    if let Some(obj) = state.object(object)
-        && let Some(card) = state.db().get(obj.card_def)
-        && let Some(face) = card.faces.get(usize::from(entry.choices.face_index))
-    {
-        return face.abilities.iter().any(|ab| {
+    let ctx =
+        EvalContext::for_source(entry.controller, object).with_board(BoardView::Cached(cache));
+    active_abilities_for_object(state, object, &ctx)
+        .iter()
+        .any(|ab| {
             matches!(
-                ab,
+                ab.ability,
                 AbilityDef::Static(st)
                     if matches!(
                         st.static_def.body,
@@ -1253,9 +1271,7 @@ fn is_stack_item_uncounterable(state: &GameState, entry: &StackEntry) -> bool {
                         }
                     )
             )
-        });
-    }
-    false
+        })
 }
 
 fn build_stack_entry_lki(state: &GameState, entry: &StackEntry) -> LkiSnapshot {

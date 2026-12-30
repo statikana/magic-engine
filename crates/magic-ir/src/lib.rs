@@ -261,6 +261,9 @@ pub const HANDED_RULES: [&str; 4] = [
     MUST_BE_BLOCKED,
 ];
 
+/// What a face-down creature has if it was cloaked or cast with disguise (CR 701.58a, 702.168a).
+pub const FACE_DOWN_WARD: &str = "Ward {2}";
+
 /// What tokens can do that cards only call by name (CR 111.10).
 pub const NAMED_TOKENS: &[(&str, &str)] = &[
     ("Treasure", "{T}, Sacrifice ~: Add one mana of any color."),

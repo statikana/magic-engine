@@ -75,8 +75,8 @@ impl<'a> BoardView<'a> {
     #[inline]
     pub fn resolve_eval(&self, state: &'a GameState, id: ObjectId) -> Option<&'a EvaluatedObject> {
         match self {
-            Self::Default => state.evaluate_board().get(id),
-            Self::Cached(cache) => cache.get(id),
+            Self::Default => state.worked_out(state.evaluate_board(), id),
+            Self::Cached(cache) => state.worked_out(cache, id),
             Self::LayerWork(work) => work.evaluated(id),
             Self::BaseOnly => None,
         }
@@ -85,8 +85,11 @@ impl<'a> BoardView<'a> {
     #[inline]
     pub fn effective_controller(&self, state: &GameState, id: ObjectId) -> Option<PlayerId> {
         match self {
-            Self::Default => state.evaluate_board().get(id).map(|e| e.controller),
-            Self::Cached(cache) => cache.get(id).map(|e| e.controller),
+            Self::Default => {
+                let board = state.evaluate_board();
+                state.worked_out(board, id).map(|e| e.controller)
+            }
+            Self::Cached(cache) => state.worked_out(cache, id).map(|e| e.controller),
             Self::LayerWork(work) => work.effective_controller(id),
             Self::BaseOnly => state.object(id).map(|o| o.controller),
         }
@@ -6586,7 +6589,6 @@ mod tests {
             card_def: CardDefId(0),
             face_index: None,
             fused: false,
-            is_single_face_copy: false,
             prototyped: false,
             merged_components: SmallVec::new(),
             except: Some(CopyExceptions {

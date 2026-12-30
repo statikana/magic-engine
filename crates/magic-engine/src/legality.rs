@@ -19,7 +19,7 @@ use crate::costs::{
 };
 use crate::eval::{BoardView, EvalContext, evaluate_condition};
 use crate::faces::{
-    ActiveAbilityWithCardRef, active_abilities_with_card_for_object, castable_faces,
+    ActiveAbilityWithCardRef, NO_TEXT, active_abilities_with_card_for_object, castable_faces,
     face_opts_for_object, is_room_card, playable_land_faces, resolve_object_faces,
 };
 use crate::filter::matches_object_filter;
@@ -123,11 +123,12 @@ fn activation_restriction_holds(
     let phase = state.phase();
     let ord = phase_ordinal(phase);
     match r {
-        ActivationRestriction::OnceEachTurn => state.player(player).is_some_and(|p| {
+        // For the permanent, whoever used it (CR 602.5b).
+        ActivationRestriction::OnceEachTurn => state.players().iter().all(|p| {
             !p.once_per_turn_abilities_used()
                 .contains(&(object, ability_index))
         }),
-        ActivationRestriction::OncePerGame => state.player(player).is_some_and(|p| {
+        ActivationRestriction::OncePerGame => state.players().iter().all(|p| {
             !p.once_per_game_abilities_used()
                 .contains(&(object, ability_index))
         }),
@@ -645,52 +646,55 @@ fn enumerate_cast_options_with_perms_cached(
         );
     }
 
-    // 3. Face-down Morph / Megamorph / Disguise from Hand/ZonePerm
-    if base_zone_allowed
-        && let Some(f0) = card.faces.first()
-        && !f0.characteristics.types.contains(CardTypeMask::LAND)
-    {
-        if has_keyword(f0, db, "morph") || has_keyword(f0, db, "megamorph") {
-            push_opt(
-                &mut out,
-                CastOption {
-                    option_id: 0,
-                    face_idx: 0,
-                    from_zone: zone,
-                    alt_kind: AltCastKind::MorphFaceDown,
-                    kicker_indices: SmallVec::new(),
-                    is_kicked: false,
-                    gift_promised: false,
-                    fused: false,
-                    cleaved: false,
-                    spree_required: false,
-                    optional_cost_indices: SmallVec::new(),
-                    mana_cost_override: Some(ManaCost::parse("{3}")),
-                    extra_costs: base_extra_costs.clone(),
-                    permission_source: base_perm_source,
-                },
-            );
+    // 3. Face down (CR 702.37c, 702.168b). A land can be cast like that, too.
+    let face_down = card.faces.first().and_then(|front| {
+        if has_keyword(front, db, "morph") || has_keyword(front, db, "megamorph") {
+            Some(AltCastKind::MorphFaceDown)
+        } else {
+            let disguise = has_keyword(front, db, "disguise");
+            disguise.then_some(AltCastKind::DisguiseFaceDown)
         }
-        if has_keyword(f0, db, "disguise") {
-            push_opt(
-                &mut out,
-                CastOption {
-                    option_id: 0,
-                    face_idx: 0,
-                    from_zone: zone,
-                    alt_kind: AltCastKind::DisguiseFaceDown,
-                    kicker_indices: SmallVec::new(),
-                    is_kicked: false,
-                    gift_promised: false,
-                    fused: false,
-                    cleaved: false,
-                    spree_required: false,
-                    optional_cost_indices: SmallVec::new(),
-                    mana_cost_override: Some(ManaCost::parse("{3}")),
-                    extra_costs: base_extra_costs.clone(),
-                    permission_source: base_perm_source,
-                },
-            );
+    });
+    if let Some(alt_kind) = face_down {
+        let mut option = CastOption {
+            option_id: 0,
+            face_idx: 0,
+            from_zone: zone,
+            alt_kind,
+            kicker_indices: SmallVec::new(),
+            is_kicked: false,
+            gift_promised: false,
+            fused: false,
+            cleaved: false,
+            spree_required: false,
+            optional_cost_indices: SmallVec::new(),
+            mana_cost_override: Some(ManaCost::parse("{3}")),
+            extra_costs: base_extra_costs.clone(),
+            permission_source: base_perm_source,
+        };
+        let by_permission = match zone {
+            Zone::Hand | Zone::Command => false,
+            _ => !base_zone_allowed || base_perm_source.is_some(),
+        };
+        // Whoever may cast creature spells from there may cast this, whatever card it is.
+        let allowed = if by_permission {
+            let as_spell = crate::casting::as_the_spell(state, player, object, &option);
+            let by = as_spell.map(|then| {
+                matching_zone_play_permissions_cached(&then, player, object, zone, false, cache)
+            });
+            let by = by.and_then(|all| all.into_iter().next());
+            let there = state.player(obj.owner).and_then(|p| p.library.last());
+            by.filter(|_| zone != Zone::Library || there == Some(&object))
+                .map(|(source, _, _, costs)| {
+                    option.permission_source = Some(source);
+                    option.extra_costs = costs;
+                })
+                .is_some()
+        } else {
+            base_zone_allowed
+        };
+        if allowed {
+            push_opt(&mut out, option);
         }
     }
 
@@ -1487,6 +1491,7 @@ impl PlayerManaUpperBound {
             || breakdown.waterbend > 0
             || breakdown.allows_delve
             || breakdown.allows_emerge
+            || breakdown.allows_harmonize
             || breakdown.defiler_phyrexian_available.is_some()
             || breakdown.commander_tax_as_life_available.is_some()
             || breakdown.locked_mana.x_count > 0
@@ -1650,6 +1655,8 @@ fn can_cast_spell_option_with_bound(
         return None;
     }
 
+    let as_spell = crate::casting::as_the_spell(state, player, object, &opt);
+    let state = as_spell.as_ref().unwrap_or(state);
     let obj = state.object(object)?;
     let eff_def = state
         .rare(object)
@@ -1657,6 +1664,7 @@ fn can_cast_spell_option_with_bound(
         .map_or(obj.card_def, |c| c.card_def);
     let card = state.db().get(eff_def)?;
     let face = card.faces.get(usize::from(opt.face_idx))?;
+    let face: &FaceDef = if obj.is_face_down() { &NO_TEXT } else { face };
 
     let ep = cache.player(player);
 
@@ -1757,12 +1765,6 @@ fn can_cast_spell_option_with_bound(
 
     // Timing check
     let mut face_opts = face_opts_for_object(state, object).unwrap_or_default();
-    if !matches!(
-        opt.alt_kind,
-        AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
-    ) {
-        face_opts.is_face_down = false;
-    }
     face_opts.zone = Zone::Stack;
     face_opts.face_index = opt.face_idx;
     face_opts.fused = opt.fused;
@@ -2984,6 +2986,39 @@ fn might_have_non_mana_activated_ability(
     })
 }
 
+/// Whether it has an ability, itself or given to it, that somebody other than its controller may
+/// activate (CR 602.2). It's asked about everything on the other side of the table, all the time, so
+/// it only looks at what's written. `can_activate_ability_cached` decides.
+fn others_may_activate(state: &GameState, oid: ObjectId, cache: &LayerCache) -> bool {
+    let others = |ab: &AbilityDef| {
+        matches!(ab, AbilityDef::Activated(act)
+            if !act.is_mana
+                && act.timing != Timing::Mana
+                && !matches!(act.activator_who, None | Some(magic_ir::ActivatorWho::You)))
+    };
+    let on_card = |def: magic_ir::CardDefId| {
+        let card = state.db().get(def);
+        card.is_some_and(|c| c.faces.iter().flat_map(|f| &f.abilities).any(others))
+    };
+    let Some(obj) = state.object(oid) else {
+        return false;
+    };
+    let given = cache.extra(oid).map_or(&[][..], |e| &e.granted_abilities);
+    given.iter().any(|g| match g {
+        GrantedAbilityEntry::Inline { ability, .. } => others(ability),
+        GrantedAbilityEntry::CardAbility { card_def, .. } => on_card(*card_def),
+        GrantedAbilityEntry::IntrinsicBasicMana { .. }
+        | GrantedAbilityEntry::DynamicWard { .. } => false,
+    }) || on_card(obj.card_def)
+        || state.rare(oid).is_some_and(|r| {
+            let copied = r.copiable.as_deref();
+            let merged = r.merged_components.iter().map(|m| m.card_def);
+            let of_copied = copied.map_or(&[][..], |c| &c.merged_components);
+            copied.is_some_and(|c| on_card(c.card_def))
+                || merged.chain(of_copied.iter().copied()).any(on_card)
+        })
+}
+
 /// Cards of other players that this one may play: "you may cast that card for as long as it remains
 /// exiled".
 fn cards_of_others(
@@ -3105,13 +3140,13 @@ pub fn collect_priority_actions(state: &GameState, player: PlayerId) -> Vec<Acti
         }
     }
 
-    // 4. Activated non-mana abilities on Battlefield, Graveyard, Hand
-    for &oid in p
-        .battlefield
-        .iter()
-        .chain(p.graveyard.iter())
-        .chain(p.hand.iter())
-    {
+    // 4. Activated non-mana abilities on Battlefield, Graveyard, Hand, and what others may activate
+    let own = p.battlefield.iter().chain(&p.graveyard).chain(&p.hand);
+    let others = state.players().iter().filter(|o| o.id != player);
+    let others = others
+        .flat_map(|o| &o.battlefield)
+        .filter(|&&id| others_may_activate(state, id, cache));
+    for &oid in own.chain(others) {
         if !might_have_non_mana_activated_ability(state, oid, cache) {
             continue;
         }
@@ -6150,6 +6185,13 @@ mod tests {
             .iter()
             .chain(p.hand.iter())
             .chain(p.graveyard.iter())
+            .chain(
+                state
+                    .players()
+                    .iter()
+                    .filter(|o| o.id != player)
+                    .flat_map(|o| &o.battlefield),
+            )
         {
             for res in resolve_activated_abilities_cached(state, oid, cache) {
                 if can_activate_ability_cached(state, player, oid, res.ability_index, cache)
