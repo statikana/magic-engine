@@ -15,7 +15,7 @@ use crate::parser::ParseCtx;
 use crate::parser::filter::{
     CursorExt, FilterOpts, NullScope, OUTLAW_SUBTYPES, collect_name_tokens,
     object_filter_to_plain_mana_filter, parse_color_word, parse_object_filter,
-    parse_plain_mana_filter, singular_subtype,
+    parse_plain_mana_filter,
 };
 use crate::parser::value::{parse_amount, parse_count_word, parse_small_number};
 
@@ -5693,7 +5693,6 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
         ManaSpendScope::SelfSpell,
         Affected::SelfObj,
         OUTLAW_SUBTYPES,
-        singular_subtype("Elves"),
     );
     None
 }

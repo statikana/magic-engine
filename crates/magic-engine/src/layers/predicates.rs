@@ -1,10 +1,9 @@
 use std::cell::Cell;
 
-use bitflags::bitflags;
 use magic_ir::{
     AbilityDef, Amount, CardDatabase, CardDefId, CardTypeMask, ColorMask, Condition, CounterId,
     Duration, FilterFlags, KeywordId, Layer, LayerMod, ManaColor, ObjectFilter, ObjectPredicate,
-    PlayerFilter, RuleMod, Span, StaticDef, SubtypeId, Zone, ZoneMask,
+    PlayerFilter, RuleMod, Span, StaticDef, SubtypeId, SubtypeKinds, Zone, ZoneMask,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -227,23 +226,9 @@ impl EvaluatedPlayerState {
     }
 }
 
-bitflags! {
-    /// Subtype domain classification used for `CR 205.1a` correlated subtype stripping & `CR 305.7`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct SubtypeDomain: u8 {
-        const BASIC_LAND   = 1 << 0;
-        const LAND         = 1 << 1;
-        const ARTIFACT     = 1 << 2;
-        const ENCHANTMENT  = 1 << 3;
-        const SPELL        = 1 << 4;
-        const PLANESWALKER = 1 << 5;
-        const BATTLE       = 1 << 6;
-    }
-}
-
 /// Pre-indexed subtype domain table built once per evaluation from `CardDatabase::tables.subtypes`.
 pub struct SubtypeTable {
-    pub domains: Vec<SubtypeDomain>,
+    pub domains: Vec<SubtypeKinds>,
     pub basic_lands: [(Option<SubtypeId>, ManaColor); 5],
     pub reconfigure_kw: Option<KeywordId>,
     pub impending_kw: Option<KeywordId>,
@@ -256,194 +241,8 @@ pub struct SubtypeTable {
     pub time_counter: Option<CounterId>,
 }
 
-const SUBTYPE_DOMAINS: &[(&str, SubtypeDomain)] = &[
-    (
-        "Plains",
-        SubtypeDomain::BASIC_LAND.union(SubtypeDomain::LAND),
-    ),
-    (
-        "Island",
-        SubtypeDomain::BASIC_LAND.union(SubtypeDomain::LAND),
-    ),
-    (
-        "Swamp",
-        SubtypeDomain::BASIC_LAND.union(SubtypeDomain::LAND),
-    ),
-    (
-        "Mountain",
-        SubtypeDomain::BASIC_LAND.union(SubtypeDomain::LAND),
-    ),
-    (
-        "Forest",
-        SubtypeDomain::BASIC_LAND.union(SubtypeDomain::LAND),
-    ),
-    ("Gate", SubtypeDomain::LAND),
-    ("Locus", SubtypeDomain::LAND),
-    ("Cave", SubtypeDomain::LAND),
-    ("Desert", SubtypeDomain::LAND),
-    ("Lair", SubtypeDomain::LAND),
-    ("Sphere", SubtypeDomain::LAND),
-    ("Tower", SubtypeDomain::LAND),
-    ("Mine", SubtypeDomain::LAND),
-    ("Power-Plant", SubtypeDomain::LAND),
-    ("Town", SubtypeDomain::LAND),
-    ("Urza's", SubtypeDomain::LAND),
-    ("Plan", SubtypeDomain::LAND),
-    ("Planet", SubtypeDomain::LAND),
-    ("Equipment", SubtypeDomain::ARTIFACT),
-    ("Vehicle", SubtypeDomain::ARTIFACT),
-    ("Fortification", SubtypeDomain::ARTIFACT),
-    ("Spacecraft", SubtypeDomain::ARTIFACT),
-    ("Treasure", SubtypeDomain::ARTIFACT),
-    ("Clue", SubtypeDomain::ARTIFACT),
-    ("Food", SubtypeDomain::ARTIFACT),
-    ("Blood", SubtypeDomain::ARTIFACT),
-    ("Map", SubtypeDomain::ARTIFACT),
-    ("Powerstone", SubtypeDomain::ARTIFACT),
-    ("Gold", SubtypeDomain::ARTIFACT),
-    ("Shard", SubtypeDomain::ARTIFACT),
-    ("Lander", SubtypeDomain::ARTIFACT),
-    ("Mutagen", SubtypeDomain::ARTIFACT),
-    ("Heartwood", SubtypeDomain::ARTIFACT),
-    ("Junk", SubtypeDomain::ARTIFACT),
-    ("Vibranium", SubtypeDomain::ARTIFACT),
-    ("Bobblehead", SubtypeDomain::ARTIFACT),
-    ("Book", SubtypeDomain::ARTIFACT),
-    ("Communicator", SubtypeDomain::ARTIFACT),
-    ("Incubator", SubtypeDomain::ARTIFACT),
-    ("Infinity", SubtypeDomain::ARTIFACT),
-    ("Stone", SubtypeDomain::ARTIFACT),
-    ("Contraption", SubtypeDomain::ARTIFACT),
-    ("Attraction", SubtypeDomain::ARTIFACT),
-    ("Aura", SubtypeDomain::ENCHANTMENT),
-    ("Saga", SubtypeDomain::ENCHANTMENT),
-    ("Class", SubtypeDomain::ENCHANTMENT),
-    ("Case", SubtypeDomain::ENCHANTMENT),
-    ("Room", SubtypeDomain::ENCHANTMENT),
-    ("Background", SubtypeDomain::ENCHANTMENT),
-    ("Shrine", SubtypeDomain::ENCHANTMENT),
-    ("Role", SubtypeDomain::ENCHANTMENT),
-    ("Cartouche", SubtypeDomain::ENCHANTMENT),
-    ("Curse", SubtypeDomain::ENCHANTMENT),
-    ("Rune", SubtypeDomain::ENCHANTMENT),
-    ("Arcane", SubtypeDomain::SPELL),
-    ("Adventure", SubtypeDomain::SPELL),
-    ("Lesson", SubtypeDomain::SPELL),
-    ("Omen", SubtypeDomain::SPELL),
-    ("Trap", SubtypeDomain::SPELL),
-    ("Chorus", SubtypeDomain::SPELL),
-    ("Siege", SubtypeDomain::BATTLE),
-    // CR 205.3j Planeswalker subtypes
-    ("Abian", SubtypeDomain::PLANESWALKER),
-    ("Ajani", SubtypeDomain::PLANESWALKER),
-    ("Aminatou", SubtypeDomain::PLANESWALKER),
-    ("Angrath", SubtypeDomain::PLANESWALKER),
-    ("Arlinn", SubtypeDomain::PLANESWALKER),
-    ("Arzakon", SubtypeDomain::PLANESWALKER),
-    ("Ashiok", SubtypeDomain::PLANESWALKER),
-    ("B.O.B.", SubtypeDomain::PLANESWALKER),
-    ("Bahamut", SubtypeDomain::PLANESWALKER),
-    ("Basri", SubtypeDomain::PLANESWALKER),
-    ("Bolas", SubtypeDomain::PLANESWALKER),
-    ("Calix", SubtypeDomain::PLANESWALKER),
-    ("Chandra", SubtypeDomain::PLANESWALKER),
-    ("Comet", SubtypeDomain::PLANESWALKER),
-    ("Dack", SubtypeDomain::PLANESWALKER),
-    ("Dakkon", SubtypeDomain::PLANESWALKER),
-    ("Daretti", SubtypeDomain::PLANESWALKER),
-    ("Davriel", SubtypeDomain::PLANESWALKER),
-    ("Deb", SubtypeDomain::PLANESWALKER),
-    ("Dellian", SubtypeDomain::PLANESWALKER),
-    ("Dihada", SubtypeDomain::PLANESWALKER),
-    ("Domri", SubtypeDomain::PLANESWALKER),
-    ("Dovin", SubtypeDomain::PLANESWALKER),
-    ("Duck", SubtypeDomain::PLANESWALKER),
-    ("Dungeon", SubtypeDomain::PLANESWALKER),
-    ("Dyfed", SubtypeDomain::PLANESWALKER),
-    ("Ellywick", SubtypeDomain::PLANESWALKER),
-    ("Elminster", SubtypeDomain::PLANESWALKER),
-    ("Elspeth", SubtypeDomain::PLANESWALKER),
-    ("Ersta", SubtypeDomain::PLANESWALKER),
-    ("Estrid", SubtypeDomain::PLANESWALKER),
-    ("Feroz", SubtypeDomain::PLANESWALKER),
-    ("Freyalise", SubtypeDomain::PLANESWALKER),
-    ("Garruk", SubtypeDomain::PLANESWALKER),
-    ("Gideon", SubtypeDomain::PLANESWALKER),
-    ("Greensleeves", SubtypeDomain::PLANESWALKER),
-    ("Grist", SubtypeDomain::PLANESWALKER),
-    ("Guff", SubtypeDomain::PLANESWALKER),
-    ("Huatli", SubtypeDomain::PLANESWALKER),
-    ("Inzerva", SubtypeDomain::PLANESWALKER),
-    ("Jace", SubtypeDomain::PLANESWALKER),
-    ("Jared", SubtypeDomain::PLANESWALKER),
-    ("Jaya", SubtypeDomain::PLANESWALKER),
-    ("Jeska", SubtypeDomain::PLANESWALKER),
-    ("Kaito", SubtypeDomain::PLANESWALKER),
-    ("Karn", SubtypeDomain::PLANESWALKER),
-    ("Kasmina", SubtypeDomain::PLANESWALKER),
-    ("Kaya", SubtypeDomain::PLANESWALKER),
-    ("Kiora", SubtypeDomain::PLANESWALKER),
-    ("Koth", SubtypeDomain::PLANESWALKER),
-    ("Liliana", SubtypeDomain::PLANESWALKER),
-    ("Lolth", SubtypeDomain::PLANESWALKER),
-    ("Lukka", SubtypeDomain::PLANESWALKER),
-    ("Luxior", SubtypeDomain::PLANESWALKER),
-    ("Master", SubtypeDomain::PLANESWALKER),
-    ("Minsc", SubtypeDomain::PLANESWALKER),
-    ("Monopoly", SubtypeDomain::PLANESWALKER),
-    ("Mordenkainen", SubtypeDomain::PLANESWALKER),
-    ("Nahiri", SubtypeDomain::PLANESWALKER),
-    ("Narset", SubtypeDomain::PLANESWALKER),
-    ("Niko", SubtypeDomain::PLANESWALKER),
-    ("Nissa", SubtypeDomain::PLANESWALKER),
-    ("Nixilis", SubtypeDomain::PLANESWALKER),
-    ("Oko", SubtypeDomain::PLANESWALKER),
-    ("Quintorius", SubtypeDomain::PLANESWALKER),
-    ("Ral", SubtypeDomain::PLANESWALKER),
-    ("Rowan", SubtypeDomain::PLANESWALKER),
-    ("Saheeli", SubtypeDomain::PLANESWALKER),
-    ("Samut", SubtypeDomain::PLANESWALKER),
-    ("Sarkhan", SubtypeDomain::PLANESWALKER),
-    ("Serra", SubtypeDomain::PLANESWALKER),
-    ("Sifa", SubtypeDomain::PLANESWALKER),
-    ("Sivitri", SubtypeDomain::PLANESWALKER),
-    ("Sorin", SubtypeDomain::PLANESWALKER),
-    ("Svega", SubtypeDomain::PLANESWALKER),
-    ("Szat", SubtypeDomain::PLANESWALKER),
-    ("Tamiyo", SubtypeDomain::PLANESWALKER),
-    ("Tasha", SubtypeDomain::PLANESWALKER),
-    ("Teferi", SubtypeDomain::PLANESWALKER),
-    ("Teyo", SubtypeDomain::PLANESWALKER),
-    ("Tezzeret", SubtypeDomain::PLANESWALKER),
-    ("Thomil", SubtypeDomain::PLANESWALKER),
-    ("Tibalt", SubtypeDomain::PLANESWALKER),
-    ("Tyvar", SubtypeDomain::PLANESWALKER),
-    ("Ugin", SubtypeDomain::PLANESWALKER),
-    ("Urza", SubtypeDomain::PLANESWALKER),
-    ("Venser", SubtypeDomain::PLANESWALKER),
-    ("Vivien", SubtypeDomain::PLANESWALKER),
-    ("Vraska", SubtypeDomain::PLANESWALKER),
-    ("Vronos", SubtypeDomain::PLANESWALKER),
-    ("Wanderer", SubtypeDomain::PLANESWALKER),
-    ("Will", SubtypeDomain::PLANESWALKER),
-    ("Windgrace", SubtypeDomain::PLANESWALKER),
-    ("Worzel", SubtypeDomain::PLANESWALKER),
-    ("Wrenn", SubtypeDomain::PLANESWALKER),
-    ("Xenagos", SubtypeDomain::PLANESWALKER),
-    ("Yanggu", SubtypeDomain::PLANESWALKER),
-    ("Yanling", SubtypeDomain::PLANESWALKER),
-    ("You", SubtypeDomain::PLANESWALKER),
-    ("Zariel", SubtypeDomain::PLANESWALKER),
-];
-
 impl SubtypeTable {
     pub fn from_db(db: &CardDatabase) -> Self {
-        let mut domains = vec![SubtypeDomain::empty(); db.tables.subtypes.len()];
-        for &(name, dom) in SUBTYPE_DOMAINS {
-            if let Some(id) = db.subtype_id(name) {
-                domains[usize::from(id.0)] = dom;
-            }
-        }
         let basic_lands = [
             (db.subtype_id("Plains"), ManaColor::W),
             (db.subtype_id("Island"), ManaColor::U),
@@ -452,7 +251,7 @@ impl SubtypeTable {
             (db.subtype_id("Forest"), ManaColor::G),
         ];
         Self {
-            domains,
+            domains: db.subtype_kinds().to_vec(),
             basic_lands,
             reconfigure_kw: db.keyword_id("reconfigure"),
             impending_kw: db.keyword_id("impending"),
@@ -467,7 +266,7 @@ impl SubtypeTable {
     }
 
     #[inline]
-    pub fn domain_of(&self, id: SubtypeId) -> SubtypeDomain {
+    pub fn domain_of(&self, id: SubtypeId) -> SubtypeKinds {
         self.domains
             .get(usize::from(id.0))
             .copied()
@@ -482,11 +281,6 @@ impl SubtypeTable {
             }
         }
         None
-    }
-
-    #[inline]
-    pub fn is_non_creature_subtype(&self, id: SubtypeId) -> bool {
-        !self.domain_of(id).is_empty()
     }
 }
 
@@ -616,13 +410,15 @@ impl<'a> PermWorkState<'a> {
         } else if let Some(sts) = new_subtypes {
             // Setting subtypes without overwriting card types: replace subtypes only within
             // the domain(s) being set, preserving subtypes of other domains (e.g. Land Creature).
-            let sets_creature_domain = sts.iter().any(|&s| subtype_table.domain_of(s).is_empty());
-            let sets_non_creature_domains = sts.iter().fold(SubtypeDomain::empty(), |acc, &s| {
+            let sets_creature_domain = sts
+                .iter()
+                .any(|&s| subtype_table.domain_of(s).goes_with_creatures());
+            let sets_non_creature_domains = sts.iter().fold(SubtypeKinds::empty(), |acc, &s| {
                 acc | subtype_table.domain_of(s)
             });
             self.eval.subtypes.retain(|s| {
                 let dom = subtype_table.domain_of(*s);
-                if dom.is_empty() {
+                if dom.goes_with_creatures() {
                     !sets_creature_domain && !sts.is_empty()
                 } else {
                     !dom.intersects(sets_non_creature_domains)
@@ -798,28 +594,28 @@ impl<'a> PermWorkState<'a> {
         }
         self.eval.subtypes.retain(|sid| {
             let dom = subtype_table.domain_of(*sid);
-            if dom.is_empty() {
+            if dom.goes_with_creatures() {
                 return has_creature_or_kindred;
             }
-            if dom.intersects(SubtypeDomain::LAND) && t.contains(CardTypeMask::LAND) {
+            if dom.intersects(SubtypeKinds::LAND) && t.contains(CardTypeMask::LAND) {
                 return true;
             }
-            if dom.intersects(SubtypeDomain::ARTIFACT) && t.contains(CardTypeMask::ARTIFACT) {
+            if dom.intersects(SubtypeKinds::ARTIFACT) && t.contains(CardTypeMask::ARTIFACT) {
                 return true;
             }
-            if dom.intersects(SubtypeDomain::ENCHANTMENT) && t.contains(CardTypeMask::ENCHANTMENT) {
+            if dom.intersects(SubtypeKinds::ENCHANTMENT) && t.contains(CardTypeMask::ENCHANTMENT) {
                 return true;
             }
-            if dom.intersects(SubtypeDomain::SPELL)
+            if dom.intersects(SubtypeKinds::SPELL)
                 && t.intersects(CardTypeMask::INSTANT | CardTypeMask::SORCERY)
             {
                 return true;
             }
-            if dom.intersects(SubtypeDomain::PLANESWALKER) && t.contains(CardTypeMask::PLANESWALKER)
+            if dom.intersects(SubtypeKinds::PLANESWALKER) && t.contains(CardTypeMask::PLANESWALKER)
             {
                 return true;
             }
-            if dom.intersects(SubtypeDomain::BATTLE) && t.contains(CardTypeMask::BATTLE) {
+            if dom.intersects(SubtypeKinds::BATTLE) && t.contains(CardTypeMask::BATTLE) {
                 return true;
             }
             false

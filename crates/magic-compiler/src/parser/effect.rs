@@ -36,9 +36,9 @@ use crate::normalize::{
 };
 use crate::parser::cost::{is_supported_optional_cost, parse_mana_spending_restriction};
 use crate::parser::filter::{
-    FilterOpts, ParserScope, parse_color_word, parse_divided_targets, parse_object_filter,
-    parse_object_phrase, parse_object_phrase_in, parse_player_filter, parse_target_spec,
-    singular_subtype,
+    FilterOpts, ParserScope, is_known_card_type_word, parse_color_word, parse_divided_targets,
+    parse_object_filter, parse_object_phrase, parse_object_phrase_in, parse_player_filter,
+    parse_target_spec, subtypes_among,
 };
 use crate::parser::it::{self, Mentions, Need, Word};
 use crate::parser::keyword::{GRANTABLE_KEYWORDS, is_known_keyword};
@@ -1975,6 +1975,29 @@ fn build_predefined_token_spec(
     }
 }
 
+/// A token's ability, with "this token" where it calls the token by its name.
+fn says_this_token(text: &str, name: &str) -> String {
+    // What it gives away in turn is said by something else.
+    if text.contains(" '") {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let whole =
+            !before.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric);
+        out.push_str(before);
+        out.push_str(match whole {
+            true if out.is_empty() => "This token",
+            true => "this token",
+            false => name,
+        });
+        rest = after;
+    }
+    out + rest
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_token_spec_from_desc(
     power: i32,
@@ -1987,31 +2010,18 @@ fn build_token_spec_from_desc(
     explicit_name: Option<&str>,
     quoted_abilities: Vec<String>,
     ctx: &mut ParseCtx<'_>,
-) -> TokenSpec {
+) -> Option<TokenSpec> {
     let colors = parse_color_list_str(desc) & !ColorMask::C;
-    let mut subtypes = SmallVec::new();
-    let mut sub_names = Vec::new();
-    for raw_w in desc.split_whitespace() {
-        let w = raw_w.trim_matches(|c: char| c == ',');
-        if w.is_empty()
-            || parse_color_word(w).is_some()
-            || eq_ci(w, "and")
-            || eq_ci(w, "or")
-            || eq_ci(w, "artifact")
-            || eq_ci(w, "enchantment")
-            || eq_ci(w, "creature")
-        {
-            continue;
-        }
-        let st = singular_subtype(w).unwrap_or_else(|| canonical_keyword_case(w));
-        subtypes.push(ctx.interner.intern_subtype(&st));
-        sub_names.push(st);
-    }
-    if sub_names.is_empty() {
-        sub_names.push("Spirit".to_string());
+    let others = ["and", "or", "artifact", "enchantment", "land", "creature"];
+    let other = |w: &str| parse_color_word(w).is_some() || others.iter().any(|o| eq_ci(w, o));
+    let mut subtypes = subtypes_among(desc, other, ctx.interner)?;
+    if subtypes.is_empty() {
         subtypes.push(ctx.interner.intern_subtype("Spirit"));
     }
-    let sub_line = sub_names.join(" ");
+    let names = subtypes
+        .iter()
+        .filter_map(|&s| ctx.interner.subtype_name(s));
+    let sub_line = names.collect::<Vec<_>>().join(" ");
     let mut types = extra_types;
     if types.is_empty() {
         types = CardTypeMask::CREATURE;
@@ -2025,6 +2035,9 @@ fn build_token_spec_from_desc(
     }
     if types.contains(CardTypeMask::ENCHANTMENT) {
         tl.push_str(" Enchantment");
+    }
+    if types.contains(CardTypeMask::LAND) {
+        tl.push_str(" Land");
     }
     if types.contains(CardTypeMask::CREATURE) {
         tl.push_str(" Creature");
@@ -2050,7 +2063,7 @@ fn build_token_spec_from_desc(
         .map(str::to_string)
         .unwrap_or_else(|| format!("{sub_line} Token"));
 
-    TokenSpec {
+    Some(TokenSpec {
         name,
         power,
         toughness,
@@ -2061,13 +2074,13 @@ fn build_token_spec_from_desc(
         } else {
             SupertypeMask::empty()
         },
-        subtypes,
+        subtypes: subtypes.into(),
         type_line: tl,
         keywords,
         tapped,
         quoted_abilities,
         legendary,
-    }
+    })
 }
 
 pub(crate) fn parse_static_extra_token(phrase: &str, ctx: &mut ParseCtx<'_>) -> Option<TokenSpec> {
@@ -2100,6 +2113,9 @@ pub(crate) fn parse_static_extra_token(phrase: &str, ctx: &mut ParseCtx<'_>) -> 
         if contains_word_ci(desc_after_pt, "enchantment") {
             extra_types |= CardTypeMask::ENCHANTMENT;
         }
+        if contains_word_ci(desc_after_pt, "land") {
+            extra_types |= CardTypeMask::LAND;
+        }
         if contains_word_ci(desc_after_pt, "creature") {
             extra_types |= CardTypeMask::CREATURE;
         }
@@ -2114,7 +2130,7 @@ pub(crate) fn parse_static_extra_token(phrase: &str, ctx: &mut ParseCtx<'_>) -> 
             None,
             Vec::new(),
             ctx,
-        )
+        )?
     };
     if let Some(stripped) = spec.name.strip_suffix(" Token") {
         spec.name = stripped.to_string();
@@ -3935,12 +3951,6 @@ fn parse_token_creation_clause(
     });
     let body = named.as_ref().map_or(body, |(_, rest)| rest.as_str());
     let (head_part, quoted_list, plain_kw_with) = extract_token_with_clause(body);
-    let mut quoted_abilities = Vec::new();
-    for q in &quoted_list {
-        let norm_q = q.replace(['\u{2018}', '\u{2019}'], "'");
-        let _ = state.compile_quoted(&norm_q, "Token", ctx);
-        quoted_abilities.push(norm_q);
-    }
 
     // Strip leading amount + modifiers ("a", "two", "twice X", "X", "tapped", "and attacking", "legendary", "a number of ... equal to ...")
     let mut rest = head_part.trim();
@@ -4037,6 +4047,17 @@ fn parse_token_creation_clause(
         rest = rest[..n_pos].trim();
     }
 
+    let mut quoted_abilities = Vec::new();
+    for q in &quoted_list {
+        let mut norm_q = q.replace(['\u{2018}', '\u{2019}'], "'");
+        // Zabu, a Cat token with "... put a +1/+1 counter on Zabu."
+        if let Some(name) = explicit_name.filter(|n| !n.is_empty()) {
+            norm_q = says_this_token(&norm_q, name);
+        }
+        let _ = state.compile_quoted(&norm_q, "Token", ctx);
+        quoted_abilities.push(norm_q);
+    }
+
     // Strip trailing "token" / "tokens"
     let Some(tok_desc) =
         strip_suffix_word_ci(rest, "tokens").or_else(|| strip_suffix_word_ci(rest, "token"))
@@ -4112,6 +4133,9 @@ fn parse_token_creation_clause(
     if contains_word_ci(desc_after_pt, "enchantment") {
         extra_types |= CardTypeMask::ENCHANTMENT;
     }
+    if contains_word_ci(desc_after_pt, "land") {
+        extra_types |= CardTypeMask::LAND;
+    }
     if contains_word_ci(desc_after_pt, "creature") {
         extra_types |= CardTypeMask::CREATURE;
     }
@@ -4149,7 +4173,7 @@ fn parse_token_creation_clause(
         name
     });
 
-    let spec = build_token_spec_from_desc(
+    let Some(spec) = build_token_spec_from_desc(
         pw,
         tg,
         desc_after_pt,
@@ -4160,7 +4184,9 @@ fn parse_token_creation_clause(
         explicit_name,
         quoted_abilities,
         ctx,
-    );
+    ) else {
+        return false;
+    };
     let mut st = make_step(
         EffectOp::CreateToken {
             token: Some(Box::new(spec)),
@@ -7291,8 +7317,10 @@ fn parse_amass_clause(
         && let Some(amt) = parse_amount_str(parts.last().copied().unwrap_or(""), ctx, state)
     {
         let sub_word = parts[..parts.len() - 1].join(" ");
-        let st = singular_subtype(&sub_word).unwrap_or(sub_word);
-        (Some(ctx.interner.intern_subtype(&st)), amt)
+        let Some(subtype) = ctx.interner.subtype_in_text(&sub_word) else {
+            return false;
+        };
+        (Some(subtype), amt)
     } else if let Some(amt) = parse_amount_str(rest, ctx, state) {
         (Some(ctx.interner.intern_subtype("Army")), amt)
     } else {
@@ -8556,30 +8584,17 @@ fn parse_return_clause(
                 return false;
             };
             if let Some(ex_s) = except_subs_raw {
-                let mut ex_ids: SmallVec<[SubtypeId; 2]> = SmallVec::new();
-                for comma_seg in ex_s.split(',') {
-                    let s = comma_seg.trim();
-                    if s.is_empty() {
-                        continue;
-                    }
-                    let s = strip_prefix_word_ci(s, "and").unwrap_or(s).trim();
-                    if s.is_empty() {
-                        continue;
-                    }
-                    if let Some(p) = find_word_ci(s, " and ") {
-                        for sub_raw in [s[..p].trim(), s[p + 5..].trim()] {
-                            let sub_norm = singular_subtype(sub_raw)
-                                .unwrap_or_else(|| canonical_keyword_case(sub_raw));
-                            ex_ids.push(ctx.interner.intern_subtype(&sub_norm));
-                        }
-                    } else {
-                        let sub_norm =
-                            singular_subtype(s).unwrap_or_else(|| canonical_keyword_case(s));
-                        ex_ids.push(ctx.interner.intern_subtype(&sub_norm));
-                    }
-                }
+                let ex_types = ex_s
+                    .split_whitespace()
+                    .map(|w| is_known_card_type_word(w.trim_matches(',')))
+                    .fold(CardTypeMask::empty(), |all, t| all | t);
+                let other = |w: &str| w == "and" || !is_known_card_type_word(w).is_empty();
+                let Some(ex_ids) = subtypes_among(ex_s, other, ctx.interner) else {
+                    return false;
+                };
                 if let ParsedObj::All(ref mut f) = obj {
                     f.subtypes_none.extend(ex_ids);
+                    f.types_none |= ex_types;
                 } else {
                     return false;
                 }
@@ -13243,11 +13258,10 @@ fn parse_search_clause(
                     ok = false;
                     break;
                 }
-                let Some(sub) = singular_subtype(s) else {
+                let Some(sid) = ctx.interner.subtype_in_text(s) else {
                     ok = false;
                     break;
                 };
-                let sid = ctx.interner.intern_subtype(&sub);
                 sub_filters.push(ObjectFilter {
                     subtypes_any: smallvec![sid],
                     ..Default::default()
@@ -15594,6 +15608,13 @@ fn parse_object_predicate_tail(
             }
     {
         let rest_desc = after_bec[first_w.len()..].trim();
+        // Then it has these types and no others: an artifact creature that keeps what it was
+        // (CR 205.1b) would stay an Equipment.
+        let (rest_desc, all_its_types) =
+            match strip_suffix_word_ci(rest_desc, "that's no longer an Equipment") {
+                Some(r) => (r, true),
+                None => (rest_desc, false),
+            };
         let (rest_desc_clean, keep_types, keep_colors) = strip_animate_retention(rest_desc);
         let (clean_desc, with_kw) = if let Some(wp) = find_word_ci(rest_desc_clean, " with ") {
             (
@@ -15604,24 +15625,24 @@ fn parse_object_predicate_tail(
             (rest_desc_clean, None)
         };
         let colors = parse_color_list_str(clean_desc);
-        let mut add_subtypes = SmallVec::new();
-        for raw_w in clean_desc.split_whitespace() {
-            if parse_color_word(raw_w).is_none()
-                && !eq_ci(raw_w, "and")
-                && !eq_ci(raw_w, "creature")
-                && !eq_ci(raw_w, "creatures")
-                && !eq_ci(raw_w, "artifact")
-                && !eq_ci(raw_w, "artifacts")
-                && !eq_ci(raw_w, "enchantment")
-                && !eq_ci(raw_w, "enchantments")
-                && !eq_ci(raw_w, "land")
-                && !eq_ci(raw_w, "lands")
-                && !raw_w.contains('/')
-            {
-                let st = singular_subtype(raw_w).unwrap_or_else(|| canonical_keyword_case(raw_w));
-                add_subtypes.push(ctx.interner.intern_subtype(&st));
-            }
-        }
+        let others = [
+            "and",
+            "creature",
+            "creatures",
+            "artifact",
+            "artifacts",
+            "enchantment",
+            "enchantments",
+            "land",
+            "lands",
+        ];
+        let other = |w: &str| {
+            w.contains('/') || parse_color_word(w).is_some() || others.iter().any(|o| eq_ci(w, o))
+        };
+        let Some(add_subtypes) = subtypes_among(clean_desc, other, ctx.interner) else {
+            return false;
+        };
+        let add_subtypes: SmallVec<[SubtypeId; 2]> = add_subtypes.into();
         let with = match with_kw {
             Some(kw) => parse_animate_with(kw, ctx),
             None => Some(Default::default()),
@@ -15639,8 +15660,9 @@ fn parse_object_predicate_tail(
         if contains_word_ci(clean_desc, "enchantment") {
             type_mask |= CardTypeMask::ENCHANTMENT;
         }
-        let is_artifact_creature = contains_word_ci(clean_desc, "artifact creature")
-            || contains_word_ci(clean_desc, "artifact creatures");
+        let is_artifact_creature = !all_its_types
+            && (contains_word_ci(clean_desc, "artifact creature")
+                || contains_word_ci(clean_desc, "artifact creatures"));
         let add_types_flag = keep_types || is_artifact_creature;
         let eff_keep_existing = keep_types || (is_artifact_creature && add_subtypes.is_empty());
         state.push_step(
@@ -15870,23 +15892,16 @@ fn parse_object_predicate_tail(
             type_mask |= CardTypeMask::PLANESWALKER;
         }
         let colors = parse_color_list_str(desc_raw);
-        let mut subs = SmallVec::new();
-        for raw_w in desc_raw.split_whitespace() {
-            if parse_color_word(raw_w).is_none()
-                && !eq_ci(raw_w, "and")
-                && !eq_ci(raw_w, "artifact")
-                && !eq_ci(raw_w, "enchantment")
-                && !eq_ci(raw_w, "creature")
-                && !eq_ci(raw_w, "land")
-                && !eq_ci(raw_w, "planeswalker")
-                && !eq_ci(raw_w, "token")
-                && !raw_w.contains('/')
-                && raw_w.starts_with(|c: char| c.is_ascii_uppercase())
-            {
-                let st = singular_subtype(raw_w).unwrap_or_else(|| canonical_keyword_case(raw_w));
-                subs.push(ctx.interner.intern_subtype(&st));
-            }
-        }
+        // Card types and "token" are lowercase.
+        let other = |w: &str| {
+            w.contains('/')
+                || parse_color_word(w).is_some()
+                || !w.starts_with(|c: char| c.is_ascii_uppercase())
+        };
+        let Some(subs) = subtypes_among(desc_raw, other, ctx.interner) else {
+            return false;
+        };
+        let subs: SmallVec<[SubtypeId; 2]> = subs.into();
         if type_mask.is_empty() && set_power_opt.is_some() && !subs.is_empty() {
             type_mask |= CardTypeMask::CREATURE;
         }
@@ -27952,13 +27967,18 @@ fn parse_sentences_into(
                 if parsed_alt && state.steps.len() > prev_s_end {
                     let fold_amt_pair: Option<(Box<Amount>, Box<Amount>)> =
                         if is_single_copy_or_token && state.steps.len() == prev_s_end + 1 {
-                            let same_kind = matches!(
-                                (&state.steps[prev_s_start].op, &state.steps[prev_s_end].op),
+                            let ops = (&state.steps[prev_s_start].op, &state.steps[prev_s_end].op);
+                            let same_kind = match ops {
                                 (
                                     EffectOp::CopyPermanent { .. },
-                                    EffectOp::CopyPermanent { .. }
-                                ) | (EffectOp::CreateToken { .. }, EffectOp::CreateToken { .. })
-                            );
+                                    EffectOp::CopyPermanent { .. },
+                                ) => true,
+                                // Not a Spirit, and an Angel instead.
+                                (EffectOp::CreateToken { .. }, EffectOp::CreateToken { .. }) => {
+                                    ops.0 == ops.1
+                                }
+                                _ => false,
+                            };
                             if same_kind {
                                 state.steps[prev_s_end]
                                     .amount

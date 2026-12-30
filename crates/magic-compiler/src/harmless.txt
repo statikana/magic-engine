@@ -247,7 +247,6 @@ stash counters [on them] from exile
 can be spent [to cast those spells]
 [creatures your opponents control can be the targets of spells and abilities] as though
 abilities [of those creatures don't trigger]
-N/N [green wolf creature] tokens instead
 if [the creature the opponent controls] is dealt excess damage
 control [that are already attached to it]
 cast [this card] from your graveyard
