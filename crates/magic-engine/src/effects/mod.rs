@@ -449,6 +449,34 @@ fn do_and_go_on(
 }
 
 /// What the step does. There is no `_ =>` here, so a new kind of effect can't be forgotten.
+/// What the same ability says these are, before anyone hears that they entered (CR 611.2e).
+fn as_they_enter(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
+    let Some(name) = &step.bind_as else {
+        return Ok(());
+    };
+    let steps = vm::steps_at_hand(state).to_vec();
+    for next in &steps {
+        let says = matches!(
+            next.op,
+            EffectOp::Animate {
+                as_it_enters: true,
+                ..
+            }
+        );
+        let of_these =
+            matches!(&next.subject, magic_ir::Selector::Binding { name: n } if n == name);
+        let goes = |gate| vm::evaluate_step_gate(state, gate);
+        if says && of_these && next.gate.as_ref().is_none_or(goes) {
+            let mut next = next.clone();
+            if let EffectOp::Animate { as_it_enters, .. } = &mut next.op {
+                *as_it_enters = false;
+            }
+            perform(state, &next)?;
+        }
+    }
+    Ok(())
+}
+
 fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let on_the_battlefield = matches!(
         step.op,
@@ -675,6 +703,10 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             *protection_color,
             *remove_all_abilities,
         ),
+        // It's done already, with the move (`as_they_enter`).
+        EffectOp::Animate {
+            as_it_enters: true, ..
+        } => Ok(StepExecOutcome::Done),
         EffectOp::Animate {
             duration,
             add_types,
@@ -694,6 +726,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             choose_creature_type: _,
             choose_basic_land_type: _,
             choose_color: _,
+            as_it_enters: _,
         } => counters_mods::exec_animate(
             state,
             step,

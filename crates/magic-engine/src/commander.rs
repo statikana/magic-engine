@@ -3058,6 +3058,7 @@ mod tests {
                             choose_creature_type: false,
                             choose_basic_land_type: false,
                             choose_color: None,
+                            as_it_enters: false,
                         },
                         subject: Selector::None,
                         actor: None,

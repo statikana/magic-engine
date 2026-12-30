@@ -674,3 +674,45 @@ fn the_end_step_of_the_extra_turn() {
     t.main(3);
     assert_eq!(t.life(ME), 15);
 }
+
+// ---- 9. What it is as it enters ------------------------------------------------------------------------
+
+/// CR 611.2e: "it's a Zombie" counts as it enters, "it becomes" and "it gains" only after that.
+#[test]
+fn what_it_is_counts_as_it_enters() {
+    let watcher = free(
+        "t_watcher",
+        "Test Watcher",
+        "Enchantment",
+        "Whenever a Zombie you control enters, you gain 1 life.",
+    );
+    let back = "Return target creature card from your graveyard to the battlefield.";
+    for (then, life) in [
+        ("It's a Zombie in addition to its other types.", 21),
+        (
+            "That creature is a black Zombie in addition to its other colors and types.",
+            21,
+        ),
+        ("It becomes a Zombie in addition to its other types.", 20),
+    ] {
+        let raise = instant("t_raise", "Test Raise", &format!("{back} {then}"));
+        let hand = ["t_watcher", "t_bear", "t_kill", "t_raise"];
+        let mut t = table(&[watcher.clone(), raise, kill()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_watcher", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let at = on(&t, ME, "t_bear");
+        t.play(ME, "t_kill", vec![at]);
+        let card = object(t.in_graveyard(ME, "t_bear").unwrap());
+        t.play(ME, "t_raise", vec![card]);
+        assert_eq!(t.life(ME), life, "{then}");
+        // Either way it's one now, and once.
+        let it = t.on_table(ME, "t_bear").unwrap();
+        let state = t.drv.session.state();
+        let zombie = state.db().subtype_id("Zombie").unwrap();
+        let board = state.evaluate_board();
+        let types = &board.get(it).unwrap().subtypes;
+        assert_eq!(types.iter().filter(|s| **s == zombie).count(), 1);
+        assert_eq!(types.len(), 2, "still a Bear");
+    }
+}

@@ -269,6 +269,9 @@ pub(crate) fn move_all(
     for &id in ids {
         move_one(state, step, id, what, to, opts.clone())?;
     }
+    if to == Zone::Battlefield {
+        super::as_they_enter(state, step)?;
+    }
     crate::events::end_batch_of_a_step(state);
     Ok(StepExecOutcome::Done)
 }

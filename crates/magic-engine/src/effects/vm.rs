@@ -174,6 +174,25 @@ pub(crate) fn current_step_cloned(state: &GameState) -> Option<EffectStep> {
     fr.steps_remaining.get(fr.pc).cloned()
 }
 
+/// The list the current step is in.
+pub(crate) fn steps_at_hand(state: &GameState) -> &[EffectStep] {
+    let sub = state
+        .resolution_vms()
+        .last()
+        .and_then(|v| v.subframes.last());
+    match sub {
+        Some(
+            ControlFlowFrame::SubSteps { steps, .. }
+            | ControlFlowFrame::ForEachPlayer { steps, .. }
+            | ControlFlowFrame::RepeatLoop { steps, .. },
+        ) => steps,
+        None => {
+            let frame = state.resolution_frames().last();
+            frame.map_or(&[], |f| &f.steps_remaining)
+        }
+    }
+}
+
 pub(crate) fn advance_active_pc(state: &mut GameState) {
     if let Some(vm) = state.resolution_vms_mut().last_mut()
         && let Some(sub) = vm.subframes.last_mut()

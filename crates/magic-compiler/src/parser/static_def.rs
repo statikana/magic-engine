@@ -2120,6 +2120,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                 choose_creature_type: false,
                 choose_basic_land_type: false,
                 choose_color: None,
+                as_it_enters: false,
             },
             subject: Selector::SelfObj,
             actor: None,

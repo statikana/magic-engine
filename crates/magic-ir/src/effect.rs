@@ -1367,6 +1367,10 @@ pub enum EffectOp {
         choose_basic_land_type: bool,
         #[serde(default)]
         choose_color: Option<AnimateColorChoice>,
+        /// "Return it to the battlefield. It's a Zombie in addition to its other types": what it is
+        /// counts as it enters, what it becomes or gains only after that (CR 611.2e).
+        #[serde(default)]
+        as_it_enters: bool,
     },
     Attach {
         #[serde(default)]

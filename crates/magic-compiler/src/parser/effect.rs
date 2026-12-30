@@ -15227,6 +15227,7 @@ fn parse_object_predicate_tail(
                     choose_creature_type: false,
                     choose_basic_land_type: false,
                     choose_color: None,
+                    as_it_enters: false,
                 },
                 subj,
                 span,
@@ -15663,6 +15664,7 @@ fn parse_object_predicate_tail(
         let is_artifact_creature = !all_its_types
             && (contains_word_ci(clean_desc, "artifact creature")
                 || contains_word_ci(clean_desc, "artifact creatures"));
+        let as_it_enters = says_what_it_is(body_no_dur) && put_there(&state.steps, &subj);
         let add_types_flag = keep_types || is_artifact_creature;
         let eff_keep_existing = keep_types || (is_artifact_creature && add_subtypes.is_empty());
         state.push_step(
@@ -15710,6 +15712,7 @@ fn parse_object_predicate_tail(
                     choose_creature_type: false,
                     choose_basic_land_type: false,
                     choose_color: None,
+                    as_it_enters,
                 },
                 subj,
                 span,
@@ -15785,6 +15788,8 @@ fn parse_object_predicate_tail(
                             choose_creature_type: false,
                             choose_basic_land_type: false,
                             choose_color: None,
+                            as_it_enters: says_what_it_is(body_no_dur)
+                                && put_there(&state.steps, &subj),
                         },
                         subj,
                         span,
@@ -15913,6 +15918,7 @@ fn parse_object_predicate_tail(
                 && (contains_word_ci(desc_raw, "artifact creature")
                     || contains_word_ci(desc_raw, "artifact creatures"));
             let keep_types = in_addition && !loses_other_types;
+            let as_it_enters = says_what_it_is(body_no_dur) && put_there(&state.steps, &subj);
             let add_types_flag = keep_types || is_artifact_creature;
             let eff_keep_existing = keep_types || (is_artifact_creature && subs.is_empty());
             state.push_step(
@@ -15960,6 +15966,7 @@ fn parse_object_predicate_tail(
                         choose_creature_type: false,
                         choose_basic_land_type: false,
                         choose_color: None,
+                        as_it_enters,
                     },
                     subj,
                     span,
@@ -16012,6 +16019,7 @@ fn parse_object_predicate_tail(
                         choose_creature_type: false,
                         choose_basic_land_type: false,
                         choose_color: None,
+                        as_it_enters: false,
                     },
                     subj,
                     span,
@@ -19532,6 +19540,30 @@ fn parse_delayed_trigger_sentence(
         false,
     );
     true
+}
+
+/// "Is a Zombie", "has base power and toughness 4/4", and not "becomes" or "gains" (CR 611.2e).
+fn says_what_it_is(verb_and_on: &str) -> bool {
+    let first = verb_and_on.split_whitespace().next().unwrap_or_default();
+    let is = ["is", "are", "has", "have"].iter().any(|v| eq_ci(first, v));
+    is && !contains_word_ci(verb_and_on, "gains") && !contains_word_ci(verb_and_on, "gain")
+}
+
+/// Whether one of these steps puts it onto the battlefield.
+fn put_there(steps: &[EffectStep], it: &Selector) -> bool {
+    let Selector::Binding { name } = it else {
+        return false;
+    };
+    let mut named = steps.iter().filter(|s| s.bind_as.as_ref() == Some(name));
+    named.any(|s| {
+        matches!(
+            s.op,
+            EffectOp::Move {
+                to: Some(Zone::Battlefield),
+                ..
+            }
+        )
+    })
 }
 
 fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
@@ -25083,6 +25115,7 @@ fn make_empty_animate(duration: Duration) -> EffectOp {
         choose_creature_type: false,
         choose_basic_land_type: false,
         choose_color: None,
+        as_it_enters: false,
     }
 }
 
