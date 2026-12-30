@@ -42,6 +42,7 @@ pub struct EffectiveCostBreakdown {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    pub allows_harmonize: bool,
     /// How much of the generic mana tapped artifacts and creatures can pay for.
     pub waterbend: u32,
     pub x_spend_colors: ColorMask,
@@ -1017,6 +1018,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         allows_improvise,
         allows_delve,
         allows_emerge,
+        allows_harmonize: option.alt_kind == AltCastKind::Harmonize,
         waterbend,
         x_spend_colors,
         x_colored_only,
@@ -1102,6 +1104,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
             allows_improvise: false,
             allows_delve: false,
             allows_emerge: false,
+            allows_harmonize: false,
             waterbend: 0,
             x_spend_colors: ColorMask::empty(),
             x_colored_only: false,
@@ -1299,6 +1302,7 @@ pub(crate) fn compute_effective_ability_cost_cached(
         allows_improvise: false,
         allows_delve: false,
         allows_emerge: false,
+        allows_harmonize: false,
         waterbend,
         x_spend_colors,
         x_colored_only,
@@ -1609,6 +1613,7 @@ pub(crate) struct CostAidCaps {
     pub allows_improvise: bool,
     pub allows_delve: bool,
     pub allows_emerge: bool,
+    pub allows_harmonize: bool,
     pub waterbend: u32,
 }
 
@@ -1619,6 +1624,7 @@ impl CostAidCaps {
             allows_improvise: bd.allows_improvise,
             allows_delve: bd.allows_delve,
             allows_emerge: bd.allows_emerge,
+            allows_harmonize: bd.allows_harmonize,
             waterbend: bd.waterbend,
         }
     }
@@ -1628,6 +1634,7 @@ impl CostAidCaps {
             || self.allows_improvise
             || self.allows_delve
             || self.allows_emerge
+            || self.allows_harmonize
             || self.waterbend > 0
     }
 }
@@ -3046,6 +3053,7 @@ fn can_pay_mana_with_cost_aids_cached(
         }
     }
 
+    // Emerge sacrifices one of these, harmonize taps one or none.
     let mut emerge_choices: SmallVec<[Option<(ObjectId, u32)>; 8]> = SmallVec::new();
     if !must_emerge {
         emerge_choices.push(None);
@@ -3079,6 +3087,19 @@ fn can_pay_mana_with_cost_aids_cached(
     }
 
     let mana_cands = mana::enumerate_mana_abilities_cached(state, player, cache);
+    if aids.allows_harmonize {
+        let mut seen: SmallVec<[u32; 8]> = SmallVec::new();
+        for (id, power) in can_tap_to_harmonize(state, player, constraints, cache) {
+            // Of several that are only worth their power, one is enough to look at.
+            let for_mana = mana_cands.iter().any(|c| c.object == id);
+            if power > 0 && (for_mana || !seen.contains(&power)) {
+                if !for_mana {
+                    seen.push(power);
+                }
+                emerge_choices.push(Some((id, power)));
+            }
+        }
+    }
     let has_pool = mana::SimulatedManaPool::from_state_cached(state, player, spend_ctx, cache)
         .total_available()
         > 0;
@@ -3088,15 +3109,19 @@ fn can_pay_mana_with_cost_aids_cached(
         let mut working_cost = cost_after_delve.clone();
         let mut working_constraints = constraints.clone();
         let mut excluded_sac: Option<ObjectId> = None;
-        if let Some((sac_id, mv)) = emerge_choice {
-            excluded_sac = Some(sac_id);
-            working_cost.generic = working_cost.generic.saturating_sub(mv);
-            push_unique_oid(&mut working_constraints.keep_on_battlefield, sac_id);
-            for grp in &mut working_constraints.reserved_groups {
-                grp.candidates.retain(|c| *c != sac_id);
-            }
-            for tss in &mut working_constraints.tap_subset_sum {
-                tss.candidates.retain(|(c, _)| *c != sac_id);
+        if let Some((id, less)) = emerge_choice {
+            working_cost.generic = working_cost.generic.saturating_sub(less);
+            if aids.allows_harmonize {
+                commit_aid_tap(&mut working_constraints, id);
+            } else {
+                excluded_sac = Some(id);
+                push_unique_oid(&mut working_constraints.keep_on_battlefield, id);
+                for grp in &mut working_constraints.reserved_groups {
+                    grp.candidates.retain(|c| *c != id);
+                }
+                for tss in &mut working_constraints.tap_subset_sum {
+                    tss.candidates.retain(|(c, _)| *c != id);
+                }
             }
             if can_pay_mana_directly_cached(
                 state,
@@ -5329,6 +5354,53 @@ pub(crate) fn apply_cost_aid_with_constraints(
             Ok(())
         }
     }
+}
+
+/// The creatures that can be tapped for a harmonize cost (CR 702.180a), and how much less it is then.
+/// It isn't a {T} ability, so it doesn't matter how long they've been there.
+pub(crate) fn can_tap_to_harmonize(
+    state: &GameState,
+    player: PlayerId,
+    constraints: &AutoTapConstraints,
+    cache: &LayerCache,
+) -> Vec<(ObjectId, u32)> {
+    let ctx = EvalContext::new(player).with_board(BoardView::Cached(cache));
+    let all = state.player(player).map_or(&[][..], |p| &p.battlefield);
+    let can = |&id: &ObjectId| {
+        let o = state.object(id)?;
+        let e = cache.get(id)?;
+        let can = !o.is_phased_out()
+            && !o.flags.contains(ObjectFlags::TAPPED)
+            && e.controller == player
+            && e.types.contains(CardTypeMask::CREATURE)
+            && constraints.allows_tap(id);
+        let power = crate::eval::object_pt(state, id, &ctx).map_or(0, |pt| pt.power);
+        can.then_some((id, power.max(0) as u32))
+    };
+    all.iter().filter_map(can).collect()
+}
+
+/// Taps this creature for the harmonize cost. How much less that is was decided before (CR 601.2f).
+pub(crate) fn tap_to_harmonize(
+    state: &mut GameState,
+    payer: PlayerId,
+    plan: &mut PendingCostPaymentPlan,
+    (creature, power): (ObjectId, u32),
+) {
+    plan.remaining_mana.generic = plan.remaining_mana.generic.saturating_sub(power);
+    plan.harmonize_tapped = Some(creature);
+    if let Some(o) = state.object_mut(creature) {
+        o.flags.insert(ObjectFlags::TAPPED);
+    }
+    state.mark_dirty(DirtyMask::TAPPED);
+    emit_event(
+        state,
+        AtomicEventKind::TapStateChanged {
+            object: creature,
+            now_tapped: true,
+            actor: Some(payer),
+        },
+    );
 }
 
 /// CR 702.122a: for "tap creatures with total power 3 or greater" it's not how many that counts.
@@ -8153,6 +8225,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -8248,6 +8322,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -8908,6 +8984,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),
@@ -10176,6 +10254,8 @@ mod tests {
             improvise_tapped: SmallVec::new(),
             delve_exiled: SmallVec::new(),
             emerge_sacrificed: None,
+            harmonize_asked: false,
+            harmonize_tapped: None,
             waterbend_tapped: SmallVec::new(),
             waterbend: 0,
             sacrificed_lki: Vec::new(),

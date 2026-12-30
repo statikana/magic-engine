@@ -1379,6 +1379,11 @@ pub struct PendingCostPaymentPlan {
     pub improvise_tapped: SmallVec<[ObjectId; 4]>,
     pub delve_exiled: SmallVec<[ObjectId; 4]>,
     pub emerge_sacrificed: Option<ObjectId>,
+    /// Whether the player has said which creature to tap for harmonize, or none.
+    #[serde(default)]
+    pub harmonize_asked: bool,
+    #[serde(default)]
+    pub harmonize_tapped: Option<ObjectId>,
     pub waterbend_tapped: SmallVec<[ObjectId; 4]>,
     /// How many can be tapped to waterbend.
     #[serde(default)]
@@ -4365,7 +4370,11 @@ impl GameState {
                 {
                     push_oid(&mut keep, id);
                 }
-                if let Some(es) = plan.emerge_sacrificed {
+                for es in plan
+                    .emerge_sacrificed
+                    .into_iter()
+                    .chain(plan.harmonize_tapped)
+                {
                     push_oid(&mut keep, es);
                 }
                 for lki in &plan.sacrificed_lki {
@@ -5366,6 +5375,8 @@ mod tests {
                 improvise_tapped: SmallVec::new(),
                 delve_exiled: SmallVec::new(),
                 emerge_sacrificed: None,
+                harmonize_asked: false,
+                harmonize_tapped: None,
                 waterbend_tapped: SmallVec::new(),
                 waterbend: 0,
                 sacrificed_lki: vec![],

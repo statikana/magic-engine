@@ -1488,6 +1488,7 @@ impl PlayerManaUpperBound {
             || breakdown.waterbend > 0
             || breakdown.allows_delve
             || breakdown.allows_emerge
+            || breakdown.allows_harmonize
             || breakdown.defiler_phyrexian_available.is_some()
             || breakdown.commander_tax_as_life_available.is_some()
             || breakdown.locked_mana.x_count > 0

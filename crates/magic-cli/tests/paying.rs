@@ -4,7 +4,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer, PlayerId};
+use magic_engine::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, PlayerId};
 use table::*;
 
 fn free(id: &str, name: &str, type_line: &str, text: &str) -> RawCardInput {
@@ -381,4 +381,147 @@ fn sacrifice_or_discard_one_with_mana_value_x() {
     t.pick();
     t.finish();
     assert_eq!((t.life(ME), t.hand(ME)), (28, had - 1));
+}
+
+fn harmonize(cost: &str) -> RawCardInput {
+    let text = format!("You gain 1 life.\nHarmonize {cost}");
+    free("t_song", "Test Song", "Sorcery", &text)
+}
+
+/// Its harmonize spell is in the graveyard, and these are on the table.
+fn to_harmonize(cost: &str, there: &[RawCardInput]) -> (Table, ObjectId) {
+    let mut cards = vec![harmonize(cost), mana(), bear()];
+    cards.extend(there.iter().filter(|c| c.oracle_id != "t_bear").cloned());
+    let mut hand = vec!["t_song", "t_mana"];
+    hand.extend(there.iter().map(|c| c.oracle_id.as_str()));
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_song", vec![]);
+    for c in there {
+        t.play(ME, &c.oracle_id, vec![]);
+    }
+    let song = t.in_graveyard(ME, "t_song").unwrap();
+    (t, song)
+}
+
+/// What can be tapped for it, and how many it takes at least.
+fn may_tap(t: &Table) -> (Vec<ObjectId>, u16) {
+    match t.drv.decision() {
+        DecisionState::Prompt {
+            request:
+                ChoiceRequest::ChooseObjects {
+                    candidates,
+                    min,
+                    max: 1,
+                    ..
+                },
+        } => (candidates, min),
+        other => panic!("expected which one to tap, got {other:?}"),
+    }
+}
+
+/// CR 702.180a: a creature that just came can be tapped for it, and it's cheaper by its power.
+#[test]
+fn harmonize_taps_a_creature() {
+    let (mut t, song) = to_harmonize("{5}{B}{B}", &[bear()]);
+    t.mana(ME);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    let offered = t.offered(ME, song);
+    assert_eq!(offered.len(), 1, "with five mana and the bear");
+    t.drv.step(ME, offered[0].clone()).unwrap();
+    assert_eq!(may_tap(&t), (vec![bear], 1), "it can't be paid without");
+    t.say(ChoiceAnswer::PickObject { id: bear });
+    assert!(t.tapped(bear));
+    t.drv.step(ME, Action::PayFromPool).unwrap();
+    assert_eq!(floating(&t, ME), 0);
+    t.settle();
+    assert_eq!(t.life(ME), 22);
+    assert_eq!(t.in_graveyard(ME, "t_song"), None, "it's exiled");
+}
+
+/// Only as many as it takes to be paid, and only an untapped one of their own.
+#[test]
+fn harmonize_isnt_free() {
+    let tap = free("t_tap", "Test Tap", "Sorcery", "Tap target creature.");
+    let (mut t, song) = to_harmonize("{6}{B}{B}", &[bear()]);
+    t.mana(ME);
+    assert_eq!(t.offered(ME, song), vec![], "one short");
+    let cards = [harmonize("{5}{B}{B}"), mana(), bear(), tap];
+    let hand = ["t_song", "t_mana", "t_bear", "t_tap"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    t.play(ME, "t_song", vec![]);
+    let song = t.in_graveyard(ME, "t_song").unwrap();
+    t.mana(ME);
+    assert_eq!(t.offered(ME, song), vec![], "theirs doesn't help");
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    assert_eq!(t.offered(ME, song).len(), 1);
+    t.play(ME, "t_tap", vec![object(bear)]);
+    assert_eq!(t.offered(ME, song), vec![], "it's tapped");
+}
+
+/// "Up to one": none is fine too, when there's enough mana. Taken back, the creature is untapped.
+#[test]
+fn harmonize_without_a_creature() {
+    let (mut t, song) = to_harmonize("{2}{B}{B}", &[bear()]);
+    t.mana(ME);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    let begin = t.offered(ME, song)[0].clone();
+    t.drv.step(ME, begin).unwrap();
+    assert_eq!(may_tap(&t), (vec![bear], 0));
+    t.say(ChoiceAnswer::PickObject { id: bear });
+    assert!(t.tapped(bear));
+    t.drv.step(ME, Action::CancelCast).unwrap();
+    assert!(!t.tapped(bear));
+    let song = t.in_graveyard(ME, "t_song").unwrap();
+    let again = t.offered(ME, song)[0].clone();
+    t.drv.step(ME, again).unwrap();
+    t.say(ChoiceAnswer::DonePicking);
+    t.drv.step(ME, Action::PayFromPool).unwrap();
+    assert_eq!((floating(&t, ME), t.tapped(bear)), (1, false));
+}
+
+/// One creature can't be tapped for mana and for this.
+#[test]
+fn harmonize_with_a_creature_that_makes_mana() {
+    let elf = creature("t_elf", "Test Elf", "1", "{T}: Add {B}{B}{B}.");
+    let to_cast = |cost: &str| {
+        let (mut t, _) = to_harmonize(cost, std::slice::from_ref(&elf));
+        // It has to have been there since the turn began to make mana.
+        t.main(3);
+        let song = t.in_graveyard(ME, "t_song").unwrap();
+        let ways = t.offered(ME, song);
+        (t, ways)
+    };
+    assert_eq!(to_cast("{2}{B}{B}").1, vec![], "three mana, or {{1}} less");
+    let (mut t, ways) = to_cast("{1}{B}{B}");
+    t.drv.step(ME, ways[0].clone()).unwrap();
+    assert!(
+        !matches!(t.drv.decision(), DecisionState::Prompt { .. }),
+        "tapped for this, there's no mana: nothing to ask"
+    );
+    t.drv.step(ME, Action::AutoPayMana).unwrap();
+    t.settle();
+    assert_eq!(t.life(ME), 22);
+}
+
+/// The creature pays for X too.
+#[test]
+fn harmonize_with_x() {
+    let (mut t, _) = to_harmonize("{X}{B}{B}", &[bear()]);
+    t.mana(ME);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    for (x, min) in [(3, 0), (5, 1)] {
+        let song = t.in_graveyard(ME, "t_song").unwrap();
+        let begin = t.offered(ME, song)[0].clone();
+        t.drv.step(ME, begin).unwrap();
+        assert_eq!(numbers(&t), [0, 1, 2, 3, 4, 5]);
+        t.say(ChoiceAnswer::PickNumber { value: x });
+        assert_eq!(may_tap(&t), (vec![bear], min));
+        t.say(ChoiceAnswer::PickObject { id: bear });
+        t.drv.step(ME, Action::CancelCast).unwrap();
+    }
 }

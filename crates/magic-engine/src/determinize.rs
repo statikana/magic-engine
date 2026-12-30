@@ -149,9 +149,8 @@ fn collect_viewer_prompt_pins(state: &GameState, viewer: PlayerId) -> Vec<Object
             pins.extend_from_slice(&plan.convoke_tapped);
             pins.extend_from_slice(&plan.improvise_tapped);
             pins.extend_from_slice(&plan.waterbend_tapped);
-            if let Some(em) = plan.emerge_sacrificed {
-                pins.push(em);
-            }
+            pins.extend(plan.emerge_sacrificed);
+            pins.extend(plan.harmonize_tapped);
         }
     }
 
