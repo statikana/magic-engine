@@ -3,8 +3,40 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::Action;
+use magic_compiler::RawCardInput;
+use magic_engine::{Action, ChoiceAnswer, PlayerId};
 use table::*;
+
+fn free(id: &str, name: &str, type_line: &str, text: &str) -> RawCardInput {
+    card(id, name, "{0}", type_line, text)
+}
+
+fn swamp() -> RawCardInput {
+    card("t_swamp", "Swamp", "", "Basic Land — Swamp", "")
+}
+
+/// Puts a land from the hand onto the table.
+fn land(t: &mut Table, who: PlayerId, id: &str) {
+    let play = Action::PlayLand {
+        object: t.in_hand(who, id),
+        from_zone: magic_ir::Zone::Hand,
+        face_index: 0,
+    };
+    t.drv.step(who, play).unwrap();
+}
+
+/// How much mana this player has.
+fn floating(t: &Table, who: PlayerId) -> u32 {
+    let p = t.drv.session.state().player(who).unwrap();
+    p.mana_pool.iter().sum()
+}
+
+/// Everybody else passes until it's this player's turn to act.
+fn up_to(t: &mut Table, who: PlayerId) {
+    while t.drv.session.current_actor() != Some(who) {
+        t.drv.pass_priority();
+    }
+}
 
 /// CR 601.2f: "this spell costs {1} less to cast" does nothing for what the card can do later.
 #[test]
@@ -34,12 +66,164 @@ fn a_cheaper_spell_isnt_a_cheaper_ability() {
         t.mana(ME);
         t.activate(ME, it, &[]);
         t.drv.step(ME, Action::PayFromPool).unwrap();
-        let pool = |t: &Table| -> u32 {
-            let me = &t.drv.session.state().players()[0];
-            me.mana_pool.iter().sum()
-        };
-        assert_eq!(pool(&t), 5 - takes, "{ability}");
+        assert_eq!(floating(&t, ME), 5 - takes, "{ability}");
         t.settle();
         assert_eq!(t.life(ME), 21);
     }
+}
+
+fn dig(who: &str) -> RawCardInput {
+    let text = format!("{{1}}, Sacrifice a land: Draw a card. {who}");
+    free("t_dig", "Test Dig", "Enchantment", &text)
+}
+
+/// CR 602.2: only its controller, unless it says otherwise. Whoever activates it pays, and is "you" in
+/// it (CR 602.2a).
+#[test]
+fn any_player_may_activate_it() {
+    let any = "Any player may activate this ability.";
+    for (says, others) in [(any, true), ("", false)] {
+        let hand = ["t_swamp", "t_mana"];
+        let first = ["t_dig", "t_swamp", "t_mana"];
+        let cards = [dig(says), swamp(), mana()];
+        let mut t = Table::new(&cards, &[&first, &hand, &hand]);
+        t.main(1);
+        t.play(ME, "t_dig", vec![]);
+        land(&mut t, ME, "t_swamp");
+        let it = t.on_table(ME, "t_dig").unwrap();
+        // The third player has a land, the second one doesn't.
+        t.main(3);
+        land(&mut t, THIRD, "t_swamp");
+        t.mana(THIRD);
+        assert_eq!(t.offered(THIRD, it).len(), usize::from(others), "{says}");
+        if others {
+            let had = [ME, THEM, THIRD].map(|p| t.hand(p));
+            t.activate(THIRD, it, &[]);
+            t.finish();
+            assert_eq!(
+                [ME, THEM, THIRD].map(|p| t.hand(p)),
+                [had[0], had[1], had[2] + 1]
+            );
+            assert_eq!((t.count(ME, "t_swamp"), t.count(THIRD, "t_swamp")), (1, 0));
+            assert_eq!(t.offered(THIRD, it), vec![], "no land left");
+        }
+        up_to(&mut t, THEM);
+        assert_eq!(t.offered(THEM, it), vec![], "no land and no mana");
+        t.main(4);
+        t.mana(ME);
+        assert_eq!(t.offered(ME, it).len(), 1, "its controller always may");
+    }
+}
+
+/// "Skip your next turn" is about who activated it.
+#[test]
+fn it_happens_to_who_activated_it() {
+    let text = "{0}: Destroy this enchantment. You skip your next turn. Any player may activate this \
+                ability.";
+    let it = free("t_it", "Test It", "Enchantment", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    up_to(&mut t, THEM);
+    t.activate(THEM, it, &[]);
+    t.finish();
+    assert_eq!(t.count(ME, "t_it"), 0);
+    t.main(2);
+    assert_eq!(t.drv.session.state().active_player(), ME);
+}
+
+/// "Only your opponents may activate this ability and only as a sorcery": in their own main phase.
+#[test]
+fn only_an_opponent_may_activate_it() {
+    let text = "{1}: You gain 3 life. Only your opponents may activate this ability and only as a \
+                sorcery.";
+    let it = free("t_it", "Test It", "Enchantment", text);
+    let mut t = Table::new(&[it, mana()], &[&["t_it", "t_mana"], &["t_mana"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.mana(ME);
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!(t.offered(ME, it), vec![], "not its controller");
+    t.main(2);
+    t.mana(THEM);
+    t.activate(THEM, it, &[]);
+    t.finish();
+    assert_eq!((t.life(ME), t.life(THEM)), (20, 23));
+}
+
+/// CR 602.5b: once each turn is once for the permanent, whoever does it.
+#[test]
+fn once_each_turn_is_for_everybody() {
+    let text =
+        "{0}: You gain 1 life. Activate only once each turn. Any player may activate this ability.";
+    let it = free("t_it", "Test It", "Enchantment", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.activate(ME, it, &[]);
+    t.finish();
+    up_to(&mut t, THEM);
+    assert_eq!(t.offered(THEM, it), vec![]);
+    t.main(2);
+    assert_eq!(t.offered(THEM, it).len(), 1);
+}
+
+/// What it costs less for is counted for who activates it, too (CR 109.5).
+#[test]
+fn the_discount_is_for_who_activates_it() {
+    let text = "{2}: You gain 1 life. This ability costs {1} less to activate for each creature card \
+                in your graveyard. Any player may activate this ability.";
+    let it = free("t_it", "Test It", "Enchantment", text);
+    let mine = ["t_it", "t_mana", "t_bear", "t_kill"];
+    let cards = [it, mana(), bear(), kill()];
+    let mut t = Table::new(&cards, &[&mine, &["t_mana"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let at = object(t.on_table(ME, "t_bear").unwrap());
+    t.play(ME, "t_kill", vec![at]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    for (who, turn, left) in [(ME, 1, 4), (THEM, 2, 3)] {
+        t.main(turn);
+        t.mana(who);
+        t.activate(who, it, &[]);
+        t.drv.step(who, Action::PayFromPool).unwrap();
+        assert_eq!(floating(&t, who), left);
+        t.finish();
+    }
+}
+
+/// Also when it has the ability from something else: a copy, or a creature with the abilities of others.
+#[test]
+fn a_copied_or_given_ability_too() {
+    let any = "{0}: You gain 1 life. Any player may activate this ability.";
+    let it = creature("t_it", "Test It", "2", any);
+    let copy = creature(
+        "t_copy",
+        "Test Copy",
+        "0",
+        "You may have this creature enter as a copy of any creature on the battlefield.",
+    );
+    let ooze = creature(
+        "t_ooze",
+        "Test Ooze",
+        "2",
+        "This creature has all activated abilities of creatures you control that don't have the \
+         same name as this creature.",
+    );
+    let hand = ["t_it", "t_copy", "t_ooze"];
+    let mut t = Table::new(&[it, copy, ooze, bear()], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_ooze", vec![]);
+    let (it, ooze) = (t.on_table(ME, "t_it"), t.on_table(ME, "t_ooze"));
+    let (it, ooze) = (it.unwrap(), ooze.unwrap());
+    t.play(ME, "t_copy", vec![]);
+    t.say(ChoiceAnswer::PickObject { id: it });
+    let copy = t.on_table(ME, "t_copy").unwrap();
+    up_to(&mut t, THEM);
+    assert_eq!(t.offered(THEM, copy).len(), 1, "copied");
+    assert_eq!(t.offered(THEM, ooze).len(), 2, "given by both");
 }

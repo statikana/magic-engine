@@ -1268,14 +1268,17 @@ pub(crate) fn compute_effective_ability_cost_cached(
 
     // Check activation_cost_reduction on the ability itself unless an identical paired
     // self-source StaticBody::CostModifier on this object already covers it.
+    // "You" in it is who activates it (CR 109.5), who needn't be its controller.
+    let mut activator = ctx;
+    activator.controller = controller;
     if !paired_static_handles_reduction
         && let Some(red) = &act.activation_cost_reduction
         && red
             .condition
             .as_deref()
-            .is_none_or(|c| evaluate_condition(state, c, &ctx))
+            .is_none_or(|c| evaluate_condition(state, c, &activator))
     {
-        acc.push_delta(state, &red.delta, &ctx, chosen_targets);
+        acc.push_delta(state, &red.delta, &activator, chosen_targets);
     }
 
     acc.apply_to_cost(&mut working, &ManaCost::default(), 0);
