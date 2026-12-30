@@ -1630,6 +1630,11 @@ pub enum TurnPromptKind {
         candidates: Vec<ObjectId>,
         next_idx: usize,
     },
+    /// CR 103.6: "you may begin the game with this on the battlefield", asked card by card.
+    BeginOnBattlefield {
+        candidates: Vec<ObjectId>,
+        next_idx: usize,
+    },
     EndTurnMay,
 }
 
@@ -4150,7 +4155,8 @@ impl GameState {
                             push_oid(&mut keep, id);
                         }
                     }
-                    TurnPromptKind::UntapOptional { candidates, .. } => {
+                    TurnPromptKind::UntapOptional { candidates, .. }
+                    | TurnPromptKind::BeginOnBattlefield { candidates, .. } => {
                         for &id in candidates {
                             push_oid(&mut keep, id);
                         }
