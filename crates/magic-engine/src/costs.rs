@@ -1308,8 +1308,8 @@ fn ability_matches_cost_mod_filter(
     mod_ctx: &EvalContext<'_>,
 ) -> bool {
     match affects {
-        SpellOrAbilityFilter::SelfObj => mod_ctx.source == Some(source_obj),
-        SpellOrAbilityFilter::Spell { .. } => false,
+        // "This spell costs {1} less" is about casting it, not about what it can do later (CR 601.2f).
+        SpellOrAbilityFilter::SelfObj | SpellOrAbilityFilter::Spell { .. } => false,
         SpellOrAbilityFilter::Ability {
             keyword,
             filter,
