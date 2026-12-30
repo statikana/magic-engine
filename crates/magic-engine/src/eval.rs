@@ -2,9 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Affected, Amount, CardDatabase, CardLayout, CardTypeMask, ColorMask, CompareOp,
-    Condition, CounterId, CounterTarget, Duration, GamePhase, KeywordId, Layer, LayerMod,
-    LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind, ObjectFilter,
+    AbilityDef, Affected, Amount, CREATURE_TYPES, CardDatabase, CardLayout, CardTypeMask,
+    ColorMask, CompareOp, Condition, CounterId, CounterTarget, Duration, GamePhase, KeywordId,
+    Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind, ObjectFilter,
     OpponentComparisonMetric, OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerRef,
     PrintedPt, Ref, RelativeControl, RoundMode, RuleMod, SpellsCastWho, SpellsLastTurnMode,
     StatKind, StaticBody, SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
@@ -15,8 +15,7 @@ use crate::action::TargetRef;
 use crate::did::{Done, What};
 use crate::events::TurnEventHistory;
 use crate::faces::{
-    face_opts_for_game_object, for_each_active_ability_on_faces, is_non_creature_subtype,
-    resolve_object_faces,
+    face_opts_for_game_object, for_each_active_ability_on_faces, resolve_object_faces,
 };
 use crate::filter::{
     find_objects, matches_object_filter, matches_player_filter, matches_relative_control,
@@ -379,7 +378,7 @@ impl OffBattlefieldChars {
             && self
                 .types
                 .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-            && !db.subtype_name(sid).is_some_and(is_non_creature_subtype)
+            && db.is_creature_type(sid)
         {
             return true;
         }
@@ -3074,7 +3073,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                         has_changeling = true;
                     }
                     for sid in subtypes {
-                        if !db.subtype_name(sid).is_some_and(is_non_creature_subtype)
+                        if db.subtype_kind(sid).goes_with_creatures()
                             && !seen.contains(&sid)
                         {
                             seen.push(sid);
@@ -3083,13 +3082,9 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 }
             }
             if has_changeling {
-                let total_creature_subs = db
-                    .tables
-                    .subtypes
-                    .iter()
-                    .filter(|s| !is_non_creature_subtype(s))
-                    .count();
-                total_creature_subs.max(seen.len()) as i32
+                // CR 702.73a, and what a joke card adds to them.
+                let made_up = |s: &&SubtypeId| !db.is_creature_type(**s);
+                (CREATURE_TYPES.len() + seen.iter().filter(made_up).count()) as i32
             } else {
                 seen.len() as i32
             }

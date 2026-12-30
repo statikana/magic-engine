@@ -2,7 +2,7 @@ use magic_ir::{
     AttachedHostRef, CardDatabase, CardLayout, CardTypeMask, ColorMask, CounterTarget, FilterFlags,
     GamePhase, KeywordId, ObjectFilter, ObjectPredicate, ParityFilter, PlainManaFilter,
     PlayerFilter, PlayerRelation, RelativeControl, StackTargetKind, SubtypeId, SupertypeMask, Zone,
-    ZoneMask,
+    ZoneMask, is_creature_type,
 };
 use smallvec::SmallVec;
 
@@ -13,7 +13,7 @@ use crate::eval::{
     object_name_in_ctx, object_pt, object_types_subtypes, off_battlefield_characteristics,
     read_object_stat, resolve_player_ref, stack_entry_for_object,
 };
-use crate::faces::{face_opts_for_game_object, is_non_creature_subtype, resolve_object_faces};
+use crate::faces::{face_opts_for_game_object, resolve_object_faces};
 use crate::id::{ObjectId, PlayerId};
 use crate::state::{
     DirtyMask, EvaluatedObject, GameObject, GameState, LkiSnapshot, ObjectFlags, StackEntry,
@@ -534,7 +534,7 @@ pub fn matches_lki_filter(
                 && lki
                     .types
                     .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                && !db.subtype_name(sid).is_some_and(is_non_creature_subtype))
+                && db.is_creature_type(sid))
     };
     let lki_has_subtype_name = |name: &str| -> bool {
         let Some(sid) = db.subtype_id(name) else {
@@ -542,7 +542,7 @@ pub fn matches_lki_filter(
                 && lki
                     .types
                     .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                && !is_non_creature_subtype(name);
+                && is_creature_type(name);
         };
         lki_has_subtype(sid)
     };
@@ -1343,7 +1343,7 @@ impl FilterChars<'_> {
             && self
                 .types()
                 .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-            && !db.subtype_name(sid).is_some_and(is_non_creature_subtype)
+            && db.is_creature_type(sid)
         {
             return true;
         }
@@ -1357,7 +1357,7 @@ impl FilterChars<'_> {
                 && self
                     .types()
                     .intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED)
-                && !is_non_creature_subtype(name);
+                && is_creature_type(name);
         };
         self.has_subtype(db, sid)
     }

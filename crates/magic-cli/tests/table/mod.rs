@@ -92,7 +92,13 @@ pub struct Table {
 impl Table {
     /// Each player starts with these cards in hand.
     pub fn new(cards: &[RawCardInput], hands: &[&[&str]]) -> Self {
-        let db = CardDatabase::from_bundle(compile_bundle(cards, vec![]).unwrap()).unwrap();
+        Self::with_others(cards, &[], hands)
+    }
+
+    /// The others are only in the database, and needn't be automatic.
+    pub fn with_others(cards: &[RawCardInput], others: &[RawCardInput], hands: &[&[&str]]) -> Self {
+        let all = [cards, others].concat();
+        let db = CardDatabase::from_bundle(compile_bundle(&all, vec![]).unwrap()).unwrap();
         for c in cards {
             let id = db.id_by_oracle(&c.oracle_id).unwrap();
             let whole = db.get(id).unwrap().fully_supported;

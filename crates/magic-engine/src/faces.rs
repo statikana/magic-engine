@@ -14,80 +14,6 @@ use crate::state::{
 use crate::view::PowerToughness;
 use crate::zones::turn_face_up_raw;
 
-/// Non-creature subtypes preserved when a bestowed creature becomes an Enchantment — Aura (CR 702.103b).
-const BESTOW_NON_CREATURE_SUBTYPES: &[&str] = &[
-    "Plains",
-    "Island",
-    "Swamp",
-    "Mountain",
-    "Forest",
-    "Gate",
-    "Locus",
-    "Cave",
-    "Desert",
-    "Lair",
-    "Sphere",
-    "Tower",
-    "Mine",
-    "Power-Plant",
-    "Town",
-    "Urza's",
-    "Equipment",
-    "Treasure",
-    "Clue",
-    "Food",
-    "Blood",
-    "Map",
-    "Powerstone",
-    "Gold",
-    "Shard",
-    "Lander",
-    "Mutagen",
-    "Heartwood",
-    "Junk",
-    "Vibranium",
-    "Vehicle",
-    "Bobblehead",
-    "Book",
-    "Communicator",
-    "Incubator",
-    "Infinity",
-    "Stone",
-    "Fortification",
-    "Spacecraft",
-    "Contraption",
-    "Attraction",
-    "Aura",
-    "Saga",
-    "Class",
-    "Case",
-    "Plan",
-    "Planet",
-    "Room",
-    "Background",
-    "Shrine",
-    "Role",
-    "Cartouche",
-    "Curse",
-    "Rune",
-    "Siege",
-    "Arcane",
-    "Adventure",
-    "Lesson",
-    "Omen",
-    "Trap",
-    "Chorus",
-];
-
-/// Returns `true` if `name` is a non-creature MTG subtype (land, artifact, enchantment, spell,
-/// planeswalker, or battle subtype) excluded from Changeling / `AllCreatureTypes` (CR 702.73a)
-/// and preserved by Bestow (CR 702.103b).
-pub fn is_non_creature_subtype(name: &str) -> bool {
-    BESTOW_NON_CREATURE_SUBTYPES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(name))
-}
-
 #[derive(Debug, Clone)]
 pub struct FaceResolveOpts<'a> {
     pub zone: Zone,
@@ -537,11 +463,8 @@ pub fn resolve_object_faces(
             .remove(CardTypeMask::CREATURE | CardTypeMask::KINDRED);
         view.types.insert(CardTypeMask::ENCHANTMENT);
         view.subtypes.retain(|sid| {
-            db.subtype_name(*sid).is_some_and(|name| {
-                BESTOW_NON_CREATURE_SUBTYPES
-                    .iter()
-                    .any(|keep| keep.eq_ignore_ascii_case(name))
-            })
+            // CR 702.103b.
+            !db.subtype_kind(*sid).goes_with_creatures()
         });
         if let Some(aura_id) = db.subtype_id("Aura")
             && !view.subtypes.contains(&aura_id)
@@ -3339,9 +3262,6 @@ mod tests {
             })
             .unwrap(),
         );
-
-        assert!(is_non_creature_subtype("Planet"));
-        assert!(!is_non_creature_subtype("Human"));
 
         let merged = [
             MergedComponent {

@@ -9,7 +9,6 @@ use magic_compiler::parser::filter::{
     FilterOpts, NullScope, object_filter_to_plain_mana_filter, parse_divided_targets,
     parse_multi_or_object_phrase, parse_object_filter, parse_object_filter_exact,
     parse_plain_mana_filter, parse_player_filter, parse_single_object_filter, parse_target_spec,
-    singular_subtype,
 };
 use magic_compiler::parser::keyword::{GRANTABLE_KEYWORDS, KEYWORD_SPECS};
 use magic_compiler::parser::value::{
@@ -862,7 +861,10 @@ fn test_filters_targets_values_and_conditions() {
 
     let (pf, _) = parse_player_filter(&tokenize("each opponent", 0)).unwrap();
     assert_eq!(pf.relation, PlayerRelation::EachOpponent);
-    assert_eq!(singular_subtype("Wolves").as_deref(), Some("Wolf"));
+    assert_eq!(
+        Interner::new().subtype_named("Wolves").as_deref(),
+        Some("Wolf")
+    );
 
     // 5. Values, references, compares, amounts, conditions
     assert_eq!(parse_small_number("seventeen"), Some(17));
@@ -2958,12 +2960,12 @@ fn test_m2_r5_collect_name_tokens_comma_and_stopword_regressions() {
     }
 
     // 3. Capitalized stop words after comma or connector MUST NOT consume `,` / connector
-    // 3a. "creatures named Foo, Or Bar":
-    //     - parse_object_filter splits on ", Or" into AnyOf([Creature Named("Foo"), Subtype("Bar")])
+    // 3a. "creatures named Foo, Or Bear":
+    //     - parse_object_filter splits on ", Or" into AnyOf([Creature Named("Foo"), Subtype("Bear")])
     //       without any dangling comma on "Foo".
     //     - parse_single_object_filter and "creatures named Foo, Or draw a card" stop cleanly at used == 3.
     {
-        let toks_or_bar = tokenize("creatures named Foo, Or Bar", 0);
+        let toks_or_bar = tokenize("creatures named Foo, Or Bear", 0);
 
         let mut i_disj = Interner::new();
         let mut ctx_disj = make_ctx("Test", &ch, "", &mut i_disj);
@@ -2978,7 +2980,7 @@ fn test_m2_r5_collect_name_tokens_comma_and_stopword_regressions() {
                 && filters[0].extra == vec![ObjectPredicate::Named { name: "Foo".into() }]
                 && filters[1].subtypes_any.len() == 1
         ));
-        assert_eq!(i_disj.tables().subtypes, vec!["Bar".to_string()]);
+        assert_eq!(i_disj.tables().subtypes, vec!["Bear".to_string()]);
 
         let mut i_single = Interner::new();
         let mut ctx_single = make_ctx("Test", &ch, "", &mut i_single);

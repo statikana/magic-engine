@@ -26,6 +26,8 @@ What a card gives to something else (a token's "Sacrifice this token: Add {C}", 
 
 **Where an ability works** (CR 113.6) is decided once the ability is read, in `works_in.rs`: from what it says, from what can only be paid or happen somewhere else, and from where it moves its own card. The parser doesn't have to think of it.
 
+**What is a subtype** is a list, `subtypes.rs` in `magic-ir` (CR 205.3), and not whatever is capitalized. The compiler takes a word for a subtype only when it's on it, or on the type line of a card compiled with it: joke cards have types the rules don't. The engine offers "choose a creature type" from the same list, and a changeling is everything on it.
+
 **What "it" means** is decided in one place too, `parser/it.rs`. Everything the text speaks of goes on a list, with what it is and where it is by then: what the event is about, what the condition names, what the cost was paid with, targets, tokens, cards that were moved. "It", "that creature" and "them" are the last thing on it that the word fits and that this can be done to. If nothing fits, the card isn't automatic. `names.rs` keeps the names steps give to what they did something to.
 
 **A card says when it isn't understood.** Whatever is missing counts as nothing or as 0 in a game, without a word, so three checks look for it. A card one of them finds something on isn't automatic: a spell or a rule that was only half read is left to the players, and what's triggered or activated does what it can.

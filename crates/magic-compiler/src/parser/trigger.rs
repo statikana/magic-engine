@@ -16,9 +16,7 @@ use crate::intern::Interner;
 use crate::lexer::tokenize;
 use crate::parser::ParseCtx;
 use crate::parser::cost::lookup_counter_id;
-use crate::parser::filter::{
-    FilterOpts, parse_multi_or_object_phrase, parse_object_phrase, singular_subtype,
-};
+use crate::parser::filter::{FilterOpts, parse_multi_or_object_phrase, parse_object_phrase};
 use crate::parser::it::{self, Mentions, OfTheEvent};
 use crate::parser::value::{parse_condition, parse_small_number};
 
@@ -1145,14 +1143,6 @@ fn parse_u32_slash_u32_prefix(s: &str) -> Option<(i32, i32, &str)> {
     Some((p, t, rest))
 }
 
-fn is_bare_capitalized_word(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_uppercase() && chars.all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
-}
-
 /// Trigger-specific `ObjectFilter` parser (`ZoneMask::empty()` default, Wave 9 qualifiers,
 /// `sources` -> `permanent`, `Contraption`/`Attraction` exclusion, no `NotSelf` on `other than ~`).
 pub fn parse_trigger_object_phrase(
@@ -1595,16 +1585,13 @@ pub fn parse_trigger_object_phrase(
         return Some(merged);
     }
 
-    if is_bare_capitalized_word(&rest)
-        && let Some(sub) = singular_subtype(&rest)
-    {
-        if sub == "Contraption" || sub == "Attraction" {
+    if let Some(id) = ctx.interner.subtype_in_text(&rest) {
+        let mut base = ObjectFilter::default();
+        base.subtypes_any.push(id);
+        if has_supplementary_deck_subtype(&base, ctx.interner) {
             ctx.interner.rollback(cp);
             return None;
         }
-        let id = ctx.interner.intern_subtype(&sub);
-        let mut base = ObjectFilter::default();
-        base.subtypes_any.push(id);
         return Some(merge_object_filter(base, outer));
     }
 
@@ -1852,10 +1839,7 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
                 is_card_noun: false,
             });
         }
-        if is_bare_capitalized_word(noun)
-            && let Some(sub) = singular_subtype(noun)
-        {
-            let id = ctx.interner.intern_subtype(&sub);
+        if let Some(id) = ctx.interner.subtype_in_text(noun) {
             let mut af = ObjectFilter::default();
             af.subtypes_any.push(id);
             return Some(TriggerSubjectParsed {
@@ -1882,10 +1866,7 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
                 is_card_noun: false,
             });
         }
-        if is_bare_capitalized_word(noun)
-            && let Some(sub) = singular_subtype(noun)
-        {
-            let id = ctx.interner.intern_subtype(&sub);
+        if let Some(id) = ctx.interner.subtype_in_text(noun) {
             let mut af = ObjectFilter::default();
             af.subtypes_any.push(id);
             return Some(TriggerSubjectParsed {
@@ -5601,10 +5582,8 @@ fn player_event(
     if let Some(sub_raw) = rest
         .strip_prefix("amasses ")
         .or_else(|| rest.strip_prefix("amass "))
-        && is_bare_capitalized_word(sub_raw)
-        && let Some(sub) = singular_subtype(sub_raw)
+        && let Some(id) = ctx.interner.subtype_in_text(sub_raw)
     {
-        let id = ctx.interner.intern_subtype(&sub);
         return Some(make_trigger(
             EventKind::Amass,
             EventFilterBuilder {
@@ -8114,10 +8093,8 @@ fn parse_trigger_condition_wave9(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Cond
     if let Some(after_dmg) = strip_prefix_word_ci(t, "if any of that damage was dealt by")
         && let Some(sub_raw) =
             strip_prefix_word_ci(after_dmg, "a").or_else(|| strip_prefix_word_ci(after_dmg, "an"))
-        && is_bare_capitalized_word(sub_raw)
+        && let Some(id) = ctx.interner.subtype_in_text(sub_raw)
     {
-        let sub_name = singular_subtype(sub_raw).unwrap_or_else(|| sub_raw.to_string());
-        let id = ctx.interner.intern_subtype(&sub_name);
         return Some(Condition::EventDamageDealtBySubtype { subtype: id });
     }
 
@@ -8272,10 +8249,8 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
             .find_map(|v| strip_prefix_word_ci(after_noun, v))
         && let Some(sub_raw) =
             strip_prefix_word_ci(after_neg, "a").or_else(|| strip_prefix_word_ci(after_neg, "an"))
-        && is_bare_capitalized_word(sub_raw)
-        && let Some(sub) = singular_subtype(sub_raw)
+        && let Some(id) = ctx.interner.subtype_in_text(sub_raw)
     {
-        let id = ctx.interner.intern_subtype(&sub);
         let of_that_type = it_matches(ObjectFilter {
             subtypes_any: smallvec::smallvec![id],
             ..Default::default()
@@ -8328,10 +8303,8 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
         .or_else(|| strip_prefix_word_ci(t, "if that damage was dealt by"))
         && let Some(sub_raw) =
             strip_prefix_word_ci(after_by, "a").or_else(|| strip_prefix_word_ci(after_by, "an"))
-        && is_bare_capitalized_word(sub_raw)
-        && let Some(sub) = singular_subtype(sub_raw)
+        && let Some(id) = ctx.interner.subtype_in_text(sub_raw)
     {
-        let id = ctx.interner.intern_subtype(&sub);
         return Some(Condition::EventDamageDealtBySubtype { subtype: id });
     }
 
@@ -8544,10 +8517,8 @@ fn parse_trigger_condition_p22b(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Condi
     if let Some(sub_raw) = strip_prefix_word_ci(t, "if every land on the battlefield is a")
         .or_else(|| strip_prefix_word_ci(t, "if every land on the battlefield is an"))
         .or_else(|| strip_prefix_word_ci(t, "if all lands are"))
-        && is_bare_capitalized_word(sub_raw)
-        && let Some(sub) = singular_subtype(sub_raw)
+        && let Some(id) = ctx.interner.subtype_in_text(sub_raw)
     {
-        let id = ctx.interner.intern_subtype(&sub);
         return Some(Condition::AllLandsAreSubtype { subtype: id });
     }
     if let Some(after_ctrl) = strip_prefix_word_ci(t, "if you control the")

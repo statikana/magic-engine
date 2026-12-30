@@ -41,6 +41,7 @@ pub const COMPILER_VERSION: u32 = 46;
 
 /// Compiles a single card into a [`CardDef`], checking hash-gated overrides before lexing/parsing.
 pub fn compile_card(card: &RawCardInput, interner: &mut Interner) -> Result<CardDef, CompileError> {
+    interner.note_made_up_subtypes(card);
     let src = source_text(card);
     let text_hash = hash_text(&src);
     if let Some(overridden) =
@@ -55,7 +56,7 @@ pub fn compile_card(card: &RawCardInput, interner: &mut Interner) -> Result<Card
 pub fn unread_words(
     cards: &[RawCardInput],
 ) -> Result<Vec<Vec<unread_words::Unread>>, CompileError> {
-    let mut interner = Interner::new();
+    let mut interner = Interner::for_cards(cards);
     let all = cards.iter().map(|c| compile_card(c, &mut interner));
     let mut compiled = all.collect::<Result<Vec<_>, _>>()?;
     quoted::compile_all(&mut compiled, &mut interner);
@@ -67,7 +68,7 @@ pub fn unread_words(
 pub fn points_at_nothing(
     cards: &[RawCardInput],
 ) -> Result<Vec<(&str, &'static str, String)>, CompileError> {
-    let mut interner = Interner::new();
+    let mut interner = Interner::for_cards(cards);
     let mut out = Vec::new();
     for card in cards {
         let mut said = Vec::new();
@@ -94,7 +95,7 @@ pub fn compile_bundle(
     cards: &[RawCardInput],
     decks: Vec<DeckDef>,
 ) -> Result<IrV2Bundle, CompileError> {
-    let mut interner = Interner::new();
+    let mut interner = Interner::for_cards(cards);
     let mut compiled = Vec::with_capacity(cards.len());
     for card in cards {
         compiled.push(compile_card(card, &mut interner)?);

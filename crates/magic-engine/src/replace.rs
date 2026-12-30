@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Affected, CardDefId, CardTypeMask, ColorMask, CopyModificationSpec, CounterId,
-    DamageModMode, DamageModTarget, DamagePreventionSpec, DealtDamageExileScope, EtbChoiceSpec,
-    EventDetail, EventKind, FilterFlags, GamePhase, KeywordId, ManaColor, ObjectFilter,
-    ObjectPredicate, PlayerCounterKind, PreventMode, PreventRedirectTo, PreventScope,
-    ReplacementDef, ReplacementWith, RoundMode, SourceKindFilter, StaticBody, StaticDamageAmount,
-    StaticDamageSourceFilter, StaticDamageTarget, SubTypeChoiceScope, SubtypeId, SupertypeMask,
-    TokenSpec, TriggerSubject, Zone, ZoneMask,
+    AbilityDef, Affected, BASIC_LAND_TYPES, CardDefId, CardTypeMask, ColorMask,
+    CopyModificationSpec, CounterId, DamageModMode, DamageModTarget, DamagePreventionSpec,
+    DealtDamageExileScope, EtbChoiceSpec, EventDetail, EventKind, FilterFlags, GamePhase,
+    KeywordId, ManaColor, ObjectFilter, ObjectPredicate, PlayerCounterKind, PreventMode,
+    PreventRedirectTo, PreventScope, ReplacementDef, ReplacementWith, RoundMode, SourceKindFilter,
+    StaticBody, StaticDamageAmount, StaticDamageSourceFilter, StaticDamageTarget,
+    SubTypeChoiceScope, SubtypeId, SubtypeKinds, SupertypeMask, TokenSpec, TriggerSubject, Zone,
+    ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -16,7 +17,7 @@ use crate::commander::{CommanderZoneHook, zone_change_hook};
 use crate::eval::{BoardView, EvalContext, compare_i32, evaluate_amount, evaluate_condition};
 use crate::faces::{
     active_abilities_where, face_opts_for_object, for_each_active_ability_with_card_on_faces,
-    is_non_creature_subtype, resolve_object_faces,
+    resolve_object_faces,
 };
 use crate::filter::{
     find_objects, matches_object_filter, matches_player_filter, matches_relative_control,
@@ -5502,14 +5503,10 @@ fn matches_token_spec_filter(
 
     let db = state.db();
     let has_changeling = db
-        .keyword_id("Changeling")
+        .keyword_id("changeling")
         .is_some_and(|kw| ev.keywords.contains(&kw));
     let has_subtype = |sid: SubtypeId| -> bool {
-        ev.subtypes.contains(&sid)
-            || (has_changeling
-                && db
-                    .subtype_name(sid)
-                    .is_some_and(|n| !is_non_creature_subtype(n)))
+        ev.subtypes.contains(&sid) || (has_changeling && db.is_creature_type(sid))
     };
     if !filter.subtypes_any.is_empty() && !filter.subtypes_any.iter().copied().any(has_subtype) {
         return false;
@@ -5793,46 +5790,17 @@ pub(crate) fn collect_subtype_options_for_scope(
     state: &GameState,
     scope: SubTypeChoiceScope,
 ) -> Vec<SubtypeId> {
-    let mut out = Vec::new();
-    for (idx, name) in state.db().tables.subtypes.iter().enumerate() {
-        let is_non_cre = crate::faces::is_non_creature_subtype(name);
-        let include = match scope {
-            SubTypeChoiceScope::Creature => !is_non_cre,
-            SubTypeChoiceScope::BasicLand => {
-                matches!(
-                    name.as_str(),
-                    "Plains" | "Island" | "Swamp" | "Mountain" | "Forest"
-                )
-            }
-            SubTypeChoiceScope::Land => {
-                matches!(
-                    name.as_str(),
-                    "Plains"
-                        | "Island"
-                        | "Swamp"
-                        | "Mountain"
-                        | "Forest"
-                        | "Gate"
-                        | "Locus"
-                        | "Cave"
-                        | "Desert"
-                        | "Lair"
-                        | "Sphere"
-                        | "Tower"
-                        | "Mine"
-                        | "Power-Plant"
-                        | "Town"
-                        | "Urza's"
-                        | "Plan"
-                        | "Planet"
-                )
-            }
-        };
-        if include {
-            out.push(SubtypeId(idx as u16));
-        }
-    }
-    out
+    // CR 205.3e: one that exists.
+    let db = state.db();
+    let fits = |id: &SubtypeId| match scope {
+        SubTypeChoiceScope::Creature => db.is_creature_type(*id),
+        SubTypeChoiceScope::Land => db.subtype_kind(*id).contains(SubtypeKinds::LAND),
+        SubTypeChoiceScope::BasicLand => db
+            .subtype_name(*id)
+            .is_some_and(|n| BASIC_LAND_TYPES.contains(&n)),
+    };
+    let all = 0..db.tables.subtypes.len() as u16;
+    all.map(SubtypeId).filter(fits).collect()
 }
 
 fn academy_manufactor_tokens(db: &magic_ir::CardDatabase) -> Vec<TokenSpec> {

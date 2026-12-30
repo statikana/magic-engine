@@ -23,7 +23,6 @@ use crate::parser::cost::{
 };
 use crate::parser::filter::{
     FilterOpts, OUTLAW_SUBTYPES, parse_multi_or_object_phrase, parse_object_phrase,
-    singular_subtype,
 };
 use crate::parser::value::parse_small_number;
 
@@ -4183,5 +4182,5 @@ fn build_fading_abilities(n: i32, span: Span, interner: &mut Interner) -> Vec<Ab
 
 #[allow(dead_code)]
 fn _keep_unused_imports_referenced(_c: Compare, _s: SubtypeId, _p: Punct) {
-    let _ = (parse_small_number("1"), singular_subtype("Elves"));
+    let _ = parse_small_number("1");
 }

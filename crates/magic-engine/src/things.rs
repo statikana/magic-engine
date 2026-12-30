@@ -137,10 +137,7 @@ impl Thing<'_> {
         if !types.intersects(CardTypeMask::CREATURE | CardTypeMask::KINDRED) {
             return Default::default();
         }
-        let of_a_creature = |s: &SubtypeId| {
-            let name = state.db().subtype_name(*s);
-            !name.is_some_and(crate::faces::is_non_creature_subtype)
-        };
+        let of_a_creature = |s: &SubtypeId| state.db().subtype_kind(*s).goes_with_creatures();
         (subtypes.into_iter().filter(of_a_creature).collect(), all)
     }
 

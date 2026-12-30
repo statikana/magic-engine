@@ -10,6 +10,7 @@ pub mod effect;
 pub mod filter;
 pub mod replace;
 pub mod static_def;
+pub mod subtypes;
 pub mod trigger;
 pub mod types;
 pub mod value;
@@ -25,6 +26,7 @@ pub use effect::*;
 pub use filter::*;
 pub use replace::*;
 pub use static_def::*;
+pub use subtypes::*;
 pub use trigger::*;
 pub use types::*;
 pub use value::*;
@@ -313,6 +315,8 @@ pub struct CardDatabase {
     subtype_to_id: StrIndex16,
     counter_to_id: StrIndex16,
     keyword_to_id: StrIndex16,
+    /// Of each subtype in the table.
+    subtype_kinds: Vec<SubtypeKinds>,
 }
 
 impl CardDatabase {
@@ -352,6 +356,7 @@ impl CardDatabase {
         let subtype_to_id = StrIndex16::build(&tables.subtypes)?;
         let counter_to_id = StrIndex16::build(&tables.counters)?;
         let keyword_to_id = StrIndex16::build(&tables.keywords)?;
+        let subtype_kinds = tables.subtypes.iter().map(|s| subtype_kinds(s)).collect();
 
         Ok(Self {
             ir_version,
@@ -365,6 +370,7 @@ impl CardDatabase {
             subtype_to_id,
             counter_to_id,
             keyword_to_id,
+            subtype_kinds,
         })
     }
 
@@ -404,6 +410,7 @@ impl CardDatabase {
         let subtype_to_id = StrIndex16::build(&tables.subtypes)?;
         let counter_to_id = StrIndex16::build(&tables.counters)?;
         let keyword_to_id = StrIndex16::build(&tables.keywords)?;
+        let subtype_kinds = tables.subtypes.iter().map(|s| subtype_kinds(s)).collect();
 
         Ok(Self {
             ir_version,
@@ -417,6 +424,7 @@ impl CardDatabase {
             subtype_to_id,
             counter_to_id,
             keyword_to_id,
+            subtype_kinds,
         })
     }
 
@@ -468,6 +476,23 @@ impl CardDatabase {
     #[inline]
     pub fn subtype_name(&self, id: SubtypeId) -> Option<&str> {
         self.tables.subtypes.get(id.0 as usize).map(String::as_str)
+    }
+
+    /// What a subtype can be on (CR 205.3). In the order of the table.
+    #[inline]
+    pub fn subtype_kinds(&self) -> &[SubtypeKinds] {
+        &self.subtype_kinds
+    }
+
+    #[inline]
+    pub fn subtype_kind(&self, id: SubtypeId) -> SubtypeKinds {
+        let kind = self.subtype_kinds.get(usize::from(id.0));
+        kind.copied().unwrap_or_default()
+    }
+
+    #[inline]
+    pub fn is_creature_type(&self, id: SubtypeId) -> bool {
+        self.subtype_kind(id).contains(SubtypeKinds::CREATURE)
     }
 
     #[inline]

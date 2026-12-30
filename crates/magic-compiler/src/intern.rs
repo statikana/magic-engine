@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, Affected, Amount, BlockerExceptionSpec,
@@ -14,11 +14,14 @@ use magic_ir::{
     PlainManaFilter, PlayFromExileSpec, PunisherSpec, ReflexiveTriggerSpec, ReplacementAbility,
     ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod, Selector, SpellAbility,
     SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDamageSourceFilter, StaticDamageTarget,
-    StaticDef, StaticOnPrevented, StepGate, SubtypeId, TargetSpec, TokenSpec, TriggerDef,
-    TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteSpec, ZoneChangeMod,
+    StaticDef, StaticOnPrevented, StepGate, SubtypeId, SubtypeKinds, TargetSpec, TokenSpec,
+    TriggerDef, TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteSpec, ZoneChangeMod,
+    is_in_the_rules, subtype_kinds,
 };
 
 use crate::error::CompileError;
+use crate::input::{RawCardInput, get_card_faces, printed_subtypes};
+use crate::parser::filter::{can_be_a_subtype, singular_word};
 
 const MULTIWORD_COUNTER_NAMES: [&str; 2] = ["first strike", "double strike"];
 
@@ -221,11 +224,21 @@ pub struct Interner {
     counter_map: HashMap<String, CounterId>,
     keywords: Vec<String>,
     keyword_map: HashMap<String, KeywordId>,
+    /// Subtypes the rules don't have but a card being compiled does, on its type line: a joke
+    /// card's "Donkey". Only for asking whether a word is in here.
+    made_up: HashSet<String>,
 }
 
 impl Interner {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For compiling these: a card can speak of a type that only another one has.
+    pub fn for_cards(cards: &[RawCardInput]) -> Self {
+        let mut out = Self::new();
+        cards.iter().for_each(|c| out.note_made_up_subtypes(c));
+        out
     }
 
     pub fn checkpoint(&self) -> InternCheckpoint {
@@ -254,7 +267,53 @@ impl Interner {
         }
     }
 
-    pub fn intern_subtype(&mut self, raw: &str) -> SubtypeId {
+    /// One the compiler itself names. A word from a card's text goes through
+    /// [`Self::subtype_in_text`].
+    pub fn intern_subtype(&mut self, name: &'static str) -> SubtypeId {
+        self.intern_printed_subtype(name)
+    }
+
+    /// The subtype this word of a card's text means, singular or plural. None when it isn't one
+    /// (CR 205.3), however capitalized it is.
+    pub fn subtype_in_text(&mut self, word: &str) -> Option<SubtypeId> {
+        let name = self.subtype_named(word)?;
+        Some(self.intern_printed_subtype(&name))
+    }
+
+    /// The same, for only looking.
+    pub fn subtype_named(&self, word: &str) -> Option<String> {
+        let word = word.trim();
+        // No game object here has a planar or dungeon type, and "Time" is one.
+        let elsewhere = SubtypeKinds::PLANAR | SubtypeKinds::DUNGEON;
+        let listed = |w: &str| is_in_the_rules(w) && !(subtype_kinds(w) - elsewhere).is_empty();
+        let one = singular_word(word);
+        // "Astartes" is one, or several.
+        if listed(word) {
+            Some(word.to_string())
+        } else if listed(&one) || self.made_up.contains(&one) {
+            Some(one)
+        } else {
+            self.made_up.get(word).cloned()
+        }
+    }
+
+    /// Takes note of the types on this card that the rules don't have.
+    pub fn note_made_up_subtypes(&mut self, card: &RawCardInput) {
+        for face in get_card_faces(card) {
+            for name in printed_subtypes(&face.type_line) {
+                if !is_in_the_rules(name) && can_be_a_subtype(name) {
+                    self.note_made_up_subtype(name);
+                }
+            }
+        }
+    }
+
+    pub fn note_made_up_subtype(&mut self, name: &str) {
+        self.made_up.insert(name.to_string());
+    }
+
+    /// One on a type line, or in a hand-written card.
+    pub fn intern_printed_subtype(&mut self, raw: &str) -> SubtypeId {
         let key = raw.trim();
         if let Some(&id) = self.subtype_map.get(key) {
             return id;

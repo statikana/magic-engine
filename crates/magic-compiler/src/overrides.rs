@@ -110,7 +110,7 @@ impl IdRemapper for TableInternRemapper<'_> {
                 id: id.0,
                 table_len: self.src.subtypes.len(),
             })?;
-        Ok(self.dst.intern_subtype(name))
+        Ok(self.dst.intern_printed_subtype(name))
     }
 
     fn remap_counter(&mut self, id: CounterId) -> Result<CounterId, CompileError> {

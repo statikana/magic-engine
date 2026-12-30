@@ -21,6 +21,7 @@ use magic_ir::{
     TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
 };
 
+use crate::intern::Interner;
 use crate::lexer::tokenize;
 use crate::normalize::{GIVER, NormalizedSentence, split_sentences};
 use crate::parser::cost::{
@@ -31,7 +32,7 @@ use crate::parser::effect::{parse_effects, parse_static_extra_token, statically_
 use crate::parser::filter::{
     FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, is_known_card_type_word,
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
-    parse_target_spec, singular_subtype,
+    parse_target_spec,
 };
 use crate::parser::giver;
 use crate::parser::it::{Need, Word};
@@ -864,8 +865,13 @@ pub(super) fn parse_type_description(raw: &str, ctx: &mut ParseCtx<'_>) -> Optio
             i += 1;
             continue;
         }
-        if let Some(sub) = singular_subtype(w) {
-            res.subtypes.push(ctx.interner.intern_subtype(&sub));
+        if w == "Time" && words_raw.get(i + 1).is_some_and(|n| n.starts_with("Lord")) {
+            res.subtypes.push(ctx.interner.intern_subtype("Time Lord"));
+            i += 2;
+            continue;
+        }
+        if let Some(sub) = ctx.interner.subtype_in_text(w) {
+            res.subtypes.push(sub);
             i += 1;
             continue;
         }
@@ -905,7 +911,7 @@ fn parse_additive_types_and_colors(
     ))
 }
 
-fn normalize_protection_keyword(raw: &str) -> Option<String> {
+fn normalize_protection_keyword(raw: &str, interner: &Interner) -> Option<String> {
     let rest = strip_prefix_ci(raw.trim(), "protection from ")?;
     let rest = trim_clause_punct(rest);
     if rest.is_empty() {
@@ -950,7 +956,7 @@ fn normalize_protection_keyword(raw: &str) -> Option<String> {
             .collect();
         return Some(format!("protection from {}", joined.join(" ")));
     }
-    if let Some(sub) = singular_subtype(rest) {
+    if let Some(sub) = interner.subtype_named(rest) {
         return Some(format!("protection from {}", sub.to_ascii_lowercase()));
     }
     if rest.split_whitespace().count() <= 5 {
@@ -964,7 +970,7 @@ fn is_valid_single_keyword(kw: &str, ctx: &mut ParseCtx<'_>) -> Option<String> {
     if t.is_empty() {
         return None;
     }
-    if let Some(prot) = normalize_protection_keyword(t) {
+    if let Some(prot) = normalize_protection_keyword(t, ctx.interner) {
         return Some(prot);
     }
     if let Some(cost_str) = strip_prefix_ci(t, "ward ") {
@@ -10197,14 +10203,9 @@ fn parse_token_replacement_sentence(
         let match_t = strip_leading_article(match_s.trim());
         if let Some(sub_s) =
             strip_suffix_ci(match_t, " token").or_else(|| strip_suffix_ci(match_t, " tokens"))
-            && let Some(sub_clean) = singular_subtype(sub_s.trim()).or_else(|| {
-                is_known_card_type_word(sub_s.trim())
-                    .is_empty()
-                    .then(|| sub_s.trim().to_string())
-            })
+            && let Some(sub_id) = ctx.interner.subtype_in_text(sub_s)
             && let Some(spec) = parse_static_token_with_keywords(rep_tok_s.trim(), ctx)
         {
-            let sub_id = ctx.interner.intern_subtype(&sub_clean);
             return Some(make_static(
                 StaticBody::TokenReplacement {
                     one_of_each: false,
@@ -11066,9 +11067,8 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                     ..
                 }
             )
-            && is_known_card_type_word(sub_raw.trim()).is_empty()
+            && let Some(sub_id) = ctx.interner.subtype_in_text(sub_raw)
         {
-            let sub_id = ctx.interner.intern_subtype(sub_raw.trim());
             let insert_idx = result.items.len() - 1;
             result.items.insert(
                 insert_idx,
