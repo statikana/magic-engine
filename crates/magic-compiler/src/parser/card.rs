@@ -55,7 +55,7 @@ use crate::parser::trigger::{
 };
 use crate::parser::value::{parse_condition, parse_small_number};
 use crate::parser::{AbilityContext, ParseCtx, QuotedAbilityCompiler, Wave4RewriteOpts};
-use crate::{points_at_nothing, works_in};
+use crate::{others, points_at_nothing, works_in};
 
 const SUPPORTED_MULTIFACE_LAYOUTS: [CardLayout; 8] = [
     CardLayout::Split,
@@ -1155,6 +1155,7 @@ pub(crate) fn compile_faces_and_say(
         let mut abilities = std::mem::take(&mut f.abilities);
         for ab in &mut abilities {
             works_in::settle(ab);
+            others::settle(ab);
             let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
                 continue;
             };

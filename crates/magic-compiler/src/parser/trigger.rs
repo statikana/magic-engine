@@ -1692,6 +1692,7 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
 
             ObjectPredicate::SameNameAs { of }
             | ObjectPredicate::NotSameNameAs { of }
+            | ObjectPredicate::OtherThan { of }
             | ObjectPredicate::SharesWith { of, .. }
             | ObjectPredicate::Targets { of }
                 if is_told_by_the_source(of) => {}

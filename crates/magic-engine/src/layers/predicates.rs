@@ -922,6 +922,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
 
         ObjectPredicate::SameNameAs { of }
         | ObjectPredicate::NotSameNameAs { of }
+        | ObjectPredicate::OtherThan { of }
         | ObjectPredicate::SharesWith { of, .. } => match of {
             magic_ir::Ref::LinkedExile => {
                 DirtyMask::TOPOLOGY | DirtyMask::EXILE | DirtyMask::DESIGNATIONS

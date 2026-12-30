@@ -209,6 +209,10 @@ pub enum ObjectPredicate {
     NotSameNameAs {
         of: Ref,
     },
+    /// With "other": than which.
+    OtherThan {
+        of: Ref,
+    },
     SameNameAsNontokenPermanent,
     SharesTypeWithCommander,
     /// "That shares a creature type with it".

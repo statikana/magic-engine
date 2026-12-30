@@ -392,3 +392,90 @@ fn the_first_time_for_that_kind_of_card() {
         assert_eq!(t.life(ME), life);
     }
 }
+
+// ---- 6. Other than what ----------------------------------------------------------------------------
+
+/// "Create two tokens. Destroy all other creatures."
+#[test]
+fn all_other_creatures_than_the_tokens() {
+    let it = instant(
+        "t_it",
+        "Test It",
+        "Create two 1/1 white Soldier creature tokens. Destroy all other creatures.",
+    );
+    let mut t = Table::new(&[it, bear()], &[&["t_bear", "t_it", "t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!((t.tokens(ME), t.count(ME, "t_bear")), (2, 0));
+    // The ones from before are others too.
+    t.play(ME, "t_it", vec![]);
+    assert_eq!(t.tokens(ME), 2);
+}
+
+/// "Other creatures" after a target, after a kind, and for each of them.
+#[test]
+fn other_creatures_than_the_ones_it_spoke_of() {
+    let ghoul = RawCardInput {
+        type_line: "Creature — Zombie".into(),
+        ..creature("t_ghoul", "Test Ghoul", "2", "")
+    };
+    let cases = [
+        (
+            "Target creature you control gets +3/+3 until end of turn. Other creatures you control \
+             get +1/+1 until end of turn.",
+            true,
+            [(5, 5), (3, 3)],
+        ),
+        (
+            "Zombies you control get +2/+1 until end of turn. Other creatures you control get +1/+1 \
+             until end of turn.",
+            false,
+            [(4, 3), (3, 3)],
+        ),
+    ];
+    for (text, targets, sizes) in cases {
+        let it = instant("t_it", "Test It", text);
+        let hand = ["t_ghoul", "t_bear", "t_it"];
+        let mut t = Table::new(&[it, bear(), ghoul.clone()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_ghoul", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let at = on(&t, ME, "t_ghoul");
+        t.play(ME, "t_it", if targets { vec![at] } else { vec![] });
+        let both = ["t_ghoul", "t_bear"].map(|id| t.size(t.on_table(ME, id).unwrap()));
+        assert_eq!(both, sizes, "{text}");
+    }
+    let text = "Attacking creatures you control get +1/+0 until end of turn for each other attacking \
+                creature.";
+    let it = instant("t_it", "Test It", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_bear", "t_bear", "t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.main(3);
+    let both = t.all(ME, "t_bear");
+    t.attack(&both);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!(t.size(both[0]), (3, 2));
+}
+
+/// "Another target creature" isn't the same one again (CR 115.3).
+#[test]
+fn another_target_is_another_one() {
+    let text = "Return target creature to its owner's hand. Then return another target creature to its \
+                owner's hand unless its controller pays {1}.";
+    let it = instant("t_it", "Test It", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_bear", "t_bear", "t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let begin = |t: &Table| {
+        let object = t.in_hand(ME, "t_it");
+        let legal = t.drv.session.legal_actions(ME);
+        let it = |a: &Action| matches!(a, Action::BeginCast { object: o, .. } if *o == object);
+        legal.into_iter().find(it)
+    };
+    assert_eq!(begin(&t), None, "there's only one creature");
+    t.play(ME, "t_bear", vec![]);
+    assert!(begin(&t).is_some());
+}

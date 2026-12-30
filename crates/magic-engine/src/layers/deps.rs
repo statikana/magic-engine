@@ -685,6 +685,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::OfChosenName
         | ObjectPredicate::SameNameAs { .. }
         | ObjectPredicate::NotSameNameAs { .. }
+        | ObjectPredicate::OtherThan { .. }
         | ObjectPredicate::SameNameAsNontokenPermanent => BoardFieldsMask::NAME,
 
         ObjectPredicate::HasKeywords { .. } | ObjectPredicate::LacksKeywords { .. } => {

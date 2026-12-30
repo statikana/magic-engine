@@ -1546,6 +1546,7 @@ fn predicate_may_depend_on_prior(pred: &ObjectPredicate) -> bool {
     match pred {
         ObjectPredicate::SameNameAs { of }
         | ObjectPredicate::NotSameNameAs { of }
+        | ObjectPredicate::OtherThan { of }
         | ObjectPredicate::SharesWith { of, .. } => matches!(of, magic_ir::Ref::Target { .. }),
         ObjectPredicate::PowerOrToughness { .. } | ObjectPredicate::BasePowerOrToughness { .. } => {
             true
