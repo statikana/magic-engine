@@ -1744,7 +1744,8 @@ pub struct CombatState {
     pub damage_assignment_order: Vec<(ObjectId, Vec<ObjectId>)>,
     pub first_strike_dealt: bool,
     pub combat_damage_dealt: bool,
-    pub attacked_this_combat: Vec<ObjectId>,
+    /// What stopped attacking in this combat, and which player it was attacking (CR 508.5).
+    pub no_longer_attacking: Vec<(ObjectId, PlayerId)>,
     pub attackers_declared: bool,
     pub declared_blockers_players: Vec<PlayerId>,
     pub blocked_attackers: Vec<ObjectId>,
@@ -5561,7 +5562,7 @@ mod tests {
             damage_assignment_order: Vec::new(),
             first_strike_dealt: true,
             combat_damage_dealt: false,
-            attacked_this_combat: vec![obj_id],
+            no_longer_attacking: vec![(obj_id, PlayerId(1))],
             attackers_declared: true,
             declared_blockers_players: vec![PlayerId(1)],
             blocked_attackers: Vec::new(),

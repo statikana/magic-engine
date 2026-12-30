@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter, SelectionMod, Selector,
-    StepGate, Zone, ZoneMask,
+    Amount, CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter, SelectionMod,
+    Selector, StepGate, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -296,6 +296,11 @@ pub(crate) fn amount_for_each(
     let Some(amount) = step.amount.as_deref() else {
         return default;
     };
+    amount_about(state, amount, of)
+}
+
+/// How much that is for this one of what the effect is about.
+pub(crate) fn amount_about(state: &GameState, amount: &Amount, of: Option<ObjectId>) -> i32 {
     with_vm_eval(state, |ctx, _| {
         let mut ctx = *ctx;
         ctx.affected = of;

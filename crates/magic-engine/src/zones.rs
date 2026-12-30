@@ -1489,8 +1489,8 @@ fn detach_all_attachments_from(state: &mut GameState, target: ObjectId) {
 }
 
 fn remove_from_combat(state: &mut GameState, id: ObjectId) {
+    crate::combat::stops_attacking(state, id);
     let combat = state.combat_mut();
-    combat.attackers.retain(|a| a.attacker != id);
     combat
         .blockers
         .retain(|b| b.blocker != id && b.attacker != id);

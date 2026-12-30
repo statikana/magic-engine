@@ -1666,9 +1666,10 @@ fn extract_matching_subevents(
                 for att in attackers {
                     let def_pid = match att.target {
                         AttackTarget::Player { id } => Some(id),
-                        AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => {
-                            state.object(id).map(|o| o.controller)
-                        }
+                        AttackTarget::Planeswalker { id } => state.object(id).map(|o| o.controller),
+                        AttackTarget::Battle { id } => state
+                            .object(id)
+                            .map(|o| crate::combat::protector(state, id, o.controller)),
                     };
                     // "Attacks a player", and not a planeswalker of theirs.
                     let a_player = matches!(att.target, AttackTarget::Player { .. });
@@ -1705,6 +1706,7 @@ fn extract_matching_subevents(
                     out.push(MatchedSubEvent {
                         event_object: Some(b.attacker),
                         event_player: Some(*defender),
+                        defending_player: Some(*defender),
                         blocker_attacker: Some(b.blocker),
                         ..Default::default()
                     });
@@ -1723,6 +1725,7 @@ fn extract_matching_subevents(
                     out.push(MatchedSubEvent {
                         event_object: Some(b.attacker),
                         event_player: Some(*defender),
+                        defending_player: Some(*defender),
                         blocker_attacker: Some(b.blocker),
                         ..Default::default()
                     });

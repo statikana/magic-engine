@@ -192,3 +192,83 @@ fn a_decayed_counter_is_both_abilities() {
     t.drv.advance_to(5, GamePhase::Main2, 64);
     assert_eq!(t.all(ME, "t_bear"), mine[1..]);
 }
+
+// ---- 3. The defending player ---------------------------------------------------------------------
+
+/// CR 508.5: who it was attacking before it left combat.
+#[test]
+fn the_defending_player_stays_who_it_was() {
+    for text in [
+        "Afflict 2",
+        "Whenever this creature becomes blocked, defending player loses 2 life.",
+        "Whenever this creature attacks, defending player loses 2 life.",
+    ] {
+        let it = creature("t_it", "Test It", "3", text);
+        let hand = ["t_it", "t_kill"];
+        let mut t = Table::new(&[it, bear(), kill()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_it", vec![]);
+        t.main(2);
+        t.play(THEM, "t_bear", vec![]);
+        t.main(3);
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.attack(&[it]);
+        if !text.contains("attacks") {
+            let blocker = t.on_table(THEM, "t_bear").unwrap();
+            t.block(&[(blocker, it)]);
+        }
+        t.play(ME, "t_kill", vec![object(it)]);
+        assert_eq!((t.count(ME, "t_it"), t.life(THEM)), (0, 18), "{text}");
+    }
+}
+
+/// An ability of the creature itself, activated while it attacks.
+#[test]
+fn an_ability_of_what_no_longer_attacks() {
+    let text = "{0}: Defending player loses 2 life. Activate only if this creature is attacking.";
+    let it = creature("t_it", "Test It", "3", text);
+    let mut t = table(&[it, kill()], &[&["t_it", "t_kill"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(3);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.attack(&[it]);
+    t.activate(ME, it, &[]);
+    t.play(ME, "t_kill", vec![object(it)]);
+    assert_eq!((t.count(ME, "t_it"), t.life(THEM)), (0, 18));
+}
+
+/// CR 508.5a: for each attacker the player it attacks.
+#[test]
+fn each_attacker_has_its_own_defending_player() {
+    let rush = instant(
+        "t_rush",
+        "Test Rush",
+        "Each attacking creature gets +1/+0 until end of turn for each creature defending player \
+         controls.",
+    );
+    let hand = ["t_bear", "t_bear", "t_rush"];
+    let mut t = Table::new(
+        &[bear(), rush],
+        &[&hand, &["t_bear"], &["t_bear", "t_bear", "t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    for _ in 0..3 {
+        t.play(THIRD, "t_bear", vec![]);
+    }
+    t.drv.advance_to(4, GamePhase::DeclareAttackers, 64);
+    let mine = t.all(ME, "t_bear");
+    for (&attacker, id) in mine.iter().zip([THEM, THIRD]) {
+        let target = AttackTarget::Player { id };
+        let attack = Action::AssignAttacker { attacker, target };
+        t.drv.step(ME, attack).unwrap();
+    }
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+    t.play(ME, "t_rush", vec![]);
+    assert_eq!((t.size(mine[0]), t.size(mine[1])), ((3, 2), (5, 2)));
+}

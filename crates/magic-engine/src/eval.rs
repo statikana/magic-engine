@@ -788,19 +788,11 @@ pub fn resolve_player_ref(
             if let Some(dp) = ctx.defending_player {
                 return Some(dp);
             }
-            let src = ctx.source?;
-            for att in &state.combat().attackers {
-                if att.attacker == src {
-                    return match att.target {
-                        crate::action::AttackTarget::Player { id } => Some(id),
-                        crate::action::AttackTarget::Planeswalker { id }
-                        | crate::action::AttackTarget::Battle { id } => {
-                            effective_controller_for_object(state, id, ctx)
-                        }
-                    };
-                }
-            }
-            None
+            // An Equipment's is the one its creature attacks, and a spell's is another for each
+            // attacker it's about (CR 508.5a).
+            let about = [ctx.source, ctx.affected, ctx.event_object];
+            let mut about = about.into_iter().flatten();
+            about.find_map(|id| defending_player_for(state, id, ctx))
         }
         PlayerRef::ChosenOpponent => ctx
             .chosen_opponent
@@ -820,6 +812,26 @@ pub fn resolve_player_ref(
             }
             Some(ctx.controller)
         }
+    }
+}
+
+/// CR 508.5: who this creature attacks, or did before it was removed from combat.
+fn defending_player_for(
+    state: &GameState,
+    attacker: ObjectId,
+    ctx: &EvalContext<'_>,
+) -> Option<PlayerId> {
+    use crate::action::AttackTarget;
+    let combat = state.combat();
+    let Some(entry) = combat.attackers.iter().find(|a| a.attacker == attacker) else {
+        let gone = &mut combat.no_longer_attacking.iter().rev();
+        return gone.find(|(a, _)| *a == attacker).map(|(_, p)| *p);
+    };
+    let controller = |id| effective_controller_for_object(state, id, ctx);
+    match entry.target {
+        AttackTarget::Player { id } => Some(id),
+        AttackTarget::Planeswalker { id } => controller(id),
+        AttackTarget::Battle { id } => Some(crate::combat::protector(state, id, controller(id)?)),
     }
 }
 
@@ -4711,10 +4723,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::SelfAttackedThisCombat => {
             child_ctx.board.record_read(DirtyMask::COMBAT);
             child_ctx.source.is_some_and(|src| {
-                state
-                    .combat()
-                    .attacked_this_combat
-                    .contains(&src)
+                let gone = &state.combat().no_longer_attacking;
+                gone.iter().any(|(a, _)| *a == src)
                     || state.combat().attackers.iter().any(|a| a.attacker == src)
             })
         }
