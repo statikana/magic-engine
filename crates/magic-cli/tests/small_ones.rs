@@ -320,3 +320,75 @@ fn what_its_replacement_exiled_comes_back() {
         }
     }
 }
+
+// ---- 5. For the first time each turn ---------------------------------------------------------------
+
+/// "This creature becomes the target for the first time each turn" is about the creature, not about
+/// who targets it, and not about another creature.
+#[test]
+fn the_first_time_is_each_creatures_own() {
+    let kira = free(
+        "t_kira",
+        "Test Kira",
+        "Enchantment",
+        "Creatures you control have \"Whenever this creature becomes the target of a spell or ability \
+         for the first time each turn, counter that spell or ability.\"",
+    );
+    let grow = instant(
+        "t_grow",
+        "Test Grow",
+        "Target creature gets +3/+3 until end of turn.",
+    );
+    let mine = ["t_kira", "t_bear", "t_bear", "t_grow", "t_grow"];
+    let mut t = Table::new(&[kira, grow, bear()], &[&mine, &["t_grow"]]);
+    t.main(1);
+    for id in ["t_kira", "t_bear", "t_bear"] {
+        t.play(ME, id, vec![]);
+    }
+    let bears = t.all(ME, "t_bear");
+    up_to(&mut t, THEM);
+    t.play(THEM, "t_grow", vec![object(bears[0])]);
+    assert_eq!(t.size(bears[0]), (2, 2), "countered");
+    up_to(&mut t, ME);
+    t.play(ME, "t_grow", vec![object(bears[0])]);
+    assert_eq!(t.size(bears[0]), (5, 5), "the second time, whoever does it");
+    t.play(ME, "t_grow", vec![object(bears[1])]);
+    assert_eq!(t.size(bears[1]), (2, 2), "the first time for this one");
+}
+
+/// "One or more land cards ... for the first time each turn": other cards don't use it up.
+#[test]
+fn the_first_time_for_that_kind_of_card() {
+    let it = free(
+        "t_it",
+        "Test It",
+        "Enchantment",
+        "Whenever one or more land cards are put into your graveyard from anywhere for the first time \
+         each turn, you gain 1 life.",
+    );
+    let land = card("t_land", "Test Land", "", "Land", "");
+    let toss = instant("t_toss", "Test Toss", "Discard a card.");
+    let hand = ["t_it", "t_toss", "t_toss", "t_land", "t_land"];
+    let mut t = table(&[it, land, toss], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let land = t.in_hand(ME, "t_land");
+    for life in [21, 21] {
+        t.cast(ME, "t_toss", vec![]);
+        // Which one to discard: a land each time.
+        while !matches!(t.drv.decision(), DecisionState::Prompt { .. }) {
+            t.drv.pass_priority();
+        }
+        let legal = t.drv.session.legal_actions(ME);
+        let is_land = |a: &&Action| {
+            let state = t.drv.session.state();
+            let land = state.object(land).map_or(t.def("t_land"), |o| o.card_def);
+            matches!(a, Action::Answer { answer: magic_engine::ChoiceAnswer::PickObject { id }, .. }
+                if state.object(*id).is_some_and(|o| o.card_def == land))
+        };
+        let pick = legal.iter().find(is_land).unwrap().clone();
+        t.drv.step(ME, pick).unwrap();
+        t.finish();
+        assert_eq!(t.life(ME), life);
+    }
+}

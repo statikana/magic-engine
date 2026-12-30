@@ -2978,7 +2978,7 @@ fn matches_event_filter_and_detail(
     // 5. `first_time_each_turn`, `nth_this_turn`, `nth_event_this_turn`
     if f.first_time_each_turn || f.nth_this_turn.is_some() || f.nth_event_this_turn.is_some() {
         let ordinal = turn_ordinal_for_event(state, ev_kind, sub, cand.source_ctrl);
-        if f.first_time_each_turn && ordinal != 1 {
+        if f.first_time_each_turn && !is_first_time(state, f, sub, ev_kind, ordinal) {
             return false;
         }
         if let Some(n) = f.nth_this_turn
@@ -3096,6 +3096,33 @@ fn matches_event_filter_and_detail(
     }
 
     true
+}
+
+/// "For the first time each turn" goes by what the event is about: "whenever this creature becomes the
+/// target" by that creature, "whenever you gain life" by the player.
+fn is_first_time(
+    state: &GameState,
+    f: &EventFilter,
+    sub: &MatchedSubEvent,
+    ev_kind: &crate::events::AtomicEventKind,
+    ordinal: u16,
+) -> bool {
+    use crate::events::AtomicEventKind as AE;
+    let turn = state.turn_history();
+    match (&f.object, ev_kind, sub.event_object) {
+        // This one is written down only once everything has looked at it.
+        (Some(TriggerSubject::SelfObj), AE::BecomesTarget { .. }, Some(it)) => {
+            !turn.targeted_by_this_turn.iter().any(|(_, o)| *o == it)
+        }
+        // And this one before.
+        (Some(TriggerSubject::SelfObj), AE::AttackDeclared { .. }, Some(it)) => {
+            let attacks = turn.creatures_attacked_this_turn.iter();
+            attacks.filter(|(_, o)| *o == it).count() == 1
+        }
+        // "One or more land cards": `record_pending_trigger` knows whether it was one of those.
+        (Some(TriggerSubject::Filter { .. }), ..) => true,
+        _ => ordinal == 1,
+    }
 }
 
 fn turn_ordinal_for_event(
@@ -4368,7 +4395,9 @@ fn record_pending_trigger(
         origin,
         is_do_this_once: false,
     };
-    if is_only_once && state.triggered_once_this_turn().contains(&opt_key) {
+    let first_only = alt.filter.first_time_each_turn
+        && matches!(alt.filter.object, Some(TriggerSubject::Filter { .. }));
+    if (is_only_once || first_only) && state.triggered_once_this_turn().contains(&opt_key) {
         return false;
     }
 
@@ -4392,7 +4421,7 @@ fn record_pending_trigger(
     }
 
     // Now commit state mutations (once-per-turn, one_or_more batch key, one-shot delayed expiry).
-    if is_only_once {
+    if is_only_once || first_only {
         state.triggered_once_this_turn_mut().push(opt_key);
     }
     if let Some(key) = batch {
