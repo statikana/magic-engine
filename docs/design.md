@@ -11,7 +11,7 @@ Scryfall oracle-cards.jsonl  --magic-compiler-->  card IR  --magic-ir-->  cards.
 **Only the compiler reads English.** The engine, the bindings and the AI work from the IR (`magic-ir`).
 
 - The engine never looks at a card's text or decides anything by its name. Names count only where the rules compare names (the legend rule, "a card named ..."). Renaming a card changes nothing, which is why tests can use made-up cards.
-- A card's IR depends on the card alone. What depends on the game stays symbolic (`Amount`, `PlayerRef`).
+- A card's IR depends on the card alone (and on joke cards' own types, below). What depends on the game stays symbolic (`Amount`, `PlayerRef`).
 - **Nothing is dropped silently.** Text the compiler can't read, or a keyword the engine doesn't play, becomes `AbilityDef::Unsupported`, and the card isn't `fully_supported`. With `allow_guided_fallback`, a table can still play such a card and carry out the text by hand; without it, the deck is refused.
 
 ### The compiler
@@ -26,7 +26,7 @@ What a card gives to something else (a token's "Sacrifice this token: Add {C}", 
 
 **Where an ability works** (CR 113.6) is decided once the ability is read, in `works_in.rs`: from what it says, from what can only be paid or happen somewhere else, and from where it moves its own card. The parser doesn't have to think of it.
 
-**What is a subtype** is a list, `subtypes.rs` in `magic-ir` (CR 205.3), and not whatever is capitalized. The compiler takes a word for a subtype only when it's on it, or on the type line of a card compiled with it: joke cards have types the rules don't. The engine offers "choose a creature type" from the same list, and a changeling is everything on it.
+**What is a subtype** is a list, `subtypes.rs` in `magic-ir` (CR 205.3), and not whatever is capitalized. The compiler takes a word for a subtype only when it's on it, or on the type line of a card compiled with it: joke cards have types the rules don't. The engine offers "choose a creature type" from the same list, and a changeling is everything on it. A new set can bring types the rules get later. They have to be added there, and a card that names one isn't automatic until then.
 
 **What "it" means** is decided in one place too, `parser/it.rs`. Everything the text speaks of goes on a list, with what it is and where it is by then: what the event is about, what the condition names, what the cost was paid with, targets, tokens, cards that were moved. "It", "that creature" and "them" are the last thing on it that the word fits and that this can be done to. If nothing fits, the card isn't automatic. `names.rs` keeps the names steps give to what they did something to.
 

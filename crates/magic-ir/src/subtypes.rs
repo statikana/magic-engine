@@ -106,10 +106,11 @@ pub const ENCHANTMENT_TYPES: &[&str] = &[
     "Shrine",
 ];
 
-/// CR 205.3i.
+/// CR 205.3i. "Dimension" comes with a set of April 2027, before the rules have it.
 pub const LAND_TYPES: &[&str] = &[
     "Cave",
     "Desert",
+    "Dimension",
     "Forest",
     "Gate",
     "Island",
@@ -239,7 +240,7 @@ const JOKE_PLANESWALKER_TYPES: &[&str] = &[
 /// CR 205.3k. "Chorus" is only on Arena's own cards, so the rules don't list it.
 pub const SPELL_TYPES: &[&str] = &["Adventure", "Arcane", "Chorus", "Lesson", "Omen", "Trap"];
 
-/// CR 205.3m.
+/// CR 205.3m. "Mindless-One" comes with a set of April 2027, before the rules have it.
 pub const CREATURE_TYPES: &[&str] = &[
     "Advisor",
     "Aenar",
@@ -433,6 +434,7 @@ pub const CREATURE_TYPES: &[&str] = &[
     "Mercenary",
     "Merfolk",
     "Metathran",
+    "Mindless-One",
     "Minion",
     "Minotaur",
     "Mite",
@@ -724,6 +726,6 @@ mod tests {
         assert!(is_in_the_rules("Jace") && !is_in_the_rules("You"));
         assert!(BASIC_LAND_TYPES.iter().all(|t| LAND_TYPES.contains(t)));
         assert!(is_creature_type("Saproling") && !is_creature_type("Jace"));
-        assert_eq!(CREATURE_TYPES.len(), 367);
+        assert_eq!(CREATURE_TYPES.len(), 368);
     }
 }

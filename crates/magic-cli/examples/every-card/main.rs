@@ -27,8 +27,8 @@ use magic_compiler::{RawCardInput, compile_bundle};
 use magic_engine::pointing;
 use magic_engine::world::world;
 use magic_engine::{
-    Action, DecisionState, GameConfig, GameState, ObjectId, PlayerId, StackEntryKind, StackItemId,
-    TargetRef,
+    Action, ChoiceAnswer, DecisionState, GameConfig, GameState, ObjectId, PlayerId, StackEntryKind,
+    StackItemId, TargetRef,
 };
 use magic_ir::{AbilityDef, CardDatabase, CardDefId, CardTypeMask, GamePhase, ManaCost, Zone};
 
@@ -125,6 +125,21 @@ fn keep(d: &mut SessionDriver) {
     while matches!(d.session.state().decision(), DecisionState::Mulligan) {
         let who = d.session.current_actor().unwrap();
         d.step(who, Action::KeepHand).unwrap();
+    }
+    // It may begin on the battlefield (CR 103.6), but the tour starts in the hand.
+    while let DecisionState::Prompt { .. } = d.session.state().decision() {
+        let who = d.session.current_actor().unwrap();
+        let no = |a: &Action| {
+            matches!(
+                a,
+                Action::Answer {
+                    answer: ChoiceAnswer::YesNo { value: false },
+                    ..
+                }
+            )
+        };
+        let no = d.session.legal_actions(who).into_iter().find(no).unwrap();
+        d.step(who, no).unwrap();
     }
 }
 
