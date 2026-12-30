@@ -8017,6 +8017,7 @@ mod tests {
                         with: ReplacementWith::ZoneChange {
                             mod_spec: Box::new(ZoneChangeMod {
                                 to: Some(Zone::Exile),
+                                linked: true,
                                 ..Default::default()
                             }),
                         },

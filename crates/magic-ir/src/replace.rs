@@ -188,6 +188,9 @@ pub struct ZoneChangeMod {
     pub enter_under_opponent_control: bool,
     #[serde(default)]
     pub exile_with_counter: Option<CounterId>,
+    /// Another ability of the card asks for what was exiled with it (CR 607.2b).
+    #[serde(default)]
+    pub linked: bool,
     #[serde(default)]
     pub opponent_discard_to_battlefield: Option<OpponentDiscardToBattlefield>,
     #[serde(default)]

@@ -621,10 +621,16 @@ pub(crate) fn finalize_zone_move(
             etb_counters,
         );
     } else if raw.to_zone == Zone::Exile
-        && let Some(ex_cid) = mods.exile_with_counter
         && let Some(new_id) = raw.new_id
     {
-        crate::events::put_counters(state, new_id, ex_cid, 1, None);
+        if mods.exiled_by.is_some()
+            && let Some(rare) = state.rare_or_default(new_id)
+        {
+            rare.exiled_by = mods.exiled_by;
+        }
+        if let Some(ex_cid) = mods.exile_with_counter {
+            crate::events::put_counters(state, new_id, ex_cid, 1, None);
+        }
     }
 
     if mods.shuffle_into_library

@@ -272,3 +272,51 @@ fn each_attacker_has_its_own_defending_player() {
     t.play(ME, "t_rush", vec![]);
     assert_eq!((t.size(mine[0]), t.size(mine[1])), ((3, 2), (5, 2)));
 }
+
+// ---- 4. Exiled with this -------------------------------------------------------------------------
+
+fn gisa(id: &str, name: &str) -> RawCardInput {
+    let text = "If a creature an opponent controls would die, exile it instead.\nAt the beginning of \
+                your upkeep, put all creature cards exiled with this enchantment onto the battlefield \
+                under your control.";
+    free(id, name, "Enchantment", text)
+}
+
+/// CR 614.14: what its replacement effect exiled, and nothing another one did.
+#[test]
+fn what_its_replacement_exiled_comes_back() {
+    let cards = [
+        gisa("t_one", "Test One"),
+        gisa("t_other", "Test Other"),
+        bear(),
+        kill(),
+        shatter(),
+    ];
+    // Whether the one that exiled it is gone by then, and another one is there instead.
+    for (gone, back) in [(false, 1), (true, 0)] {
+        let hand = ["t_one", "t_other", "t_kill", "t_shatter"];
+        let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_one", vec![]);
+        t.main(2);
+        t.play(THEM, "t_bear", vec![]);
+        up_to(&mut t, ME);
+        let at = on(&t, THEM, "t_bear");
+        t.play(ME, "t_kill", vec![at]);
+        assert_eq!(exiled(&t, THEM), 1);
+        if gone {
+            up_to(&mut t, ME);
+            let at = on(&t, ME, "t_one");
+            t.play(ME, "t_shatter", vec![at]);
+        }
+        t.drv.advance_to(3, GamePhase::Upkeep, 64);
+        t.settle();
+        t.main(3);
+        assert_eq!(t.count(ME, "t_bear"), back, "gone: {gone}");
+        if gone {
+            t.play(ME, "t_other", vec![]);
+            t.main(5);
+            assert_eq!(t.count(ME, "t_bear"), 0);
+        }
+    }
+}

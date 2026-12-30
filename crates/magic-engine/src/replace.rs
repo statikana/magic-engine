@@ -4094,6 +4094,9 @@ fn apply_zone_change_mod(
         if let Some(ex_cid) = mod_spec.exile_with_counter {
             mods.exile_with_counter = Some(ex_cid);
         }
+        if mod_spec.linked {
+            mods.exiled_by = Some(sid.object);
+        }
         if mod_spec.enters_prepared {
             mods.enters_prepared = true;
         }

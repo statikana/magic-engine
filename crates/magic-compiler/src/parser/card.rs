@@ -165,6 +165,28 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
     }
 }
 
+/// CR 607.2b: "exile it instead" and "cards exiled with this creature" on the same card.
+fn link_what_it_exiles(abilities: &mut [AbilityDef]) {
+    let asks = |a: &AbilityDef| {
+        let parts = crate::parts::used_by(a);
+        let mut parts = parts
+            .iter()
+            .map(|p| p.replace('_', "").to_ascii_lowercase());
+        parts.any(|p| p.contains("exiledwithself"))
+    };
+    let exiles = |a: &mut AbilityDef| {
+        if let AbilityDef::Replacement(r) = a
+            && let ReplacementWith::ZoneChange { mod_spec } = &mut r.replacement.with
+        {
+            mod_spec.linked = mod_spec.to == Some(Zone::Exile);
+        }
+    };
+    let replaces = |a: &AbilityDef| matches!(a, AbilityDef::Replacement(_));
+    if abilities.iter().any(replaces) && abilities.iter().any(asks) {
+        abilities.iter_mut().for_each(exiles);
+    }
+}
+
 /// An ability on its own, as something else would have it.
 pub(crate) fn compile_quoted(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
     compile_quoted_and_say(text, interner, &mut Vec::new())
@@ -1127,6 +1149,7 @@ pub(crate) fn compile_faces_and_say(
     let mut faces = faces;
     for f in &mut faces {
         f.counts_which_mana = counts_which_mana(f);
+        link_what_it_exiles(&mut f.abilities);
     }
     for (i, f) in faces.iter_mut().enumerate() {
         let mut abilities = std::mem::take(&mut f.abilities);

@@ -1197,6 +1197,8 @@ pub struct ReplacementAccumulatedMods {
     pub enters_prepared: bool,
     pub becomes_day_if_neither: bool,
     pub exile_with_counter: Option<CounterId>,
+    /// Whose ability exiles it, if another one of that asks (CR 614.14).
+    pub exiled_by: Option<ObjectId>,
     pub extra_counters: SmallVec<[(CounterId, u32); 2]>,
     pub extra_tokens: Vec<(TokenSpec, u32)>,
     pub replace_tokens: Vec<(TokenSpec, u32)>,
