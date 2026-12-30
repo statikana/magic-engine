@@ -906,6 +906,7 @@ fn synth_pausable_vm_selection_pick_and_batch_replacement_continuations() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });
@@ -929,6 +930,7 @@ fn synth_pausable_vm_selection_pick_and_batch_replacement_continuations() {
                     extra_token: None,
                     extra_token_matching_count: false,
                     trigger_source_attached_to: false,
+                    by_effects_only: false,
                 },
                 condition: None,
             });

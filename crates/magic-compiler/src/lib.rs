@@ -6,6 +6,7 @@ pub mod lexer;
 mod names;
 pub mod normalize;
 pub mod not_planned;
+mod others;
 pub mod overrides;
 pub mod parser;
 pub mod parts;

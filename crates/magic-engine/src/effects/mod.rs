@@ -449,6 +449,34 @@ fn do_and_go_on(
 }
 
 /// What the step does. There is no `_ =>` here, so a new kind of effect can't be forgotten.
+/// What the same ability says these are, before anyone hears that they entered (CR 611.2e).
+fn as_they_enter(state: &mut GameState, step: &EffectStep) -> Result<(), Stop> {
+    let Some(name) = &step.bind_as else {
+        return Ok(());
+    };
+    let steps = vm::steps_at_hand(state).to_vec();
+    for next in &steps {
+        let says = matches!(
+            next.op,
+            EffectOp::Animate {
+                as_it_enters: true,
+                ..
+            }
+        );
+        let of_these =
+            matches!(&next.subject, magic_ir::Selector::Binding { name: n } if n == name);
+        let goes = |gate| vm::evaluate_step_gate(state, gate);
+        if says && of_these && next.gate.as_ref().is_none_or(goes) {
+            let mut next = next.clone();
+            if let EffectOp::Animate { as_it_enters, .. } = &mut next.op {
+                *as_it_enters = false;
+            }
+            perform(state, &next)?;
+        }
+    }
+    Ok(())
+}
+
 fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let on_the_battlefield = matches!(
         step.op,
@@ -675,6 +703,10 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             *protection_color,
             *remove_all_abilities,
         ),
+        // It's done already, with the move (`as_they_enter`).
+        EffectOp::Animate {
+            as_it_enters: true, ..
+        } => Ok(StepExecOutcome::Done),
         EffectOp::Animate {
             duration,
             add_types,
@@ -694,6 +726,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             choose_creature_type: _,
             choose_basic_land_type: _,
             choose_color: _,
+            as_it_enters: _,
         } => counters_mods::exec_animate(
             state,
             step,
@@ -929,20 +962,12 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             attack_tax_until_your_next_turn: _,
             next_spell_cost_reduction_generic: _,
             next_creature_enters_with_plus_counters: _,
-            next_main_phase_add_mana,
             double_tokens_this_turn: _,
             flash_cast_condition: _,
             next_spell_cascade: _,
             extra_loyalty_activations_this_turn: _,
             planar_action: _,
-        } => stack_control::exec_grant_player(
-            state,
-            step,
-            rules,
-            *duration,
-            *extra_land_plays,
-            next_main_phase_add_mana.as_ref(),
-        ),
+        } => stack_control::exec_grant_player(state, step, rules, *duration, *extra_land_plays),
         EffectOp::GrantPlayFromExile {
             spec,
             select,
@@ -5040,7 +5065,6 @@ mod tests {
             attack_tax_until_your_next_turn: None,
             next_spell_cost_reduction_generic: None,
             next_creature_enters_with_plus_counters: None,
-            next_main_phase_add_mana: None,
             double_tokens_this_turn: false,
             flash_cast_condition: None,
             next_spell_cascade: None,

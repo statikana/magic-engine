@@ -19,13 +19,14 @@ use crate::id::{ObjectId, PlayerId};
 use crate::layers::predicates::{ContinuousTarget, TimedContinuousEffect};
 use crate::replace::{self, ReplacementOutcome};
 use crate::state::{DirtyMask, GameState, ObjectFlags, PlayerState, ReplaceableEventKind};
+use crate::triggers::TriggerSourceKind;
 use crate::zones;
 
 use super::vm::{
-    StepExecOutcome, allocate_continuous_effect_id, append_step_binding, choose, one_object,
-    rare_turn_state_mut, record_step_bindings, resolve_selector_objects, resolve_selector_targets,
-    resolve_step_actor, resolve_step_amount, resolve_target_players, vm_controller, vm_source,
-    with_vm_eval,
+    StepExecOutcome, allocate_continuous_effect_id, amount_about, amount_for_each,
+    append_step_binding, choose, one_object, rare_turn_state_mut, record_step_bindings,
+    resolve_selector_objects, resolve_selector_targets, resolve_step_actor, resolve_step_amount,
+    resolve_target_players, vm_controller, vm_source, vm_stack_item, with_vm_eval,
 };
 
 #[inline]
@@ -763,31 +764,38 @@ pub(crate) fn exec_pump(
     if targets.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
-    let (pw, tg) = if !pump_choices.is_empty() {
+    // "+1/+0 for each nonbasic land defending player controls" isn't the same for all of them.
+    let mut same: Vec<(i32, i32, SmallVec<[ObjectId; 4]>)> = Vec::new();
+    if !pump_choices.is_empty() {
         let ways = pump_choices.iter().map(|(p, t)| format!("{p:+}/{t:+}"));
         let ways = ways.collect();
         let (p, t) = pump_choices[ask::word(state, ctrl, About::PowerToughness, ways)?];
-        (Amount::Const { n: p }, Amount::Const { n: t })
+        same.push((p, t, targets.clone()));
     } else {
-        let p = resolve_step_amount(state, step, 0);
-        let t = toughness
-            .map(|ta| with_vm_eval(state, |ctx, _| evaluate_amount(state, ta, ctx)))
-            .unwrap_or(p);
-        (Amount::Const { n: p }, Amount::Const { n: t })
-    };
+        for &id in &targets {
+            let p = amount_for_each(state, step, Some(id), 0);
+            let t = toughness.map_or(p, |t| amount_about(state, t, Some(id)));
+            match same.iter_mut().find(|s| (s.0, s.1) == (p, t)) {
+                Some(s) => s.2.push(id),
+                None => same.push((p, t, smallvec::smallvec![id])),
+            }
+        }
+    }
     let dur = duration.unwrap_or(Duration::EndOfTurn);
-    register_timed_effect(
-        state,
-        ctrl,
-        src,
-        Layer::Layer7c,
-        ContinuousTarget::Objects(targets.clone()),
-        LayerMod::Pt {
-            power: Box::new(pw),
-            toughness: Box::new(tg),
-        },
-        dur,
-    );
+    for (p, t, these) in same {
+        register_timed_effect(
+            state,
+            ctrl,
+            src,
+            Layer::Layer7c,
+            ContinuousTarget::Objects(these),
+            LayerMod::Pt {
+                power: Box::new(Amount::Const { n: p }),
+                toughness: Box::new(Amount::Const { n: t }),
+            },
+            dur,
+        );
+    }
     let acted: Vec<_> = targets.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)
@@ -1886,14 +1894,34 @@ pub(crate) fn exec_attach(
     attach_these(state, step, ids)
 }
 
+/// CR 701.27g: a permanent's own ability is too late if the permanent has transformed since that ability
+/// was put onto the stack, or since it was created if it's a delayed one.
+fn already_transformed(state: &GameState, id: ObjectId) -> bool {
+    let last = state.rare(id).and_then(|r| r.transformed_before);
+    let (Some((item, delayed)), Some(own)) = (last, vm_stack_item(state)) else {
+        return false;
+    };
+    if vm_source(state) != Some(id) {
+        return false;
+    }
+    match state.stack_trigger_meta(own).map(|m| m.kind) {
+        Some(TriggerSourceKind::Delayed { delayed_id }) => delayed_id < delayed,
+        _ => own < item,
+    }
+}
+
 pub(crate) fn exec_transform(
     state: &mut GameState,
     step: &EffectStep,
 ) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
-        if faces::can_transform_permanent(state, id) {
+        if faces::can_transform_permanent(state, id) && !already_transformed(state, id) {
             let fi = faces::transform_permanent(state, id)?;
+            let now = state.next_ids();
+            if let Some(r) = state.rare_or_default(id) {
+                r.transformed_before = Some(now);
+            }
             emit_event(
                 state,
                 AtomicEventKind::Transformed {

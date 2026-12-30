@@ -567,6 +567,16 @@ fn try_push_perm_static_item<'a>(
     }
 }
 
+/// What a keyword counter gives besides the word: exalted is a trigger, decayed two abilities.
+fn said_by_counter<'a>(state: &'a GameState, name: &str) -> impl Iterator<Item = &'a StaticDef> {
+    let line = magic_ir::COUNTER_RULES.iter().find(|(n, _)| *n == name);
+    let said = line.and_then(|(_, text)| state.db().quoted.abilities.get(*text));
+    said.into_iter().flatten().filter_map(|ab| match ab {
+        AbilityDef::Static(st) => Some(&st.static_def),
+        _ => None,
+    })
+}
+
 fn collect_layer_items<'a, 'b>(
     board: &WorkBoard<'a>,
     state: &'a GameState,
@@ -1669,7 +1679,7 @@ pub(crate) fn compute_layer_cache_inner(
                                     .map(|(_, t)| *t)
                             })
                             .unwrap_or(perm.timestamp);
-                        items_buf.push(LayerEffectItem {
+                        let given = LayerEffectItem {
                             origin: EffectOrigin::KeywordCounter {
                                 host: perm.id,
                                 counter: cid,
@@ -1690,8 +1700,20 @@ pub(crate) fn compute_layer_cache_inner(
                             timed_chosen_player: None,
                             timed_chosen_card_type: None,
                             timed_locked_pt: None,
-                        });
+                        };
+                        items_buf.push(given.clone());
                         order += 1;
+                        // Each of them is an ability of its own (CR 122.1b).
+                        for said in said_by_counter(state, cname) {
+                            for _ in 0..count {
+                                items_buf.push(LayerEffectItem {
+                                    order,
+                                    payload: EffectPayload::StaticRef(said),
+                                    ..given.clone()
+                                });
+                                order += 1;
+                            }
+                        }
                     }
                 }
 

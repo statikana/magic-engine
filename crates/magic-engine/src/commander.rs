@@ -401,12 +401,6 @@ fn scan_effect_steps(steps: &[EffectStep], ci: &mut ColorMask) {
                     scan_ability_text_mana_symbols(text, ci);
                 }
             }
-            EffectOp::GrantPlayer {
-                next_main_phase_add_mana: Some((mc, _)),
-                ..
-            } => {
-                *ci |= ColorMask::from_mana_color(*mc) & ColorMask::ALL_COLORS;
-            }
             EffectOp::Fight {
                 excess_damage_to_mana: Some(mc),
                 ..
@@ -3065,6 +3059,7 @@ mod tests {
                             choose_creature_type: false,
                             choose_basic_land_type: false,
                             choose_color: None,
+                            as_it_enters: false,
                         },
                         subject: Selector::None,
                         actor: None,

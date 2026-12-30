@@ -520,6 +520,7 @@ impl Words<'_> {
             P::OfChosenColor => "of the chosen color".into(),
             P::OfChosenName => "with the chosen name".into(),
             P::SameNameAs { of } => format!("with the same name as {}", self.thing(of)),
+            P::OtherThan { of } => format!("⟨other than {}⟩", self.thing(of)),
             P::NotSameNameAs { of } => format!("with a different name than {}", self.thing(of)),
             P::SharesTypeWithCommander => "that shares a creature type with your commander".into(),
             P::SharesWith { what, of } => {
@@ -672,6 +673,7 @@ impl Words<'_> {
         let bound = self.bound.borrow();
         match bound.iter().rev().find(|(n, _)| n == name) {
             Some((_, what)) => format!("it⟨{what}⟩"),
+            None if name == magic_ir::DAMAGED => "what was dealt damage this way".into(),
             None => format!("it⟨{name}?⟩"),
         }
     }

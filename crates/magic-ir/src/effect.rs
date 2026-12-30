@@ -1056,8 +1056,6 @@ pub struct DelayedInlineTriggerSpec {
     pub duration: DelayedInlineDuration,
     #[serde(default)]
     pub sub_trigger_index: Option<u16>,
-    #[serde(default)]
-    pub bind_subject_as_watched: bool,
 }
 
 /// Strongly-typed effect operation enum replacing TS's `Verb` + 150-field `EffectParams` bag.
@@ -1371,6 +1369,10 @@ pub enum EffectOp {
         choose_basic_land_type: bool,
         #[serde(default)]
         choose_color: Option<AnimateColorChoice>,
+        /// "Return it to the battlefield. It's a Zombie in addition to its other types": what it is
+        /// counts as it enters, what it becomes or gains only after that (CR 611.2e).
+        #[serde(default)]
+        as_it_enters: bool,
     },
     Attach {
         #[serde(default)]
@@ -1483,8 +1485,6 @@ pub enum EffectOp {
         next_spell_cost_reduction_generic: Option<Box<Amount>>,
         #[serde(default)]
         next_creature_enters_with_plus_counters: Option<Box<Amount>>,
-        #[serde(default)]
-        next_main_phase_add_mana: Option<(ManaColor, Box<Amount>)>,
         #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]

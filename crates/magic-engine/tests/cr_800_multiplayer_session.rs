@@ -57,7 +57,6 @@ fn synth_multiplayer_until_next_turn_vs_until_end_of_next_turn() {
             attack_tax_until_your_next_turn: None,
             next_spell_cost_reduction_generic: None,
             next_creature_enters_with_plus_counters: None,
-            next_main_phase_add_mana: None,
             double_tokens_this_turn: false,
             flash_cast_condition: None,
             next_spell_cascade: None,

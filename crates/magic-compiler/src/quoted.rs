@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use magic_ir::{
-    AbilityDef, CardDef, FACE_DOWN_WARD, HANDED_RULES, KeywordId, LayerMod, NAMED_TOKENS, Quoted,
-    StaticBody, UnsupportedReason,
+    AbilityDef, COUNTER_RULES, CardDef, FACE_DOWN_WARD, HANDED_RULES, KeywordId, LayerMod,
+    NAMED_TOKENS, Quoted, StaticBody, UnsupportedReason,
 };
 use serde_json::Value;
 
@@ -34,6 +34,12 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
     for text in named.chain(&HANDED_RULES).chain([&FACE_DOWN_WARD]) {
         table.insert((*text).to_string(), compile_quoted(text, interner));
+    }
+    for (_, text) in COUNTER_RULES {
+        let given = compile_quoted(text, interner);
+        let said = given.iter().flat_map(|ab| said_by_static(ab, interner));
+        let said = said.collect();
+        table.insert(text.to_string(), said);
     }
     for card in cards {
         for face in &mut card.faces {

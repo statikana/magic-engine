@@ -458,6 +458,11 @@ pub(crate) fn exec_delayed_trigger(
         .map(|f| f.bindings.clone())
         .unwrap_or_default();
     let first_event = FirstEvent::of_this_ability(state);
+    // "When a creature dealt damage this way dies", and nothing was dealt any.
+    let only_these = delayed.is_some_and(|d| d.trigger.filter.watched_bound_object);
+    if only_these && watched.is_empty() {
+        return Ok(StepExecOutcome::Done);
+    }
 
     if let Some(payload) = delayed {
         let expiry = if payload.next_turn {
@@ -692,7 +697,6 @@ pub(crate) fn exec_grant_player(
     rules: &[PlayerRuleKind],
     duration: Option<Duration>,
     extra_land_plays: Option<u16>,
-    next_main_phase_add_mana: Option<&(ManaColor, Box<magic_ir::Amount>)>,
 ) -> Result<StepExecOutcome, Stop> {
     let src = vm_source(state);
     let players = resolve_target_players(state, step);
@@ -704,16 +708,6 @@ pub(crate) fn exec_grant_player(
         {
             p.max_lands_per_turn = p.max_lands_per_turn.saturating_add(extra as u8);
             state.mark_dirty(DirtyMask::PLAYER_STATE);
-        }
-        if let Some((mc, amt)) = next_main_phase_add_mana {
-            let n = with_vm_eval(state, |ctx, _| {
-                evaluate_amount(state, amt, ctx).max(0) as u32
-            });
-            if n > 0 {
-                rare_turn_state_mut(state)
-                    .pending_next_main_phase_mana
-                    .push((*pid, *mc, n));
-            }
         }
     }
 

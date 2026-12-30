@@ -534,7 +534,8 @@ impl Words<'_> {
                         DelayedInlineDuration::UntilYourNextTurn => " ⟨until your next turn⟩",
                         DelayedInlineDuration::NextCombat => " ⟨in the next combat⟩",
                     };
-                    out += &mark(d.bind_subject_as_watched, &format!(" ⟨about {it}⟩"));
+                    let one = !matches!(s.subject, Selector::None);
+                    out += &mark(one, &format!(" ⟨about {it}⟩"));
                 }
                 out + &extra("delayed inline_delayed")
             }
@@ -1418,6 +1419,7 @@ impl Words<'_> {
             choose_creature_type,
             choose_basic_land_type,
             choose_color,
+            as_it_enters,
         } = op
         else {
             return raw(op);
@@ -1472,7 +1474,8 @@ impl Words<'_> {
                 (true, _) => " in addition to its other types",
                 _ => "",
             };
-            out.push(format!("{it} becomes {}{more}", is.join(" ")));
+            let verb = if *as_it_enters { "is" } else { "becomes" };
+            out.push(format!("{it} {verb} {}{more}", is.join(" ")));
         }
         if *remove_all_abilities {
             out.push(format!("{} all abilities", gets(it, "lose")));

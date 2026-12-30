@@ -55,7 +55,7 @@ use crate::parser::trigger::{
 };
 use crate::parser::value::{parse_condition, parse_small_number};
 use crate::parser::{AbilityContext, ParseCtx, QuotedAbilityCompiler, Wave4RewriteOpts};
-use crate::{points_at_nothing, works_in};
+use crate::{others, points_at_nothing, works_in};
 
 const SUPPORTED_MULTIFACE_LAYOUTS: [CardLayout; 8] = [
     CardLayout::Split,
@@ -162,6 +162,28 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
         let abilities = compiled.map(|f| f.abilities).unwrap_or_default();
         self.cache.borrow_mut().insert(key, abilities.clone());
         abilities
+    }
+}
+
+/// CR 607.2b: "exile it instead" and "cards exiled with this creature" on the same card.
+fn link_what_it_exiles(abilities: &mut [AbilityDef]) {
+    let asks = |a: &AbilityDef| {
+        let parts = crate::parts::used_by(a);
+        let mut parts = parts
+            .iter()
+            .map(|p| p.replace('_', "").to_ascii_lowercase());
+        parts.any(|p| p.contains("exiledwithself"))
+    };
+    let exiles = |a: &mut AbilityDef| {
+        if let AbilityDef::Replacement(r) = a
+            && let ReplacementWith::ZoneChange { mod_spec } = &mut r.replacement.with
+        {
+            mod_spec.linked = mod_spec.to == Some(Zone::Exile);
+        }
+    };
+    let replaces = |a: &AbilityDef| matches!(a, AbilityDef::Replacement(_));
+    if abilities.iter().any(replaces) && abilities.iter().any(asks) {
+        abilities.iter_mut().for_each(exiles);
     }
 }
 
@@ -1127,11 +1149,13 @@ pub(crate) fn compile_faces_and_say(
     let mut faces = faces;
     for f in &mut faces {
         f.counts_which_mana = counts_which_mana(f);
+        link_what_it_exiles(&mut f.abilities);
     }
     for (i, f) in faces.iter_mut().enumerate() {
         let mut abilities = std::mem::take(&mut f.abilities);
         for ab in &mut abilities {
             works_in::settle(ab);
+            others::settle(ab);
             let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
                 continue;
             };

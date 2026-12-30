@@ -264,6 +264,13 @@ pub const HANDED_RULES: [&str; 4] = [
 /// What a face-down creature has if it was cloaked or cast with disguise (CR 701.58a, 702.168a).
 pub const FACE_DOWN_WARD: &str = "Ward {2}";
 
+/// What the last damage of this ability was dealt to, as a binding.
+pub const DAMAGED: &str = "damaged";
+
+/// What a counter gives whose keyword is more than a word the engine knows (CR 122.1b), by its name.
+pub const COUNTER_RULES: [(&str, &str); 2] =
+    [("exalted", "~ has exalted."), ("decayed", "~ has decayed.")];
+
 /// What tokens can do that cards only call by name (CR 111.10).
 pub const NAMED_TOKENS: &[(&str, &str)] = &[
     ("Treasure", "{T}, Sacrifice ~: Add one mana of any color."),

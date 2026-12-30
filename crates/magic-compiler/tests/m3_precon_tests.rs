@@ -1469,7 +1469,7 @@ fn test_m3_wave2b_batch1_and_2() {
     };
     assert!(matches!(&steps[0].op, EffectOp::Sacrifice { .. }));
 
-    // 6. Mana Drain: CounterSpell bound + GrantPlayer next_main_phase_add_mana
+    // 6. Mana Drain: CounterSpell bound + delayed trigger
     let drain = synth_card(
         "w2b-drain",
         "Synthetic Drain",
@@ -1485,8 +1485,8 @@ fn test_m3_wave2b_batch1_and_2() {
     assert!(dr_spell.effect[0].bind_as.is_some());
     assert!(matches!(
         &dr_spell.effect[1].op,
-        EffectOp::GrantPlayer {
-            next_main_phase_add_mana: Some(_),
+        EffectOp::DelayedTrigger {
+            delayed: Some(_),
             ..
         }
     ));

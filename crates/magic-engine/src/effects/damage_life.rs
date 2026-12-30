@@ -13,7 +13,9 @@ use crate::filter::{find_objects, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{has_deathtouch, has_infect, has_lifelink, has_trample, has_wither};
 use crate::replace::{self, ReplacementOutcome};
-use crate::state::{DamagePreventionShield, DirtyMask, EngineError, GameState, ShieldRemaining};
+use crate::state::{
+    DamagePreventionShield, DirtyMask, EngineError, GameState, ResolutionBinding, ShieldRemaining,
+};
 
 use super::library_hand::draw;
 use super::vm::{
@@ -402,7 +404,9 @@ pub(crate) fn exec_damage(
                 (Some(cid), tgt, amt as u32)
             })
             .collect();
-        return deal(state, packets, false);
+        let done = deal(state, packets, false)?;
+        name_the_damaged(state);
+        return Ok(done);
     }
 
     let mut packets: Vec<Hit> = Vec::new();
@@ -469,7 +473,9 @@ pub(crate) fn exec_damage(
 
     let src_has_trample = dmg_source.is_some_and(|s| has_trample(state, s));
     let do_excess = excess_to_controller || (excess_to_controller_if_trample && src_has_trample);
-    deal(state, packets, do_excess)
+    let done = deal(state, packets, do_excess)?;
+    name_the_damaged(state);
+    Ok(done)
 }
 
 /// What the last damage was beyond what it took to kill it.
@@ -520,6 +526,30 @@ pub(crate) fn deal(
     }
     replace::no_shields_now(state);
     Ok(StepExecOutcome::Done)
+}
+
+/// "A creature dealt damage this way": the ones that were, by a name of their own. What the step itself
+/// is called means all it was about, also what the damage was prevented for.
+fn name_the_damaged(state: &mut GameState) {
+    let Some(vm) = state.resolution_vms().last() else {
+        return;
+    };
+    let here = |d: &&did::Did| d.what == What::Damage && d.step == vm.step;
+    let hit = vm.did.iter().filter(here);
+    let (mut objects, mut lki) = (Vec::new(), Vec::new());
+    for d in hit {
+        objects.extend(d.which);
+        lki.extend(d.was.clone());
+    }
+    if let Some(frame) = state.resolution_frames_mut().last_mut() {
+        frame.bindings.retain(|b| b.name != magic_ir::DAMAGED);
+        frame.bindings.push(ResolutionBinding {
+            expected: false,
+            name: magic_ir::DAMAGED.to_string(),
+            objects,
+            lki,
+        });
+    }
 }
 
 pub(crate) fn exec_fight(

@@ -201,6 +201,33 @@ pub fn resolve_put_counters(
     )
 }
 
+/// The same for a cost, or for a Saga's lore counter in the main phase (CR 714.3c). "If an effect would
+/// put counters" isn't about those.
+pub(crate) fn resolve_put_counters_without_effect(
+    state: &mut GameState,
+    object: ObjectId,
+    counter: CounterId,
+    count: u32,
+    who: PlayerId,
+    source: ObjectId,
+) -> Result<ReplacementResult, EngineError> {
+    resolve_replacements(
+        state,
+        ReplaceableEventKind::PutCounters {
+            object,
+            counter,
+            count,
+            placer: Some(who),
+            source: Some(source),
+        },
+        ReplacementAccumulatedMods {
+            no_effect: true,
+            ..Default::default()
+        },
+        ReplacementContinuation::PutCountersEffect,
+    )
+}
+
 pub(crate) fn resolve_put_counters_with_continuation(
     state: &mut GameState,
     object: ObjectId,
@@ -1474,7 +1501,8 @@ fn run_replacement_loop(
             _ => false,
         };
         let first = tier_candidates.iter().position(picks_player);
-        if tier_candidates.len() == 1 || first.is_some() {
+        // Two Rest in Peace do the same to it, so it doesn't matter which one does.
+        if tier_candidates.len() == 1 || first.is_some() || all_put_it_there(&tier_candidates) {
             let cand = tier_candidates.remove(first.unwrap_or(0));
             match apply_candidate(
                 state,
@@ -1526,6 +1554,28 @@ fn run_replacement_loop(
         mods,
         applied,
     })))
+}
+
+/// Whether each of them only sends the card to the same other zone.
+fn all_put_it_there(candidates: &[Candidate]) -> bool {
+    let mut zones = candidates.iter().map(|c| match &c.kind {
+        CandidateKind::ReplacementDef { def, .. } => match &def.with {
+            ReplacementWith::ZoneChange { mod_spec } => {
+                let only = magic_ir::ZoneChangeMod {
+                    to: mod_spec.to,
+                    ..Default::default()
+                };
+                mod_spec.to.filter(|_| **mod_spec == only)
+            }
+            _ => None,
+        },
+        CandidateKind::FinalityCounter | CandidateKind::ExileInsteadOfDyingEffect => {
+            Some(Zone::Exile)
+        }
+        _ => None,
+    });
+    let first = zones.next().flatten();
+    first.is_some() && zones.all(|z| z == first)
 }
 
 /// CR 303.4f: settles what an Aura that wasn't cast enters on, or what an effect attaches it to, and
@@ -2238,7 +2288,11 @@ fn collect_ability_candidate(
                     extra_token,
                     extra_token_matching_count,
                     trigger_source_attached_to: _,
+                    by_effects_only,
                 } => {
+                    if *by_effects_only && mods.no_effect {
+                        return;
+                    }
                     if cause.is_some() || !cause_or.is_empty() {
                         return;
                     }
@@ -4093,6 +4147,9 @@ fn apply_zone_change_mod(
         }
         if let Some(ex_cid) = mod_spec.exile_with_counter {
             mods.exile_with_counter = Some(ex_cid);
+        }
+        if mod_spec.linked {
+            mods.exiled_by = Some(sid.object);
         }
         if mod_spec.enters_prepared {
             mods.enters_prepared = true;
@@ -8387,6 +8444,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -11636,6 +11694,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },

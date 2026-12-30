@@ -195,6 +195,8 @@ pub(crate) fn compares(
     match pred {
         ObjectPredicate::SameNameAs { of } => Some(named_like(of)),
         ObjectPredicate::NotSameNameAs { of } => Some(!named_like(of)),
+        // [`is_the_same`] is asked for that, by the "other" it goes with.
+        ObjectPredicate::OtherThan { .. } => Some(true),
         ObjectPredicate::SharesWith { what, of } => {
             let with = things(state, of, ctx);
             Some(with.into_iter().any(|t| one.shares(*what, t, state, ctx)))
@@ -212,7 +214,9 @@ pub(crate) fn is_the_same(
     ctx: &EvalContext<'_>,
 ) -> bool {
     let compared = filter.extra.iter().find_map(|p| match p {
-        ObjectPredicate::SameNameAs { of } | ObjectPredicate::SharesWith { of, .. } => Some(of),
+        ObjectPredicate::SameNameAs { of }
+        | ObjectPredicate::OtherThan { of }
+        | ObjectPredicate::SharesWith { of, .. } => Some(of),
         _ => None,
     });
     // Those aren't among the others anyway.

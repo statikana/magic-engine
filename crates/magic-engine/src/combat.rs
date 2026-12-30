@@ -72,6 +72,7 @@ pub fn enter_combat_phase(state: &mut GameState) -> Result<CombatOutcome, Engine
         combat.active = true;
         combat.attackers_declared = false;
         combat.attackers.clear();
+        combat.no_longer_attacking.clear();
         combat.blockers.clear();
         combat.bands.clear();
         combat.declared_blockers_players.clear();
@@ -91,6 +92,7 @@ pub(crate) fn enter_declare_attackers_step(
         combat.active = true;
         combat.attackers_declared = false;
         combat.attackers.clear();
+        combat.no_longer_attacking.clear();
         combat.blockers.clear();
         combat.bands.clear();
         combat.declared_blockers_players.clear();
@@ -158,12 +160,24 @@ pub(crate) fn advance_declare_blockers_on_concede(
     finalize_declare_blockers(state)
 }
 
+/// Takes it off the attackers, and keeps whom it was attacking (CR 508.5).
+pub(crate) fn stops_attacking(state: &mut GameState, id: ObjectId) {
+    let mut attackers = state.combat().attackers.iter();
+    let Some(target) = attackers.find(|a| a.attacker == id).map(|a| a.target) else {
+        return;
+    };
+    let player = attack_target_defender(state, target);
+    let combat = state.combat_mut();
+    combat.attackers.retain(|a| a.attacker != id);
+    combat.no_longer_attacking.push((id, player));
+}
+
 pub fn remove_from_combat(state: &mut GameState, id: ObjectId) {
     let mut changed = false;
+    let prev_atk = state.combat().attackers.len();
+    stops_attacking(state, id);
     {
         let combat = state.combat_mut();
-        let prev_atk = combat.attackers.len();
-        combat.attackers.retain(|e| e.attacker != id);
         if combat.attackers.len() != prev_atk {
             changed = true;
         }
@@ -193,6 +207,7 @@ pub fn end_combat_phase_immediately(state: &mut GameState) -> Result<CombatOutco
         combat.active = false;
         combat.attackers_declared = false;
         combat.attackers.clear();
+        combat.no_longer_attacking.clear();
         combat.blockers.clear();
         combat.bands.clear();
         combat.declared_blockers_players.clear();
@@ -3606,7 +3621,7 @@ fn attack_target_to_ref(t: AttackTarget) -> TargetRef {
 
 /// CR 310.9: the opponent a Siege's controller chose as it entered, and its controller for any other
 /// battle. When the chosen player has left the game, the next opponent (310.11 lets them choose).
-fn protector(state: &GameState, battle: ObjectId, controller: PlayerId) -> PlayerId {
+pub(crate) fn protector(state: &GameState, battle: ObjectId, controller: PlayerId) -> PlayerId {
     let Some(chosen) = state.rare(battle).and_then(|r| r.chosen_player) else {
         return controller;
     };

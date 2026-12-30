@@ -15229,6 +15229,7 @@ fn parse_object_predicate_tail(
                     choose_creature_type: false,
                     choose_basic_land_type: false,
                     choose_color: None,
+                    as_it_enters: false,
                 },
                 subj,
                 span,
@@ -15665,6 +15666,7 @@ fn parse_object_predicate_tail(
         let is_artifact_creature = !all_its_types
             && (contains_word_ci(clean_desc, "artifact creature")
                 || contains_word_ci(clean_desc, "artifact creatures"));
+        let as_it_enters = says_what_it_is(body_no_dur) && put_there(&state.steps, &subj);
         let add_types_flag = keep_types || is_artifact_creature;
         let eff_keep_existing = keep_types || (is_artifact_creature && add_subtypes.is_empty());
         state.push_step(
@@ -15712,6 +15714,7 @@ fn parse_object_predicate_tail(
                     choose_creature_type: false,
                     choose_basic_land_type: false,
                     choose_color: None,
+                    as_it_enters,
                 },
                 subj,
                 span,
@@ -15787,6 +15790,8 @@ fn parse_object_predicate_tail(
                             choose_creature_type: false,
                             choose_basic_land_type: false,
                             choose_color: None,
+                            as_it_enters: says_what_it_is(body_no_dur)
+                                && put_there(&state.steps, &subj),
                         },
                         subj,
                         span,
@@ -15915,6 +15920,7 @@ fn parse_object_predicate_tail(
                 && (contains_word_ci(desc_raw, "artifact creature")
                     || contains_word_ci(desc_raw, "artifact creatures"));
             let keep_types = in_addition && !loses_other_types;
+            let as_it_enters = says_what_it_is(body_no_dur) && put_there(&state.steps, &subj);
             let add_types_flag = keep_types || is_artifact_creature;
             let eff_keep_existing = keep_types || (is_artifact_creature && subs.is_empty());
             state.push_step(
@@ -15962,6 +15968,7 @@ fn parse_object_predicate_tail(
                         choose_creature_type: false,
                         choose_basic_land_type: false,
                         choose_color: None,
+                        as_it_enters,
                     },
                     subj,
                     span,
@@ -16014,6 +16021,7 @@ fn parse_object_predicate_tail(
                         choose_creature_type: false,
                         choose_basic_land_type: false,
                         choose_color: None,
+                        as_it_enters: false,
                     },
                     subj,
                     span,
@@ -17308,7 +17316,6 @@ fn parse_what_a_player_does(
                     attack_tax_until_your_next_turn: None,
                     next_spell_cost_reduction_generic: None,
                     next_creature_enters_with_plus_counters: None,
-                    next_main_phase_add_mana: None,
                     double_tokens_this_turn: false,
                     flash_cast_condition: None,
                     next_spell_cascade: None,
@@ -19093,10 +19100,7 @@ fn detect_reflexive_event_filter(hdr: &str) -> Option<ReflexiveEventFilter> {
         || (low.contains("sacrifice") && low.contains("this way"))
     {
         Some(ReflexiveEventFilter::SacrificedThisWay)
-    } else if low.contains("died this way")
-        || low.contains("dies this way")
-        || low.contains("dealt damage this way dies")
-    {
+    } else if low.contains("died this way") || low.contains("dies this way") {
         Some(ReflexiveEventFilter::DiedThisWay)
     } else if low.contains("discarded this way")
         || (low.contains("discard") && low.contains("this way"))
@@ -19131,7 +19135,6 @@ fn extract_reflexive_object_filter(
         " are discarded this way",
         " is sacrificed this way",
         " are sacrificed this way",
-        " dealt damage this way dies",
         " dies this way",
         " die this way",
         " died this way",
@@ -19283,67 +19286,6 @@ fn parse_delayed_trigger_sentence(
             (None, t)
         };
 
-    if dur_inline.is_none()
-        && let Some(after_mp) =
-            strip_prefix_word_ci(trig_text, "at the beginning of your next main phase,")
-        && let Some(after_add) = strip_prefix_word_ci(after_mp, "add an amount of")
-        && let Some(eq_pos) = find_word_ci(after_add, " equal to ")
-    {
-        let pip_s = after_add[..eq_pos].trim();
-        let expr_s = after_add[eq_pos + " equal to ".len()..].trim();
-        let syms = parse_mana_pip_sequence(pip_s);
-        if let Some(syms) = syms
-            && syms.len() == 1
-        {
-            let prev_len = state.steps.len();
-            if prev_len > 0
-                && matches!(state.steps[prev_len - 1].op, EffectOp::CounterSpell { .. })
-                && state.steps[prev_len - 1].bind_as.is_none()
-                && (contains_word_ci(expr_s, "that spell") || contains_word_ci(expr_s, "its"))
-            {
-                let bname = state.alloc_bind_name("b");
-                state.steps[prev_len - 1].bind_as = Some(bname.clone());
-                state.set_last(Some((Ref::Binding { name: bname }, prev_len - 1)));
-            }
-            if let Some(mut amt) = parse_amount_str(expr_s, ctx, state) {
-                if let Amount::Stat { ref mut lki, .. } = amt
-                    && state
-                        .steps
-                        .last()
-                        .is_some_and(|s| matches!(s.op, EffectOp::CounterSpell { .. }))
-                {
-                    *lki = true;
-                }
-                state.push_step(
-                    make_step(
-                        EffectOp::GrantPlayer {
-                            rules: Vec::new(),
-                            duration: None,
-                            extra_land_plays: None,
-                            next_spell_types: None,
-                            spend_mana_as_any_color_top_of_library: false,
-                            steal_opponent_entering_creatures_until_eot: false,
-                            opponents_spells_cost_more_until_next_turn: None,
-                            attack_tax_until_your_next_turn: None,
-                            next_spell_cost_reduction_generic: None,
-                            next_creature_enters_with_plus_counters: None,
-                            next_main_phase_add_mana: Some((syms[0], Box::new(amt))),
-                            double_tokens_this_turn: false,
-                            flash_cast_condition: None,
-                            next_spell_cascade: None,
-                            extra_loyalty_activations_this_turn: None,
-                            planar_action: None,
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-        }
-    }
-
     if state.delayed_depth >= 4 || state.clause_split_budget == 0 {
         return false;
     }
@@ -19352,6 +19294,7 @@ fn parse_delayed_trigger_sentence(
     let mut hdr_next_turn = false;
     let mut matched_hdr: Option<&str> = None;
     let mut trailing_phase_hit: Option<(TriggerDef, bool, &str)> = None;
+    let mut damaged = None;
     if dur_inline.is_none()
         && !starts_with_word_ci(trig_text, "at the beginning of")
         && !starts_with_word_ci(trig_text, "when ")
@@ -19369,6 +19312,7 @@ fn parse_delayed_trigger_sentence(
             "at the beginning of the upkeep",
             "at the beginning of your next first main phase",
             "at the beginning of your next precombat main phase",
+            "at the beginning of your next main phase",
             "at the beginning of your next combat phase",
             "at the beginning of the next combat phase",
             "at the beginning of that combat",
@@ -19415,6 +19359,24 @@ fn parse_delayed_trigger_sentence(
         let eff_rel = tp.effect_start.saturating_sub(trig_base) as usize;
         let _ = eff_rel;
         matched_hdr = Some(hdr);
+        let body_off = (trig_text.len() - body.len()) as u32;
+        (tr, body.trim(), trig_base + body_off)
+    } else if let Some((hdr, body)) = split_at_top_level_comma(trig_text)
+        && let Some((who, happens)) = hdr.split_once(" dealt damage this way ")
+        && state
+            .steps
+            .iter()
+            .any(|s| matches!(s.op, EffectOp::Damage { .. }))
+        && let Some(tp) = parse_trigger_header(
+            &format!("{who} {}, {body}", happens.trim_end_matches(" this turn")),
+            trig_base,
+            ctx,
+        )
+        && let Some(tr) = tp.trigger
+    {
+        // It hasn't died yet: that's for the rest of the turn (CR 603.7b), and only about these.
+        let name = magic_ir::DAMAGED.to_string();
+        damaged = Some(Selector::Binding { name });
         let body_off = (trig_text.len() - body.len()) as u32;
         (tr, body.trim(), trig_base + body_off)
     } else if state.last().is_some()
@@ -19528,6 +19490,29 @@ fn parse_delayed_trigger_sentence(
         if !ok || sub_state.steps.is_empty() {
             return false;
         }
+        // "Then choose a card exiled this way" isn't any card in exile.
+        let any_exiled = ObjectFilter {
+            zones: ZoneMask::EXILE,
+            ..Default::default()
+        };
+        let chooses_any = |s: &EffectStep| {
+            matches!(s.op, EffectOp::Exile { .. })
+                && matches!(&s.subject, Selector::All { filter } if **filter == any_exiled)
+        };
+        if sub_state.steps.iter().any(chooses_any) {
+            return false;
+        }
+        // "When that creature dies, if it has a counter on it, draw a card and create a token": the
+        // condition is for all of it.
+        let one_sentence = split_sentences(eff_text, 0).len() == 1;
+        if one_sentence && starts_with_word_ci(eff_text, "if") {
+            let gate = sub_state.steps[0].gate.clone();
+            for later in &mut sub_state.steps[1..] {
+                if later.gate.is_none() {
+                    later.gate.clone_from(&gate);
+                }
+            }
+        }
     }
     state.bind_counter = sub_state.bind_counter;
     let sub = EffectParse {
@@ -19547,7 +19532,9 @@ fn parse_delayed_trigger_sentence(
             || contains_word_ci(h, "them")
             || contains_word_ci(h, "those")
     });
-    let subj = if is_inline
+    let subj = if let Some(damaged) = damaged {
+        damaged
+    } else if is_inline
         && hdr_uses_it
         && let Some(r) = state.it()
     {
@@ -19557,6 +19544,18 @@ fn parse_delayed_trigger_sentence(
     };
 
     let mut trig = trig;
+    // "When that creature dies": only that one.
+    if !matches!(subj, Selector::None) {
+        trig.filter.watched_bound_object = true;
+        // Without "this turn" it waits as long as it takes (CR 603.7b).
+        let when = split_at_top_level_comma(trig_text).map_or(trig_text, |(hdr, _)| hdr);
+        if dur_inline.is_none() && !contains_word_ci(when, "this turn") {
+            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::NextThisTurn);
+        }
+        if trig.filter.object == Some(TriggerSubject::SelfObj) {
+            trig.filter.object = None;
+        }
+    }
     if trig.spell_delayed.is_none() {
         trig.spell_delayed = dur_inline.and_then(|d| match d {
             DelayedInlineDuration::ThisTurn => Some(magic_ir::SpellDelayedDuration::ThisTurn),
@@ -19571,7 +19570,6 @@ fn parse_delayed_trigger_sentence(
         Some(DelayedInlineTriggerSpec {
             duration: dur_inline.unwrap_or(DelayedInlineDuration::ThisTurn),
             sub_trigger_index: None,
-            bind_subject_as_watched: !matches!(subj, Selector::None),
         })
     } else {
         None
@@ -19597,8 +19595,35 @@ fn parse_delayed_trigger_sentence(
     true
 }
 
+/// "Is a Zombie", "has base power and toughness 4/4", and not "becomes" or "gains" (CR 611.2e).
+fn says_what_it_is(verb_and_on: &str) -> bool {
+    let first = verb_and_on.split_whitespace().next().unwrap_or_default();
+    let is = ["is", "are", "has", "have"].iter().any(|v| eq_ci(first, v));
+    is && !contains_word_ci(verb_and_on, "gains") && !contains_word_ci(verb_and_on, "gain")
+}
+
+/// Whether one of these steps puts it onto the battlefield.
+fn put_there(steps: &[EffectStep], it: &Selector) -> bool {
+    let Selector::Binding { name } = it else {
+        return false;
+    };
+    let mut named = steps.iter().filter(|s| s.bind_as.as_ref() == Some(name));
+    named.any(|s| {
+        matches!(
+            s.op,
+            EffectOp::Move {
+                to: Some(Zone::Battlefield),
+                ..
+            }
+        )
+    })
+}
+
 fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
     let low = hdr.trim().to_ascii_lowercase();
+    // The second one too: a spell cast in the first main phase doesn't wait for the next turn.
+    let any_main_phase = low == "at the beginning of your next main phase";
+    // "Your next ..." needn't be this turn. With a step, `ThisTurn` is the next time it comes.
     let (phase, scope, spell_delayed, next_turn) = if low == "at the beginning of the next end step"
         || low == "at the beginning of the end step"
     {
@@ -19608,13 +19633,18 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
             Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
-    } else if low == "at the beginning of your next end step"
-        || low == "at the beginning of that turn's end step"
-    {
+    } else if low == "at the beginning of that turn's end step" {
         (
             GamePhase::EndStep,
             Some(magic_ir::TriggerScope::ControllerTurn),
             None,
+            true,
+        )
+    } else if low == "at the beginning of your next end step" {
+        (
+            GamePhase::EndStep,
+            Some(magic_ir::TriggerScope::ControllerTurn),
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else if low == "at the beginning of the next turn's upkeep"
@@ -19638,12 +19668,13 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
             false,
         )
     } else if low == "at the beginning of your next first main phase"
+        || any_main_phase
         || low == "at the beginning of your next precombat main phase"
     {
         (
             GamePhase::Main1,
             Some(magic_ir::TriggerScope::ControllerTurn),
-            None,
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else if low == "at end of combat"
@@ -19660,7 +19691,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
         (
             GamePhase::BeginCombat,
             Some(magic_ir::TriggerScope::ControllerTurn),
-            None,
+            Some(magic_ir::SpellDelayedDuration::ThisTurn),
             false,
         )
     } else {
@@ -19669,7 +19700,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
     let filter = EventFilter {
         detail: Some(EventDetail::Phase {
             phase: Some(phase),
-            any_main_phase: false,
+            any_main_phase,
             enchanted_controller_upkeep: false,
             enchanted_player_upkeep: false,
             enchanted_opponent_end_step: false,
@@ -23967,7 +23998,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24032,7 +24062,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24068,7 +24097,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24115,7 +24143,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24150,7 +24177,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24191,7 +24217,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24232,7 +24257,6 @@ fn parse_extra_precon_ops(
                         next_creature_enters_with_plus_counters: Some(Box::new(Amount::Const {
                             n,
                         })),
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24302,7 +24326,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24337,7 +24360,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: true,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24375,7 +24397,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: Some(n),
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -24435,7 +24456,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: Some(Box::new(cond)),
                         next_spell_cascade: None,
@@ -24486,7 +24506,6 @@ fn parse_extra_precon_ops(
                             attack_tax_until_your_next_turn: None,
                             next_spell_cost_reduction_generic: Some(Box::new(final_amt)),
                             next_creature_enters_with_plus_counters: None,
-                            next_main_phase_add_mana: None,
                             double_tokens_this_turn: false,
                             flash_cast_condition: None,
                             next_spell_cascade: None,
@@ -24525,7 +24544,6 @@ fn parse_extra_precon_ops(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,
@@ -25150,6 +25168,7 @@ fn make_empty_animate(duration: Duration) -> EffectOp {
         choose_creature_type: false,
         choose_basic_land_type: false,
         choose_color: None,
+        as_it_enters: false,
     }
 }
 
@@ -26960,7 +26979,6 @@ fn parse_sentences_into(
                         attack_tax_until_your_next_turn: None,
                         next_spell_cost_reduction_generic: None,
                         next_creature_enters_with_plus_counters: None,
-                        next_main_phase_add_mana: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         next_spell_cascade: None,

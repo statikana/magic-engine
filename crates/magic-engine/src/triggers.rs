@@ -1077,6 +1077,12 @@ fn collect_trigger_candidates(
         {
             continue;
         }
+        // "That turn's end step": not the one of the turn before it.
+        if let DelayedExpiry::NextUpkeep { min_turn, .. } = dt.expiry
+            && state.turn_number() < min_turn
+        {
+            continue;
+        }
         let src_id = dt.source_object.unwrap_or(NONE_OBJECT_ID);
         let src_lki = dt.source_lki.clone().unwrap_or_else(|| {
             let card = state.db().get(dt.source_card);
@@ -1666,9 +1672,10 @@ fn extract_matching_subevents(
                 for att in attackers {
                     let def_pid = match att.target {
                         AttackTarget::Player { id } => Some(id),
-                        AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => {
-                            state.object(id).map(|o| o.controller)
-                        }
+                        AttackTarget::Planeswalker { id } => state.object(id).map(|o| o.controller),
+                        AttackTarget::Battle { id } => state
+                            .object(id)
+                            .map(|o| crate::combat::protector(state, id, o.controller)),
                     };
                     // "Attacks a player", and not a planeswalker of theirs.
                     let a_player = matches!(att.target, AttackTarget::Player { .. });
@@ -1705,6 +1712,7 @@ fn extract_matching_subevents(
                     out.push(MatchedSubEvent {
                         event_object: Some(b.attacker),
                         event_player: Some(*defender),
+                        defending_player: Some(*defender),
                         blocker_attacker: Some(b.blocker),
                         ..Default::default()
                     });
@@ -1723,6 +1731,7 @@ fn extract_matching_subevents(
                     out.push(MatchedSubEvent {
                         event_object: Some(b.attacker),
                         event_player: Some(*defender),
+                        defending_player: Some(*defender),
                         blocker_attacker: Some(b.blocker),
                         ..Default::default()
                     });
@@ -2975,7 +2984,7 @@ fn matches_event_filter_and_detail(
     // 5. `first_time_each_turn`, `nth_this_turn`, `nth_event_this_turn`
     if f.first_time_each_turn || f.nth_this_turn.is_some() || f.nth_event_this_turn.is_some() {
         let ordinal = turn_ordinal_for_event(state, ev_kind, sub, cand.source_ctrl);
-        if f.first_time_each_turn && ordinal != 1 {
+        if f.first_time_each_turn && !is_first_time(state, f, sub, ev_kind, ordinal) {
             return false;
         }
         if let Some(n) = f.nth_this_turn
@@ -3093,6 +3102,33 @@ fn matches_event_filter_and_detail(
     }
 
     true
+}
+
+/// "For the first time each turn" goes by what the event is about: "whenever this creature becomes the
+/// target" by that creature, "whenever you gain life" by the player.
+fn is_first_time(
+    state: &GameState,
+    f: &EventFilter,
+    sub: &MatchedSubEvent,
+    ev_kind: &crate::events::AtomicEventKind,
+    ordinal: u16,
+) -> bool {
+    use crate::events::AtomicEventKind as AE;
+    let turn = state.turn_history();
+    match (&f.object, ev_kind, sub.event_object) {
+        // This one is written down only once everything has looked at it.
+        (Some(TriggerSubject::SelfObj), AE::BecomesTarget { .. }, Some(it)) => {
+            !turn.targeted_by_this_turn.iter().any(|(_, o)| *o == it)
+        }
+        // And this one before.
+        (Some(TriggerSubject::SelfObj), AE::AttackDeclared { .. }, Some(it)) => {
+            let attacks = turn.creatures_attacked_this_turn.iter();
+            attacks.filter(|(_, o)| *o == it).count() == 1
+        }
+        // "One or more land cards": `record_pending_trigger` knows whether it was one of those.
+        (Some(TriggerSubject::Filter { .. }), ..) => true,
+        _ => ordinal == 1,
+    }
 }
 
 fn turn_ordinal_for_event(
@@ -3749,6 +3785,7 @@ fn matches_event_detail(
         } => {
             let eff_phase = sub.event_phase.unwrap_or_else(|| state.phase());
             if let Some(req_p) = phase
+                && !*any_main_phase
                 && eff_phase != *req_p
             {
                 return false;
@@ -4365,7 +4402,9 @@ fn record_pending_trigger(
         origin,
         is_do_this_once: false,
     };
-    if is_only_once && state.triggered_once_this_turn().contains(&opt_key) {
+    let first_only = alt.filter.first_time_each_turn
+        && matches!(alt.filter.object, Some(TriggerSubject::Filter { .. }));
+    if (is_only_once || first_only) && state.triggered_once_this_turn().contains(&opt_key) {
         return false;
     }
 
@@ -4389,7 +4428,7 @@ fn record_pending_trigger(
     }
 
     // Now commit state mutations (once-per-turn, one_or_more batch key, one-shot delayed expiry).
-    if is_only_once {
+    if is_only_once || first_only {
         state.triggered_once_this_turn_mut().push(opt_key);
     }
     if let Some(key) = batch {
@@ -6385,6 +6424,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -6475,6 +6515,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -6860,6 +6901,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -6887,6 +6929,7 @@ mod tests {
                         extra_token: None,
                         extra_token_matching_count: false,
                         trigger_source_attached_to: false,
+                        by_effects_only: false,
                     },
                     condition: None,
                 },
@@ -8014,6 +8057,7 @@ mod tests {
                         with: ReplacementWith::ZoneChange {
                             mod_spec: Box::new(ZoneChangeMod {
                                 to: Some(Zone::Exile),
+                                linked: true,
                                 ..Default::default()
                             }),
                         },

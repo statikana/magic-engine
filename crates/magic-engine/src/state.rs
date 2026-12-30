@@ -436,6 +436,10 @@ pub struct RareObjectState {
     pub kicked_tags: SmallVec<[String; 2]>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
+    /// When it last transformed: the ids the next thing on the stack and the next delayed trigger got
+    /// after that (CR 701.27g).
+    #[serde(default)]
+    pub transformed_before: Option<(StackItemId, u32)>,
 }
 
 impl RareObjectState {
@@ -493,6 +497,7 @@ impl RareObjectState {
             && self.kicked_tags.is_empty()
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
+            && self.transformed_before.is_none()
     }
 }
 
@@ -1186,12 +1191,16 @@ pub enum PendingReplacementPrompt {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReplacementAccumulatedMods {
     pub skipped: bool,
+    /// It's a cost or what the game itself does, and no effect (CR 118, 703).
+    pub no_effect: bool,
     pub execute_instead: Option<Vec<EffectStep>>,
     pub shuffle_into_library: bool,
     pub enter_tapped: Option<bool>,
     pub enters_prepared: bool,
     pub becomes_day_if_neither: bool,
     pub exile_with_counter: Option<CounterId>,
+    /// Whose ability exiles it, if another one of that asks (CR 614.14).
+    pub exiled_by: Option<ObjectId>,
     pub extra_counters: SmallVec<[(CounterId, u32); 2]>,
     pub extra_tokens: Vec<(TokenSpec, u32)>,
     pub replace_tokens: Vec<(TokenSpec, u32)>,
@@ -1736,7 +1745,8 @@ pub struct CombatState {
     pub bands: Vec<Vec<ObjectId>>,
     pub first_strike_dealt: bool,
     pub combat_damage_dealt: bool,
-    pub attacked_this_combat: Vec<ObjectId>,
+    /// What stopped attacking in this combat, and which player it was attacking (CR 508.5).
+    pub no_longer_attacking: Vec<(ObjectId, PlayerId)>,
     pub attackers_declared: bool,
     pub declared_blockers_players: Vec<PlayerId>,
     pub blocked_attackers: Vec<ObjectId>,
@@ -1807,7 +1817,6 @@ pub struct RareTurnState {
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
     pub regeneration_shields: Vec<(ObjectId, u16)>,
     pub pending_delayed_next_spell_copies: Vec<DelayedSpellCopyGrant>,
-    pub pending_next_main_phase_mana: Vec<(PlayerId, ManaColor, u32)>,
     pub must_attack_next_combat: Vec<ObjectId>,
     pub must_attack_player_this_turn: Vec<(ObjectId, PlayerId)>,
     pub timed_copiable_backups: Vec<TimedCopiableBackup>,
@@ -1825,7 +1834,6 @@ impl RareTurnState {
             && self.cant_be_regenerated_this_turn.is_empty()
             && self.regeneration_shields.is_empty()
             && self.pending_delayed_next_spell_copies.is_empty()
-            && self.pending_next_main_phase_mana.is_empty()
             && self.must_attack_next_combat.is_empty()
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
@@ -3502,6 +3510,12 @@ impl GameState {
         let ord = self.next_trigger_order;
         self.next_trigger_order += 1;
         ord
+    }
+
+    #[inline]
+    /// What the next thing on the stack and the next delayed trigger will be called: both only go up.
+    pub(crate) fn next_ids(&self) -> (StackItemId, u32) {
+        (StackItemId(self.next_stack_id), self.next_delayed_id)
     }
 
     #[inline]
@@ -5538,7 +5552,7 @@ mod tests {
             bands: Vec::new(),
             first_strike_dealt: true,
             combat_damage_dealt: false,
-            attacked_this_combat: vec![obj_id],
+            no_longer_attacking: vec![(obj_id, PlayerId(1))],
             attackers_declared: true,
             declared_blockers_players: vec![PlayerId(1)],
             blocked_attackers: Vec::new(),

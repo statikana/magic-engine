@@ -735,6 +735,7 @@ pub fn matches_lki_filter(
             }
             ObjectPredicate::SameNameAs { .. }
             | ObjectPredicate::NotSameNameAs { .. }
+            | ObjectPredicate::OtherThan { .. }
             | ObjectPredicate::SharesWith { .. } => {
                 let called = |name: &str| lki_matches_name(lki, name);
                 let was = Thing::Was(lki);
@@ -1913,6 +1914,7 @@ fn matches_object_predicate(
         ObjectPredicate::Named { name } => chars.matches_name(state, id, obj, eff_zone, name, ctx),
         ObjectPredicate::SameNameAs { .. }
         | ObjectPredicate::NotSameNameAs { .. }
+        | ObjectPredicate::OtherThan { .. }
         | ObjectPredicate::SharesWith { .. } => {
             let called = |name: &str| chars.matches_name(state, id, obj, eff_zone, name, ctx);
             things::compares(state, pred, Thing::Now(id), called, ctx) == Some(true)
