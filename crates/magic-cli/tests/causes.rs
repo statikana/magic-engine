@@ -166,11 +166,11 @@ fn each_creature_can_hit_itself() {
 /// Every creature type can be chosen, not the first few of the alphabet (CR 205.3m).
 #[test]
 fn any_creature_type_can_be_chosen() {
-    // Twenty types that come before "Bear" and "Zebra".
+    // Twenty types that come before "Zombie".
     let crowd: Vec<RawCardInput> = (0..20)
         .map(|i| {
             let mut c = creature(&format!("t_c{i}"), &format!("Test {i}"), "1", "");
-            c.type_line = format!("Creature — Aa{}", (b'a' + i) as char);
+            c.type_line = format!("Creature — {}", magic_ir::CREATURE_TYPES[i]);
             c
         })
         .collect();

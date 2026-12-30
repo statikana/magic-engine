@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use magic_ir::{AbilityDef, CardDef, Span, UnsupportedReason};
+use magic_ir::{AbilityDef, CardDef, Span, UnsupportedReason, is_in_the_rules};
 use serde_json::Value;
 
 use crate::compile_card;
@@ -18,9 +18,13 @@ use crate::input::{RawCardInput, get_card_faces, is_character_legend};
 use crate::intern::Interner;
 use crate::normalize::normalize_face;
 use crate::parser::card::{compile_quoted, unsupported_ability};
+use crate::parser::filter::singular_word;
 use crate::quoted;
 
 const NONSENSE: &str = "zorblax";
+/// And one where a subtype is, as if there were such a type: other nonsense isn't understood there,
+/// even when what's read is then forgotten.
+const NONSENSE_TYPE: &str = "Zorblax";
 
 /// What only repeats the text, or says where it is.
 const ECHOES: [&str; 9] = [
@@ -208,7 +212,9 @@ fn unread_in(text: &str, mut same: impl FnMut(&str) -> bool) -> Vec<Unread> {
             let unread = all.get(i).is_some_and(|&(b, e)| {
                 !label.contains(&b) && {
                     let (b, e) = (begin + b, begin + e);
-                    same(&format!("{}{NONSENSE}{}", &text[..b], &text[e..]))
+                    let mut without = |new: &str| same(&[&text[..b], new, &text[e..]].concat());
+                    without(NONSENSE)
+                        || is_in_the_rules(&singular_word(&text[b..e])) && without(NONSENSE_TYPE)
                 }
             });
             match (unread, run) {
@@ -322,8 +328,10 @@ pub(crate) fn find(
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
     let work = || {
+        let mut interner = interner.clone();
+        interner.note_made_up_subtype(NONSENSE_TYPE);
         let mut reader = Reader {
-            interner: interner.clone(),
+            interner,
             quotes: HashMap::new(),
         };
         let mut done = Vec::new();

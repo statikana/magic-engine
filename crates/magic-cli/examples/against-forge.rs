@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use magic_engine::{
-    Action, AttackTarget, ChoiceRequest, DecisionState, GameConfig, MatchSession, ObjectFlags,
-    ObjectId, PlayerId, TargetRef,
+    Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, MatchSession,
+    ObjectFlags, ObjectId, PlayerId, TargetRef,
 };
 use magic_ir::{CardDatabase, CardDefId, CardTypeMask, GamePhase, Zone};
 
@@ -248,6 +248,18 @@ fn start(
         let who = s.current_actor().unwrap();
         let a = if matches!(s.state().decision(), DecisionState::Mulligan) {
             Action::KeepHand
+        } else if let DecisionState::Prompt { .. } = s.state().decision() {
+            // It may begin on the battlefield (CR 103.6). It doesn't.
+            let no = |a: &Action| {
+                matches!(
+                    a,
+                    Action::Answer {
+                        answer: ChoiceAnswer::YesNo { value: false },
+                        ..
+                    }
+                )
+            };
+            s.legal_actions(who).into_iter().find(no).unwrap()
         } else {
             Action::PassPriority
         };

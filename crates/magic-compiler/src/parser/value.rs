@@ -12,7 +12,7 @@ use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokeniz
 use crate::parser::ParseCtx;
 use crate::parser::filter::{
     CursorExt, FilterOpts, ParserScope, parse_color_word, parse_mana_color_word,
-    parse_object_filter, parse_object_filter_exact, singular_subtype,
+    parse_object_filter, parse_object_filter_exact,
 };
 use crate::parser::it::{self, Need, Noun, Word};
 
@@ -1305,7 +1305,7 @@ fn parse_the_number_of(
         let _ = c.eat_ci("a") || c.eat_ci("an");
         let cp = ctx.interner.checkpoint();
         let tok = c.bump()?;
-        let Some(sub_name) = singular_subtype(tok.raw) else {
+        let Some(subtype) = ctx.interner.subtype_in_text(tok.raw) else {
             ctx.interner.rollback(cp);
             return None;
         };
@@ -1313,7 +1313,6 @@ fn parse_the_number_of(
             ctx.interner.rollback(cp);
             return None;
         }
-        let subtype = ctx.interner.intern_subtype(&sub_name);
         Some((
             Amount::OpponentsDealtCombatDamageBySelfOrSubtypeThisTurn { subtype },
             c.pos(),
@@ -3594,7 +3593,6 @@ fn _keep_unused_imports_referenced() {
         PlayerCounterScope::You,
         SpellsLastTurnMode::None,
         ZoneScopeWhose::You,
-        singular_subtype("Elves"),
         parse_mana_color_word("white"),
     );
 }

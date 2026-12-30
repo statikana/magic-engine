@@ -11,7 +11,7 @@ Scryfall oracle-cards.jsonl  --magic-compiler-->  card IR  --magic-ir-->  cards.
 **Only the compiler reads English.** The engine, the bindings and the AI work from the IR (`magic-ir`).
 
 - The engine never looks at a card's text or decides anything by its name. Names count only where the rules compare names (the legend rule, "a card named ..."). Renaming a card changes nothing, which is why tests can use made-up cards.
-- A card's IR depends on the card alone. What depends on the game stays symbolic (`Amount`, `PlayerRef`).
+- A card's IR depends on the card alone (and on joke cards' own types, below). What depends on the game stays symbolic (`Amount`, `PlayerRef`).
 - **Nothing is dropped silently.** Text the compiler can't read, or a keyword the engine doesn't play, becomes `AbilityDef::Unsupported`, and the card isn't `fully_supported`. With `allow_guided_fallback`, a table can still play such a card and carry out the text by hand; without it, the deck is refused.
 
 ### The compiler
@@ -25,6 +25,8 @@ Scryfall oracle-cards.jsonl  --magic-compiler-->  card IR  --magic-ir-->  cards.
 What a card gives to something else (a token's "Sacrifice this token: Add {C}", a quote handed out until end of turn, an emblem) stays text on the card. `quoted.rs` compiles each such text once into `CardDatabase::quoted`, and the engine looks it up when it's given. Treasure, Food and the other tokens known by name are in `NAMED_TOKENS`. A keyword that stands for a sentence, like prowess, is given together with its sentence. 
 
 **Where an ability works** (CR 113.6) is decided once the ability is read, in `works_in.rs`: from what it says, from what can only be paid or happen somewhere else, and from where it moves its own card. The parser doesn't have to think of it.
+
+**What is a subtype** is a list, `subtypes.rs` in `magic-ir` (CR 205.3), and not whatever is capitalized. The compiler takes a word for a subtype only when it's on it, or on the type line of a card compiled with it: joke cards have types the rules don't. The engine offers "choose a creature type" from the same list, and a changeling is everything on it. A new set can bring types the rules get later. They have to be added there, and a card that names one isn't automatic until then.
 
 **What "it" means** is decided in one place too, `parser/it.rs`. Everything the text speaks of goes on a list, with what it is and where it is by then: what the event is about, what the condition names, what the cost was paid with, targets, tokens, cards that were moved. "It", "that creature" and "them" are the last thing on it that the word fits and that this can be done to. If nothing fits, the card isn't automatic. `names.rs` keeps the names steps give to what they did something to.
 
@@ -57,7 +59,7 @@ None of them sees a word that's recognized and then simplified, or a part that's
 |---|---|---|
 | Continuous effects (CR 613) | `layers/` | Layer by layer, by timestamp unless one effect depends on another (613.8, `deps.rs`). The result is cached until something it read is marked as changed. With `--features verify-layer-cache`, every cached answer is compared with a fresh one |
 | Replacement and prevention (CR 614 to 616) | `replace.rs` | One pipeline for every event. Each effect applies once (614.5), in the order of 616.1: self-replacement, who controls it, copies, the rest. When several fit, the affected player chooses |
-| Triggers (CR 603) | `events.rs`, `triggers.rs` | From events, with a look back before a batch of changes, so creatures that die together see each other. Active player's first. What a trigger can ask about its event ("it", "that much", X) is one list, `EventKind::brings` in `magic-ir`, and the compiler reads it too. One event can be several times what a trigger waits for, or for "one or more" once, with how many (`occurrences`) |
+| Triggers (CR 603) | `events.rs`, `triggers.rs` | From events, with a look back before a batch of changes, so creatures that die together see each other. What enters together is told once all of it is there, so it sees each other too. Active player's first. What a trigger can ask about its event ("it", "that much", X) is one list, `EventKind::brings` in `magic-ir`, and the compiler reads it too. One event can be several times what a trigger waits for, or for "one or more" once, with how many (`occurrences`) |
 | State-based actions (CR 704) | `sba.rs` | Repeated until nothing changes, before triggers go on the stack |
 | What's legal | `legality.rs`, `targets.rs`, `costs.rs` | The same checks list the legal moves and refuse the illegal ones. "Can't" beats "can" (CR 101.2) |
 | Turns, combat, stack | `turn.rs`, `combat.rs`, `stack.rs` | What a resolving effect does is in `effects/`, step by step |

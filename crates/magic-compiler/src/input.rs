@@ -473,6 +473,24 @@ fn split_type_line(type_line: &str) -> (&str, &str) {
     (type_line, "")
 }
 
+/// The subtypes on a type line. Each is a word, but for "Time Lord" (CR 205.3b).
+pub fn printed_subtypes(type_line: &str) -> Vec<&str> {
+    const TWO_WORDS: &str = "Time Lord";
+    let (_, mut rest) = split_type_line(type_line);
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let first = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let two = rest.strip_prefix(TWO_WORDS);
+        let end = match two.is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+            true => TWO_WORDS.len(),
+            false => first,
+        };
+        out.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    out
+}
+
 fn is_ts_supertype_token(word: &str) -> bool {
     matches!(
         word,
@@ -510,7 +528,7 @@ fn parse_stat(opt: Option<&str>) -> Option<i32> {
 
 /// Builds typed [`Characteristics`] from a [`RawFaceInput`].
 pub fn build_characteristics(face: &RawFaceInput, interner: &mut Interner) -> Characteristics {
-    let (left, right) = split_type_line(&face.type_line);
+    let (left, _) = split_type_line(&face.type_line);
     let mut types = CardTypeMask::empty();
     let mut supertypes = SupertypeMask::empty();
     for word in left.split_whitespace() {
@@ -522,10 +540,8 @@ pub fn build_characteristics(face: &RawFaceInput, interner: &mut Interner) -> Ch
     }
 
     let mut subtypes: SmallVec<[SubtypeId; 3]> = SmallVec::new();
-    for st in right.split_whitespace() {
-        if !st.is_empty() {
-            subtypes.push(interner.intern_subtype(st));
-        }
+    for st in printed_subtypes(&face.type_line) {
+        subtypes.push(interner.intern_printed_subtype(st));
     }
 
     let colors = parse_color_mask(&face.colors);

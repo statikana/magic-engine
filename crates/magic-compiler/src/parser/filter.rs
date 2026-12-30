@@ -6,7 +6,7 @@ use magic_ir::{
 };
 use smallvec::{SmallVec, smallvec};
 
-use crate::intern::normalize_counter_name;
+use crate::intern::{Interner, normalize_counter_name};
 use crate::lexer::{ManaSymbolKind, Punct, Token, TokenCursor, TokenKind, tokenize};
 use crate::parser::ParseCtx;
 use crate::parser::it::{self, Need, Word};
@@ -410,8 +410,10 @@ fn irregular_singular(word: &str) -> Option<&'static str> {
         "Allies" => Some("Ally"),
         "Mercenaries" => Some("Mercenary"),
         "Heroes" => Some("Hero"),
+        "Oxen" => Some("Ox"),
+        "Pegasi" => Some("Pegasus"),
+        "Homunculi" => Some("Homunculus"),
         "Loci" => Some("Locus"),
-        "Octopuses" => Some("Octopus"),
         "Sorceries" => Some("Sorcery"),
         "sorceries" => Some("sorcery"),
         "Time Lords" => Some("Time Lord"),
@@ -434,6 +436,7 @@ pub fn singular_word(word: &str) -> String {
         || word.ends_with("shes")
         || word.ends_with("ches")
         || word.ends_with("xes")
+        || word.ends_with("uses")
     {
         return word[..word.len() - 2].to_string();
     }
@@ -443,28 +446,6 @@ pub fn singular_word(word: &str) -> String {
         return stem.to_string();
     }
     word.to_string()
-}
-
-pub fn singular_subtype(word: &str) -> Option<String> {
-    let trimmed = word.trim();
-    let first = trimmed.chars().next()?;
-    if !first.is_ascii_uppercase() {
-        return None;
-    }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphabetic() || matches!(c, '\'' | '’' | '-' | ' '))
-    {
-        return None;
-    }
-    if trimmed.eq_ignore_ascii_case("Time Lords") || trimmed.eq_ignore_ascii_case("Time Lord") {
-        return Some("Time Lord".to_string());
-    }
-    let s = singular_word(trimmed);
-    if !is_known_card_type_word(&s).is_empty() || !is_known_supertype_word(&s).is_empty() {
-        return None;
-    }
-    Some(s)
 }
 
 const NON_SUBTYPE_CAPITALIZED_WORDS: &[&str] = &[
@@ -528,17 +509,67 @@ const NON_SUBTYPE_CAPITALIZED_WORDS: &[&str] = &[
     "Such",
 ];
 
-fn is_capitalized_subtype_token(tok: &Token<'_>) -> bool {
-    matches!(tok.kind, TokenKind::Word(_))
-        && tok
-            .raw
+/// Whether a word on a type line that the rules don't have can stand for a type in a text too. A
+/// joke card has all sorts there: "The Biggest, Baddest, Nastiest,".
+pub fn can_be_a_subtype(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_uppercase())
+        && word
             .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase())
-        && !NON_SUBTYPE_CAPITALIZED_WORDS.contains(&tok.raw)
-        && is_known_card_type_word(tok.raw).is_empty()
-        && is_known_supertype_word(tok.raw).is_empty()
-        && parse_color_word(tok.raw).is_none()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '\'' | '-'))
+        && !NON_SUBTYPE_CAPITALIZED_WORDS.contains(&word)
+        && is_known_card_type_word(word).is_empty()
+        && is_known_supertype_word(word).is_empty()
+        && parse_color_word(word).is_none()
+}
+
+/// The subtype these tokens start with, and how many of them it takes: "Goblins", "Time Lord",
+/// "Assembly-Workers".
+fn subtype_ahead(tokens: &[Token<'_>], interner: &Interner) -> Option<(String, usize)> {
+    let word = |i: usize| match tokens.get(i)?.kind {
+        TokenKind::Word(_) => Some(tokens[i].raw),
+        _ => None,
+    };
+    let first = word(0)?;
+    if first == "Time" && word(1).is_some_and(|w| w == "Lord" || w == "Lords") {
+        return Some(("Time Lord".to_string(), 2));
+    }
+    if tokens.get(1).is_some_and(|t| t.is_punct(Punct::Hyphen))
+        && let Some(second) = word(2)
+        && let Some(name) = interner.subtype_named(&format!("{first}-{second}"))
+    {
+        return Some((name, 3));
+    }
+    Some((interner.subtype_named(first)?, 1))
+}
+
+/// Takes the subtype that comes next, if one does.
+fn eat_subtype(c: &mut TokenCursor<'_>, interner: &mut Interner) -> Option<SubtypeId> {
+    let (name, used) = subtype_ahead(c.remaining(), interner)?;
+    c.restore(c.pos() + used);
+    interner.subtype_in_text(&name)
+}
+
+/// The subtypes among these words, which are nothing but those and what's skipped. None if there's
+/// one that isn't.
+pub fn subtypes_among(
+    words: &str,
+    skip: impl Fn(&str) -> bool,
+    interner: &mut Interner,
+) -> Option<Vec<SubtypeId>> {
+    let mut out = Vec::new();
+    let mut words = words
+        .split_whitespace()
+        .map(|w| w.trim_matches(','))
+        .peekable();
+    while let Some(w) = words.next() {
+        let lord = |n: &&str| *n == "Lord" || *n == "Lords";
+        if w == "Time" && words.next_if(lord).is_some() {
+            out.push(interner.intern_subtype("Time Lord"));
+        } else if !w.is_empty() && !skip(w) {
+            out.push(interner.subtype_in_text(w)?);
+        }
+    }
+    Some(out)
 }
 
 /// Public entry point: parses an [`ObjectFilter`] prefix from `tokens`.
@@ -1399,13 +1430,6 @@ fn parse_prefix_modifiers(
                 if !c.eat_ci("non") || !c.eat_punct(Punct::Hyphen) {
                     return None;
                 }
-                if c.eat_words(&["Time", "Lord"]) || c.eat_words(&["Time", "Lords"]) {
-                    let id = ctx.interner.intern_subtype("Time Lord");
-                    if !filter.subtypes_none.contains(&id) {
-                        filter.subtypes_none.push(id);
-                    }
-                    return Some(());
-                }
                 let tok = c.peek()?;
                 if tok.eq_ci("outlaw") || tok.eq_ci("outlaws") {
                     c.bump();
@@ -1417,16 +1441,11 @@ fn parse_prefix_modifiers(
                     }
                     return Some(());
                 }
-                if is_capitalized_subtype_token(tok) {
-                    let s = singular_subtype(tok.raw)?;
-                    c.bump();
-                    let id = ctx.interner.intern_subtype(&s);
-                    if !filter.subtypes_none.contains(&id) {
-                        filter.subtypes_none.push(id);
-                    }
-                    return Some(());
+                let id = eat_subtype(c, ctx.interner)?;
+                if !filter.subtypes_none.contains(&id) {
+                    filter.subtypes_none.push(id);
                 }
-                None
+                Some(())
             })
             .is_some()
         {
@@ -1670,7 +1689,7 @@ fn parse_prefix_modifiers(
         if (tok.eq_ci("token") || tok.eq_ci("tokens"))
             && cur.peek_n(1).is_some_and(|n| {
                 !is_known_card_type_word(n.raw).is_empty()
-                    || is_capitalized_subtype_token(n)
+                    || subtype_ahead(&cur.remaining()[1..], ctx.interner).is_some()
                     || n.eq_ci("permanent")
                     || n.eq_ci("permanents")
             })
@@ -1683,7 +1702,7 @@ fn parse_prefix_modifiers(
         if (tok.eq_ci("commander") || tok.eq_ci("commanders"))
             && cur.peek_n(1).is_some_and(|n| {
                 !is_known_card_type_word(n.raw).is_empty()
-                    || is_capitalized_subtype_token(n)
+                    || subtype_ahead(&cur.remaining()[1..], ctx.interner).is_some()
                     || n.eq_ci("creature")
                     || n.eq_ci("creatures")
                     || n.eq_ci("spell")
@@ -1876,16 +1895,6 @@ pub fn parse_single_object_filter(
     let mut saw_head_noun = false;
 
     loop {
-        if cur.eat_words(&["Time", "Lord"]) || cur.eat_words(&["Time", "Lords"]) {
-            if !head_subtypes.is_empty() || !filter.subtypes_all.is_empty() {
-                ctx.interner.rollback(cp);
-                return None;
-            }
-            let id = ctx.interner.intern_subtype("Time Lord");
-            head_subtypes.push(id);
-            saw_head_noun = true;
-            continue;
-        }
         if cur.eat_words(&["Eldrazi", "Scion"]) || cur.eat_words(&["Eldrazi", "Scions"]) {
             if !head_subtypes.is_empty() || !filter.subtypes_all.is_empty() {
                 ctx.interner.rollback(cp);
@@ -1988,37 +1997,15 @@ pub fn parse_single_object_filter(
             continue;
         }
 
-        // Capitalized subtype(s), including hyphenated like "Assembly-Worker"
-        // TS `costs.ts:942` rejects >1 subtype token (only `Time Lord` and `Eldrazi Scion/Spawn` are multi-word).
-        if is_capitalized_subtype_token(tok) {
+        // TS `costs.ts:942` rejects >1 subtype (only `Eldrazi Scion/Spawn` is two).
+        if let Some(id) = eat_subtype(&mut cur, ctx.interner) {
             if !head_subtypes.is_empty() || !filter.subtypes_all.is_empty() {
                 ctx.interner.rollback(cp);
                 return None;
             }
-            if let Some(hyph) = cur.try_parse(|c| {
-                let left = c.bump()?;
-                if !c.eat_punct(Punct::Hyphen) {
-                    return None;
-                }
-                let right = c.bump()?;
-                if !is_capitalized_subtype_token(right) {
-                    return None;
-                }
-                let combined = format!("{}-{}", left.raw, singular_word(right.raw));
-                Some(combined)
-            }) {
-                let id = ctx.interner.intern_subtype(&hyph);
-                head_subtypes.push(id);
-                saw_head_noun = true;
-                continue;
-            }
-            if let Some(sub) = singular_subtype(tok.raw) {
-                cur.bump();
-                let id = ctx.interner.intern_subtype(&sub);
-                head_subtypes.push(id);
-                saw_head_noun = true;
-                continue;
-            }
+            head_subtypes.push(id);
+            saw_head_noun = true;
+            continue;
         }
 
         break;
@@ -3060,20 +3047,14 @@ fn parse_trailing_qualifiers(
             if !c.eat_words(&["except", "for"]) && !c.eat_ci("except") {
                 return None;
             }
-            let Some(first_sub) = c.peek().and_then(|tok| {
-                is_capitalized_subtype_token(tok)
-                    .then(|| singular_subtype(tok.raw))
-                    .flatten()
-            }) else {
+            let Some(first_id) = eat_subtype(c, ctx.interner) else {
                 ctx.interner.rollback(cp);
                 return None;
             };
-            c.bump();
-            let first_id = ctx.interner.intern_subtype(&first_sub);
             if !filter.subtypes_none.contains(&first_id) {
                 filter.subtypes_none.push(first_id);
             }
-            while let Some(next_sub) = c.try_parse(|tc| {
+            while let Some(id) = c.try_parse(|tc| {
                 let sep_ok = if tc.eat_comma_or_and_or() {
                     let _ = tc.eat_ci("and") || tc.eat_ci("or");
                     true
@@ -3083,17 +3064,8 @@ fn parse_trailing_qualifiers(
                 if !sep_ok {
                     return None;
                 }
-                let tok = tc.peek()?;
-                if is_capitalized_subtype_token(tok)
-                    && let Some(sub) = singular_subtype(tok.raw)
-                {
-                    tc.bump();
-                    Some(sub)
-                } else {
-                    None
-                }
+                eat_subtype(tc, ctx.interner)
             }) {
-                let id = ctx.interner.intern_subtype(&next_sub);
                 if !filter.subtypes_none.contains(&id) {
                     filter.subtypes_none.push(id);
                 }
@@ -3119,17 +3091,12 @@ fn parse_trailing_qualifiers(
                 return None;
             };
             let _ = c.eat_ci("a") || c.eat_ci("an");
-            let Some(first_sub) = c.peek().and_then(|tok| {
-                is_capitalized_subtype_token(tok)
-                    .then(|| singular_subtype(tok.raw))
-                    .flatten()
-            }) else {
+            let Some(first_id) = eat_subtype(c, ctx.interner) else {
                 ctx.interner.rollback(cp);
                 return None;
             };
-            c.bump();
-            let mut ids = vec![ctx.interner.intern_subtype(&first_sub)];
-            while let Some(next_sub) = c.try_parse(|tc| {
+            let mut ids = vec![first_id];
+            while let Some(id) = c.try_parse(|tc| {
                 let sep_ok = if tc.eat_comma_or_and_or() {
                     let _ = tc.eat_ci("and") || tc.eat_ci("or");
                     true
@@ -3140,17 +3107,9 @@ fn parse_trailing_qualifiers(
                     return None;
                 }
                 let _ = tc.eat_ci("a") || tc.eat_ci("an");
-                let tok = tc.peek()?;
-                if is_capitalized_subtype_token(tok)
-                    && let Some(sub) = singular_subtype(tok.raw)
-                {
-                    tc.bump();
-                    Some(sub)
-                } else {
-                    None
-                }
+                eat_subtype(tc, ctx.interner)
             }) {
-                ids.push(ctx.interner.intern_subtype(&next_sub));
+                ids.push(id);
             }
             if neg {
                 for id in ids {

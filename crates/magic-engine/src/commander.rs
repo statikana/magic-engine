@@ -675,15 +675,7 @@ fn is_time_lord_doctor(db: &CardDatabase, card: &CardDef) -> bool {
         && db
             .subtype_id("Time Lord")
             .is_some_and(|sid| ch.subtypes.contains(&sid));
-    // TS card compiler tokenizes type lines on spaces, exporting ["Time", "Lord", "Doctor"].
-    let is_split_tl_doc = ch.subtypes.len() == 3
-        && db
-            .subtype_id("Time")
-            .is_some_and(|sid| ch.subtypes.contains(&sid))
-        && db
-            .subtype_id("Lord")
-            .is_some_and(|sid| ch.subtypes.contains(&sid));
-    if !is_single_tl_doc && !is_split_tl_doc {
+    if !is_single_tl_doc {
         return false;
     }
     !card_keywords(db, card).any(|(n, _)| n.eq_ignore_ascii_case("changeling"))
@@ -2838,19 +2830,14 @@ mod tests {
     #[test]
     fn corpus_and_review_regressions_time_lord_grant_meld_and_utf8() {
         let mut bundle = make_cmd_db().to_bundle();
-        // Add space-split subtypes "Time" and "Lord" (mirrors TS export-ir-v2.ts), plus "Wizard".
-        let st_time = SubtypeId(bundle.tables.subtypes.len() as u16);
-        bundle.tables.subtypes.push("Time".into());
-        let st_lord = SubtypeId(bundle.tables.subtypes.len() as u16);
-        bundle.tables.subtypes.push("Lord".into());
         let st_wizard = SubtypeId(bundle.tables.subtypes.len() as u16);
         bundle.tables.subtypes.push("Wizard".into());
-        let st_doc = SubtypeId(7); // "Doctor" in make_cmd_db
+        let (st_lord, st_doc) = (SubtypeId(6), SubtypeId(7)); // "Time Lord", "Doctor" in make_cmd_db
 
         let base = bundle.cards.len() as u32;
-        // +0: Space-split Time Lord Doctor: subtypes ["Time", "Lord", "Doctor"]
+        // +0: Time Lord Doctor
         bundle.cards.push(CardDef {
-            oracle_id: "syn_split_tl_doc".into(),
+            oracle_id: "syn_tl_doc".into(),
             compiler_version: 46,
             text_hash: "syn0".into(),
             name: "Chrono Scholar".into(),
@@ -2863,15 +2850,15 @@ mod tests {
                     ColorMask::U,
                 );
                 f.characteristics.supertypes = SupertypeMask::LEGENDARY;
-                f.characteristics.subtypes = smallvec::smallvec![st_time, st_lord, st_doc];
+                f.characteristics.subtypes = smallvec::smallvec![st_lord, st_doc];
                 f
             }],
             fully_supported: true,
             not_planned: None,
         });
-        // +1: Space-split Time Lord Doctor with extra creature type ["Time", "Lord", "Doctor", "Wizard"] (must FAIL)
+        // +1: Time Lord Doctor with an extra creature type (must FAIL)
         bundle.cards.push(CardDef {
-            oracle_id: "syn_split_tl_doc_wiz".into(),
+            oracle_id: "syn_tl_doc_wiz".into(),
             compiler_version: 46,
             text_hash: "syn1".into(),
             name: "Chrono Mage".into(),
@@ -2884,8 +2871,7 @@ mod tests {
                     ColorMask::U,
                 );
                 f.characteristics.supertypes = SupertypeMask::LEGENDARY;
-                f.characteristics.subtypes =
-                    smallvec::smallvec![st_time, st_lord, st_doc, st_wizard];
+                f.characteristics.subtypes = smallvec::smallvec![st_lord, st_doc, st_wizard];
                 f
             }],
             fully_supported: true,
@@ -3117,7 +3103,7 @@ mod tests {
         let db = CardDatabase::from_bundle(bundle).unwrap();
         let doc_comp = db.get(CardDefId(11)).unwrap();
 
-        // 1. Space-split ["Time", "Lord", "Doctor"] pairs with Doctor's Companion; extra Wizard fails.
+        // 1. A Time Lord Doctor pairs with Doctor's Companion; extra Wizard fails.
         assert!(are_valid_commander_partners(
             &db,
             doc_comp,

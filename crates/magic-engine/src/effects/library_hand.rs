@@ -302,10 +302,13 @@ pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<StepEx
     let cards = top_cards(state, player, n);
     let gone = ask::which(state, player, About::Surveil, cards.clone(), 0..=n)?;
     let top = ask::order(state, player, About::OnTop, not_in(&cards, &gone))?;
-    for &id in &gone {
-        let moved = zones::move_object(state, id, Zone::Graveyard, Default::default(), None)?;
-        ask::settled(state, moved)?;
-    }
+    at_once(state, |state| {
+        for &id in &gone {
+            let moved = zones::move_object(state, id, Zone::Graveyard, Default::default(), None)?;
+            ask::settled(state, moved)?;
+        }
+        Ok(())
+    })?;
     zones::rearrange_library(state, player, &top, &top, &[])?;
     emit_event(
         state,
@@ -466,10 +469,13 @@ pub(crate) fn exec_search(
     let (stays, goes): (Vec<_>, Vec<_>) = found_for
         .into_iter()
         .partition(|(to, _)| to.zone == Zone::Library);
-    let mut moved = Vec::new();
-    for (to, ids) in goes {
-        moved.extend(put_found(state, step, chooser, &ids, to, spec, tapped)?);
-    }
+    let mut moved = at_once(state, |state| {
+        let mut moved = Vec::new();
+        for (to, ids) in goes {
+            moved.extend(put_found(state, step, chooser, &ids, to, spec, tapped)?);
+        }
+        Ok(moved)
+    })?;
     if shuffle_library {
         shuffle(state, searched_player)?;
     }
@@ -553,6 +559,17 @@ fn put_found(
         }
     }
     Ok(moved)
+}
+
+/// These cards move at the same time (CR 603.2c, 603.6a).
+fn at_once<R>(
+    state: &mut GameState,
+    moves: impl FnOnce(&mut GameState) -> Result<R, Stop>,
+) -> Result<R, Stop> {
+    crate::events::begin_simultaneous_batch(state, &[]);
+    let done = moves(state)?;
+    crate::events::end_batch_of_a_step(state);
+    Ok(done)
 }
 
 /// Puts one card somewhere, and "it" is that card from now on.
@@ -706,23 +723,29 @@ pub(crate) fn exec_dig(
             append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
     } else {
-        for id in kept {
-            let opts = MoveRawOptions {
-                enter_tapped: spec.keep_tapped,
-                ..wherever(state, id, to, player)
-            };
-            let now = put(state, step, id, to, opts)?;
-            if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
-                let cost = play.alternative_mana_cost.clone();
-                may_play(state, now, player, play.duration, cost);
+        at_once(state, |state| {
+            for id in kept {
+                let opts = MoveRawOptions {
+                    enter_tapped: spec.keep_tapped,
+                    ..wherever(state, id, to, player)
+                };
+                let now = put(state, step, id, to, opts)?;
+                if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
+                    let cost = play.alternative_mana_cost.clone();
+                    may_play(state, now, player, play.duration, cost);
+                }
             }
-        }
+            Ok(())
+        })?;
     }
     let random = spec.rest_random || spec.rest_order == Some(DigRestOrder::Random);
     if spec.rest_to_hand {
-        for id in rest {
-            place(state, id, Zone::Hand, for_player(whose))?;
-        }
+        at_once(state, |state| {
+            for id in rest {
+                place(state, id, Zone::Hand, for_player(whose))?;
+            }
+            Ok(())
+        })?;
     } else {
         put_rest(state, player, whose, spec.rest, rest, random)?;
     }
@@ -761,10 +784,12 @@ fn put_rest(
         DigRestTo::Graveyard => Zone::Graveyard,
         DigRestTo::Exile => Zone::Exile,
     };
-    for id in rest {
-        place(state, id, to, for_player(whose))?;
-    }
-    Ok(())
+    at_once(state, |state| {
+        for id in rest {
+            place(state, id, to, for_player(whose))?;
+        }
+        Ok(())
+    })
 }
 
 /// "Put one of them into your hand, one into your graveyard and one on the bottom."
@@ -938,14 +963,16 @@ fn put_the_rest(
     if to == Zone::Library {
         state.rng_mut().shuffle(&mut misses);
     }
-    for id in misses {
-        let opts = MoveRawOptions {
-            position,
-            ..Default::default()
-        };
-        place(state, id, to, opts)?;
-    }
-    Ok(())
+    at_once(state, |state| {
+        for id in misses {
+            let opts = MoveRawOptions {
+                position,
+                ..Default::default()
+            };
+            place(state, id, to, opts)?;
+        }
+        Ok(())
+    })
 }
 
 /// "You may cast that card without paying its mana cost. If you don't, put it into your hand. Put the
@@ -1082,9 +1109,12 @@ pub(crate) fn exec_pile_split(
         0 => (first, second),
         _ => (second, first),
     };
-    for id in picked {
-        put(state, step, id, spec.chosen_to, Default::default())?;
-    }
+    at_once(state, |state| {
+        for id in picked {
+            put(state, step, id, spec.chosen_to, Default::default())?;
+        }
+        Ok(())
+    })?;
     let whose = other.first().and_then(|&id| state.object(id));
     let whose = whose.map_or(you, |o| o.owner);
     put_rest(
@@ -1457,6 +1487,7 @@ pub(crate) fn exec_manifest_or_cloak(
     } else {
         None
     };
+    // One after the other (CR 701.40e, 701.58e).
     for id in cards {
         let fd = FaceDownSpec {
             kind,
@@ -1551,9 +1582,13 @@ pub(crate) fn exec_forage(
         sacrifice_these(state, step, one)?;
     } else {
         let about = About::Put(Zone::Exile);
-        for id in ask::which(state, player, about, cards, 3..=3)? {
-            place(state, id, Zone::Exile, Default::default())?;
-        }
+        let three = ask::which(state, player, about, cards, 3..=3)?;
+        at_once(state, |state| {
+            for id in three {
+                place(state, id, Zone::Exile, Default::default())?;
+            }
+            Ok(())
+        })?;
     }
     emit_event(state, AtomicEventKind::Forage { player });
     Ok(StepExecOutcome::Done)
@@ -1583,9 +1618,12 @@ pub(crate) fn exec_collect_evidence(
         left.retain(|id| !picked.contains(id));
     }
     let total_mv = worth(state, &picked);
-    for id in picked {
-        place(state, id, Zone::Exile, Default::default())?;
-    }
+    at_once(state, |state| {
+        for id in picked {
+            place(state, id, Zone::Exile, Default::default())?;
+        }
+        Ok(())
+    })?;
     emit_event(state, AtomicEventKind::CollectEvidence { player, total_mv });
     Ok(StepExecOutcome::Done)
 }

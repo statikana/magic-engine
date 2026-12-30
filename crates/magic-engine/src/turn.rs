@@ -262,10 +262,12 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
         return Ok(false);
     }
 
-    // All players kept & bottomed. Process PregameBeginOnBattlefield ("Leylines") in APNAP order.
+    // All players kept & bottomed. CR 103.6: the starting player, then the others in turn order,
+    // may each begin the game with such a card on the battlefield, one question for each card.
     let active = first_alive_from(state, state.active_player()).unwrap_or(PlayerId(0));
     state.set_active_player(active);
     let n = state.players().len();
+    let mut candidates = Vec::new();
     for offset in 0..n {
         let pid = PlayerId(((usize::from(active.0) + offset) % n) as u8);
         if state.player(pid).is_some_and(|p| p.lost) {
@@ -275,22 +277,59 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
             .player(pid)
             .map(|p| p.hand.clone())
             .unwrap_or_default();
-        for oid in hand_ids {
-            if object_has_pregame_begin_on_battlefield(state, oid) {
-                let _ = move_object(
-                    state,
-                    oid,
-                    Zone::Battlefield,
-                    MoveRawOptions {
-                        controller: Some(pid),
-                        ..Default::default()
-                    },
-                    None,
-                )?;
-            }
+        candidates.extend(
+            hand_ids
+                .into_iter()
+                .filter(|&oid| object_has_pregame_begin_on_battlefield(state, oid)),
+        );
+    }
+    prompt_or_start_turn_one(state, candidates, 0)
+}
+
+/// Asks about the next card still in its owner's hand, or starts turn 1 when none is left.
+fn prompt_or_start_turn_one(
+    state: &mut GameState,
+    candidates: Vec<ObjectId>,
+    mut idx: usize,
+) -> Result<bool, EngineError> {
+    while let Some(&oid) = candidates.get(idx) {
+        // Somebody who conceded in the middle isn't asked, and the card is gone.
+        let asked = state
+            .object(oid)
+            .filter(|o| o.zone == Zone::Hand)
+            .map(|o| o.owner)
+            .filter(|&owner| state.player(owner).is_some_and(|p| !p.lost));
+        if let Some(owner) = asked {
+            let name = state
+                .object(oid)
+                .and_then(|o| state.db().get(o.card_def))
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let prompt_id = state.allocate_prompt_id();
+            let req = ChoiceRequest::YesNo {
+                prompt_id,
+                label: format!("Begin the game with {name} on the battlefield?"),
+            };
+            state.set_decision(DecisionState::Prompt {
+                request: req.clone(),
+            });
+            state.set_pending_prompt(Some(PendingPromptContext {
+                prompt_id,
+                chooser: owner,
+                request: req,
+                owner: PromptOwner::Turn(TurnPromptKind::BeginOnBattlefield {
+                    candidates,
+                    next_idx: idx,
+                }),
+            }));
+            return Ok(false);
         }
+        idx += 1;
     }
 
+    // The starting player may have conceded while asked.
+    let active = first_alive_from(state, state.active_player()).unwrap_or(PlayerId(0));
+    state.set_active_player(active);
     state.set_turn_number(1);
     state.set_turn_serial(1);
     state.set_last_normal_turn_player(Some(active));
@@ -532,6 +571,17 @@ pub fn apply_concede(
                 PromptOwner::Turn(TurnPromptKind::UntapOptional { .. }) => {
                     return finish_untap_to_upkeep(state);
                 }
+                PromptOwner::Turn(TurnPromptKind::BeginOnBattlefield {
+                    candidates,
+                    next_idx,
+                }) => {
+                    // Still before turn 1, so nothing triggers; go on with the others.
+                    state.set_decision(DecisionState::Mulligan);
+                    prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
+                    return Ok(
+                        check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued)
+                    );
+                }
                 PromptOwner::Turn(TurnPromptKind::EndTurnMay) => {
                     return grant_priority_with_sba_and_triggers(state);
                 }
@@ -582,7 +632,7 @@ pub fn apply_concede(
                 let _ = advance_mulligan_or_start_turn_one(state)?;
             }
         }
-        return Ok(TurnAdvanceOutcome::Continued);
+        return Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued));
     }
 
     if state.pending_prompt().is_none()
@@ -702,6 +752,13 @@ pub fn resume_turn_prompt(
                 ));
             }
         }
+        TurnPromptKind::BeginOnBattlefield { .. } => {
+            if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
+                return Err(EngineError::IllegalAction(
+                    "expected YesNo for BeginOnBattlefield".into(),
+                ));
+            }
+        }
         TurnPromptKind::EndTurnMay => {
             if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
                 return Err(EngineError::IllegalAction(
@@ -801,6 +858,33 @@ pub fn resume_turn_prompt(
                 }
             }
             prompt_or_finish_optional_untaps(state, actor, candidates, next_idx + 1)
+        }
+        TurnPromptKind::BeginOnBattlefield {
+            candidates,
+            next_idx,
+        } => {
+            let ChoiceAnswer::YesNo { value } = answer else {
+                return Err(EngineError::IllegalAction(
+                    "expected YesNo for BeginOnBattlefield".into(),
+                ));
+            };
+            // CR 103.6: this is before the game, so nothing triggers (see `on_event`).
+            state.set_decision(DecisionState::Mulligan);
+            if value && let Some(&oid) = candidates.get(next_idx) {
+                let owner = state.object(oid).map_or(actor, |o| o.owner);
+                let _ = move_object(
+                    state,
+                    oid,
+                    Zone::Battlefield,
+                    MoveRawOptions {
+                        controller: Some(owner),
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+            }
+            prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
+            Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
         }
         TurnPromptKind::EndTurnMay => {
             let ChoiceAnswer::YesNo { value } = answer else {

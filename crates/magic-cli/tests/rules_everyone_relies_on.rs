@@ -4,7 +4,9 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::{Action, DecisionState, ObjectId};
+use std::sync::Arc;
+
+use magic_engine::{Action, ChoiceAnswer, ChoiceRequest, DecisionState, ObjectId, PlayerId};
 use magic_ir::GamePhase;
 use table::*;
 
@@ -522,8 +524,172 @@ fn the_first_upkeep_counts() {
          At the beginning of your upkeep, you gain 1 life.",
     );
     let mut t = Table::new(&[ley], &[&["t_ley"], &["t_ley"]]);
+    t.say(ChoiceAnswer::YesNo { value: true });
+    t.say(ChoiceAnswer::YesNo { value: true });
     t.main(1);
     assert_eq!(t.life(ME), 21);
+}
+
+/// A Leyline with nothing else on it.
+fn ley() -> magic_compiler::RawCardInput {
+    card(
+        "t_plain_ley",
+        "Test Plain Ley",
+        "{0}",
+        "Enchantment",
+        "If this card is in your opening hand, you may begin the game with it on the battlefield.",
+    )
+}
+
+/// Who is asked, and what.
+fn the_question(t: &Table) -> (PlayerId, String) {
+    let who = t.drv.session.current_actor().unwrap();
+    let DecisionState::Prompt {
+        request: ChoiceRequest::YesNo { label, .. },
+    } = t.drv.session.view_model(Some(who)).decision
+    else {
+        panic!("expected a yes or no, got {:?}", t.drv.decision());
+    };
+    (who, label)
+}
+
+/// CR 103.6: it's the owner's choice, once for each card.
+#[test]
+fn a_leyline_is_a_question() {
+    let mut t = Table::new(&[ley()], &[&["t_plain_ley"], &["t_plain_ley"]]);
+    assert!(matches!(t.drv.decision(), DecisionState::Prompt { .. }));
+    t.say(ChoiceAnswer::YesNo { value: true });
+    t.say(ChoiceAnswer::YesNo { value: false });
+    assert!(matches!(t.drv.decision(), DecisionState::Priority));
+    let first = t.drv.session.state().active_player();
+    let other = PlayerId(1 - first.0);
+    assert!(t.on_table(first, "t_plain_ley").is_some());
+    assert!(t.on_table(other, "t_plain_ley").is_none());
+    // The one left in hand is cast like any other card.
+    t.main(2);
+    t.play(other, "t_plain_ley", vec![]);
+    assert!(t.on_table(other, "t_plain_ley").is_some());
+}
+
+/// Two in one hand are two questions.
+#[test]
+fn two_leylines_are_two_questions() {
+    let mut t = Table::new(&[ley(), bear()], &[&["t_plain_ley"; 2], &["t_bear"]]);
+    let (who, _) = the_question(&t);
+    let def = t.def("t_plain_ley");
+    let state = t.drv.session.state();
+    let in_hand = (state.player(who).unwrap().hand.iter())
+        .filter(|&&o| state.object(o).unwrap().card_def == def)
+        .count();
+    assert!(in_hand >= 2, "a hand with several of them");
+    for i in 0..in_hand {
+        assert_eq!(the_question(&t).0, who, "question {i}");
+        t.say(ChoiceAnswer::YesNo { value: i == 0 });
+    }
+    assert!(matches!(t.drv.decision(), DecisionState::Priority));
+    assert_eq!(t.count(who, "t_plain_ley"), 1);
+}
+
+/// CR 103.6: the starting player takes all of theirs, then the others in turn order.
+#[test]
+fn the_starting_player_is_asked_first() {
+    let mut t = Table::new(
+        &[ley()],
+        &[&["t_plain_ley"], &["t_plain_ley"], &["t_plain_ley"]],
+    );
+    let first = t.drv.session.state().active_player();
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.push(the_question(&t).0);
+        t.say(ChoiceAnswer::YesNo { value: true });
+    }
+    let n = 3;
+    let order: Vec<PlayerId> = (0..n).map(|i| PlayerId((first.0 + i) % n)).collect();
+    assert_eq!(asked, order);
+}
+
+/// Somebody who concedes while asked takes the others' questions with them; the game goes on.
+#[test]
+fn conceding_while_asked() {
+    let mut t = Table::new(
+        &[ley()],
+        &[&["t_plain_ley"], &["t_plain_ley"], &["t_plain_ley"]],
+    );
+    let (who, _) = the_question(&t);
+    t.drv.step(who, Action::Concede).unwrap();
+    let (next, _) = the_question(&t);
+    assert_ne!(next, who);
+    t.say(ChoiceAnswer::YesNo { value: true });
+    let (last, _) = the_question(&t);
+    assert!(last != who && last != next);
+    // A player who isn't asked concedes: no question for them.
+    t.drv.step(last, Action::Concede).unwrap();
+    assert!(matches!(t.drv.decision(), DecisionState::GameOver { .. }));
+    assert_eq!(t.count(who, "t_plain_ley"), 0);
+}
+
+/// The one who conceded first was the starting player: the game starts with the next one.
+#[test]
+fn the_starting_player_concedes() {
+    let mut t = Table::new(
+        &[ley()],
+        &[&["t_plain_ley"], &["t_plain_ley"], &["t_plain_ley"]],
+    );
+    let (who, _) = the_question(&t);
+    t.drv.step(who, Action::Concede).unwrap();
+    t.say(ChoiceAnswer::YesNo { value: false });
+    t.say(ChoiceAnswer::YesNo { value: false });
+    assert!(matches!(t.drv.decision(), DecisionState::Priority));
+    assert_eq!(t.drv.session.state().turn_number(), 1);
+    assert_ne!(t.drv.session.state().active_player(), who);
+}
+
+/// Another player's view doesn't say which card is asked about, as it's still in their hand.
+#[test]
+fn the_others_dont_see_which_card() {
+    let t = Table::new(&[ley()], &[&["t_plain_ley"], &["t_plain_ley"]]);
+    let (who, label) = the_question(&t);
+    assert!(label.contains("Test Plain Ley"), "{label}");
+    let other = PlayerId(1 - who.0);
+    let seen = t.drv.session.view_model(Some(other));
+    let prompt = seen.prompt.expect("the question is shown");
+    assert!(prompt.is_redacted);
+    let ChoiceRequest::YesNo { label, .. } = &prompt.request else {
+        panic!("{:?}", prompt.request);
+    };
+    assert!(label.is_empty());
+    let DecisionState::Prompt {
+        request: ChoiceRequest::YesNo { label, .. },
+    } = &seen.decision
+    else {
+        panic!("{:?}", seen.decision);
+    };
+    assert!(label.is_empty());
+    // The one asked sees it.
+    let mine = t.drv.session.view_model(Some(who));
+    assert!(!mine.prompt.unwrap().is_redacted);
+}
+
+/// A game that's asking can be kept and picked up again.
+#[test]
+fn a_game_can_be_picked_up_while_asking() {
+    let mut t = Table::new(&[ley()], &[&["t_plain_ley"], &["t_plain_ley"]]);
+    t.say(ChoiceAnswer::YesNo { value: true });
+    let log = t.drv.session.replay_log().clone();
+    let mut again = magic_engine::MatchSession::from_replay(Arc::clone(&t.db), log).unwrap();
+    assert_eq!(again.current_actor(), t.drv.session.current_actor());
+    let who = again.current_actor().unwrap();
+    let yes = ChoiceAnswer::YesNo { value: true };
+    let say = again
+        .legal_actions(who)
+        .into_iter()
+        .find(|a| matches!(a, Action::Answer { answer, .. } if *answer == yes))
+        .expect("it still asks");
+    again.apply_action(who, say).unwrap();
+    assert!(matches!(
+        again.decision_info().state_kind,
+        magic_engine::DecisionKind::Priority
+    ));
 }
 
 /// "Can't draw more than one card each turn": the first of three is drawn, on any turn.

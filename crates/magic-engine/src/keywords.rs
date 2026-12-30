@@ -1,8 +1,9 @@
 use magic_ir::{
-    AbilityDef, ActivatedAbility, ActivatorWho, Affected, CardDatabase, CardTypeMask, ColorMask,
-    CombatRuleSpec, EffectOp, EffectStep, KeywordAbility, KeywordDef, KeywordId, ObjectFilter,
-    ProtectionAttachmentExemption, RelativeControl, RestrictionKind, SelectionMod, Selector,
-    StaticBody, SupertypeMask, TargetKind, TargetSpec, Timing, Zone, ZoneMask,
+    AbilityDef, ActivatedAbility, ActivatorWho, Affected, CREATURE_TYPES, CardDatabase,
+    CardTypeMask, ColorMask, CombatRuleSpec, EffectOp, EffectStep, KeywordAbility, KeywordDef,
+    KeywordId, ObjectFilter, ProtectionAttachmentExemption, RelativeControl, RestrictionKind,
+    SelectionMod, Selector, StaticBody, SupertypeMask, TargetKind, TargetSpec, Timing, Zone,
+    ZoneMask,
 };
 
 use crate::action::TargetRef;
@@ -1559,18 +1560,11 @@ fn protection_subtype_matches(
     subtypes: &[magic_ir::SubtypeId],
     has_all_creature_types: bool,
 ) -> bool {
-    if has_all_creature_types && !crate::faces::is_non_creature_subtype(q) {
-        let non_creature_match = q
-            .strip_suffix('s')
-            .is_some_and(crate::faces::is_non_creature_subtype);
-        if !non_creature_match {
-            return true;
-        }
-    }
-    subtypes.iter().any(|&sid| {
-        db.subtype_name(sid)
-            .is_some_and(|s| singular_subtype_matches(&s.to_ascii_lowercase(), q))
-    })
+    let is_q = |s: &str| singular_subtype_matches(&s.to_ascii_lowercase(), q);
+    has_all_creature_types && CREATURE_TYPES.iter().any(|s| is_q(s))
+        || subtypes
+            .iter()
+            .any(|&sid| db.subtype_name(sid).is_some_and(is_q))
 }
 
 fn counter_id_ci(db: &CardDatabase, name: &str) -> Option<magic_ir::CounterId> {
