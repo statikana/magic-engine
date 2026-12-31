@@ -667,6 +667,7 @@ bitflags! {
         const ACTIVATE_AS_THOUGH_HASTE     = 1 << 6;
         const MAY_LOOK_AT_EXILED_WITH_SELF = 1 << 7;
         const KEYWORDS_IN_GRAVEYARD        = 1 << 8;
+        const KEYWORDS_IN_HAND             = 1 << 9;
     }
 }
 
@@ -682,6 +683,7 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
         }
         magic_ir::StaticBody::AltCastPermission { .. } => StaticPresenceFlags::ALT_CAST_PERMISSION,
         magic_ir::StaticBody::GrantHandForetell { .. } => StaticPresenceFlags::GRANT_HAND_FORETELL,
+        magic_ir::StaticBody::GrantHandKeyword { .. } => StaticPresenceFlags::KEYWORDS_IN_HAND,
         magic_ir::StaticBody::CantActivateAbilities { .. } => {
             StaticPresenceFlags::CANT_ACTIVATE_ABILITIES
         }
@@ -1698,6 +1700,8 @@ pub enum SbaPromptKind {
         commander: ObjectId,
         from_zone: Zone,
     },
+    /// Whether to reveal it for its miracle cost.
+    Miracle { card: ObjectId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2369,6 +2373,8 @@ pub struct GameStateSnapshot {
     pub pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
     #[serde(default)]
     pub mana_to_choose: Vec<ManaToChoose>,
+    #[serde(default)]
+    pub miracles: Vec<crate::miracle::Miracle>,
     pub stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pub pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     pub triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2451,6 +2457,7 @@ pub struct GameState {
     delayed_triggers: Vec<crate::triggers::DelayedTriggerEntry>,
     pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
     mana_to_choose: Vec<ManaToChoose>,
+    miracles: Vec<crate::miracle::Miracle>,
     stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2530,6 +2537,7 @@ impl Clone for GameState {
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
             mana_to_choose: self.mana_to_choose.clone(),
+            miracles: self.miracles.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -2698,6 +2706,7 @@ impl GameState {
             delayed_triggers: Vec::new(),
             pending_reflexive_triggers: Vec::new(),
             mana_to_choose: Vec::new(),
+            miracles: Vec::new(),
             stack_trigger_meta: Vec::new(),
             pending_trigger_order: None,
             triggered_once_this_turn: Vec::new(),
@@ -3489,6 +3498,14 @@ impl GameState {
         &mut self.mana_to_choose
     }
 
+    pub fn miracles(&self) -> &[crate::miracle::Miracle] {
+        &self.miracles
+    }
+
+    pub(crate) fn miracles_mut(&mut self) -> &mut Vec<crate::miracle::Miracle> {
+        &mut self.miracles
+    }
+
     pub fn pending_reflexive_triggers(&self) -> &[crate::triggers::PendingReflexiveTrigger] {
         &self.pending_reflexive_triggers
     }
@@ -4022,6 +4039,7 @@ impl GameState {
             && self.resolution_vms.is_empty()
             && self.pending_triggers.is_empty()
             && self.pending_reflexive_triggers.is_empty()
+            && self.miracles.is_empty()
             && self.pending_prompt.is_none()
             && self.pending_replacement.is_none()
             && self.pending_replacement_resume.is_none()
@@ -4274,6 +4292,7 @@ impl GameState {
                     SbaPromptKind::CommanderReturn { commander, .. } => {
                         push_oid(&mut keep, *commander);
                     }
+                    SbaPromptKind::Miracle { card } => push_oid(&mut keep, *card),
                 },
                 PromptOwner::Turn(tp) => match tp {
                     TurnPromptKind::CleanupDiscard { picked, .. } => {
@@ -4720,6 +4739,7 @@ impl GameState {
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
             mana_to_choose: self.mana_to_choose.clone(),
+            miracles: self.miracles.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -4796,6 +4816,7 @@ impl GameState {
             delayed_triggers: snap.delayed_triggers,
             pending_reflexive_triggers: snap.pending_reflexive_triggers,
             mana_to_choose: snap.mana_to_choose,
+            miracles: snap.miracles,
             stack_trigger_meta: snap.stack_trigger_meta,
             pending_trigger_order: snap.pending_trigger_order,
             triggered_once_this_turn: snap.triggered_once_this_turn,

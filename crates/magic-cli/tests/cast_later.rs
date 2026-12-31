@@ -4,7 +4,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId, SpecialActionKind};
+use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId, SpecialActionKind, TargetRef};
 use magic_ir::GamePhase;
 use table::*;
 
@@ -277,4 +277,182 @@ fn ninjutsu() {
         t.drv.session.state().phase() == GamePhase::Main2
     });
     assert_eq!(t.life(THEM), theirs - 3);
+}
+
+/// These from my hand on top of my library, the first one at the very top.
+fn on_top(t: &mut Table, ids: &[&str]) {
+    for id in ids.iter().rev() {
+        t.cast(ME, "t_top", vec![]);
+        t.settle();
+        let id = t.in_hand(ME, id);
+        t.say(ChoiceAnswer::PickObject { id });
+        t.finish();
+    }
+}
+
+fn top() -> RawCardInput {
+    let text = "Put a card from your hand on top of your library.";
+    free("t_top", "Instant", text)
+}
+
+fn some_mana() -> RawCardInput {
+    free("t_mana", "Sorcery", "Add {C}{C}{C}.")
+}
+
+fn draw_a_card() -> RawCardInput {
+    free("t_draw", "Sorcery", "Draw a card.")
+}
+
+/// Revealed or not, as the player likes. Only the player is asked, and nobody else hears about it.
+#[test]
+fn a_miracle_is_cast_as_it_is_drawn() {
+    let it = dear("t_it", "Sorcery", "You gain 4 life.\nMiracle {0}");
+    for take in [true, false] {
+        let cards = [bear(), top(), it.clone(), draw_a_card()];
+        let hand = ["t_draw", "t_top", "t_it"];
+        let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+        t.main(1);
+        on_top(&mut t, &["t_it"]);
+        t.cast(ME, "t_draw", vec![]);
+        go_on(&mut t, take, |t| {
+            matches!(t.drv.decision(), DecisionState::Prompt { .. })
+        });
+        assert_eq!(t.drv.session.current_actor(), Some(ME));
+        let asked = |who| {
+            let view = t.drv.session.view_model(Some(who));
+            serde_json::to_string(&view.prompt).unwrap()
+        };
+        assert!(asked(ME).contains("Test t_it"));
+        assert!(!asked(magic_engine::PlayerId(1)).contains("Test t_it"));
+        go_on(&mut t, take, quiet);
+        assert_eq!(t.life(ME), if take { 24 } else { 20 });
+        assert_eq!(t.in_graveyard(ME, "t_it").is_none(), !take);
+    }
+}
+
+#[test]
+fn a_miracle_is_the_first_card_of_the_turn() {
+    let it = dear("t_it", "Sorcery", "You gain 4 life.\nMiracle {0}");
+    let two = free("t_draw", "Sorcery", "Draw two cards.");
+    let mut t = Table::new(
+        &[bear(), top(), it, two],
+        &[&["t_draw", "t_top", "t_top", "t_bear", "t_it"], &["t_bear"]],
+    );
+    t.main(1);
+    on_top(&mut t, &["t_bear", "t_it"]);
+    t.cast(ME, "t_draw", vec![]);
+    go_on(&mut t, true, quiet);
+    assert_eq!(t.life(ME), 20);
+}
+
+/// The draw of the turn is a draw like any other.
+#[test]
+fn a_miracle_in_the_draw_step() {
+    let it = dear("t_it", "Sorcery", "You gain 4 life.\nMiracle {0}");
+    let mut t = Table::new(&[bear(), top(), it], &[&["t_top", "t_it"], &["t_bear"]]);
+    t.main(2);
+    while t.drv.session.current_actor() != Some(ME) {
+        t.drv.pass_priority();
+    }
+    on_top(&mut t, &["t_it"]);
+    go_on(&mut t, true, |t| {
+        t.drv.session.state().turn_number() == 3
+            && t.drv.session.state().phase() == GamePhase::Main1
+    });
+    assert_eq!(t.life(ME), 24);
+}
+
+#[test]
+fn x_is_chosen_for_a_miracle() {
+    let it = RawCardInput {
+        mana_cost: "{X}{9}".into(),
+        ..free("t_it", "Sorcery", "You gain X life.\nMiracle {X}")
+    };
+    let land = some_mana();
+    let cards = [bear(), top(), it, draw_a_card(), land];
+    let hand = ["t_draw", "t_mana", "t_top", "t_it"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    on_top(&mut t, &["t_it"]);
+    t.play(ME, "t_mana", vec![]);
+    t.cast(ME, "t_draw", vec![]);
+    go_on(&mut t, true, quiet);
+    assert!(t.in_graveyard(ME, "t_it").is_some());
+}
+
+/// "Each creature card in your hand has miracle", for less than it says on it.
+#[test]
+fn a_miracle_that_is_given() {
+    let gives = free(
+        "t_gives",
+        "Enchantment",
+        "Each creature card in your hand has miracle. Its miracle cost is equal to its mana cost reduced by {4}.",
+    );
+    let it = RawCardInput {
+        mana_cost: "{4}".into(),
+        ..free("t_it", "Creature — Bear", "")
+    };
+    let cards = [bear(), top(), it, draw_a_card(), gives];
+    let hand = ["t_draw", "t_gives", "t_top", "t_it"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    on_top(&mut t, &["t_it"]);
+    t.play(ME, "t_gives", vec![]);
+    t.cast(ME, "t_draw", vec![]);
+    go_on(&mut t, true, quiet);
+    assert!(t.on_table(ME, "t_it").is_some());
+}
+
+#[test]
+fn foretell_that_is_given() {
+    let gives = free(
+        "t_gives",
+        "Enchantment",
+        "Each nonland card in your hand without foretell has foretell. Its foretell cost is equal to its mana cost reduced by {2}.",
+    );
+    let mut t = Table::new(
+        &[bear(), gives, some_mana()],
+        &[&["t_gives", "t_bear", "t_mana"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_mana", vec![]);
+    t.play(ME, "t_gives", vec![]);
+    let foretell = |a: &Action| {
+        let Action::SpecialAction { kind } = a else {
+            return false;
+        };
+        matches!(kind, SpecialActionKind::Foretell { .. })
+    };
+    t.drv.advance_to(1, GamePhase::Main1, 4);
+    assert!(t.drv.session.legal_actions(ME).iter().any(foretell));
+}
+
+/// "To target player and each creature that player controls": as much to each of them.
+#[test]
+fn as_much_to_everything_of_theirs() {
+    let wave = free(
+        "t_wave",
+        "Sorcery",
+        "This spell deals 2 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.",
+    );
+    let small = free("t_small", "Creature — Bear", "Flash");
+    let small = RawCardInput {
+        toughness: Some("2".into()),
+        ..small
+    };
+    let mut t = Table::new(
+        &[bear(), wave, small],
+        &[&["t_wave", "t_small"], &["t_small"]],
+    );
+    t.main(1);
+    t.play(ME, "t_small", vec![]);
+    t.drv.pass_priority();
+    let them = magic_engine::PlayerId(1);
+    t.play(them, "t_small", vec![]);
+    t.main(1);
+    t.cast(ME, "t_wave", vec![TargetRef::Player { id: them }]);
+    go_on(&mut t, true, quiet);
+    assert_eq!(t.life(them), 18);
+    assert!(t.on_table(them, "t_small").is_none());
+    assert!(t.on_table(ME, "t_small").is_some());
 }

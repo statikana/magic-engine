@@ -1192,8 +1192,8 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
         }
         AtomicEventKind::DrawCard {
             player,
+            object,
             in_own_draw_step_ordinal,
-            ..
         } => {
             let th = state.turn_history_mut();
             TurnEventHistory::add_u16(&mut th.cards_drawn_this_turn, *player, 1);
@@ -1205,6 +1205,12 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                 if in_own_draw_step_ordinal.is_some() {
                     p.draw_step_draws_this_turn = p.draw_step_draws_this_turn.saturating_add(1);
                 }
+            }
+            if state
+                .player(*player)
+                .is_some_and(|p| p.cards_drawn_this_turn == 1)
+            {
+                crate::miracle::drawn(state, *player, *object);
             }
         }
         AtomicEventKind::Cast {

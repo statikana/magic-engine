@@ -48,7 +48,6 @@ const NOT_PLAYED: &[&str] = &[
     "storied",
     "encore",
     "reconfigure",
-    "miracle",
     "mutate",
     "impending",
 ];
@@ -598,6 +597,7 @@ const NOT_GIVEN: &[&str] = &[
     "mayhem",
     "suspend",
     "madness",
+    "miracle",
     "ninjutsu",
     "commander ninjutsu",
 ];

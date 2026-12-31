@@ -14362,6 +14362,27 @@ fn parse_damage_or_object_predicate(
                     state.rollback(mark_dual, ctx);
                 }
 
+                // "deals 4 damage to target player and each creature that player controls": as much to both.
+                if let Some(to) = strip_prefix_word_ci(rest, "to")
+                    && let Some(at) = find_word_ci(to, " and each ")
+                    && ["target player", "target opponent", "that player", "you"]
+                        .iter()
+                        .any(|who| strip_prefix_word_ci(to, who).is_some())
+                {
+                    let before = state.mark(ctx);
+                    let itself = matches!(src_sel, Selector::SelfObj) && eq_ci(src_raw, "it");
+                    let source = if itself { "~" } else { src_raw };
+                    let (first, second) = (to[..at].trim(), to[at + " and ".len()..].trim());
+                    let both = [first, second].iter().all(|to| {
+                        let text = format!("{source} deals {amt_raw} damage to {to}");
+                        parse_damage_or_object_predicate(&text, span, ctx, state)
+                    });
+                    if both {
+                        return true;
+                    }
+                    state.rollback(before, ctx);
+                }
+
                 // Standard "to <recipient>"
                 if let Some(recip_raw) = strip_prefix_word_ci(rest, "to") {
                     let (recip_clean, excess_ctrl) = if let Some(r) =
@@ -25495,6 +25516,27 @@ fn parse_batch3_effect_ops(
         "cards exiled this way that don't have suspend gain suspend",
     ];
     if GAINS_SUSPEND.iter().any(|words| eq_ci(t, words)) {
+        // What several steps exiled.
+        let exiled = state.steps.iter().filter_map(|s| match s.op {
+            EffectOp::Exile { .. } => s.bind_as.clone(),
+            _ => None,
+        });
+        let mut exiled: Vec<String> = exiled.collect();
+        exiled.pop();
+        for name in exiled
+            .into_iter()
+            .filter(|_| contains_word_ci(t, "exiled this way"))
+        {
+            let mut op = make_empty_grant(Duration::Permanent);
+            if let EffectOp::Grant {
+                grant_suspend_if_missing,
+                ..
+            } = &mut op
+            {
+                *grant_suspend_if_missing = true;
+            }
+            state.push_step(make_step(op, Selector::Binding { name }, span), false);
+        }
         let subj = state
             .it()
             .map(|r| ref_to_selector(&r))

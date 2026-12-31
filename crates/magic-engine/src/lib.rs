@@ -31,6 +31,7 @@ pub mod keywords;
 pub mod layers;
 pub mod legality;
 pub mod mana;
+pub mod miracle;
 pub mod observe;
 pub mod payment;
 mod picture;

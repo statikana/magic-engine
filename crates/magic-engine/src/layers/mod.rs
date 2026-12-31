@@ -249,6 +249,7 @@ fn accumulate_static_dirty_reads(
         | StaticBody::GrantGraveyardEscape { .. }
         | StaticBody::GrantGraveyardKeywordAbility { .. }
         | StaticBody::GrantHandForetell { .. }
+        | StaticBody::GrantHandKeyword { .. }
         | StaticBody::LandsCantEnterBattlefield
         | StaticBody::CantEnterFromZones { .. }
         | StaticBody::TokenReplacement { .. } => {}

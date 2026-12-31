@@ -1246,16 +1246,14 @@ pub fn castable_faces(
             {
                 // Scryfall/TS exports Omen cards with CardLayout::Adventure and subtype "Omen" on face 1.
                 let is_omen = face_has_subtype(db, f1, "Omen");
-                if is_omen || zone != Zone::Exile {
-                    out.push(FaceCastOption {
-                        face_index: 1,
-                        is_adventure: !is_omen,
-                        is_omen,
-                        is_aftermath: false,
-                        is_fuse: false,
-                        has_prototype: false,
-                    });
-                }
+                out.push(FaceCastOption {
+                    face_index: 1,
+                    is_adventure: !is_omen,
+                    is_omen,
+                    is_aftermath: false,
+                    is_fuse: false,
+                    has_prototype: false,
+                });
             }
         }
         CardLayout::Omen => {
@@ -2408,8 +2406,8 @@ mod tests {
         }
         assert!(castable_faces(&db, CardDefId(6), Zone::Exile).len() == 1);
         assert!(castable_faces(&db, CardDefId(6), Zone::Exile)[0].face_index == 0);
-        assert_eq!(castable_faces(&db, CardDefId(8), Zone::Hand).len(), 1);
-
+        // What lets it be cast from there says which half (CR 715.3).
+        assert_eq!(castable_faces(&db, CardDefId(6), Zone::Exile).len(), 2);
         // Meld: back face MV = sum of component front MVs (3 + 4 = 7), or 0 for copy.
         let meld = resolve_object_faces(
             &db,

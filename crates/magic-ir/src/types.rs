@@ -389,6 +389,32 @@ pub struct ManaCost {
     pub raw: String,
 }
 
+/// From what's paid, not from the text it was read from.
+impl std::fmt::Display for ManaCost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.x_count == 0 && self.generic == 0 && self.pips.is_empty() {
+            return f.write_str("{0}");
+        }
+        f.write_str(&"{X}".repeat(usize::from(self.x_count)))?;
+        if self.generic > 0 {
+            write!(f, "{{{}}}", self.generic)?;
+        }
+        self.pips.iter().try_for_each(|p| f.write_str(&symbol(p)))
+    }
+}
+
+fn symbol(p: &ManaPip) -> String {
+    match p {
+        ManaPip::Colored { color } => format!("{{{color:?}}}"),
+        ManaPip::Snow => "{S}".into(),
+        ManaPip::Hybrid { a, b } => format!("{{{a:?}/{b:?}}}"),
+        ManaPip::TwoBrid { color } => format!("{{2/{color:?}}}"),
+        ManaPip::Phyrexian { color } => format!("{{{color:?}/P}}"),
+        ManaPip::HybridPhyrexian { a, b } => format!("{{{a:?}/{b:?}/P}}"),
+        ManaPip::ColorlessHybrid { color } => format!("{{C/{color:?}}}"),
+    }
+}
+
 impl ManaCost {
     /// Parses a Scryfall-style mana cost string like `"{2}{U}{U}"`, `"{X}{W/U}{B/P}"`.
     pub fn parse(raw: &str) -> Self {

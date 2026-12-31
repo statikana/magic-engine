@@ -1397,6 +1397,7 @@ impl MatchSession {
             PromptOwner::Sba(SbaPromptKind::CommanderReturn { .. }) => {
                 (PromptPurposeView::CommanderZoneChoice, true)
             }
+            PromptOwner::Sba(SbaPromptKind::Miracle { .. }) => (PromptPurposeView::Generic, false),
             PromptOwner::Casting(CastingPromptKind::CastModes { .. }) => {
                 (PromptPurposeView::CastingChoice, true)
             }

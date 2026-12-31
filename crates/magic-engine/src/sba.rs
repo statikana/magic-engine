@@ -289,6 +289,12 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
             });
         }
 
+        // No state-based action, but nobody can do anything before it's answered.
+        if let Some((prompt_id, chooser)) = crate::miracle::ask(state) {
+            state.set_pending_sba_in_cleanup(in_cleanup);
+            return Ok(SbaOutcome::Paused { prompt_id, chooser });
+        }
+
         // Step 8: Simultaneous player loss SBAs (CR 704.5a-c, CR 903.10a, CR 104.3c, CR 104.4a).
         if let Some(game_over) = check_player_loss_sbas(state, &mut any_taken) {
             return Ok(game_over);
@@ -387,6 +393,16 @@ pub fn resume_sba_prompt(
             } else {
                 mark_commander_sba_declined(state, commander);
             }
+        }
+        SbaPromptKind::Miracle { .. } => {
+            let ChoiceAnswer::YesNo { value } = answer else {
+                return Err(EngineError::IllegalAction(
+                    "whether to reveal it takes a yes or a no".into(),
+                ));
+            };
+            state.set_pending_prompt(None);
+            state.set_decision(DecisionState::Priority);
+            crate::miracle::answered(state, value)?;
         }
     }
 
