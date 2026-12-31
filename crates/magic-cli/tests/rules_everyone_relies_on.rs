@@ -781,3 +781,18 @@ fn another_card_is_not_this_one() {
     t.finish();
     assert!(t.in_graveyard(ME, "t_void").is_some());
 }
+
+/// CR 508.8: a turn without attackers has an end of combat too.
+#[test]
+fn combat_ends_without_attackers() {
+    let text = "At end of combat, you gain 1 life.";
+    let it = card("t_it", "Test It", "{0}", "Enchantment", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let life = t.life(ME);
+    t.drv.advance_to(1, GamePhase::EndStep, 64);
+    assert_eq!(t.life(ME), life + 1);
+    t.drv.advance_to(2, GamePhase::EndStep, 64);
+    assert_eq!(t.life(ME), life + 2, "in their turn too");
+}

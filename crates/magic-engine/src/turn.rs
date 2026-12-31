@@ -1050,20 +1050,9 @@ pub(crate) fn advance_phase_or_step(
         }
         GamePhase::BeginCombat => GamePhase::DeclareAttackers,
         GamePhase::DeclareAttackers => {
+            // CR 508.8: without attackers only the blocks and the damage are skipped.
             if state.combat().attackers.is_empty() {
-                expire_effects_for_duration(state, Duration::UntilEndOfCombat);
-                let _ = end_combat_phase_immediately(state)?;
-                if state.additional_combat_phases() > 0 {
-                    if state.additional_main_after_combat() {
-                        state.set_additional_main_after_combat(false);
-                        GamePhase::Main2
-                    } else {
-                        state.set_additional_combat_phases(state.additional_combat_phases() - 1);
-                        GamePhase::BeginCombat
-                    }
-                } else {
-                    GamePhase::Main2
-                }
+                GamePhase::EndCombat
             } else {
                 GamePhase::DeclareBlockers
             }
@@ -2806,7 +2795,10 @@ mod tests {
         crate::combat::apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers)
             .unwrap();
 
-        // Passing DeclareAttackers with 0 attackers enters extra Main2 (preserving additional_combat_phases == 1).
+        // Without attackers it goes on at the end of combat (CR 508.8), and from there it enters extra Main2 (preserving additional_combat_phases == 1).
+        pass_priority(&mut state, PlayerId(0)).unwrap();
+        pass_priority(&mut state, PlayerId(1)).unwrap();
+        assert_eq!(state.phase(), GamePhase::EndCombat);
         pass_priority(&mut state, PlayerId(0)).unwrap();
         pass_priority(&mut state, PlayerId(1)).unwrap();
         assert_eq!(state.phase(), GamePhase::Main2);
@@ -2823,6 +2815,9 @@ mod tests {
         pass_priority(&mut state, PlayerId(1)).unwrap();
         crate::combat::apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers)
             .unwrap();
+        pass_priority(&mut state, PlayerId(0)).unwrap();
+        pass_priority(&mut state, PlayerId(1)).unwrap();
+        assert_eq!(state.phase(), GamePhase::EndCombat);
         pass_priority(&mut state, PlayerId(0)).unwrap();
         pass_priority(&mut state, PlayerId(1)).unwrap();
         assert_eq!(state.phase(), GamePhase::Main2);

@@ -1671,7 +1671,7 @@ fn t3_12_mulberry32_compat_replay_and_snapshot_equivalence() {
     };
     let mut drv = SessionDriver::new(Arc::clone(&db), cfg, vec![d.clone(), d], 312).unwrap();
     drv.keep_all_hands();
-    drv.advance_to(3, GamePhase::Main1, 32).unwrap();
+    drv.advance_to(3, GamePhase::Main1, 64).unwrap();
 
     {
         let snap = drv.session.snapshot_bytes().unwrap();
@@ -2281,7 +2281,7 @@ fn t3_17_4p_apnap_and_player_elimination_clears_objects_cr800_4() {
     drv.keep_all_hands();
 
     // Advance to Seat 2's turn, cast Bear, then Seat 2 concedes -> Seat 2's battlefield clears!
-    drv.advance_to(3, GamePhase::Main1, 64).unwrap();
+    drv.advance_to(3, GamePhase::Main1, 128).unwrap();
     let b2 = drv.find_hand_object(PlayerId(2), bear).unwrap();
     drv.macro_step(
         PlayerId(2),
