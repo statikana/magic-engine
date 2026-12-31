@@ -91,6 +91,8 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
                             .clear();
                     }
                     state.mark_dirty(DirtyMask::DESIGNATIONS);
+                } else if resolves_anyway(state, &entry)? {
+                    filter_illegal_targets_on_entry(state, stack_id, &specs, &chosen_by_spec);
                 } else {
                     if !fizzle_stack_entry(state, &entry)? {
                         return Ok(false);
@@ -817,6 +819,11 @@ pub(crate) fn complete_stack_resolution_after_replacement(
     flush_triggers(state);
     let _ = prepare_next_untargeted_stack_trigger(state)?;
     Ok(())
+}
+
+fn resolves_anyway(state: &mut GameState, entry: &StackEntry) -> Result<bool, EngineError> {
+    let (steps, ..) = extract_resolution_payload(state, entry)?;
+    Ok(crate::effects::exchange::resolves_anyway(&steps))
 }
 
 /// CR 608.2b: which of the targets chosen for `entry` are still legal.

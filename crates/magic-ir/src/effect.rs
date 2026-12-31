@@ -1745,6 +1745,8 @@ pub enum EffectOp {
     },
     TemptWithRing,
     Airbend,
+    /// "This ability still resolves if its target becomes illegal."
+    ResolvesAnyway,
     /// CR 701.55. The step's actor chooses.
     VillainousChoice {
         options: [Vec<EffectStep>; 2],

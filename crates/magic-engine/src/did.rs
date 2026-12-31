@@ -43,6 +43,8 @@ pub enum What {
     DiscardedNothing,
     /// "If you don't put it onto the battlefield".
     LeftWhereItWas,
+    /// One of two permanents that changed hands, or a number that did.
+    Exchanged,
     /// Their library.
     Shuffled,
     /// One die, and its result.

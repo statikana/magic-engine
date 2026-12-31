@@ -2,6 +2,7 @@ pub(crate) mod cast_now;
 mod copied_cards;
 pub mod counters_mods;
 pub mod damage_life;
+pub(crate) mod exchange;
 pub mod guided;
 pub mod keywords_do;
 pub mod library_hand;
@@ -1022,6 +1023,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             keywords_do::cumulative_upkeep(state, step, cost, doing)
         }
 
+        EffectOp::Exchange { spec } => exchange::exchange(state, step, spec),
+        EffectOp::ResolvesAnyway => Ok(StepExecOutcome::Done),
         EffectOp::Vote { spec } => votes::vote(state, step, spec),
         EffectOp::FlipCoin { until_lose } => rolls::flip(state, step, *until_lose),
         EffectOp::RollDie {
@@ -1053,7 +1056,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::TimeTravel
         | EffectOp::Fateseal
         | EffectOp::CreateRoleToken { .. }
-        | EffectOp::Exchange { .. }
         | EffectOp::Meld { .. }
         | EffectOp::ReselectAttackTarget
         | EffectOp::Assimilate

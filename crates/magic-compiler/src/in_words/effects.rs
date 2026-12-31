@@ -903,6 +903,20 @@ impl Words<'_> {
                 out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
+            EffectOp::ResolvesAnyway => "even without a legal target".into(),
+            EffectOp::Exchange { spec } => {
+                let one = self.selector(&s.subject);
+                let other = spec.second.as_ref().map(|o| self.selector(o));
+                let both = other.map_or(one.clone(), |other| format!("{one} and {other}"));
+                let what = match spec.kind {
+                    magic_ir::ExchangeKind::Control => "control",
+                    magic_ir::ExchangeKind::LifeTotals => "life totals",
+                    magic_ir::ExchangeKind::LifeAndPower => "life total and power",
+                    magic_ir::ExchangeKind::LifeAndToughness => "life total and toughness",
+                    magic_ir::ExchangeKind::SwapAllControlledCreatures => "all their creatures",
+                };
+                format!("exchange {what} of {both}")
+            }
             EffectOp::VillainousChoice {
                 options, faced: 0, ..
             } => {

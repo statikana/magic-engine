@@ -92,7 +92,6 @@ EffectOp::createToken.benthic_anomaly_clone
 EffectOp::damage.soulfire_exile_damage_per_target
 EffectOp::delayedTrigger.return_target_and_sacrificed_at_upkeep
 EffectOp::detain
-EffectOp::exchange
 EffectOp::exile.duration
 EffectOp::exile.until_opponent_becomes_monarch
 EffectOp::fateseal
@@ -143,12 +142,6 @@ EventKind::giftGiven
 EventKind::hauntedCreatureDies
 EventKind::phasedIn
 EventKind::soulbondPaired
-ExchangeKind::control
-ExchangeKind::lifeAndPower
-ExchangeKind::lifeAndToughness
-ExchangeKind::lifeTotals
-ExchangeKind::swapAllControlledCreatures
-ExchangeSpec.second
 ExileUntilSpec.actor
 GiftKind::card
 GiftKind::extraTurn

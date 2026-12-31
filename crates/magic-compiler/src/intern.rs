@@ -2688,6 +2688,7 @@ fn remap_effect_op_ids(
         | EffectOp::Monstrosity
         | EffectOp::Bolster
         | EffectOp::Adapt
+        | EffectOp::ResolvesAnyway
         | EffectOp::Discover
         | EffectOp::Clash
         | EffectOp::Detain

@@ -4,6 +4,7 @@
 mod cast;
 mod copied;
 mod distribute;
+mod exchange;
 mod own_cards;
 mod villainous;
 
@@ -6392,6 +6393,9 @@ fn parse_core_imperative_inner(
     if t.is_empty() {
         return false;
     }
+    if exchange::resolves_anyway(t, span, state) {
+        return true;
+    }
     if copied::copy(t, span, ctx, state) || own_cards::of_yours(t, span, ctx, state) {
         return true;
     }
@@ -7145,10 +7149,11 @@ fn parse_core_imperative_inner(
             }
         }
         "exchange" => {
-            if parse_exchange_clause(t, span, ctx, state) {
+            if exchange::clause(t, span, ctx, state) {
                 return true;
             }
         }
+        "two" if exchange::clause(t, span, ctx, state) => return true,
         "switch" => {
             if parse_switch_pt_clause(t, span, ctx, state) {
                 return true;
@@ -7274,7 +7279,7 @@ fn parse_core_imperative_inner(
         }
         "you" | "each" | "target" | "that" | "they" | "defending" | "any" | "up" | "another"
         | "its" | "their" => {
-            if first_low == "you" && parse_exchange_clause(t, span, ctx, state) {
+            if first_low == "you" && exchange::clause(t, span, ctx, state) {
                 return true;
             }
             if parse_player_or_object_subject_clause(t, span, ctx, state) {
@@ -12766,193 +12771,6 @@ fn parse_double_or_triple_clause(
     false
 }
 
-fn parse_exchange_clause(
-    t: &str,
-    span: Span,
-    ctx: &mut ParseCtx<'_>,
-    state: &mut ParserState<'_>,
-) -> bool {
-    if eq_ci(
-        t,
-        "exchange your life total with target player's life total",
-    ) {
-        let mut sp = default_target_spec();
-        sp.kind = TargetKind::Player;
-        sp.player = Some(PlayerFilter {
-            relation: PlayerRelation::Any,
-        });
-        let idx = state.add_target(sp);
-        state.push_step(
-            make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::LifeTotals,
-                        second: Some(Box::new(Selector::Target { index: idx })),
-                        duration: None,
-                    },
-                },
-                you_sel(),
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if eq_ci(
-        t,
-        "exchange target opponent's life total with ~'s toughness",
-    ) || eq_ci(
-        t,
-        "exchange target opponent's life total with this creature's toughness",
-    ) || eq_ci(t, "exchange target player's life total with ~'s toughness")
-        || eq_ci(
-            t,
-            "exchange target player's life total with this creature's toughness",
-        )
-    {
-        let rel = if contains_word_ci(t, "opponent") {
-            PlayerRelation::Opponent
-        } else {
-            PlayerRelation::Any
-        };
-        let mut sp = default_target_spec();
-        sp.kind = TargetKind::Player;
-        sp.player = Some(PlayerFilter { relation: rel });
-        let idx = state.add_target(sp);
-        state.push_step(
-            make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::LifeAndToughness,
-                        second: Some(Box::new(Selector::SelfObj)),
-                        duration: None,
-                    },
-                },
-                Selector::Target { index: idx },
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    {
-        let (ex_body, dur) = parse_duration_suffix(t);
-        if let Some(after_you) = strip_prefix_word_ci(ex_body, "you and")
-            && let Some(pos) = find_word_ci(
-                after_you,
-                " each gain control of all creatures the other controls",
-            )
-            && after_you[pos + " each gain control of all creatures the other controls".len()..]
-                .trim()
-                .is_empty()
-            && let Some(opp_sel) = parse_player_selector(after_you[..pos].trim(), ctx, state)
-        {
-            let second_sel = match opp_sel {
-                Selector::PlayerRef {
-                    player: PlayerRef::Target { index },
-                } => Selector::Target { index },
-                other => other,
-            };
-            let bname = state.alloc_bind_name("b");
-            let idx = state.steps.len();
-            let mut st = make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::SwapAllControlledCreatures,
-                        second: Some(Box::new(second_sel)),
-                        duration: dur,
-                    },
-                },
-                you_sel(),
-                span,
-            );
-            st.bind_as = Some(bname.clone());
-            state.push_step(st, false);
-            state.set_last(Some((Ref::Binding { name: bname }, idx)));
-            return true;
-        }
-    }
-    if let Some(rest) = strip_prefix_word_ci(t, "exchange control of") {
-        if let Some((a_raw, b_raw)) = rest.split_once(" and ")
-            && let Some(a) = parse_object_selector(a_raw.trim(), ZoneMask::BATTLEFIELD, ctx, state)
-            && let Some(b) = parse_object_selector(b_raw.trim(), ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::Exchange {
-                        spec: magic_ir::ExchangeSpec {
-                            kind: magic_ir::ExchangeKind::Control,
-                            second: Some(Box::new(b.into_selector())),
-                            duration: None,
-                        },
-                    },
-                    a.into_selector(),
-                    span,
-                ),
-                true,
-            );
-            return true;
-        }
-        let (shares_type, obj_body) =
-            if let Some(b) = strip_suffix_word_ci(rest, "that share a card type") {
-                (true, b)
-            } else {
-                (false, rest)
-            };
-        if let Some(filt_s) = strip_prefix_word_ci(obj_body, "two target") {
-            let norm_f = filt_s.replace(',', " ");
-            let toks = tokenize(&norm_f, 0);
-            let cp = ctx.interner.checkpoint();
-            if !toks.is_empty()
-                && let Some((mut f, used)) = parse_object_filter(
-                    &toks,
-                    ctx,
-                    FilterOpts {
-                        default_zone: ZoneMask::BATTLEFIELD,
-                        allow_plural_and_disjunction: true,
-                        ..Default::default()
-                    },
-                    state,
-                )
-                && used == toks.len()
-            {
-                if f.zones.is_empty() {
-                    f.zones = ZoneMask::BATTLEFIELD;
-                }
-                let mut sp0 = default_target_spec();
-                sp0.kind = TargetKind::Object;
-                sp0.filter = f.clone();
-                let idx0 = state.add_target(sp0);
-                let mut sp1 = default_target_spec();
-                sp1.kind = TargetKind::Object;
-                sp1.filter = f;
-                if shares_type {
-                    sp1.other_target = true;
-                    sp1.shares_card_type_with_target = Some(idx0);
-                }
-                let idx1 = state.add_target(sp1);
-                state.push_step(
-                    make_step(
-                        EffectOp::Exchange {
-                            spec: magic_ir::ExchangeSpec {
-                                kind: magic_ir::ExchangeKind::Control,
-                                second: Some(Box::new(Selector::Target { index: idx1 })),
-                                duration: None,
-                            },
-                        },
-                        Selector::Target { index: idx0 },
-                        span,
-                    ),
-                    true,
-                );
-                return true;
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-    false
-}
-
 fn parse_switch_pt_clause(
     t: &str,
     span: Span,
@@ -15125,8 +14943,16 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
     })
 }
 
-/// "Becomes a 4/4 Angel artifact creature | gains flying".
+/// "Becomes a 4/4 Angel artifact creature | gains flying", "loses all abilities | becomes a blue Frog".
 fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
+    for loses in ["loses all abilities", "lose all abilities"] {
+        if let Some(then) = strip_prefix_word_ci(says, loses)
+            && let Some(then) = strip_prefix_word_ci(then, "and")
+            && starts_with_word_ci(then, "become") | starts_with_word_ci(then, "becomes")
+        {
+            return Some((&says[..loses.len()], then));
+        }
+    }
     let quote = says.find(['"', '“']).unwrap_or(says.len());
     let first_word = says.split_whitespace().next()?;
     if !["becomes", "become"].iter().any(|w| eq_ci(first_word, w)) {
@@ -15706,12 +15532,29 @@ fn parse_object_predicate_tail(
         }
     }
 
+    // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
+    if let Some((first, then)) = becomes_and_then(body_no_dur) {
+        let how_long = &pred_body[body_no_dur.len()..];
+        let mark = state.mark(ctx);
+        let in_full = |part: &str| match parse_duration_suffix(part).1 {
+            Some(_) => part.to_string(),
+            None => format!("{part}{how_long}"),
+        };
+        let both = [first, then].iter().all(|part| {
+            parse_object_predicate_tail(subj.clone(), &in_full(part), span, ctx, state)
+        });
+        if !both {
+            state.rollback(mark, ctx);
+        }
+        return both;
+    }
+
     // "loses all abilities"
     if eq_ci(body_no_dur, "loses all abilities") || eq_ci(body_no_dur, "lose all abilities") {
         state.push_step(
             make_step(
                 EffectOp::Animate {
-                    duration: dur,
+                    duration: dur_opt.or(Some(Duration::Permanent)),
                     add_types: CardTypeMask::empty(),
                     set_types: None,
                     remove_types: CardTypeMask::empty(),
@@ -16065,6 +15908,7 @@ fn parse_object_predicate_tail(
                 keep_colors = true;
             } else if let Some(r) = strip_suffix_word_ci(cur, "that's still a land")
                 .or_else(|| strip_suffix_word_ci(cur, "and is still a land"))
+                .or_else(|| strip_suffix_word_ci(cur, "that's still a planeswalker"))
                 .or_else(|| strip_suffix_word_ci(cur, "it's still a land"))
                 .or_else(|| strip_suffix_word_ci(cur, "they're still lands"))
             {
@@ -16075,23 +15919,6 @@ fn parse_object_predicate_tail(
             }
         }
         (cur, keep_types, keep_colors)
-    }
-
-    // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
-    if let Some((first, then)) = becomes_and_then(body_no_dur) {
-        let how_long = &pred_body[body_no_dur.len()..];
-        let mark = state.mark(ctx);
-        let in_full = |part: &str| match parse_duration_suffix(part).1 {
-            Some(_) => part.to_string(),
-            None => format!("{part}{how_long}"),
-        };
-        let both = [first, then].iter().all(|part| {
-            parse_object_predicate_tail(subj.clone(), &in_full(part), span, ctx, state)
-        });
-        if !both {
-            state.rollback(mark, ctx);
-        }
-        return both;
     }
 
     // "becomes a <P/T> <desc> creature [with <kw/quoted>]" / "is a 1/1 Spirit in addition to its other types"
@@ -16417,10 +16244,12 @@ fn parse_object_predicate_tail(
             return false;
         };
         let subs: SmallVec<[SubtypeId; 2]> = subs.into();
-        if type_mask.is_empty() && set_power_opt.is_some() && !subs.is_empty() {
-            type_mask |= CardTypeMask::CREATURE;
-        }
-        if !type_mask.is_empty() || (in_addition && (!subs.is_empty() || !colors.is_empty())) {
+        // "A blue Frog with base power and toughness 1/1": it stays an artifact if it was one.
+        let only_what_kind = type_mask.is_empty() && set_power_opt.is_some() && !subs.is_empty();
+        if only_what_kind
+            || !type_mask.is_empty()
+            || (in_addition && (!subs.is_empty() || !colors.is_empty()))
+        {
             for q in &granted_ability_texts {
                 state.compile_quoted(q, "Artifact", ctx);
             }
@@ -16440,7 +16269,7 @@ fn parse_object_predicate_tail(
                         } else {
                             CardTypeMask::empty()
                         },
-                        set_types: if add_types_flag {
+                        set_types: if add_types_flag || only_what_kind {
                             None
                         } else {
                             Some(type_mask)
@@ -19445,6 +19274,7 @@ fn parse_prefixed_or_conditional_clause(
             .or_else(|| strip_prefix_word_ci(t, "if you don't put it onto the battlefield,"))
             .or_else(|| strip_prefix_word_ci(t, "if you didn't put it onto the battlefield,"));
     if let Some((after, is_didnt_put_bf, is_cant)) = strip_prefix_word_ci(t, "if you don't,")
+        .or_else(|| strip_prefix_word_ci(t, "if you don't or can't make an exchange,"))
         .or_else(|| strip_prefix_word_ci(t, "if the player doesn't,"))
         .or_else(|| strip_prefix_word_ci(t, "if that player doesn't,"))
         .or_else(|| strip_prefix_word_ci(t, "if they don't,"))
@@ -19476,7 +19306,11 @@ fn parse_prefixed_or_conditional_clause(
                     None
                 }
             })
-            .or_else(|| is_cant.then(|| state.steps.len().checked_sub(1)).flatten())
+            .or_else(|| {
+                let exchanges = |s: &EffectStep| matches!(s.op, EffectOp::Exchange { .. });
+                let can_fail = is_cant || state.steps.last().is_some_and(exchanges);
+                can_fail.then(|| state.steps.len().checked_sub(1)).flatten()
+            })
     {
         let use_cond_gate = is_didnt_put_bf
             && matches!(
@@ -29082,6 +28916,7 @@ fn step_produces_decision(step: &EffectStep) -> bool {
         | EffectOp::Search { .. }
         | EffectOp::Draw { .. }
         | EffectOp::Proliferate
+        | EffectOp::Exchange { .. }
         | EffectOp::Reveal { .. } => true,
         EffectOp::Move {
             from, to, select, ..
