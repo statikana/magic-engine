@@ -119,39 +119,44 @@ fn for_each_perm_static<'a>(
             }
         }
     }
-    if let Some(extra) = cache.extra(perm_id) {
-        for granted in &extra.granted_abilities {
-            match granted {
-                GrantedAbilityEntry::Inline { ability, .. } => {
-                    if let AbilityDef::Static(st) = ability.as_ref()
-                        && !(static_presence_flag_for_body(&st.static_def.body) & flag_filter)
-                            .is_empty()
-                    {
-                        f(&st.static_def);
-                    }
-                }
-                GrantedAbilityEntry::CardAbility {
-                    card_def,
-                    face_index,
-                    ability_index,
-                    ..
-                } => {
-                    if let Some(AbilityDef::Static(st)) = state
-                        .db()
-                        .get(*card_def)
-                        .and_then(|c| c.faces.get(usize::from(*face_index)))
-                        .and_then(|face| face.abilities.get(*ability_index))
-                        && !(static_presence_flag_for_body(&st.static_def.body) & flag_filter)
-                            .is_empty()
-                    {
-                        f(&st.static_def);
-                    }
-                }
-                GrantedAbilityEntry::IntrinsicBasicMana { .. }
-                | GrantedAbilityEntry::DynamicWard { .. } => {}
-            }
+    for given in given_statics(state, perm_id, cache) {
+        if !(static_presence_flag_for_body(&given.body) & flag_filter).is_empty() {
+            f(given);
         }
     }
+}
+
+/// The static abilities something else gave it: the ones it has itself aren't in here.
+pub(crate) fn given_statics<'a>(
+    state: &'a GameState,
+    id: ObjectId,
+    cache: &'a LayerCache,
+) -> impl Iterator<Item = &'a StaticDef> {
+    let given = cache
+        .extra(id)
+        .into_iter()
+        .flat_map(|e| &e.granted_abilities);
+    given.filter_map(|given| {
+        let ability = match given {
+            GrantedAbilityEntry::Inline { ability, .. } => ability.as_ref(),
+            GrantedAbilityEntry::CardAbility {
+                card_def,
+                face_index,
+                ability_index,
+                ..
+            } => {
+                let face = usize::from(*face_index);
+                let face = state.db().get(*card_def)?.faces.get(face)?;
+                face.abilities.get(*ability_index)?
+            }
+            GrantedAbilityEntry::IntrinsicBasicMana { .. }
+            | GrantedAbilityEntry::DynamicWard { .. } => return None,
+        };
+        match ability {
+            AbilityDef::Static(st) => Some(&st.static_def),
+            _ => None,
+        }
+    })
 }
 
 /// Returns `true` if `owner`'s hand is currently revealed to `viewer` via

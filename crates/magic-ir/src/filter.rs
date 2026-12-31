@@ -304,6 +304,10 @@ pub enum ObjectPredicate {
     AnyOf {
         filters: Vec<ObjectFilter>,
     },
+    /// "That isn't legendary", "that's not historic".
+    NoneOf {
+        filters: Vec<ObjectFilter>,
+    },
 }
 
 /// Fast-path bitmask [`ObjectFilter`] with an auxiliary predicate list for rarer constraints.

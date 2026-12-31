@@ -5954,6 +5954,15 @@ fn matches_token_spec_filter(
 
     for pred in &filter.extra {
         match pred {
+            ObjectPredicate::NoneOf { filters } => {
+                if filters.iter().any(|sub| {
+                    matches_token_spec_filter(
+                        state, tok_ctrl, tok_owner, tapped_opt, spec, sub, ctx,
+                    )
+                }) {
+                    return false;
+                }
+            }
             ObjectPredicate::AnyOf { filters } => {
                 if !filters.iter().any(|sub| {
                     matches_token_spec_filter(

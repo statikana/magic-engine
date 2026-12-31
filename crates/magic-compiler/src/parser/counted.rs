@@ -206,6 +206,27 @@ fn opponents_who(
     Some((Amount::OpponentsLike { like }, n + used))
 }
 
+/// "An opponent controls three or more creatures": one of them does, not all of them together.
+pub(super) fn an_opponent_controls(
+    mut what: ObjectFilter,
+    op: CompareOp,
+    right: Box<Amount>,
+) -> Condition {
+    what.extra.push(ObjectPredicate::ControllerRef {
+        player: PlayerRef::EachLoopPlayer,
+    });
+    let like = Box::new(Condition::Compare {
+        left: Box::new(Amount::Count { of: Box::new(what) }),
+        op,
+        right,
+    });
+    Condition::Compare {
+        left: Box::new(Amount::OpponentsLike { like }),
+        op: CompareOp::Ge,
+        right: Box::new(Amount::Const { n: 1 }),
+    }
+}
+
 /// "[Who] controls more lands than you", of `EachLoopPlayer`.
 pub(super) fn who(
     rest: &[Token<'_>],

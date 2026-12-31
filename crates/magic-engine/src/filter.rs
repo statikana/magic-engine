@@ -361,6 +361,14 @@ pub fn matches_stack_entry(
                             return false;
                         }
                     }
+                    ObjectPredicate::NoneOf { filters } => {
+                        if filters
+                            .iter()
+                            .any(|sub| matches_stack_entry(state, entry, sub, &child_ctx))
+                        {
+                            return false;
+                        }
+                    }
                     ObjectPredicate::AnyOf { filters } => {
                         if !filters
                             .iter()
@@ -941,6 +949,14 @@ pub fn matches_lki_filter(
             }
             ObjectPredicate::NotYetChosenInStep => {
                 if child_ctx.step_acted_ids.contains(&lki.object_id) {
+                    return false;
+                }
+            }
+            ObjectPredicate::NoneOf { filters } => {
+                if filters
+                    .iter()
+                    .any(|sub| matches_lki_filter(state, lki, sub, &child_ctx))
+                {
                     return false;
                 }
             }
@@ -2315,6 +2331,9 @@ fn matches_object_predicate(
         ObjectPredicate::AnyOf { filters } => filters
             .iter()
             .any(|sub| matches_object_filter(state, id, sub, ctx)),
+        ObjectPredicate::NoneOf { filters } => !filters
+            .iter()
+            .any(|sub| matches_object_filter(state, id, sub, ctx)),
     }
 }
 
@@ -2369,6 +2388,11 @@ fn target_ref_matches_filter(
     filter: &ObjectFilter,
     ctx: &EvalContext<'_>,
 ) -> bool {
+    // The spell is on the stack; what it targets is wherever that is.
+    let ctx = &EvalContext {
+        zone_override: None,
+        ..*ctx
+    };
     match t {
         TargetRef::Object { id } => matches_object_filter(state, id, filter, ctx),
         TargetRef::Stack { id } => state

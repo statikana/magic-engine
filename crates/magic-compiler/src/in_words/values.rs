@@ -582,6 +582,9 @@ impl Words<'_> {
                             op(*o, &n)
                         )
                     }
+                    (Amount::OpponentsLike { like }, CompareOp::Ge, Amount::Const { n: 1 }) => {
+                        format!("for one of your opponents, {}", self.condition(like))
+                    }
                     (left, o, _) => format!("{} is {}", self.amount(left), op(*o, &n)),
                 }
             }

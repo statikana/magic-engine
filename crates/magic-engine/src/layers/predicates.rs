@@ -976,7 +976,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
             DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY
         }
 
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             let mut acc = DirtyMask::empty();
             for sub in filters {
                 acc |= dirty_mask_for_filter(sub);

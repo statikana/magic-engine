@@ -1577,7 +1577,9 @@ fn predicate_may_depend_on_prior(pred: &ObjectPredicate) -> bool {
         | ObjectPredicate::SingleTargetPlayer { player } => {
             player.relation == PlayerRelation::Target
         }
-        ObjectPredicate::AnyOf { filters } => filters.iter().any(filter_may_depend_on_prior),
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
+            filters.iter().any(filter_may_depend_on_prior)
+        }
         ObjectPredicate::TargetsFilter { filter }
         | ObjectPredicate::TargetsYouOrFilter { filter }
         | ObjectPredicate::SingleTargetFilter { filter }

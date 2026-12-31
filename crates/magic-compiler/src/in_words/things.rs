@@ -501,6 +501,11 @@ impl Words<'_> {
         match p {
             P::NotSelf => "other than ~".into(),
             P::AnyOf { .. } => String::new(),
+            P::NoneOf { filters } => {
+                let each: Vec<_> = filters.iter().map(|f| self.kind(f, false)).collect();
+                let each = list(&each.iter().map(String::as_str).collect::<Vec<_>>(), "or");
+                format!("that isn't {each}")
+            }
             P::Named { name } => format!("named {name}"),
             P::ControllerRef { player } => format!("{} controls", self.player(player)),
             P::OwnerRef { player } => format!("{} owns", self.player(player)),

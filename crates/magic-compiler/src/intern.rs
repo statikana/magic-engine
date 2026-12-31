@@ -1057,7 +1057,7 @@ fn remap_object_predicate_ids(
         }
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => remap_compare_ids(cmp, remapper),
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             for sub in filters {
                 remap_object_filter_ids(sub, remapper)?;
             }

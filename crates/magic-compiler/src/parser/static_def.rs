@@ -2013,7 +2013,8 @@ fn parse_static_condition_with_attached(
     } else {
         // Here nobody has said yet who "it" is.
         let pronoun = ["it ", "it's ", "that ", "they "];
-        if !about_itself && pronoun.iter().any(|p| starts_with_ci(t, p)) {
+        let turn = starts_with_ci(t, "it's your ");
+        if !about_itself && !turn && pronoun.iter().any(|p| starts_with_ci(t, p)) {
             return None;
         }
         super::effect::parse_condition_str(t, ctx, &mut NullScope)
@@ -6522,15 +6523,23 @@ fn parse_rule_modifier_sentence(
             condition,
         ));
     }
-    if let Some(rest) = strip_prefix_ci(t, "your maximum hand size is reduced by ")
-        && let Some(n) = parse_num_word_or_int(rest)
-    {
+    let less = [
+        ("your ", PlayerRelation::You),
+        ("each opponent's ", PlayerRelation::Opponent),
+        ("your opponents' ", PlayerRelation::Opponent),
+        ("each player's ", PlayerRelation::EachPlayer),
+    ]
+    .into_iter()
+    .find_map(|(whose, who)| {
+        let less = strip_prefix_ci(t, whose)?;
+        let n = strip_prefix_ci(less, "maximum hand size is reduced by ")?;
+        Some((who, parse_num_word_or_int(n)?))
+    });
+    if let Some((relation, n)) = less {
         return Some(make_static(
             StaticBody::RuleModifier {
                 rule: RuleMod::MaxHandSizeDelta { delta: -n },
-                who: PlayerFilter {
-                    relation: PlayerRelation::You,
-                },
+                who: PlayerFilter { relation },
             },
             condition,
         ));
@@ -8014,6 +8023,40 @@ fn parse_zone_play_and_visibility_sentence(
         ctx.interner.rollback(cp);
     }
 
+    if let Some(first) = strip_prefix_ci(t, "the first ")
+        && condition.is_none()
+        && let Some((what, has)) = split_once_ci(first, " has ")
+        && let Some((kind, from)) = split_once_ci(&format!("{what} "), "spell you cast ")
+    {
+        // "During each of your turns" is each turn, when it's yours.
+        let yours = strip_suffix_ci(from.trim(), "during each of your turns");
+        let from = yours.or_else(|| strip_suffix_ci(from.trim(), "each turn"))?;
+        let all = format!("{kind}spells you cast {}", from.trim());
+        let all = format!("{} have {has}", all.trim());
+        let mut out = parse_zone_play_and_visibility_sentence(&all, None, ctx)?;
+        for one in &mut out {
+            let of = match &mut one.body {
+                StaticBody::SpellGrantKeyword { filter, .. }
+                | StaticBody::ExtraPrice {
+                    of_spells: Some(filter),
+                    ..
+                } => filter.clone(),
+                _ => return None,
+            };
+            let first = Condition::NthMatchingSpellThisTurn {
+                ordinal: 1,
+                filter: (*of != ObjectFilter::default()).then_some(of),
+            };
+            one.condition = Some(Box::new(match yours {
+                Some(_) => Condition::And {
+                    of: vec![Condition::IsYourTurn, first],
+                },
+                None => first,
+            }));
+        }
+        return Some(out);
+    }
+
     if let Some((left_spells, kw_tail_raw)) = strip_prefix_ci(t, "spells you cast ")
         .or_else(|| strip_prefix_ci(t, "spell you cast "))
         .or_else(|| strip_prefix_ci(t, "spells you control "))
@@ -8034,6 +8077,9 @@ fn parse_zone_play_and_visibility_sentence(
             kw_tail = r.trim();
         } else if let Some(r) = strip_prefix_ci(kw_tail, "from exile ") {
             cast_zone = Some(ZoneMask::EXILE);
+            kw_tail = r.trim();
+        } else if let Some(r) = strip_prefix_ci(kw_tail, "from anywhere other than your hand ") {
+            cast_zone = Some(ZoneMask::all() - ZoneMask::HAND);
             kw_tail = r.trim();
         }
         let mut mv_ge: Option<u16> = None;

@@ -28,6 +28,7 @@ use crate::payment::{self, After, Payment};
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, ManaAbilityPromptState, ObjectFlags,
     PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner, RestrictedManaBucket,
+    StaticPresenceFlags,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions};
@@ -648,7 +649,7 @@ fn is_cant_activate_blocked_cached(
             {
                 continue;
             }
-            if !object_might_have_mana_static(state, src_id, |st| {
+            let bans = |st: &magic_ir::StaticDef| {
                 matches!(
                     st.body,
                     StaticBody::CantActivateAbilities {
@@ -656,30 +657,30 @@ fn is_cant_activate_blocked_cached(
                         ..
                     } if !(is_mana && allow_mana_abilities)
                 )
-            }) {
-                continue;
-            }
+            };
             let src_ctrl = cache.get(src_id).map_or(obj.controller, |e| e.controller);
             let ctx =
                 EvalContext::for_source(src_ctrl, src_id).with_board(BoardView::Cached(cache));
+            let hits = |st: &magic_ir::StaticDef| {
+                let StaticBody::CantActivateAbilities { affected, .. } = &st.body else {
+                    return false;
+                };
+                let holds = |c: &magic_ir::Condition| evaluate_condition(state, c, &ctx);
+                bans(st)
+                    && st.condition.as_deref().is_none_or(holds)
+                    && matches_affected(state, id, affected, &ctx)
+            };
+            if crate::observe::given_statics(state, src_id, cache).any(hits) {
+                return true;
+            }
+            if !object_might_have_mana_static(state, src_id, bans) {
+                continue;
+            }
             for ab_ref in active_abilities_with_card_for_object(state, src_id, &ctx) {
                 if let AbilityDef::Static(st) = ab_ref.ability
-                    && let StaticBody::CantActivateAbilities {
-                        affected,
-                        allow_mana_abilities,
-                    } = &st.static_def.body
+                    && hits(&st.static_def)
                 {
-                    if is_mana && *allow_mana_abilities {
-                        continue;
-                    }
-                    if let Some(cond) = st.static_def.condition.as_deref()
-                        && !evaluate_condition(state, cond, &ctx)
-                    {
-                        continue;
-                    }
-                    if matches_affected(state, id, affected, &ctx) {
-                        return true;
-                    }
+                    return true;
                 }
             }
         }
@@ -1213,7 +1214,10 @@ pub(crate) fn enumerate_mana_abilities_cached(
 
     // Single zero-alloc pre-scan over active battlefield permanents & command emblems to detect
     // whether any global cant-activate, mana-multiplier, or activate-as-though-haste static exists.
-    let mut any_cant_activate_mana = false;
+    // Also one that something was given: the scan only sees what's printed.
+    let mut any_cant_activate_mana = cache
+        .static_presence
+        .contains(StaticPresenceFlags::CANT_ACTIVATE_ABILITIES);
     let mut any_tap_mana_multiplier = false;
     let mut any_activate_as_though_haste = false;
     'prescan: for p in state.players() {

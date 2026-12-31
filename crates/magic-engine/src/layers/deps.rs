@@ -750,7 +750,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             m
         }
 
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             let mut m = BoardFieldsMask::empty();
             for f in filters {
                 m |= reads_for_filter(f);

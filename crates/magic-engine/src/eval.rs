@@ -444,15 +444,26 @@ fn spells_before(
 ) -> usize {
     ctx.board.record_read(DirtyMask::TURN_HISTORY);
     // They were on the stack.
-    let filter = filter.map(|f| ObjectFilter {
-        zones: ZoneMask::empty(),
-        ..f.clone()
+    let mut from = ZoneMask::all();
+    let filter = filter.map(|f| {
+        let mut f = f.clone();
+        f.zones = ZoneMask::empty();
+        f.extra.retain(|e| match e {
+            magic_ir::ObjectPredicate::CastFromZones { zones } => {
+                from &= *zones;
+                false
+            }
+            _ => true,
+        });
+        f
     });
+    let there = |z: Zone| from.contains(ZoneMask::from_zone(z));
     let is = |spell: &crate::events::SpellCast| {
-        filter.as_ref().is_none_or(|f| {
-            let spell = crate::picture::of_cast(state, spell, ctx.board);
-            crate::filter::matches_lki_filter(state, &spell, f, ctx)
-        })
+        spell.from.is_none_or(there)
+            && filter.as_ref().is_none_or(|f| {
+                let spell = crate::picture::of_cast(state, spell, ctx.board);
+                crate::filter::matches_lki_filter(state, &spell, f, ctx)
+            })
     };
     let all = state.turn_history().spells_this_turn.iter();
     let all = all.take_while(|spell| it.is_none_or(|it| spell.id != it));
@@ -5587,7 +5598,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::NoSpellCastFromHandThisTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
             let mut cast = state.turn_history().spells_this_turn.iter();
-            !cast.any(|s| s.who == child_ctx.controller && s.from_hand)
+            !cast.any(|s| s.who == child_ctx.controller && s.from == Some(Zone::Hand))
         }
         Condition::NoSpellCastThisTurn => {
             child_ctx

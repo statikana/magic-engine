@@ -2,12 +2,172 @@
 
 use super::*;
 
+/// What a sentence says, and the same as it's usually said.
+const SAME: [(&str, &str); 5] = [
+    (
+        "shuffle ~ and your graveyard into their owner's library",
+        "shuffle ~ into its owner's library, then shuffle all cards from your graveyard into your library",
+    ),
+    (
+        "shuffle your graveyard into your library",
+        "shuffle all cards from your graveyard into your library",
+    ),
+    (
+        "each opponent and each creature they control",
+        "each creature your opponents control and each opponent",
+    ),
+    (
+        "each opponent and each creature and planeswalker they control",
+        "each creature and planeswalker your opponents control and each opponent",
+    ),
+    ("sacrifice the creature at", "sacrifice that creature at"),
+];
+
+/// "You gain half X life and draw half X cards. Round down each time", "draw half X cards, rounded
+/// down", "~ deals five times X damage to": the same with "equal to".
+fn equal_to(text: &str, rounded: Option<&str>) -> Option<Vec<String>> {
+    let low = text.to_ascii_lowercase();
+    if let Some(at) = low.find(" times x damage to") {
+        let n = low[..at].rfind(' ')?;
+        let to = &text[at + " times x damage".len()..];
+        let n = &text[n + 1..at];
+        let who = &text[..at - n.len()];
+        return Some(vec![format!("{who}damage equal to {n} times X{to}.")]);
+    }
+    let mut out = Vec::new();
+    for part in low.contains("half x ").then_some(text)?.split(" and ") {
+        let (what, how) = match (rounded, part.rsplit_once(", rounded ")) {
+            (Some(how), None) => (part, how),
+            (None, Some((what, how))) => (what, how),
+            _ => return None,
+        };
+        let (does, of) = what.split_once("half X ")?;
+        matches!(of, "life" | "cards").then_some(())?;
+        out.push(format!("{does}{of} equal to half X, rounded {how}."));
+    }
+    Some(out)
+}
+
+/// "If you're the monarch, ..." and then "If you're not the monarch, ...": what's done in the one
+/// hasn't happened in the other.
+pub(super) fn the_opposite(before: &str, now: &str) -> bool {
+    let asks = |text: &str| {
+        let (asks, _) = strip_prefix_word_ci(text.trim(), "if")?.split_once(',')?;
+        Some(asks.to_ascii_lowercase())
+    };
+    let (Some(before), Some(now)) = (asks(before), asks(now)) else {
+        return false;
+    };
+    [
+        ("it isn't ", "it's "),
+        ("'re not ", "'re "),
+        ("n't ", " "),
+        (" don't ", " "),
+        (" is not ", " is "),
+        ("'s not ", "'s "),
+    ]
+    .into_iter()
+    .any(|(not, is)| now.contains(not) && now.replacen(not, is, 1) == before)
+}
+
+const NO_ABILITIES: &str = "activated abilities can't be activated";
+
+/// "It can't be blocked this turn except by Walls", "its activated abilities can't be activated this
+/// turn", "detain that creature" (CR 701.35a): it has an ability that says so for as long.
+fn has_for_now(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let gains = |who: &str, what: &str, until: &str| {
+        let low = who.to_ascii_lowercase();
+        let many = [
+            "they",
+            "those",
+            "all ",
+            "up to",
+            "any number",
+            "creatures ",
+            "two ",
+        ];
+        let many = many.iter().any(|w| low.starts_with(w))
+            || low.contains(" and ")
+            || low.contains("creatures you");
+        let gain = if many && !low.starts_with("each ") {
+            "gain"
+        } else {
+            "gains"
+        };
+        format!("{who} {gain} \"{what}.\" until {until}.")
+    };
+    if let Some(at) = lower.find(" can't be blocked this turn except by ") {
+        let by = &text[at + " can't be blocked this turn except by ".len()..];
+        // "When you do", "until end of turn": those aren't its name.
+        let who = &text[..at];
+        let (before, who) = match who.rfind(", ") {
+            Some(comma) => who.split_at(comma + 2),
+            None => ("", who),
+        };
+        let what = format!("This creature can't be blocked except by {by}");
+        return Some(format!("{before}{}", gains(who, &what, "end of turn")));
+    }
+    let both =
+        "This permanent can't attack or block, and its activated abilities can't be activated";
+    if let Some(what) = strip_prefix_word_ci(text, "detain") {
+        return Some(gains(what, both, "your next turn"));
+    }
+    if let Some(at) = lower.find("detain ")
+        && (at == 0 || lower[..at].ends_with(", "))
+    {
+        let what = &text[at + "detain ".len()..];
+        return Some(format!(
+            "{}{}",
+            &text[..at],
+            gains(what, both, "your next turn")
+        ));
+    }
+    if let Some(rest) = strip_prefix_word_ci(text, "until your next turn,")
+        && let Some(at) = find_ascii_ci_from(rest.as_bytes(), b" can't attack or block", 0)
+        && let after = rest[at + " can't attack or block".len()..].trim_start_matches(',')
+        && [" and its ", " and their "]
+            .iter()
+            .any(|w| after.strip_prefix(w) == Some(NO_ABILITIES))
+    {
+        return Some(gains(rest[..at].trim(), both, "your next turn"));
+    }
+    let (whose, until) = lower.split_once(NO_ABILITIES)?;
+    let until = match until.trim() {
+        "this turn" => "end of turn",
+        "until your next turn" => "your next turn",
+        _ => return None,
+    };
+    let who = match whose.trim() {
+        "its" => "It",
+        "their" => "They",
+        whose => &text[..whose.strip_suffix("'s")?.len()],
+    };
+    Some(gains(
+        who,
+        "This permanent's activated abilities can't be activated",
+        until,
+    ))
+}
+
+/// "4 damage to any target and 3 damage to each of up to two other targets": the second time.
+fn damage_twice(text: &str) -> Option<(usize, String)> {
+    let at = text.find(" and ")?;
+    let (first, then) = (&text[..at], &text[at + " and ".len()..]);
+    let (who, _) = first.split_once(" deals ")?;
+    let (n, to) = then.split_once(" damage to each of ")?;
+    parse_small_number(n)?;
+    first.find(" damage to ")?;
+    let who = who.rsplit_once(", ").map_or(who, |(_, who)| who);
+    Some((at, format!("{who} deals {n} damage to each of {to}.")))
+}
+
 /// "Pay {2}{B}. If you don't, you lose the game" is losing it unless that's paid. "An opponent gains
 /// control of ~" is choosing one, and that player gaining control of it.
 pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
     let mut out: Vec<NormalizedSentence> = Vec::new();
     let mut any = false;
-    for sentence in sentences {
+    for (at, sentence) in sentences.iter().enumerate() {
         let text = trim_trailing_period(sentence.text.trim());
         if eq_ci(text, "if you don't, you lose the game")
             && let Some(before) = out.last_mut()
@@ -27,6 +187,60 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
             continue;
         }
         let mut sentence = sentence.clone();
+        for (one, usual) in SAME {
+            if let Some(at) = find_ascii_ci_from(text.as_bytes(), one.as_bytes(), 0) {
+                sentence.text = format!("{}{usual}{}.", &text[..at], &text[at + one.len()..]);
+                any = true;
+                break;
+            }
+        }
+        let next = sentences
+            .get(at + 1)
+            .map(|s| trim_trailing_period(s.text.trim()));
+        let rounded = next.and_then(|next| {
+            let how = strip_suffix_word_ci(strip_prefix_word_ci(next, "round")?, "each time")?;
+            matches!(how, "down" | "up").then_some(how)
+        });
+        if let Some(mut parts) = equal_to(text, rounded)
+            && let Some(last) = parts.pop()
+        {
+            for part in parts {
+                let mut one = sentence.clone();
+                one.text = part;
+                out.push(one);
+            }
+            sentence.text = last;
+            any = true;
+        } else if at > 0
+            && strip_prefix_word_ci(text, "round")
+                .is_some_and(|r| strip_suffix_word_ci(r, "each time").is_some())
+            && equal_to(
+                trim_trailing_period(sentences[at - 1].text.trim()),
+                Some("down"),
+            )
+            .is_some()
+        {
+            continue;
+        }
+        // One after the other, without the "then".
+        if let Some(found) = strip_prefix_word_ci(text, "sacrifice ~, search") {
+            let mut first = sentence.clone();
+            first.text = "Sacrifice ~.".into();
+            out.push(first);
+            sentence.text = format!("Search {found}.");
+            any = true;
+        }
+        if let Some(has) = has_for_now(text) {
+            sentence.text = has;
+            any = true;
+        }
+        if let Some((at, second)) = damage_twice(text) {
+            let mut first = sentence.clone();
+            first.text = format!("{}.", &text[..at]);
+            out.push(first);
+            sentence.text = second;
+            any = true;
+        }
         if let Some(does) = strip_prefix_word_ci(text, "an opponent gains control of") {
             let what = does.to_string();
             let mut chosen = sentence.clone();

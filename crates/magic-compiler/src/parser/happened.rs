@@ -1,7 +1,7 @@
 //! Conditions about this turn and whose it is: "if an opponent has cast a blue or black spell this turn",
 //! "if you cast this spell during your main phase".
 
-use magic_ir::{Condition, ObjectFilter};
+use magic_ir::{Amount, CompareOp, Condition, ObjectFilter, PlayerRef, Zone};
 
 use super::ParseCtx;
 use super::static_def::{strip_prefix_ci, strip_suffix_ci};
@@ -31,6 +31,19 @@ pub(super) fn condition(text: &str, ctx: &mut ParseCtx<'_>) -> Option<Condition>
     match text.to_ascii_lowercase().as_str() {
         // It's done before the phase can end.
         "you cast ~ during your main phase" => return Some(with_it(Condition::IsYourMainPhase)),
+        "your library has no cards in it"
+        | "there are no cards in your library"
+        | "you have no cards in your library" => {
+            let cards = Amount::CardsIn {
+                zone: Zone::Library,
+                of: PlayerRef::You,
+            };
+            return Some(Condition::Compare {
+                left: Box::new(cards),
+                op: CompareOp::Le,
+                right: Box::new(Amount::Const { n: 0 }),
+            });
+        }
         "it's your first, second, or third turn of the game" => {
             let more = Condition::YourTurnsTakenAtLeast {
                 min: 4,

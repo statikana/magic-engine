@@ -859,6 +859,31 @@ fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut Abili
     }
 }
 
+/// Whether it's for the first of these spells each turn, or for all of them. Nothing else is known.
+fn first_only(when: Option<&Condition>) -> Option<bool> {
+    match when {
+        None => Some(false),
+        Some(Condition::NthMatchingSpellThisTurn { ordinal: 1, .. }) => Some(true),
+        Some(_) => None,
+    }
+}
+
+fn it_is_the_first(t: &mut TriggeredAbility) {
+    let cast = EventDetail::Cast {
+        or_copy: false,
+        targets_self: false,
+        targets_only_self: false,
+        during_opponent_turn: false,
+        cast_from_not_hand: false,
+        cast_from_zone: None,
+        was_kicked: false,
+        spell_ordinal: Some(1),
+        spell_has_keyword: None,
+        enchanted_player_casts: false,
+    };
+    t.trigger.filter.detail = Some(cast);
+}
+
 /// "Sliver spells you cast have cascade": whenever you cast one, as the reminder text says.
 pub(super) fn given_when_cast(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<AbilityDef>) {
     let mut out = Vec::new();
@@ -881,7 +906,8 @@ pub(super) fn given_when_cast(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<Abilit
                 keywords,
                 cascade_count,
                 ..
-            } if s.static_def.condition.is_none() => {
+            } if first_only(s.static_def.condition.as_deref()).is_some() => {
+                let first = first_only(s.static_def.condition.as_deref()) == Some(true);
                 let names: Vec<String> = keywords.iter().map(|k| name(*k)).collect();
                 if !names.iter().all(|name| when_cast(name).is_some()) {
                     out.push(ability);
@@ -897,6 +923,9 @@ pub(super) fn given_when_cast(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<Abilit
                         if let AbilityDef::Triggered(one) = &mut ab {
                             finish_cast(name, Ref::EventObject, one);
                             whenever(one, filter);
+                            if first {
+                                it_is_the_first(one);
+                            }
                         }
                         out.extend(std::iter::repeat_n(ab, times.into()));
                     }

@@ -2589,12 +2589,14 @@ fn permanent_cant_activate_non_mana_cached(
                 .map_or(perm_obj.controller, |e| e.controller);
             let ctx =
                 EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
-            let abilities = active_abilities_with_card_for_object(state, perm_id, &ctx);
-            for ab in abilities {
-                if let AbilityDef::Static(st) = ab.ability
-                    && let StaticBody::CantActivateAbilities { affected, .. } = &st.static_def.body
-                {
-                    if let Some(cond) = st.static_def.condition.as_deref()
+            let own = active_abilities_with_card_for_object(state, perm_id, &ctx).into_iter();
+            let own = own.filter_map(|ab| match ab.ability {
+                AbilityDef::Static(st) => Some(&st.static_def),
+                _ => None,
+            });
+            for st in own.chain(crate::observe::given_statics(state, perm_id, cache)) {
+                if let StaticBody::CantActivateAbilities { affected, .. } = &st.body {
+                    if let Some(cond) = st.condition.as_deref()
                         && !evaluate_condition(state, cond, &ctx)
                     {
                         continue;

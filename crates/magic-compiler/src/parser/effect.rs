@@ -1667,7 +1667,7 @@ pub(super) fn parse_condition_str(
         }
         scope.truncate_targets(tlen);
     }
-    None
+    super::trigger::about_the_table(body, ctx)
 }
 
 /// "The next instant or sorcery spell you cast this turn has storm", "... costs {2} less to cast",
@@ -12885,7 +12885,10 @@ fn parse_emblem_clause(t: &str, span: Span, state: &mut ParserState<'_>) -> bool
         state.push_step(
             make_step(
                 EffectOp::CreateEmblem {
-                    abilities: q.split("\" and \"").map(str::to_string).collect(),
+                    abilities: q
+                        .split("\" and \"")
+                        .map(|says| says.replace("this emblem", "~"))
+                        .collect(),
                 },
                 Selector::None,
                 span,
@@ -18029,6 +18032,29 @@ fn parse_what_a_player_does(
                     }
                 }
             }
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
+    // "They tap that permanent": what they do to a thing on the table is what you'd do to it.
+    let who = actor.clone().or_else(|| match &subj {
+        Selector::PlayerRef { player } => Some(player.clone()),
+        Selector::Target { index } => Some(PlayerRef::Target { index: *index }),
+        _ => None,
+    });
+    // "For each opponent, tap up to one target creature that player controls" is you.
+    let you_do = who == Some(PlayerRef::EachLoopPlayer);
+    let does = [("taps", "tap"), ("untaps", "untap")]
+        .into_iter()
+        .find_map(|(they, you)| {
+            let what = strip_prefix_word_ci(pred, they)
+                .or_else(|| strip_prefix_word_ci(pred, you).filter(|_| !you_do))?;
+            Some(format!("{you} {what}"))
+        });
+    if let (Some(does), Some(who)) = (does, who) {
+        let (mark, before) = (state.mark(ctx), state.steps.len());
+        if parse_core_imperative(&does, span, ctx, state) && state.steps.len() == before + 1 {
+            state.steps[before].actor = Some(who);
             return true;
         }
         state.rollback(mark, ctx);
@@ -25603,14 +25629,31 @@ fn parse_batch3_effect_ops(
     {
         let who_s = t[..shuf_pos].trim();
         let mark = state.mark(ctx);
-        if parse_player_selector(who_s, ctx, state).is_some()
+        // Whose graveyard: that player's, also for the targets.
+        let whose = parse_player_selector(who_s, ctx, state).and_then(|who| match who {
+            Selector::Target { index } => Some(PlayerRef::Target { index }),
+            Selector::PlayerRef { player } => Some(player),
+            _ => None,
+        });
+        if let Some(player) = whose
             && let Some(obj) = parse_object_selector(mid.trim(), ZoneMask::GRAVEYARD, ctx, state)
         {
+            let mut obj = obj.into_selector();
+            let theirs = ObjectPredicate::OwnerRef { player };
+            match &mut obj {
+                Selector::Target { index } => {
+                    if let Some(spec) = state.targets.get_mut(usize::from(*index)) {
+                        spec.filter.extra.push(theirs);
+                    }
+                }
+                Selector::All { filter } => filter.extra.push(theirs),
+                _ => {}
+            }
             let mut op = make_simple_move(Some(Zone::Graveyard), Zone::Library);
             if let EffectOp::Move { may_shuffle, .. } = &mut op {
                 *may_shuffle = true;
             }
-            state.push_step(make_step(op, obj.into_selector(), span), false);
+            state.push_step(make_step(op, obj, span), false);
             return true;
         }
         state.rollback(mark, ctx);
@@ -27770,6 +27813,12 @@ fn parse_sentences_into(
             state.mentions_before[1] = state.mentions.clone();
             state.prev_sentence_target_start = state.last_sentence_target_start;
             state.last_sentence_target_start = state.targets.len();
+        } else {
+            state.mentions_before[1] = state.mentions.clone();
+        }
+        // "If you're the monarch, copy it. If you're not the monarch, exile it": there's no copy then.
+        if sent_idx > 0 && said_otherwise::the_opposite(&sentences[sent_idx - 1].text, s_text) {
+            state.mentions = state.mentions_before[0].clone();
         }
 
         // Sentence-level replacement branch: "If <cond>, [instead] <alt> [instead [of <N>]]" (Kicker / Gift / Bargain / Hazel / Spell mastery)

@@ -552,6 +552,18 @@ fn parse_amount_term(
         ));
     }
 
+    // "Five times X"
+    if let Some((factor, of, used)) = cur.try_parse(|c| {
+        let factor = parse_small_number(c.bump()?.raw)?;
+        if factor < 3 || !c.eat_ci("times") {
+            return None;
+        }
+        let (of, used) = parse_amount_term(c.remaining(), ctx, scope)?;
+        Some((factor, Box::new(of), c.pos() + used))
+    }) {
+        return Some((Amount::Mul { factor, of }, used));
+    }
+
     // "half [of] <amt>, rounded up/down"
     if let Some((amt, total_used)) = cur.try_parse(|c| {
         if !c.eat_ci("half") {
@@ -2394,7 +2406,7 @@ fn parse_leaf_condition(
             for _ in 0..c_used {
                 c.bump();
             }
-            let Some((mut f, f_used)) = parse_object_filter(
+            let Some((f, f_used)) = parse_object_filter(
                 c.remaining(),
                 ctx,
                 FilterOpts {
@@ -2410,17 +2422,15 @@ fn parse_leaf_condition(
             for _ in 0..f_used {
                 c.bump();
             }
-            if f.controller.is_none() {
-                f.controller = Some(RelativeControl::Opponent);
-            }
-            return Some((
-                Condition::Compare {
+            let theirs = match f.controller {
+                None => super::counted::an_opponent_controls(f, cmp.op, cmp.value),
+                Some(_) => Condition::Compare {
                     left: Box::new(Amount::Count { of: Box::new(f) }),
                     op: cmp.op,
                     right: cmp.value,
                 },
-                c.pos(),
-            ));
+            };
+            return Some((theirs, c.pos()));
         }
         ctx.interner.rollback(cp);
         let _ = c.eat_ci("a") || c.eat_ci("an");
