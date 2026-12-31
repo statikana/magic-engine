@@ -150,12 +150,6 @@ impl Ability<'_> {
     fn as_a_whole(&self) -> Option<&'static str> {
         if let AbilityDef::Activated(a) = self.kind
             && a.is_mana
-            && a.activation_zones != ZoneMask::BATTLEFIELD
-        {
-            return Some("not yet: mana from somewhere else than the battlefield");
-        }
-        if let AbilityDef::Activated(a) = self.kind
-            && a.is_mana
             && uses(self.body[0], "countedThisWay")
         {
             return Some("not yet: as much mana as the ability itself has done something");

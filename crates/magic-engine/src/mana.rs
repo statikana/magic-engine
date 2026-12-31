@@ -1112,6 +1112,49 @@ pub fn enumerate_mana_abilities(state: &GameState, player: PlayerId) -> Vec<Mana
     enumerate_mana_abilities_cached(state, player, state.evaluate_board())
 }
 
+/// What makes the mana: a permanent as it is now, or a card somewhere else.
+struct Source {
+    controller: PlayerId,
+    types: CardTypeMask,
+    supertypes: SupertypeMask,
+}
+
+impl Source {
+    fn of(state: &GameState, id: ObjectId, cache: &LayerCache) -> Option<Self> {
+        if let Some(e) = cache.get(id) {
+            return Some(Self {
+                controller: e.controller,
+                types: e.types,
+                supertypes: e.supertypes,
+            });
+        }
+        let o = state.object(id).filter(|o| o.zone != Zone::Battlefield)?;
+        let printed = &state.db().get(o.card_def)?.faces.first()?.characteristics;
+        Some(Self {
+            controller: o.owner,
+            types: printed.types,
+            supertypes: printed.supertypes,
+        })
+    }
+}
+
+fn works_from(ability: &magic_ir::ActivatedAbility, zone: Zone) -> bool {
+    let zones = ability.activation_zones;
+    match zones.is_empty() {
+        true => zone == Zone::Battlefield,
+        false => zones.contains(magic_ir::ZoneMask::from_zone(zone)),
+    }
+}
+
+fn makes_mana_there(state: &GameState, card: ObjectId) -> bool {
+    let Some(o) = state.object(card) else {
+        return false;
+    };
+    let faces = state.db().get(o.card_def).map_or(&[][..], |c| &c.faces);
+    let mana = |a: &AbilityDef| matches!(a, AbilityDef::Activated(a) if is_activated_mana_ability(a) && works_from(a, o.zone));
+    faces.iter().take(1).flat_map(|f| &f.abilities).any(mana)
+}
+
 pub(crate) fn enumerate_mana_abilities_cached(
     state: &GameState,
     player: PlayerId,
@@ -1206,14 +1249,18 @@ pub(crate) fn enumerate_mana_abilities_cached(
         if p.lost {
             continue;
         }
-        for &id in &p.battlefield {
+        // "Exile this card from your hand: Add {R}."
+        let elsewhere = [&p.hand, &p.graveyard];
+        let elsewhere = elsewhere.into_iter().filter(|_| p.id == player).flatten();
+        let elsewhere = elsewhere.filter(|&&id| makes_mana_there(state, id));
+        for &id in p.battlefield.iter().chain(elsewhere) {
             let Some(obj) = state.object(id) else {
                 continue;
             };
             if obj.is_phased_out() {
                 continue;
             }
-            let Some(ev) = cache.get(id) else {
+            let Some(ev) = Source::of(state, id, cache) else {
                 continue;
             };
             let extras = cache.extra(id);
@@ -1316,7 +1363,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                 let Some(act) = res_ab.activated.as_deref() else {
                     continue;
                 };
-                if !is_activated_mana_ability(act) {
+                if !is_activated_mana_ability(act) || !works_from(act, obj.zone) {
                     continue;
                 }
                 if !check_activator_who(act.activator_who, player, ev.controller) {
@@ -2010,7 +2057,7 @@ pub(crate) fn use_mana_ability(
                 "cannot activate mana ability {ability_index} on {object:?}"
             )));
         }
-        let Some(ev) = cache.get(object) else {
+        let Some(ev) = Source::of(state, object, cache) else {
             return Err(EngineError::IllegalAction("mana source missing".into()));
         };
         let is_land = ev.types.contains(CardTypeMask::LAND);

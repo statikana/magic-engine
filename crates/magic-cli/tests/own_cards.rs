@@ -4,7 +4,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{ChoiceAnswer, ObjectId, PlayerId};
+use magic_engine::{Action, ChoiceAnswer, ObjectId, PlayerId, TargetRef};
 use table::*;
 
 fn free(id: &str, type_line: &str, text: &str) -> RawCardInput {
@@ -146,4 +146,60 @@ fn damage_for_each() {
     let them = magic_engine::TargetRef::Player { id: THEM };
     t.play(ME, "t_burn", vec![them]);
     assert_eq!(t.life(THEM), 16);
+}
+
+/// Simian Spirit Guide. On the table it makes none.
+#[test]
+fn mana_from_hand() {
+    let guide = free(
+        "t_guide",
+        "Creature — Ape Spirit",
+        "Exile this card from your hand: Add {R}.",
+    );
+    let bolt = card(
+        "t_bolt",
+        "Test bolt",
+        "{R}",
+        "Instant",
+        "Test bolt deals 3 damage to any target.",
+    );
+    let hands: [&[&str]; 2] = [&["t_guide", "t_guide", "t_bolt"], &["t_bear"]];
+    let mut t = Table::new(&[guide, bolt, bear()], &hands);
+    t.main(1);
+    t.play(ME, "t_guide", vec![]);
+    let there = t.on_table(ME, "t_guide").unwrap();
+    assert_eq!(t.offered(ME, there).len(), 0);
+    let guide = t.in_hand(ME, "t_guide");
+    let mana = t.offered(ME, guide).into_iter();
+    let mana = mana.filter(|a| matches!(a, Action::TapMana { .. }));
+    let mana: Vec<Action> = mana.collect();
+    t.drv.step(ME, mana[0].clone()).unwrap();
+    assert_eq!(t.drv.session.state().player(ME).unwrap().exile.len(), 1);
+    t.play(ME, "t_bolt", vec![TargetRef::Player { id: THEM }]);
+    assert_eq!(t.life(THEM), 17);
+}
+
+/// Jack-o'-Lantern, of any color.
+#[test]
+fn mana_from_the_graveyard() {
+    let text = "{T}, Sacrifice this artifact: You gain 1 life.\n{1}, Exile this card from your graveyard: Add one mana \
+                of any color.";
+    let lantern = free("t_lantern", "Artifact", text);
+    let hands: [&[&str]; 2] = [&["t_lantern", "t_mana"], &["t_bear"]];
+    let mut t = Table::new(&[lantern, mana(), bear()], &hands);
+    t.main(1);
+    t.play(ME, "t_lantern", vec![]);
+    let there = t.on_table(ME, "t_lantern").unwrap();
+    t.activate(ME, there, &[]);
+    t.settle();
+    let gone = t.in_graveyard(ME, "t_lantern").unwrap();
+    let mana = |a: &Action| matches!(a, Action::TapMana { .. });
+    assert!(!t.offered(ME, gone).iter().any(mana));
+    t.mana(ME);
+    let makes = t.offered(ME, gone).into_iter().find(mana).unwrap();
+    t.drv.step(ME, makes).unwrap();
+    t.say(ChoiceAnswer::PickMode { index: 1 });
+    let me = t.drv.session.state().player(ME).unwrap();
+    assert_eq!(me.exile.len(), 1);
+    assert_eq!(me.mana_pool[1], 1);
 }
