@@ -38,7 +38,6 @@ const NOT_PLAYED: &[&str] = &[
     "cipher",
     "teamwork",
     "champion",
-    "surge",
     "craft",
     "soulbond",
     "spectacle",
@@ -62,8 +61,6 @@ const NOT_PLAYED: &[&str] = &[
     "miracle",
     "mutate",
     "impending",
-    "dash",
-    "warp",
 ];
 
 pub(super) fn is_played(keyword: &str) -> bool {

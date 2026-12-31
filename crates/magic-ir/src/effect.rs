@@ -456,6 +456,8 @@ pub enum PlayFromExileDuration {
     UntilYourNextEndStep,
     UntilYourNextTurn,
     AsLongAsExiled,
+    /// "After the current turn has ended for as long as it remains exiled."
+    AfterThisTurn,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

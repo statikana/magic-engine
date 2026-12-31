@@ -511,7 +511,7 @@ fn enumerate_cast_options_with_perms_cached(
     };
     let playable_exile = rare
         .and_then(|r| r.playable_from_exile_by.as_ref())
-        .filter(|p| p.player == player && p.expires_turn.is_none_or(|t| t >= state.turn_number()));
+        .filter(|p| p.lets(player, state.turn_number()));
 
     let mut base_zone_allowed = false;
     let mut base_cost_override: Option<ManaCost> = None;
@@ -802,7 +802,20 @@ fn enumerate_cast_options_with_perms_cached(
                 ("evoke", AltCastKind::Evoke),
                 ("emerge", AltCastKind::Emerge),
                 ("warp", AltCastKind::Warp),
+                ("surge", AltCastKind::Surge),
             ] {
+                let may = match kind {
+                    // CR 702.185a
+                    AltCastKind::Warp => zone == Zone::Hand,
+                    // CR 702.117a
+                    AltCastKind::Surge => state
+                        .player(player)
+                        .is_some_and(|p| p.spells_cast_this_turn > 0),
+                    _ => true,
+                };
+                if !may {
+                    continue;
+                }
                 if let Some(kw) = find_keyword(face, db, kw_name) {
                     push_opt(
                         &mut out,
@@ -1114,6 +1127,7 @@ fn enumerate_cast_options_with_perms_cached(
                     | AltCastKind::Dash
                     | AltCastKind::Blitz
                     | AltCastKind::Warp
+                    | AltCastKind::Surge
             )
     };
     let with_a_price: Vec<CastOption> = out.iter().filter(another_price).cloned().collect();
@@ -2684,11 +2698,7 @@ pub(crate) fn can_play_land_cached(
             let pe_ok = state
                 .rare(object)
                 .and_then(|r| r.playable_from_exile_by.as_ref())
-                .is_some_and(|pe| {
-                    pe.player == player
-                        && !pe.spells_only
-                        && pe.expires_turn.is_none_or(|t| t >= state.turn_number())
-                });
+                .is_some_and(|pe| !pe.spells_only && pe.lets(player, state.turn_number()));
             pe_ok
                 || !matching_zone_play_permissions_cached(
                     state,

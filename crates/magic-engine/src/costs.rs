@@ -106,6 +106,7 @@ fn check_alt_keyword_matches(
         AltCastKind::ForetellCast => low == "foretell",
         AltCastKind::PlotCast => low == "plot",
         AltCastKind::Warp => low == "warp",
+        AltCastKind::Surge => low == "surge",
         AltCastKind::Blitz => low == "blitz",
         AltCastKind::Dash => low == "dash",
         AltCastKind::Evoke => low == "evoke",

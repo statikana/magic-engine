@@ -316,7 +316,7 @@ impl PlayableUntil {
             D::UntilEndOfYourNextTurn => (None, Some(Self::EndOfNextTurn { got_in: turn })),
             D::UntilYourNextEndStep => (None, Some(Self::NextEndStep)),
             D::UntilYourNextTurn => (None, Some(Self::NextTurn)),
-            D::AsLongAsExiled => (None, None),
+            D::AsLongAsExiled | D::AfterThisTurn => (None, None),
         }
     }
 }
@@ -334,6 +334,18 @@ pub struct PlayableFromExileState {
     pub spells_only: bool,
     /// Life equal to its mana value instead of its mana cost.
     pub for_life: bool,
+    /// Only once this turn is over (CR 702.185a).
+    #[serde(default)]
+    pub after_turn: Option<u32>,
+}
+
+impl PlayableFromExileState {
+    /// Whether `player` may use it in this turn.
+    pub fn lets(&self, player: PlayerId, turn: u32) -> bool {
+        self.player == player
+            && self.expires_turn.is_none_or(|t| t >= turn)
+            && self.after_turn.is_none_or(|t| turn > t)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -371,6 +383,7 @@ pub enum AltCastKind {
     Mutate,
     CommandZoneCast,
     ExternalPermission(u16),
+    Surge,
 }
 
 /// What a keyword let a player pay on top for this spell (CR 702.157, 702.175 and others).

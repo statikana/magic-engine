@@ -18,7 +18,7 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::mana;
 use crate::payment::Payment;
 use crate::state::{
-    ControlFlowFrame, EngineError, GameState, LayerCache, LkiSnapshot, NONE_OBJECT_ID,
+    ControlFlowFrame, EngineError, GameObject, GameState, LayerCache, LkiSnapshot, NONE_OBJECT_ID,
     RareTurnState, ResolutionBinding, ResolutionVmState, StepAcceptance,
 };
 use crate::triggers::{self, PendingReflexiveTrigger};
@@ -332,6 +332,9 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
     for id in &mut found {
         *id = crate::became::now(state, *id);
     }
+    let there = found.iter().any(|&id| state.object(id).is_some());
+    // CR 702.26b: as though it didn't exist.
+    found.retain(|&id| !state.object(id).is_some_and(GameObject::is_phased_out));
     let what = match subject {
         Selector::SelfObj => "this card",
         Selector::Giver { .. } => "what gives this ability",
@@ -339,7 +342,7 @@ pub(crate) fn resolve_selector_objects(state: &GameState, subject: &Selector) ->
         Selector::AttachedTo => "what it's on",
         _ => return found,
     };
-    if !found.iter().any(|&id| state.object(id).is_some()) {
+    if !there {
         crate::pointing::at_nothing(what);
     }
     found
