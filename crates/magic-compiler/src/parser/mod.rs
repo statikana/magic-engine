@@ -16,6 +16,7 @@ pub mod static_def;
 mod this_way;
 pub mod trigger;
 pub mod value;
+mod votes;
 
 pub use card::compile_faces;
 
@@ -48,6 +49,8 @@ pub struct ParseCtx<'a> {
     pub paid_with: Option<it::Mention>,
     /// Whether a card is exiled to pay for this ability: "the exiled card" is that one.
     pub exiles_to_pay: bool,
+    /// What the last vote was between, when it was words.
+    pub vote_words: Vec<String>,
 }
 
 impl<'a> ParseCtx<'a> {
@@ -90,6 +93,7 @@ impl<'a> ParseCtx<'a> {
             prototype_spec: None,
             paid_with: None,
             exiles_to_pay: false,
+            vote_words: Vec::new(),
         }
     }
 
@@ -126,6 +130,7 @@ impl<'a> ParseCtx<'a> {
             prototype_spec: self.prototype_spec.clone(),
             paid_with: self.paid_with.clone(),
             exiles_to_pay: self.exiles_to_pay,
+            vote_words: self.vote_words.clone(),
         }
     }
 }

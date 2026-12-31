@@ -6462,6 +6462,9 @@ fn parse_rule_modifier_sentence(
     if let Some(luck) = super::rolls::luck(t, condition.clone()) {
         return Some(luck);
     }
+    if let Some(more) = super::votes::one_more(t, condition.clone()) {
+        return Some(more);
+    }
     if eq_ci(t, "you have no maximum hand size") {
         return Some(make_static(
             StaticBody::RuleModifier {

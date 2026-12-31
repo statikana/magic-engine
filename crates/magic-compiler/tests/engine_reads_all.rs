@@ -619,7 +619,6 @@ const OTHER_NUMBERS: &[&str] = &[
     "DelayedInlineTriggerSpec.sub_trigger_index",
     "EventDetail::Misc.this_door_face_index",
     "KeywordDef.backup_ability_start_index",
-    "VoteSpec.tie_winner_index",
 ];
 
 #[test]
@@ -667,7 +666,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (26, 16_581_713_818_358_716_752);
+const LANGUAGE: (u32, u64) = (27, 8_226_246_883_337_371_783);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

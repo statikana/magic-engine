@@ -839,15 +839,27 @@ pub struct GraveyardCastGrantSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoteSpec {
-    pub options: Vec<String>,
+    pub between: VoteBetween,
+    /// Nobody sees what the others vote for until all have voted.
     #[serde(default)]
-    pub extra_votes_for_actor: u16,
-    #[serde(default)]
-    pub per_option_effect: Vec<Vec<EffectStep>>,
-    #[serde(default)]
-    pub per_winning_effect: Vec<Vec<EffectStep>>,
-    #[serde(default)]
-    pub tie_winner_index: Option<u16>,
+    pub secret: bool,
+}
+
+/// What can be voted for (CR 701.38b).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoteBetween {
+    Words {
+        words: Vec<String>,
+    },
+    Objects {
+        filter: Box<ObjectFilter>,
+        /// "Up to one": also for none of them.
+        up_to: bool,
+    },
+    Players {
+        another: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -953,6 +965,21 @@ pub enum LoopPlayersKind {
     TurnOrderStartingWithNextOpponent,
     ChooseOpponent,
     ChooseRandomOpponent,
+    /// "For each money vote": whoever voted for this one, once for each vote.
+    Voters {
+        n: u8,
+    },
+    /// "Each opponent who voted for a choice you voted for", or for one you didn't.
+    OpponentsVoted {
+        alike: bool,
+    },
+    /// "Each player who received no votes".
+    WithoutVotes,
+    /// "Each opponent who didn't": did, or didn't, what everybody was just told to do.
+    WhoDid {
+        did: bool,
+        opponents: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

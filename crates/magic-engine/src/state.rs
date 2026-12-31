@@ -1923,6 +1923,9 @@ pub struct ToldToBlock {
 pub struct RareTurnState {
     #[serde(default)]
     pub told_to_block: Vec<ToldToBlock>,
+    /// Who voted for what in the last vote. Only which votes are equal means something.
+    #[serde(default)]
+    pub last_vote: Vec<(PlayerId, u64)>,
     /// Which creature crewed or saddled what.
     #[serde(default)]
     pub crewed_this_turn: Vec<(ObjectId, ObjectId)>,
@@ -1955,6 +1958,7 @@ impl RareTurnState {
             && self.timed_copiable_backups.is_empty()
             && self.shielded_now.is_empty()
             && self.told_to_block.is_empty()
+            && self.last_vote.is_empty()
             && self.crewed_this_turn.is_empty()
             && self.became_crewed.is_empty()
     }

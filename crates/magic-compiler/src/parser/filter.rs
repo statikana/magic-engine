@@ -2333,6 +2333,14 @@ fn parse_trailing_qualifiers(
             filter.zones = ZoneMask::EXILE;
             continue;
         }
+        if cur.eat_words(&[
+            "with", "the", "most", "votes", "or", "tied", "for", "most", "votes",
+        ]) {
+            // "Each card with the most votes" can be in a graveyard.
+            filter.zones = ZoneMask::BATTLEFIELD | ZoneMask::GRAVEYARD;
+            filter.extra.push(ObjectPredicate::MostVotes);
+            continue;
+        }
         if cur.eat_words(&["defending", "player", "controls"]) {
             filter.extra.push(ObjectPredicate::ControllerRef {
                 player: PlayerRef::DefendingPlayer,

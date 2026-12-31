@@ -4,6 +4,7 @@
 mod cast;
 mod copied;
 mod distribute;
+mod own_cards;
 
 use std::collections::HashMap;
 
@@ -25,7 +26,8 @@ use magic_ir::{
     ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
     SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate,
     SubtypeId, SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind,
-    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteSpec, Zone, ZoneMask,
+    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteBetween, VoteSpec, Zone,
+    ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -1595,6 +1597,9 @@ fn parse_condition_str(
         return Some(c);
     }
     ctx.interner.rollback(cp);
+    if let Some(c) = super::votes::condition(body, &ctx.vote_words) {
+        return Some(c);
+    }
     if let Some(c) = super::rolls::condition(body, &mut |t| parse_amount_str(t, ctx, scope)) {
         return Some(c);
     }
@@ -6386,7 +6391,7 @@ fn parse_core_imperative_inner(
     if t.is_empty() {
         return false;
     }
-    if copied::copy(t, span, ctx, state) {
+    if copied::copy(t, span, ctx, state) || own_cards::of_yours(t, span, ctx, state) {
         return true;
     }
 
@@ -10942,16 +10947,6 @@ fn parse_put_clause(
         } else {
             (after_raw, None)
         };
-        let after_raw = if state
-            .steps
-            .iter()
-            .any(|s| matches!(s.op, EffectOp::Vote { .. }))
-            && let Some(r) = strip_suffix_word_ci(after_raw, "for each free vote")
-        {
-            r
-        } else {
-            after_raw
-        };
         let mark = state.mark(ctx);
         let (with_counters, after) = extract_with_counters(after_raw, ctx);
         if find_word_ci(after, "if ").is_some()
@@ -13841,6 +13836,69 @@ fn more_of_those(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut Parser
     true
 }
 
+/// "Each player votes for grace or condemnation", "for a nonland permanent you don't control".
+fn parse_vote(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<'_>) -> bool {
+    let Some((what, secret)) = super::votes::votes_for(t) else {
+        return false;
+    };
+    let between = if eq_ci(what, "a player") || eq_ci(what, "another player") {
+        let another = eq_ci(what, "another player");
+        VoteBetween::Players { another }
+    } else if let Some(words) = super::votes::words(what) {
+        ctx.vote_words = words.clone();
+        VoteBetween::Words { words }
+    } else {
+        let one = strip_prefix_word_ci(what, "up to one");
+        let up_to = one.is_some();
+        let object = one
+            .or_else(|| strip_prefix_word_ci(what, "a"))
+            .or_else(|| strip_prefix_word_ci(what, "an"));
+        let toks = tokenize(object.unwrap_or_default(), 0);
+        let opts = FilterOpts {
+            default_zone: ZoneMask::BATTLEFIELD,
+            allow_plural_and_disjunction: true,
+            ..Default::default()
+        };
+        let Some((filter, used)) = parse_object_filter(&toks, ctx, opts, state) else {
+            return false;
+        };
+        if used != toks.len() {
+            return false;
+        }
+        let filter = Box::new(filter);
+        VoteBetween::Objects { filter, up_to }
+    };
+    let spec = VoteSpec { between, secret };
+    let step = make_step(EffectOp::Vote { spec }, Selector::None, span);
+    state.push_step(step, false);
+    true
+}
+
+/// "For each time vote, take an extra turn after this one", "you may put a card from your hand onto the
+/// battlefield for each free vote".
+fn parse_for_each_vote(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let of_votes = super::votes::for_each(t, &ctx.vote_words).or_else(|| {
+        strip_prefix_word_ci(t, "you may put a")?;
+        super::votes::for_each_after(t, &ctx.vote_words)
+    });
+    let Some((n, body)) = of_votes else {
+        return false;
+    };
+    let mark = state.mark(ctx);
+    let before = state.steps.len();
+    if parse_clauses_into(body.trim(), span.start, ctx, state) && state.steps.len() > before {
+        state.wrap_from(before, Some(Amount::Votes { n }));
+        return true;
+    }
+    state.rollback(mark, ctx);
+    false
+}
+
 /// "Roll a d20", "flip two coins".
 fn parse_roll_or_flip(
     t: &str,
@@ -14296,6 +14354,28 @@ fn parse_damage_or_object_predicate(
     // 1. "<source> deals <amt> damage to <recipient>" (or "divided as you choose among ..."),
     //    "<source> deals damage equal to <amt> to <recipient>", or
     //    "<source> deals damage to <recipient> equal to <amt>"
+    // "~ deals 2 damage to you for each Treasure you control."
+    if let Some(each) = t.rfind(" for each ")
+        && find_word_ci(&t[..each], " damage to ").is_some()
+    {
+        let mark = state.mark(ctx);
+        let before = state.steps.len();
+        if let Some(per) = parse_amount_str(t[each..].trim(), ctx, state)
+            && parse_damage_or_object_predicate(&t[..each], span, ctx, state)
+            && let [step] = &mut state.steps[before..]
+            && matches!(step.op, EffectOp::Damage { .. })
+            && let Some(Amount::Const { n: factor }) = step.amount.as_deref()
+        {
+            let of = Box::new(per.clone());
+            let factor = *factor;
+            step.amount = Some(Box::new(match factor {
+                1 => per,
+                _ => Amount::Mul { factor, of },
+            }));
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     if let Some(deals_pos) = find_word_ci(t, " deals ") {
         let src_raw = t[..deals_pos].trim();
         let after_deals = t[deals_pos + " deals ".len()..].trim();
@@ -17611,6 +17691,9 @@ fn parse_player_predicate(
         },
         _ => None,
     };
+    if own_cards::of_a_player(&subj, pred, span, ctx, state) {
+        return true;
+    }
     let before = state.steps.len();
     if !parse_what_a_player_does(subj, actor, pred, span, ctx, state) {
         return false;
@@ -18749,7 +18832,23 @@ fn parse_prefixed_or_conditional_clause(
     // 4. "For each <opponent|player>, <clauses>" and TurnOrder / ChooseRandomOpponent loops
     {
         let any_num_opponents = starts_with_word_ci(t, "for any number of opponents,");
-        let loop_spec = if let Some(b) = strip_prefix_word_ci(t, "for each opponent,")
+        let of_votes = super::votes::for_each(t, &ctx.vote_words);
+        // Whoever cast that vote is "that player" from here on.
+        let the_voter = of_votes
+            .filter(|(_, b)| contains_word_ci(b, "the voter"))
+            .map(|(n, b)| {
+                let b = b.replace("owned by the voter", "that player owns");
+                let b = b.replace("the voter", "that player");
+                (LoopPlayersKind::Voters { n }, b)
+            });
+        let loop_spec = if let Some((kind, b)) = &the_voter {
+            let b = strip_prefix_word_ci(b, "that player").unwrap_or(b);
+            Some((*kind, b, false, false, false))
+        } else if let Some((kind, b)) = own_cards::who_did(t, &state.steps) {
+            Some((kind, b, false, false, false))
+        } else if let Some((kind, b)) = super::votes::voted_alike(t) {
+            Some((kind, b, false, false, false))
+        } else if let Some(b) = strip_prefix_word_ci(t, "for each opponent,")
             .or_else(|| strip_prefix_word_ci(t, "for each of your opponents,"))
             .or_else(|| strip_prefix_word_ci(t, "for any number of opponents,"))
         {
@@ -19164,6 +19263,10 @@ fn parse_prefixed_or_conditional_clause(
             state.rollback(mark, ctx);
         }
         ctx.interner.rollback(cp);
+    }
+
+    if parse_for_each_vote(t, span, ctx, state) {
+        return true;
     }
 
     // 4b. Leading "For each <count expr>, <effect(s)>" (*Eumidian Hatchery*, *Selvala, Explorer Returned*)
@@ -20544,7 +20647,8 @@ fn try_complete_pending_dig(
                 "exile all other cards revealed this way",
                 "the rest into exile",
             )
-            .replace("all other cards revealed this way", "the rest");
+            .replace("all other cards revealed this way", "the rest")
+            .replace(", then shuffle the rest", " and shuffle the rest");
         let clean_dig = said_otherwise.as_str();
         let is_put_follow = (starts_with_word_ci(clean_dig, "put")
             || starts_with_word_ci(clean_dig, "you may put")
@@ -20643,7 +20747,17 @@ fn try_complete_pending_dig(
             *look_only = false;
             return true;
         }
-        if !is_put_follow {
+        // "Then shuffle the rest into your library" is the next one.
+        let found = state.steps.get(idx).is_some_and(
+            |s| matches!(&s.op, EffectOp::Dig { spec, .. } if spec.until_filter.is_some()),
+        );
+        let only_put = strip_prefix_word_ci(clean_dig, "put")
+            .and_then(|r| strip_suffix_word_ci(r, "onto the battlefield"))
+            .is_some_and(|r| {
+                let those = strip_prefix_word_ci(r, "those");
+                r == "that card" || those.is_some_and(|r| r.ends_with("cards") && !r.contains(','))
+            });
+        if !is_put_follow && !(found && only_put) {
             return false;
         }
         let spec = build_dig_spec(clean_dig, ctx, state);
@@ -20715,7 +20829,8 @@ fn try_complete_pending_dig(
     }
 
     // The rest of what was looked at stays in the library, so in no order.
-    if eq_ci(clean, "then shuffle") || eq_ci(clean, "shuffle") {
+    let shuffled = strip_prefix_word_ci(clean, "then").unwrap_or(clean);
+    if eq_ci(shuffled, "shuffle") || eq_ci(shuffled, "shuffle the rest into your library") {
         let dig = state.steps.iter_mut().rev().find_map(|s| match &mut s.op {
             EffectOp::Dig {
                 spec,
@@ -21491,6 +21606,11 @@ fn parse_wave10_11_sentence(
     if let Some(after) = strip_prefix_word_ci(t, "repeat this process")
         && !state.steps.is_empty()
     {
+        if eq_ci(after, "until no one puts a card onto the battlefield") {
+            let again =
+                "if one or more cards were put onto the battlefield this way, repeat this process";
+            return parse_clauses_into(again, span.start, ctx, state);
+        }
         let often =
             strip_suffix_word_ci(after, "more times").or(strip_suffix_word_ci(after, "times"));
         let times = match (after.trim(), often) {
@@ -22509,15 +22629,10 @@ fn parse_wave10_11_sentence(
         } else {
             (after_rev.trim(), "")
         };
-        let (has_wild_vote, until_raw) = if state
-            .steps
-            .iter()
-            .any(|s| matches!(s.op, EffectOp::Vote { .. }))
-            && let Some(r) = strip_suffix_word_ci(until_raw, "for each wild vote")
-        {
-            (true, r)
-        } else {
-            (false, until_raw)
+        // "A creature card for each wild vote" is X of them.
+        let (votes, until_raw) = match super::votes::for_each_after(until_raw, &ctx.vote_words) {
+            Some((n, r)) => (Some(Amount::Votes { n }), r),
+            None => (None, until_raw),
         };
         let (is_x_until, filt_after_art) = if x_expr_opt.is_some()
             && let Some(r) = strip_prefix_word_ci(until_raw, "x")
@@ -22532,8 +22647,9 @@ fn parse_wave10_11_sentence(
         let x_amt_opt = if is_x_until && let Some(xe) = x_expr_opt {
             parse_amount_str(xe, ctx, state)
         } else {
-            None
+            votes
         };
+        let is_x_until = x_amt_opt.is_some() || is_x_until;
         if !is_x_until || x_amt_opt.is_some() {
             let cp = ctx.interner.checkpoint();
             if let Some(f) = parse_object_phrase_in(
@@ -22547,12 +22663,8 @@ fn parse_wave10_11_sentence(
                 },
                 &*state,
             ) {
-                let amt = if has_wild_vote {
-                    Amount::Const { n: 1 }
-                } else {
-                    x_amt_opt.unwrap_or(Amount::Const { n: 999 })
-                };
-                let keep_n = if is_x_until || has_wild_vote { 99 } else { 1 };
+                let amt = x_amt_opt.unwrap_or(Amount::Const { n: 999 });
+                let keep_n = if is_x_until { 99 } else { 1 };
                 if rest_dig.is_empty() {
                     let mut st = make_step(
                         EffectOp::Dig {
@@ -23005,27 +23117,7 @@ fn parse_wave10_11_sentence(
         return true;
     }
 
-    // 14. Vote / VillainousChoice / PileSplit
-    if let Some(after) = strip_prefix_word_ci(t, "starting with you, each player votes for")
-        .or_else(|| strip_prefix_word_ci(t, "each player votes for"))
-        && let Some((opt_a, opt_b)) = after.split_once(" or ")
-    {
-        state.push_step(
-            make_step(
-                EffectOp::Vote {
-                    spec: VoteSpec {
-                        options: vec![opt_a.trim().to_string(), opt_b.trim().to_string()],
-                        extra_votes_for_actor: 0,
-                        per_option_effect: Vec::new(),
-                        per_winning_effect: Vec::new(),
-                        tie_winner_index: None,
-                    },
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
+    if parse_vote(t, span, ctx, state) {
         return true;
     }
 
@@ -26223,6 +26315,13 @@ fn parse_clauses_into_depth(
         return false;
     }
     state.clause_split_budget -= 1;
+    let whole = Span {
+        start: base_offset,
+        end: base_offset + text.len() as u32,
+    };
+    if !starts_with_word_ci(text, "for each") && parse_for_each_vote(text, whole, ctx, state) {
+        return true;
+    }
     if let Some(pos) = find_word_ci(text, ", and ") {
         let left = text[..pos].trim();
         let right = text[pos + ", and ".len()..].trim();

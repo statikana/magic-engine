@@ -928,6 +928,11 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            ObjectPredicate::MostVotes => {
+                if !child_ctx.done.has_most_votes(lki.object_id) {
+                    return false;
+                }
+            }
             ObjectPredicate::NotYetChosenInStep => {
                 if child_ctx.step_acted_ids.contains(&lki.object_id) {
                     return false;
@@ -2281,6 +2286,7 @@ fn matches_object_predicate(
                 .record_read(DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY);
             false
         }
+        ObjectPredicate::MostVotes => ctx.done.has_most_votes(id),
         ObjectPredicate::NotYetChosenInStep => !ctx.step_acted_ids.contains(&id),
         ObjectPredicate::CrewedSourceThisTurn => crewed_it(state, id, ctx.source),
         ObjectPredicate::AnyOf { filters } => filters

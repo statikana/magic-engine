@@ -8,6 +8,7 @@ pub mod library_hand;
 mod rolls;
 pub mod stack_control;
 pub mod vm;
+pub(crate) mod votes;
 pub mod zones_tokens;
 
 use std::sync::Arc;
@@ -1016,6 +1017,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             keywords_do::cumulative_upkeep(state, step, cost, doing)
         }
 
+        EffectOp::Vote { spec } => votes::vote(state, step, spec),
         EffectOp::FlipCoin { until_lose } => rolls::flip(state, step, *until_lose),
         EffectOp::RollDie {
             sides,
@@ -1048,7 +1050,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::CreateRoleToken { .. }
         | EffectOp::Exchange { .. }
         | EffectOp::VillainousChoice { .. }
-        | EffectOp::Vote { .. }
         | EffectOp::Meld { .. }
         | EffectOp::ReselectAttackTarget
         | EffectOp::Assimilate

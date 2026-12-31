@@ -136,7 +136,6 @@ EffectOp::suspendTick
 EffectOp::timeTravel
 EffectOp::villainousChoice
 EffectOp::villainousChoice.labels
-EffectOp::vote
 EventKind::attackTriggered
 EventKind::clash
 EventKind::evolved
@@ -145,7 +144,6 @@ EventKind::facedDilemma
 EventKind::giftGiven
 EventKind::hauntedCreatureDies
 EventKind::phasedIn
-EventKind::playersFinishedVoting
 EventKind::soulbondPaired
 ExchangeKind::control
 ExchangeKind::lifeAndPower
@@ -265,7 +263,4 @@ StaticBody::zonePlayPermission.slot_mode
 StaticOnPrevented::reflexiveDamageTrigger
 StaticOnPrevented::shuffleTargetIntoLibrary
 TargetSpec.chosen_by_event_player
-VoteSpec.extra_votes_for_actor
-VoteSpec.options
-VoteSpec.tie_winner_index
 ZoneChangeMod.amount

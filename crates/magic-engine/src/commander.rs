@@ -452,14 +452,6 @@ fn scan_effect_steps(steps: &[EffectStep], ci: &mut ColorMask) {
                     scan_effect_steps(opt, ci);
                 }
             }
-            EffectOp::Vote { spec } => {
-                for eff in &spec.per_option_effect {
-                    scan_effect_steps(eff, ci);
-                }
-                for eff in &spec.per_winning_effect {
-                    scan_effect_steps(eff, ci);
-                }
-            }
             EffectOp::ForEachPlayerLoop { steps, .. } => scan_effect_steps(steps, ci),
             EffectOp::PunisherChoice { spec } => {
                 scan_effect_steps(&spec.default_steps, ci);

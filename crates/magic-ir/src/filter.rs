@@ -276,6 +276,8 @@ pub enum ObjectPredicate {
     EnteredGraveyardFromBattlefieldThisTurn,
     PutIntoGraveyardFromNonBattlefieldThisTurn,
     NotYetChosenInStep,
+    /// "With the most votes or tied for most votes".
+    MostVotes,
     /// "That crewed it this turn", "that saddled it this turn" (CR 702.122c, 702.171c).
     CrewedSourceThisTurn,
 

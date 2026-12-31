@@ -238,6 +238,8 @@ pub(crate) fn exec_for_each_player_loop(
     let first = match kind {
         LoopPlayersKind::EachPlayer
         | LoopPlayersKind::EachOpponent
+        | LoopPlayersKind::WithoutVotes
+        | LoopPlayersKind::WhoDid { .. }
         | LoopPlayersKind::EachOtherPlayer => state.active_player(),
         _ => ctrl,
     };
@@ -264,6 +266,19 @@ pub(crate) fn exec_for_each_player_loop(
             v.push(ctrl);
             v
         }
+        LoopPlayersKind::Voters { n } => {
+            with_vm_eval(state, |ctx, _| ctx.done.voters(i32::from(n)).collect())
+        }
+        LoopPlayersKind::WhoDid { did, opponents } => {
+            let those = with_vm_eval(state, |ctx, _| ctx.done.did_the_last());
+            ordered_alive.retain(|p| those.contains(p) == did && !(opponents && *p == ctrl));
+            ordered_alive
+        }
+        LoopPlayersKind::WithoutVotes => with_vm_eval(state, |ctx, _| {
+            let none = |p: &PlayerId| ctx.done.votes(i32::from(p.0)) == 0;
+            ordered_alive.into_iter().filter(none).collect()
+        }),
+        LoopPlayersKind::OpponentsVoted { alike } => super::votes::opponents(state, ctrl, alike),
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent => {
             let opps: Vec<PlayerId> = ordered_alive
                 .into_iter()
@@ -292,7 +307,9 @@ pub(crate) fn exec_for_each_player_loop(
         return Ok(StepExecOutcome::Done);
     }
 
-    if let ([one], false) = (steps, picks_opponent)
+    // "Starting with you" is one after the other.
+    let in_turn = kind == LoopPlayersKind::TurnOrderStartingWithYou;
+    if let ([one], false) = (steps, picks_opponent || in_turn)
         && let Some(done) = super::zones_tokens::each_at_once(state, &players, one)?
     {
         return Ok(done);

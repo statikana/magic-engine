@@ -223,6 +223,8 @@ pub enum RuleMod {
     TwoCoins,
     /// "Can't venture into the dungeon more than once each turn".
     VentureOnce,
+    /// "While voting, you may vote an additional time."
+    OneMoreVote,
     MaxHandSizeDelta {
         delta: i32,
     },

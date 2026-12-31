@@ -1386,6 +1386,7 @@ fn compile_single_face_with_quoted(
         prototype_spec: None,
         paid_with: None,
         exiles_to_pay: false,
+        vote_words: Vec::new(),
     };
 
     let mut abilities: Vec<AbilityDef> = Vec::new();
