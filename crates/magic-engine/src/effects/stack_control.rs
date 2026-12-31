@@ -881,11 +881,33 @@ pub(crate) fn exec_grant_play_from_exile(
                 spells_only: spec.spells_only,
                 for_life: spec.pay_life_equal_mana_value,
                 after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn).then_some(turn),
+                any_mana: spec.spend_mana_as_any_color,
+                exile_after: false,
             });
         }
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
     Ok(StepExecOutcome::Done)
+}
+
+/// "Gains flashback until end of turn."
+pub(crate) fn exec_give_cards(
+    state: &mut GameState,
+    step: &EffectStep,
+    given: &magic_ir::GivenKeyword,
+) -> StepExecOutcome {
+    let turn = state.turn_number();
+    for id in resolve_selector_objects(state, &step.subject) {
+        let there = state.object(id).map(|o| o.zone);
+        if matches!(there, Some(Zone::Graveyard | Zone::Hand))
+            && let Some(rare) = state.rare_or_default(id)
+        {
+            rare.given.retain(|(then, _)| *then == turn);
+            rare.given.push((turn, given.clone()));
+        }
+    }
+    state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
+    StepExecOutcome::Done
 }
 
 pub(crate) fn exec_grant_graveyard_cast(
@@ -920,6 +942,8 @@ pub(crate) fn exec_grant_graveyard_cast(
                 spells_only: false,
                 for_life: false,
                 after_turn: None,
+                any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
+                exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),
             });
         }
     }

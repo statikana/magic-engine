@@ -1048,6 +1048,7 @@ mod tests {
                 known_to_players: SmallVec::from_slice(&[PlayerId(1)]),
                 exiled_by: None,
                 playable_from_exile_by: None,
+                given: Vec::new(),
                 plotted_by: None,
                 plotted_turn: None,
             }),

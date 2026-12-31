@@ -2343,7 +2343,7 @@ pub fn count_mana_cost_devotion(cost: &ManaCost, target_colors: ColorMask) -> i3
             ManaPip::Hybrid { a, b } | ManaPip::HybridPhyrexian { a, b } => {
                 ColorMask::from_mana_color(a) | ColorMask::from_mana_color(b)
             }
-            ManaPip::Snow => ColorMask::empty(),
+            ManaPip::Snow | ManaPip::Unpayable => ColorMask::empty(),
         };
         if !(pip_colors & target_colors & ColorMask::ALL_COLORS).is_empty() {
             total += 1;

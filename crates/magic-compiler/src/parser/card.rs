@@ -1201,6 +1201,19 @@ pub(crate) fn compile_faces_and_say(
         let left_out = unsupported_ability(why, "Fuse".into(), span, vec![span]);
         faces[0].abilities.push(left_out);
     }
+    // The back of a card has none either, but nobody casts that for its mana cost.
+    if let Some(FaceDef {
+        characteristics, ..
+    }) = faces.first_mut()
+        && characteristics.mana_cost.is_empty()
+        && !characteristics.types.is_empty()
+        && !characteristics.types.contains(CardTypeMask::LAND)
+    {
+        characteristics
+            .mana_cost
+            .pips
+            .push(magic_ir::ManaPip::Unpayable);
+    }
     let fully_supported = faces.iter().all(|f| {
         !f.abilities
             .iter()

@@ -250,57 +250,13 @@ pub(crate) fn hand_foretell_cost_cached(
         .map_or(obj.card_def, |c| c.card_def);
     let card = db.get(eff_def)?;
     let f0 = card.faces.first()?;
-    if let Some(fk) = find_keyword(f0, db, "foretell") {
-        return Some(fk.cost.clone().unwrap_or_default());
+    let all = crate::given::keywords(state, cache, object, f0, "foretell");
+    let price = |k: &Cow<'_, KeywordDef>| k.cost.clone().unwrap_or_default();
+    // One that has it keeps its own. Otherwise whoever pays wants the least.
+    if find_keyword(f0, db, "foretell").is_some() {
+        return all.first().map(price);
     }
-    if !cache
-        .static_presence
-        .contains(StaticPresenceFlags::GRANT_HAND_FORETELL)
-    {
-        return None;
-    }
-    let mut max_reduce: Option<u16> = None;
-    for p in state.players() {
-        for &perm_id in &p.battlefield {
-            let Some(perm_obj) = state.object(perm_id) else {
-                continue;
-            };
-            if perm_obj.is_phased_out() {
-                continue;
-            }
-            let perm_ctrl = cache
-                .get(perm_id)
-                .map_or(perm_obj.controller, |e| e.controller);
-            if perm_ctrl != player {
-                continue;
-            }
-            let perm_ctx =
-                EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
-            for ab in active_abilities_with_card_for_object(state, perm_id, &perm_ctx) {
-                if let AbilityDef::Static(st) = ab.ability
-                    && let StaticBody::GrantHandForetell {
-                        filter,
-                        reduce_generic,
-                    } = &st.static_def.body
-                {
-                    if let Some(cond) = st.static_def.condition.as_deref()
-                        && !evaluate_condition(state, cond, &perm_ctx)
-                    {
-                        continue;
-                    }
-                    if matches_object_filter(state, object, filter, &perm_ctx) {
-                        max_reduce =
-                            Some(max_reduce.map_or(*reduce_generic, |m| m.max(*reduce_generic)));
-                    }
-                }
-            }
-        }
-    }
-    max_reduce.map(|red| {
-        let mut mc = f0.characteristics.mana_cost.clone();
-        mc.generic = mc.generic.saturating_sub(u32::from(red));
-        mc
-    })
+    all.iter().map(price).min_by_key(ManaCost::mana_value)
 }
 
 fn face_spell_ability(
@@ -554,7 +510,10 @@ fn enumerate_cast_options_with_perms_cached(
             }
         }
         Zone::Graveyard => {
-            if let Some((src, _, _, extra)) = zone_perms.first() {
+            if let Some(pe) = playable_exile {
+                base_zone_allowed = true;
+                base_cost_override = pe.cast_with_mana_cost.clone();
+            } else if let Some((src, _, _, extra)) = zone_perms.first() {
                 base_zone_allowed = true;
                 base_perm_source = Some(*src);
                 base_extra_costs = extra.clone();
@@ -661,6 +620,8 @@ fn enumerate_cast_options_with_perms_cached(
                 mana_cost_override: base_cost_override.clone(),
                 extra_costs: base_extra_costs.clone(),
                 permission_source: base_perm_source,
+                any_mana: false,
+                exile_after: false,
             },
         );
         // Each half has to be what may be cast from there.
@@ -710,6 +671,8 @@ fn enumerate_cast_options_with_perms_cached(
                 mana_cost_override: Some(proto.mana_cost.clone()),
                 extra_costs: base_extra_costs.clone(),
                 permission_source: base_perm_source,
+                any_mana: false,
+                exile_after: false,
             },
         );
     }
@@ -739,6 +702,8 @@ fn enumerate_cast_options_with_perms_cached(
             mana_cost_override: Some(ManaCost::parse("{3}")),
             extra_costs: base_extra_costs.clone(),
             permission_source: base_perm_source,
+            any_mana: false,
+            exile_after: false,
         };
         let by_permission = match zone {
             Zone::Hand | Zone::Command => false,
@@ -791,6 +756,8 @@ fn enumerate_cast_options_with_perms_cached(
                             mana_cost_override: base_cost_override.clone(),
                             extra_costs: base_extra_costs.clone(),
                             permission_source: base_perm_source,
+                            any_mana: false,
+                            exile_after: false,
                         },
                     );
                 }
@@ -815,6 +782,8 @@ fn enumerate_cast_options_with_perms_cached(
                         mana_cost_override: ck.mana_price(),
                         extra_costs: ck.cost_defs.clone(),
                         permission_source: base_perm_source,
+                        any_mana: false,
+                        exile_after: false,
                     },
                 );
             }
@@ -839,6 +808,8 @@ fn enumerate_cast_options_with_perms_cached(
                             mana_cost_override: base_cost_override.clone(),
                             extra_costs: base_extra_costs.clone(),
                             permission_source: base_perm_source,
+                            any_mana: false,
+                            exile_after: false,
                         },
                     );
                 }
@@ -861,7 +832,7 @@ fn enumerate_cast_options_with_perms_cached(
                 if !may {
                     continue;
                 }
-                if let Some(kw) = find_keyword(face, db, kw_name) {
+                for kw in crate::given::keywords(state, cache, object, face, kw_name) {
                     push_opt(
                         &mut out,
                         CastOption {
@@ -879,6 +850,8 @@ fn enumerate_cast_options_with_perms_cached(
                             mana_cost_override: kw.mana_price(),
                             extra_costs: kw.cost_defs.clone(),
                             permission_source: base_perm_source,
+                            any_mana: false,
+                            exile_after: false,
                         },
                     );
                 }
@@ -917,6 +890,8 @@ fn enumerate_cast_options_with_perms_cached(
                         .map_or_else(|| granted_fd_cost.cloned(), |fk| fk.mana_price()),
                     extra_costs: innate_fk.map(|fk| fk.cost_defs.clone()).unwrap_or_default(),
                     permission_source: None,
+                    any_mana: false,
+                    exile_after: false,
                 },
             );
         }
@@ -949,6 +924,8 @@ fn enumerate_cast_options_with_perms_cached(
                 mana_cost_override: Some(ManaCost::default()),
                 extra_costs: Vec::new(),
                 permission_source: None,
+                any_mana: false,
+                exile_after: false,
             },
         );
     }
@@ -971,20 +948,15 @@ fn enumerate_cast_options_with_perms_cached(
             if kind == AltCastKind::Mayhem && !crate::prices::discarded_now(state, object) {
                 continue;
             }
-            let kw = find_keyword(f0, db, kw_name);
-            let given = || {
-                kind == AltCastKind::Retrace
-                    && crate::keywords::given_in_graveyard(state, cache, object, kw_name)
-            };
-            if kw.is_some() || given() {
+            for kw in crate::given::keywords(state, cache, object, f0, kw_name) {
                 // What these cost is on top of the mana cost (CR 702.81a, 702.133a).
                 let on_top = matches!(kind, AltCastKind::JumpStart | AltCastKind::Retrace);
                 let cost_override = if on_top {
                     Some(f0.characteristics.mana_cost.clone())
                 } else {
-                    kw.and_then(KeywordDef::mana_price)
+                    kw.mana_price()
                 };
-                let mut extra_costs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
+                let mut extra_costs = kw.cost_defs.clone();
                 if on_top {
                     let land = || magic_ir::CostObjectTarget::Filter {
                         filter: Box::new(magic_ir::ObjectFilter {
@@ -1018,6 +990,8 @@ fn enumerate_cast_options_with_perms_cached(
                         mana_cost_override: cost_override,
                         extra_costs,
                         permission_source: None,
+                        any_mana: false,
+                        exile_after: false,
                     },
                 );
             }
@@ -1041,6 +1015,8 @@ fn enumerate_cast_options_with_perms_cached(
                     mana_cost_override: dk.mana_price(),
                     extra_costs: dk.cost_defs.clone(),
                     permission_source: None,
+                    any_mana: false,
+                    exile_after: false,
                 },
             );
         }
@@ -1169,6 +1145,8 @@ fn enumerate_cast_options_with_perms_cached(
                                     mana_cost_override: ov,
                                     extra_costs: cost_defs.clone(),
                                     permission_source: Some(perm_id),
+                                    any_mana: false,
+                                    exile_after: false,
                                 },
                             );
                         }
@@ -1233,6 +1211,13 @@ fn enumerate_cast_options_with_perms_cached(
                 half_life_rounded_up: false,
             });
         }
+    }
+    let any_color = reused_zone_perms.is_some_and(|(any_color, _)| any_color);
+    for option in &mut out {
+        option.any_mana = now.is_some_and(|now| now.any_mana)
+            || given.is_some_and(|g| g.any_mana)
+            || option.permission_source.is_some() && any_color;
+        option.exile_after = given.is_some_and(|g| g.exile_after);
     }
     (out, reused_zone_perms)
 }
@@ -1336,7 +1321,7 @@ fn build_mana_spend_context_with_any_color(
             option.alt_kind,
             AltCastKind::MorphFaceDown | AltCastKind::DisguiseFaceDown
         ),
-        alt_cast_spend_any_color: spend_any_color,
+        alt_cast_spend_any_color: spend_any_color || option.any_mana,
         mana_as_any_color_ability: false,
         x_spend_colors,
         x_colored_only,
@@ -1664,6 +1649,7 @@ impl PlayerManaUpperBound {
 
         for &pip in &breakdown.locked_mana.pips {
             match pip {
+                ManaPip::Unpayable => return false,
                 ManaPip::Snow => {
                     snow_pips_count = snow_pips_count.saturating_add(1);
                     non_phy_min_mana = non_phy_min_mana.saturating_add(1);
@@ -2248,6 +2234,10 @@ pub(crate) fn resolve_activated_abilities_cached<'a>(
                 });
             }
         }
+    }
+
+    if crate::given::could_be(state, cache, object) {
+        out.extend(crate::given::abilities(state, cache, object));
     }
 
     if let Some(extras) = extras {
@@ -3117,6 +3107,11 @@ fn might_have_non_mana_activated_ability(
         return false;
     }
     let zm = ZoneMask::from_zone(obj.zone);
+    if crate::given::could_be(state, cache, oid)
+        && !crate::given::abilities(state, cache, oid).is_empty()
+    {
+        return true;
+    }
     let extras = cache.extra(oid);
     if extras.is_some_and(|e| {
         e.granted_abilities.iter().any(|g| match g {
@@ -3932,6 +3927,7 @@ mod tests {
 
         let mut tables = InternTables::default();
         tables.keywords.push("bestow".into());
+        tables.keywords.push("foretell".into());
         let kw_bestow = KeywordId(0);
 
         // Card 0: bestow creature {2}{W} with bestow {3}{W}
@@ -4004,7 +4000,7 @@ mod tests {
             not_planned: None,
         };
 
-        // Card 1: permanent granting GrantHandForetell { reduce_generic: 2 }
+        // Card 1: permanent granting CardsHave { reduce_generic: 2 }
         let foretell_granter = CardDef {
             oracle_id: "l_foretell_grant".into(),
             compiler_version: 46,
@@ -4029,9 +4025,9 @@ mod tests {
                 },
                 abilities: vec![AbilityDef::Static(StaticAbility {
                     static_def: magic_ir::StaticDef {
-                        body: StaticBody::GrantHandForetell {
+                        body: StaticBody::CardsHave {
                             filter: Box::new(magic_ir::ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(KeywordId(1), 2),
                         },
                         condition: None,
                     },
@@ -4083,7 +4079,7 @@ mod tests {
         assert!(
             can_cast_spell_option(&state, PlayerId(0), bestow_hand, bestow_opt.option_id).is_none()
         );
-        // No GrantHandForetell on battlefield -> hand_foretell_cost is None
+        // No CardsHave on battlefield -> hand_foretell_cost is None
         assert!(hand_foretell_cost(&state, PlayerId(0), bestow_hand).is_none());
 
         // Move foretell_granter (a creature) onto battlefield
@@ -4106,7 +4102,7 @@ mod tests {
         assert!(
             can_cast_spell_option(&state, PlayerId(0), bestow_hand, bestow_opt.option_id).is_some()
         );
-        // And GrantHandForetell grants Foretell with cost {2}{W} reduced by {2} = {W}
+        // And CardsHave grants Foretell with cost {2}{W} reduced by {2} = {W}
         let ft_cost = hand_foretell_cost(&state, PlayerId(0), bestow_hand).unwrap();
         assert_eq!(ft_cost.generic, 0);
         assert_eq!(ft_cost.pips, ManaCost::parse("{W}").pips);
@@ -6878,9 +6874,9 @@ mod tests {
             None,
             vec![AbilityDef::Static(magic_ir::StaticAbility {
                 static_def: magic_ir::StaticDef {
-                    body: magic_ir::StaticBody::GrantHandForetell {
+                    body: magic_ir::StaticBody::CardsHave {
                         filter: Box::new(magic_ir::ObjectFilter::default()),
-                        reduce_generic: 1,
+                        given: crate::given::for_less(magic_ir::KeywordId(0), 1),
                     },
                     condition: None,
                 },
@@ -6984,7 +6980,10 @@ mod tests {
                 quoted: Default::default(),
                 ir_version: IR_V2_VERSION,
                 source_compiler_version: 46,
-                tables: InternTables::default(),
+                tables: InternTables {
+                    keywords: vec!["foretell".into()],
+                    ..Default::default()
+                },
                 cards: vec![
                     plains,
                     vanilla,
@@ -7046,13 +7045,13 @@ mod tests {
         assert!(can_cast_spell_option(&state, PlayerId(0), gy_id, 0).is_some());
         assert_collect_priority_parity(&state, PlayerId(0), "zone play permission");
 
-        // GrantHandForetell flips GRANT_HAND_FORETELL and enables hand_foretell_cost.
+        // CardsHave flips CARDS_HAVE and enables hand_foretell_cost.
         let fg_id = perf_spawn(&mut state, PlayerId(0), CardDefId(5), Zone::Battlefield);
         assert!(
             state
                 .evaluate_board()
                 .static_presence
-                .contains(StaticPresenceFlags::GRANT_HAND_FORETELL)
+                .contains(StaticPresenceFlags::CARDS_HAVE)
         );
         assert!(hand_foretell_cost(&state, PlayerId(0), hand_sorc_id).is_some());
 

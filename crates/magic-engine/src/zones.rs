@@ -308,6 +308,7 @@ pub fn move_object_raw(
         if let Some(rare) = state.rare_mut(id) {
             rare.exiled_by = None;
             rare.playable_from_exile_by = None;
+            rare.given.clear();
             rare.commander_sba_declined_gen = None;
             if clear_face_down {
                 rare.face_down = None;

@@ -237,6 +237,24 @@ impl Words<'_> {
         self.db.keyword_name(id).unwrap_or("⟦keyword?⟧").into()
     }
 
+    /// "Escape for its mana cost and exile three other cards from your graveyard".
+    pub(super) fn given(&self, given: &magic_ir::GivenKeyword) -> String {
+        use magic_ir::GivenPrice;
+        let name = self.keyword_name(given.keyword);
+        let price = match &given.price {
+            None => return name,
+            Some(GivenPrice::Mana { cost }) => super::costs::mana(cost),
+            Some(GivenPrice::ItsManaCost { less: 0 }) => "its mana cost".into(),
+            Some(GivenPrice::ItsManaCost { less }) => format!("its mana cost less {{{less}}}"),
+            Some(GivenPrice::ItsManaValue) => "its mana value".into(),
+        };
+        let plus = match given.plus.as_slice() {
+            [] => String::new(),
+            more => format!(" and {}", self.costs(more)),
+        };
+        format!("{name} for {price}{plus}")
+    }
+
     pub(super) fn keyword_names(&self, ids: &[KeywordId]) -> String {
         let names: Vec<_> = ids.iter().map(|k| self.keyword_name(*k)).collect();
         list(&names.iter().map(String::as_str).collect::<Vec<_>>(), "and")

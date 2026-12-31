@@ -10881,6 +10881,13 @@ fn trigger_head_with_inline_while(
     raw_head: &str,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<(TriggerDef, Option<Condition>)> {
+    // Both halves are about what you don't own.
+    let both = "cast a spell or play a land you don't own";
+    let raw_head = &*replace_ci_sep(
+        raw_head,
+        both,
+        "cast a spell you don't own or play a land you don't own",
+    );
     {
         let cp = ctx.interner.checkpoint();
         if let Some(direct) = trigger_head(raw_head, ctx, 0) {

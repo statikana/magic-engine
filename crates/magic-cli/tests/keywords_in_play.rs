@@ -790,7 +790,7 @@ fn modes_with_a_price() {
 /// CR 702.66a, 702.125a: paid for with cards in the graveyard, and with opponents.
 #[test]
 fn delve_and_undaunted() {
-    let it = costs(card("t_it", "Test It", "", "Artifact", "Delve"), "{2}");
+    let it = costs(card("t_it", "Test It", "{0}", "Artifact", "Delve"), "{2}");
     let loot = card("t_loot", "Test Loot", "{0}", "Sorcery", "You gain 1 life.");
     let mut t = rich(&[it, loot], &["t_it", "t_loot", "t_loot"]);
     assert_eq!(ways(&t, "t_it", Zone::Hand), 0);
@@ -800,7 +800,10 @@ fn delve_and_undaunted() {
     assert!(t.on_table(ME, "t_it").is_some());
     assert_eq!(t.drv.session.state().player(ME).unwrap().exile.len(), 2);
 
-    let it = costs(card("t_it", "Test It", "", "Artifact", "Undaunted"), "{1}");
+    let it = costs(
+        card("t_it", "Test It", "{0}", "Artifact", "Undaunted"),
+        "{1}",
+    );
     let t = rich(&[it], &["t_it"]);
     assert!(ways(&t, "t_it", Zone::Hand) > 0, "one opponent, one less");
 }

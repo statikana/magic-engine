@@ -430,6 +430,11 @@ fn walk(v: &Value, found: &mut Found) {
                 ) {
                     found.texts.extend(texts(x));
                 }
+                if key == "given"
+                    && let Some(text) = x.get("ability").and_then(Value::as_str)
+                {
+                    found.texts.push(text.to_string());
+                }
                 if key == "createEmblem" {
                     found
                         .emblems

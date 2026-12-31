@@ -582,11 +582,34 @@ pub enum GraveyardSelfCastKeyword {
     Warp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GraveyardGrantKeyword {
-    Scavenge,
-    Unearth,
+/// A keyword that cards get while they're in a hand or a graveyard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GivenKeyword {
+    pub keyword: KeywordId,
+    /// None if it has no price of its own: retrace, jump-start.
+    pub price: Option<GivenPrice>,
+    /// "The escape cost is equal to its mana cost plus exile three other cards from your graveyard."
+    #[serde(default)]
+    pub plus: Vec<CostDef>,
+    /// What its player can activate then, by its text in [`crate::Quoted`]. That costs {0} there if the
+    /// price depends on the card.
+    #[serde(default)]
+    pub ability: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum GivenPrice {
+    Mana {
+        cost: ManaCost,
+    },
+    /// "Its miracle cost is equal to its mana cost reduced by {4}."
+    ItsManaCost {
+        less: u16,
+    },
+    /// "Encore {X}, where X is its mana value."
+    ItsManaValue,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -922,28 +945,11 @@ pub enum StaticBody {
     SelfGraveyardKeywordCast {
         keyword: GraveyardSelfCastKeyword,
     },
-    GrantGraveyardEscape {
+    /// "Each creature card in your graveyard has unearth {2}{B}." The filter says which cards, and in
+    /// which zone.
+    CardsHave {
         filter: Box<ObjectFilter>,
-        exile_count: u16,
-    },
-    GrantGraveyardKeywordAbility {
-        keyword: GraveyardGrantKeyword,
-        filter: Box<ObjectFilter>,
-        #[serde(default)]
-        cost_override: Option<ManaCost>,
-    },
-    GrantHandForetell {
-        filter: Box<ObjectFilter>,
-        reduce_generic: u16,
-    },
-    /// "Each enchantment card in your hand has miracle. Its miracle cost is equal to its mana cost
-    /// reduced by {4}."
-    GrantHandKeyword {
-        keyword: KeywordId,
-        filter: Box<ObjectFilter>,
-        /// None: its mana cost.
-        cost: Option<ManaCost>,
-        reduce_generic: u16,
+        given: Box<GivenKeyword>,
     },
     LandsCantEnterBattlefield,
     DynamicWardMana {

@@ -337,6 +337,12 @@ pub struct PlayableFromExileState {
     /// Only once this turn is over (CR 702.185a).
     #[serde(default)]
     pub after_turn: Option<u32>,
+    /// "You may spend mana as though it were mana of any color to cast it."
+    #[serde(default)]
+    pub any_mana: bool,
+    /// "If that spell would be put into your graveyard, exile it instead."
+    #[serde(default)]
+    pub exile_after: bool,
 }
 
 impl PlayableFromExileState {
@@ -447,6 +453,8 @@ pub struct RareObjectState {
     pub came_under_control_at: Option<u64>,
     pub goaded_by: SmallVec<[PlayerId; 2]>,
     pub playable_from_exile_by: Option<PlayableFromExileState>,
+    /// What it was given in this turn (`given.rs`).
+    pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     /// The turn it was discarded in, for the card it became.
     #[serde(default)]
     pub discarded_in: Option<u32>,
@@ -520,6 +528,7 @@ impl RareObjectState {
             && self.came_under_control_at.is_none()
             && self.goaded_by.is_empty()
             && self.playable_from_exile_by.is_none()
+            && self.given.is_empty()
             && self.discarded_in.is_none()
             && !self.used_loyalty_this_turn
             && !self.doesnt_untap_next_untap
@@ -664,12 +673,10 @@ bitflags! {
         const TOP_OF_LIBRARY_VISIBILITY    = 1 << 1;
         const ZONE_PLAY_PERMISSION         = 1 << 2;
         const ALT_CAST_PERMISSION          = 1 << 3;
-        const GRANT_HAND_FORETELL          = 1 << 4;
+        const CARDS_HAVE                   = 1 << 4;
         const CANT_ACTIVATE_ABILITIES      = 1 << 5;
         const ACTIVATE_AS_THOUGH_HASTE     = 1 << 6;
         const MAY_LOOK_AT_EXILED_WITH_SELF = 1 << 7;
-        const KEYWORDS_IN_GRAVEYARD        = 1 << 8;
-        const KEYWORDS_IN_HAND             = 1 << 9;
     }
 }
 
@@ -684,8 +691,7 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
             StaticPresenceFlags::ZONE_PLAY_PERMISSION
         }
         magic_ir::StaticBody::AltCastPermission { .. } => StaticPresenceFlags::ALT_CAST_PERMISSION,
-        magic_ir::StaticBody::GrantHandForetell { .. } => StaticPresenceFlags::GRANT_HAND_FORETELL,
-        magic_ir::StaticBody::GrantHandKeyword { .. } => StaticPresenceFlags::KEYWORDS_IN_HAND,
+        magic_ir::StaticBody::CardsHave { .. } => StaticPresenceFlags::CARDS_HAVE,
         magic_ir::StaticBody::CantActivateAbilities { .. } => {
             StaticPresenceFlags::CANT_ACTIVATE_ABILITIES
         }
@@ -694,9 +700,6 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
         }
         magic_ir::StaticBody::MayLookAtExiledWithSelf => {
             StaticPresenceFlags::MAY_LOOK_AT_EXILED_WITH_SELF
-        }
-        body if crate::keywords::for_the_graveyard(body).is_some() => {
-            StaticPresenceFlags::KEYWORDS_IN_GRAVEYARD
         }
         _ => StaticPresenceFlags::empty(),
     }
@@ -1429,6 +1432,10 @@ pub struct CastOption {
     pub mana_cost_override: Option<ManaCost>,
     pub extra_costs: Vec<CostDef>,
     pub permission_source: Option<ObjectId>,
+    /// Whoever casts it may spend mana as though it were mana of any color.
+    pub any_mana: bool,
+    /// "If that spell would be put into a graveyard, exile it instead."
+    pub exile_after: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1508,6 +1515,7 @@ pub struct PreCastExileState {
     pub known_to_players: SmallVec<[PlayerId; 4]>,
     pub exiled_by: Option<ObjectId>,
     pub playable_from_exile_by: Option<PlayableFromExileState>,
+    pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
 }
@@ -2018,6 +2026,7 @@ pub struct CastNow {
     pub cast_for: Option<AltCastKind>,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_afterwards: bool,
+    pub any_mana: bool,
     /// Which of the ways to cast it.
     pub option: u16,
     pub how: CastHow,

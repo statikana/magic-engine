@@ -970,6 +970,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             select,
             cast_spell_cost_tax_for_opponents: _,
         } => stack_control::exec_grant_play_from_exile(state, step, spec, select),
+        EffectOp::GiveCards { given } => Ok(stack_control::exec_give_cards(state, step, given)),
         EffectOp::GrantGraveyardCast {
             spec,
             grant_adventure_until_end_of_next_turn: _,

@@ -103,71 +103,6 @@ fn about_spells(def: &mut StaticDef) {
     };
 }
 
-/// "Each instant and sorcery card in your hand has miracle {2}."
-fn keyword_in_hand(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
-    // One that has it keeps its own.
-    let t = &t.replacen(" without foretell has foretell", " has foretell", 1);
-    let (what, has) = split_once_ci(t, " in your hand has ")
-        .or_else(|| split_once_ci(t, " in your hand have "))?;
-    let what = strip_prefix_ci(what, "each ").unwrap_or(what);
-    let has = has.trim().trim_end_matches('.');
-    if eq_ci(has, "foretell") {
-        return Some(StaticBody::GrantHandForetell {
-            filter: Box::new(in_your_hand(what, ctx)?),
-            reduce_generic: 0,
-        });
-    }
-    let cost = strip_prefix_ci(has, "miracle")?.trim();
-    let filter = Box::new(in_your_hand(what, ctx)?);
-    let cost = match cost {
-        "" => None,
-        cost => match parse_cost_list(cost, 0, ctx).defs.as_slice() {
-            [CostDef::Mana { cost, .. }] => Some(cost.clone()),
-            _ => return None,
-        },
-    };
-    Some(StaticBody::GrantHandKeyword {
-        keyword: ctx.interner.intern_keyword("miracle"),
-        filter,
-        cost,
-        reduce_generic: 0,
-    })
-}
-
-fn in_your_hand(what: &str, ctx: &mut ParseCtx<'_>) -> Option<ObjectFilter> {
-    let what = what.replace(" and ", " or ");
-    let what = strip_suffix_ci(&what, "cards").map_or(what.clone(), |w| format!("{w}card"));
-    let mut filter = parse_object_with_qualifiers(&what, ctx, FilterOpts::default())?;
-    filter.zones = ZoneMask::HAND;
-    Some(filter)
-}
-
-/// "Its miracle cost is equal to its mana cost reduced by {4}." Whether that's about this.
-fn in_hand_for(t: &str, st: &mut StaticDef) -> bool {
-    let (name, reduce) = match &mut st.body {
-        StaticBody::GrantHandForetell { reduce_generic, .. } => ("foretell", reduce_generic),
-        StaticBody::GrantHandKeyword {
-            cost: None,
-            reduce_generic,
-            ..
-        } => ("miracle", reduce_generic),
-        _ => return false,
-    };
-    let less = strip_prefix_ci(t, &format!("its {name} cost is equal to its mana cost"));
-    let less = less.map(|t| t.trim().trim_end_matches('.'));
-    let n = match less {
-        Some("") => Some(0),
-        Some(t) => strip_prefix_ci(t, "reduced by {")
-            .or_else(|| strip_prefix_ci(t, "minus {"))
-            .and_then(|n| n.strip_suffix('}')?.parse().ok()),
-        None => None,
-    };
-    if let Some(n) = n {
-        *reduce = n;
-    }
-    n.is_some()
-}
-
 /// Alias entry point for `parse_statics` matching `PROJECT.md` / cross-module naming.
 pub fn parse_static_or_replacement(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> StaticParse {
     parse_statics(text, offset, ctx)
@@ -220,7 +155,7 @@ pub fn parse_spell_alt_cast_or_flash_sentence(
 // ============================================================================
 
 #[inline]
-fn eq_ci(a: &str, b: &str) -> bool {
+pub(super) fn eq_ci(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
@@ -287,7 +222,7 @@ pub(super) fn split_once_ci<'a>(haystack: &'a str, sep: &str) -> Option<(&'a str
 }
 
 #[inline]
-fn contains_ci(haystack: &str, needle: &str) -> bool {
+pub(super) fn contains_ci(haystack: &str, needle: &str) -> bool {
     find_ci(haystack, needle).is_some()
 }
 
@@ -8134,41 +8069,6 @@ fn parse_zone_play_and_visibility_sentence(
         }
     }
 
-    if let Some(rest) = strip_prefix_ci(t, "each ")
-        && let Some((what_s, has_s)) = split_once_ci(rest, " in your graveyard has ")
-    {
-        if let Some(f) = parse_object_with_qualifiers(what_s, ctx, FilterOpts::default()) {
-            if contains_ci(has_s, "unearth") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardKeywordAbility {
-                        filter: Box::new(f),
-                        keyword: magic_ir::GraveyardGrantKeyword::Unearth,
-                        cost_override: None,
-                    },
-                    condition,
-                )]);
-            } else if contains_ci(has_s, "scavenge") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardKeywordAbility {
-                        filter: Box::new(f),
-                        keyword: magic_ir::GraveyardGrantKeyword::Scavenge,
-                        cost_override: None,
-                    },
-                    condition,
-                )]);
-            } else if contains_ci(has_s, "escape") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardEscape {
-                        filter: Box::new(f),
-                        exile_count: 3,
-                    },
-                    condition,
-                )]);
-            }
-        }
-        ctx.interner.rollback(cp);
-    }
-
     ctx.interner.rollback(cp);
     None
 }
@@ -10547,6 +10447,10 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         return Some(grants.into_iter().map(StaticItem::Static).collect());
     }
 
+    if let Some(body) = super::given::by_a_permanent(body_str, ctx) {
+        return Some(vec![StaticItem::Static(make_static(body, condition))]);
+    }
+
     let has_instead = contains_ci(body_str, "instead");
     let has_would = contains_ci(body_str, "would ");
     let mut out_items: Option<Vec<StaticItem>> = None;
@@ -10581,11 +10485,6 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         out_items = Some(sts.into_iter().map(StaticItem::Static).collect());
     } else if let Some(st) = parse_rule_modifier_sentence(body_str, condition.clone(), ctx) {
         out_items = Some(vec![StaticItem::Static(st)]);
-    } else if let Some(body) = keyword_in_hand(body_str, ctx) {
-        out_items = Some(vec![StaticItem::Static(make_static(
-            body,
-            condition.clone(),
-        ))]);
     } else if (contains_ci(body_str, "graveyard")
         || contains_ci(body_str, "exile")
         || contains_ci(body_str, "library")
@@ -11085,7 +10984,8 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
             }
 
             if let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && in_hand_for(s_norm, st)
+                && let StaticBody::CardsHave { given, .. } = &mut st.body
+                && super::given::its_cost(s_norm, given, ctx)
             {
                 i += 1;
                 continue;

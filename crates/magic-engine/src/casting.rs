@@ -362,6 +362,8 @@ fn reconstruct_cast_option_cached(
         mana_cost_override: None,
         extra_costs: Vec::new(),
         permission_source: None,
+        any_mana: false,
+        exile_after: false,
     }
 }
 
@@ -1349,7 +1351,7 @@ pub fn begin_cast_spell(
 
     let kicked_tags = kicked_tags(state, object, &opt);
 
-    let pre_cast_exile = if from_zone == Zone::Exile {
+    let pre_cast_exile = if matches!(from_zone, Zone::Exile | Zone::Graveyard) {
         let flags = state
             .object(object)
             .map_or(ObjectFlags::empty(), |o| o.flags);
@@ -1363,6 +1365,7 @@ pub fn begin_cast_spell(
             known_to_players: rare.map(|r| r.known_to_players.clone()).unwrap_or_default(),
             exiled_by: rare.and_then(|r| r.exiled_by),
             playable_from_exile_by: rare.and_then(|r| r.playable_from_exile_by.clone()),
+            given: rare.map(|r| r.given.clone()).unwrap_or_default(),
             plotted_by: rare.and_then(|r| r.plotted_by),
             plotted_turn: rare.and_then(|r| r.plotted_turn),
         })
@@ -2784,7 +2787,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             | AltCastKind::Harmonize
             | AltCastKind::Encore
             | AltCastKind::Aftermath
-    );
+    ) || cs.cast_option.as_ref().is_some_and(|o| o.exile_after);
     let x_val = cs.x_value.unwrap_or(0);
 
     match cs.kind {
@@ -4711,6 +4714,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
                 || !ex.known_to_players.is_empty()
                 || ex.exiled_by.is_some()
                 || ex.playable_from_exile_by.is_some()
+                || !ex.given.is_empty()
                 || ex.plotted_by.is_some()
                 || ex.plotted_turn.is_some())
                 && let Some(rare) = state.rare_or_default(cs.object)
@@ -4719,6 +4723,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
                 rare.known_to_players = ex.known_to_players;
                 rare.exiled_by = ex.exiled_by;
                 rare.playable_from_exile_by = ex.playable_from_exile_by;
+                rare.given = ex.given;
                 rare.plotted_by = ex.plotted_by;
                 rare.plotted_turn = ex.plotted_turn;
             }
@@ -6511,6 +6516,8 @@ mod tests {
         tables.subtypes.push("Room".into());
         let sub_room = SubtypeId(1);
         tables.keywords.push("plot".into());
+        tables.keywords.push("foretell".into());
+        let kw_foretell_too = magic_ir::KeywordId(tables.keywords.len() as u16 - 1);
         let kw_plot = magic_ir::KeywordId(0);
 
         let island = CardDef {
@@ -6572,7 +6579,7 @@ mod tests {
             not_planned: None,
         };
 
-        // Card 2: GrantHandForetell { reduce_generic: 2 } permanent
+        // Card 2: CardsHave { reduce_generic: 2 } permanent
         let foretell_granter = CardDef {
             oracle_id: "sp_ft_grant".into(),
             compiler_version: 46,
@@ -6586,9 +6593,9 @@ mod tests {
                 ColorMask::U,
                 vec![AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
-                        body: StaticBody::GrantHandForetell {
+                        body: StaticBody::CardsHave {
                             filter: Box::new(ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(kw_foretell_too, 2),
                         },
                         condition: None,
                     },
@@ -6914,7 +6921,7 @@ mod tests {
         );
         assert!(all_untapped(&state));
 
-        // 7. Put GrantHandForetell creature on BF -> Foretell on plain_sorcery succeeds & emits Foretell event
+        // 7. Put CardsHave creature on BF -> Foretell on plain_sorcery succeeds & emits Foretell event
         let granter_id = state.players()[0]
             .hand
             .iter()
@@ -8320,7 +8327,7 @@ mod tests {
         tables.keywords.push("foretell".into());
         let kw_foretell = magic_ir::KeywordId(0);
 
-        // Card 0: Noncreature Sorcery {2}{U} (no innate foretell; relies on GrantHandForetell -> {U})
+        // Card 0: Noncreature Sorcery {2}{U} (no innate foretell; relies on CardsHave -> {U})
         let granted_sorcery = CardDef {
             oracle_id: "ft_sorc".into(),
             compiler_version: 46,
@@ -8360,7 +8367,7 @@ mod tests {
             not_planned: None,
         };
 
-        // Card 2: Creature with GrantHandForetell (reduce_generic: 2)
+        // Card 2: Creature with CardsHave (reduce_generic: 2)
         let granter = CardDef {
             oracle_id: "ft_granter".into(),
             compiler_version: 46,
@@ -8374,9 +8381,9 @@ mod tests {
                 ColorMask::U,
                 vec![AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
-                        body: StaticBody::GrantHandForetell {
+                        body: StaticBody::CardsHave {
                             filter: Box::new(ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(kw_foretell, 2),
                         },
                         condition: None,
                     },
@@ -8550,7 +8557,7 @@ mod tests {
         apply_casting_action(&mut state, PlayerId(0), &Action::PayFromPool).unwrap();
         assert_eq!(state.players()[0].noncreature_spells_cast_this_turn, 1);
 
-        // Now test CancelCast mid-ForetellCast on GrantHandForetell sorcery (costs {U}, not {2}{U})
+        // Now test CancelCast mid-ForetellCast on CardsHave sorcery (costs {U}, not {2}{U})
         state.set_active_player(PlayerId(0));
         state.set_phase(magic_ir::GamePhase::Main1);
         state.stack_mut().clear();
@@ -10972,6 +10979,8 @@ mod tests {
                 mana_cost_override: None,
                 extra_costs: Vec::new(),
                 permission_source: None,
+                any_mana: false,
+                exile_after: false,
             });
             state.set_casting(Some(CastingState {
                 given_ability: None,

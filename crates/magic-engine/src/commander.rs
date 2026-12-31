@@ -46,7 +46,7 @@ pub fn mana_cost_color_identity(cost: &ManaCost) -> ColorMask {
                 mask |= (ColorMask::from_mana_color(a) | ColorMask::from_mana_color(b))
                     & ColorMask::ALL_COLORS;
             }
-            ManaPip::Snow => {}
+            ManaPip::Snow | ManaPip::Unpayable => {}
         }
     }
     mask
@@ -197,11 +197,11 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                 StaticBody::ZonePlayPermission { alt_cost_defs, .. } => {
                     scan_cost_defs(alt_cost_defs, ci);
                 }
-                StaticBody::GrantGraveyardKeywordAbility {
-                    cost_override: Some(mc),
-                    ..
-                } => {
-                    *ci |= mana_cost_color_identity(mc);
+                StaticBody::CardsHave { given, .. } => {
+                    if let Some(magic_ir::GivenPrice::Mana { cost }) = &given.price {
+                        *ci |= mana_cost_color_identity(cost);
+                    }
+                    scan_cost_defs(&given.plus, ci);
                 }
                 StaticBody::SpellGrantKeyword {
                     evoke_cost: Some(mc),

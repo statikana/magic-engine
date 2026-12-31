@@ -169,7 +169,7 @@ fn pip_matches_color(pip: ManaPip, color: ManaColor) -> bool {
         | ManaPip::Phyrexian { color: c }
         | ManaPip::ColorlessHybrid { color: c } => c == color,
         ManaPip::Hybrid { a, b } | ManaPip::HybridPhyrexian { a, b } => a == color || b == color,
-        ManaPip::Snow => false,
+        ManaPip::Snow | ManaPip::Unpayable => false,
     }
 }
 
@@ -7921,6 +7921,8 @@ mod tests {
             mana_cost_override: None,
             extra_costs: Vec::new(),
             permission_source: None,
+            any_mana: false,
+            exile_after: false,
         }
     }
 

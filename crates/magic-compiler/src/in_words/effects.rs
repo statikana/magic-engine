@@ -687,6 +687,8 @@ impl Words<'_> {
                 }
                 let gone = ". if it would be put into a graveyard, exile it instead";
                 out += &mark(c.exile_if_put_into_graveyard, gone);
+                let any = ", and mana of any type can be spent to cast it";
+                out += &mark(c.spend_mana_as_any_color, any);
                 // Whoever it is can say no (`effects/cast_now.rs`).
                 format!("{who} may {out}")
             }
@@ -858,6 +860,13 @@ impl Words<'_> {
                     Some(n) => format!("do this {} times: {steps}", self.amount(n)),
                     None => format!("this process: {steps}"),
                 }
+            }
+            EffectOp::GiveCards { given } => {
+                format!(
+                    "{} gains {} until end of turn",
+                    self.selector(&s.subject),
+                    self.given(given)
+                )
             }
             EffectOp::RepeatThis { times } => {
                 let most = times.as_ref();

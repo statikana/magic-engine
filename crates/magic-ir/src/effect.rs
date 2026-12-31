@@ -749,6 +749,8 @@ pub struct CastFreeSpec {
     /// "For its madness cost": which keyword lets it be cast.
     #[serde(default)]
     pub cast_for: Option<crate::NamedAltCostKind>,
+    #[serde(default)]
+    pub spend_mana_as_any_color: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -819,9 +821,9 @@ pub enum ProtectionColor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraveyardCastGrantSpec {
-    pub until_end_of_next_turn: bool,
     #[serde(default)]
-    pub flashback_equal_mana_cost: bool,
+    pub spend_mana_as_any_color: bool,
+    pub until_end_of_next_turn: bool,
     #[serde(default)]
     pub alternative_mana_cost: Option<ManaCost>,
     #[serde(default)]
@@ -1543,6 +1545,10 @@ pub enum EffectOp {
         select: SelectionMod,
         #[serde(default)]
         cast_spell_cost_tax_for_opponents: Option<u16>,
+    },
+    /// "Target instant or sorcery card in your graveyard gains flashback until end of turn."
+    GiveCards {
+        given: Box<crate::GivenKeyword>,
     },
     GrantGraveyardCast {
         #[serde(default)]

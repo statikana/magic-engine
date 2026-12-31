@@ -678,6 +678,7 @@ fn may_play(
     player: PlayerId,
     how_long: PlayFromExileDuration,
     cost: Option<magic_ir::ManaCost>,
+    any_mana: bool,
 ) {
     if state.object(id).is_none_or(|o| o.zone != Zone::Exile) {
         return;
@@ -693,6 +694,8 @@ fn may_play(
             spells_only: false,
             for_life: false,
             after_turn: None,
+            any_mana,
+            exile_after: false,
         });
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
@@ -813,7 +816,14 @@ pub(crate) fn exec_dig(
                 attack.extend(now.filter(|_| spec.keep_attacking));
                 if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
                     let cost = play.alternative_mana_cost.clone();
-                    may_play(state, now, player, play.duration, cost);
+                    may_play(
+                        state,
+                        now,
+                        player,
+                        play.duration,
+                        cost,
+                        play.spend_mana_as_any_color,
+                    );
                 }
             }
             Ok(())
@@ -920,7 +930,14 @@ fn deal_out(
             let opts = wherever(state, id, to, player);
             let now = put(state, step, id, to, opts)?;
             if let (Some(now), true) = (now, part.playable_this_turn) {
-                may_play(state, now, player, PlayFromExileDuration::ThisTurn, None);
+                may_play(
+                    state,
+                    now,
+                    player,
+                    PlayFromExileDuration::ThisTurn,
+                    None,
+                    false,
+                );
             }
         }
     }
@@ -1020,7 +1037,14 @@ pub(crate) fn exec_exile_until(
             append_step_binding(state, step.bind_as.as_deref(), id, None);
         }
         if let Some(how_long) = play {
-            may_play(state, id, actor, how_long, None);
+            may_play(
+                state,
+                id,
+                actor,
+                how_long,
+                None,
+                spec.spend_mana_as_any_color,
+            );
         }
     }
 

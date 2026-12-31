@@ -386,6 +386,17 @@ pub(crate) fn resolve_object_activated_abilities_cached<'a>(
         }
     }
 
+    if crate::given::could_be(state, cache, id) {
+        let given = crate::given::abilities(state, cache, id).into_iter();
+        out.extend(given.map(|given| ResolvedManaAbility {
+            ability_index: given.ability_index,
+            is_intrinsic_basic: None,
+            activated: Some(given.ability),
+            mana_as_any_color: false,
+            grant_once_each_turn: false,
+        }));
+    }
+
     if let Some(ex) = extras {
         for (gi, granted) in ex.granted_abilities.iter().enumerate() {
             let shared_idx = innate_total_len.saturating_add(gi);
@@ -3610,6 +3621,7 @@ pub(crate) fn solve_pool_deduction(
                     return None;
                 }
             }
+            ManaPip::Unpayable => return None,
             ManaPip::Snow => {
                 snow_count = snow_count.saturating_add(1);
             }

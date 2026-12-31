@@ -553,9 +553,11 @@ impl<'a> ParserState<'a> {
                 step.subject,
                 Selector::All { .. } | Selector::LibraryTop { .. } | Selector::Target { .. }
             );
-        let sets_it = sets_it || shown || moves;
-        if shown {
-            step.bind_as = Some(self.alloc_bind_name("drawn"));
+        // "You choose a nonland card from it. That player discards that card."
+        let chosen = matches!(step.op, EffectOp::RevealAndDiscard { spec: Some(_), .. });
+        let sets_it = sets_it || shown || moves || chosen;
+        if shown || chosen {
+            step.bind_as = Some(self.alloc_bind_name(if shown { "drawn" } else { "chosen" }));
         }
         let idx = self.steps.len();
         let mut said = None;
@@ -20665,8 +20667,7 @@ fn try_complete_pending_dig(
         spec.play_from_exile = Some(PlayFromExileSpec {
             one_of_them: false,
             duration: dur,
-            spend_mana_as_any_color: contains_ascii_ci(clean.as_bytes(), b"any color")
-                || contains_ascii_ci(clean.as_bytes(), b"any type"),
+            spend_mana_as_any_color: false,
             spells_only: contains_ascii_ci(clean.as_bytes(), b"you may cast"),
             without_paying_mana_cost: contains_ascii_ci(clean.as_bytes(), b"without paying"),
             alternative_mana_cost: None,
@@ -21709,8 +21710,7 @@ fn parse_wave10_11_sentence(
                         hit_action,
                         cast_free_condition: None,
                         fallback_to_hand: tail_low.contains("into your hand"),
-                        spend_mana_as_any_color: tail_low.contains("any color")
-                            || tail_low.contains("any type"),
+                        spend_mana_as_any_color: false,
                         without_paying_mana_cost: tail_low.contains("without paying"),
                         spells_only: tail_low.contains("cast"),
                         pay_life_equal_mana_value: tail_low.contains("pay life equal to"),
@@ -21784,8 +21784,6 @@ fn parse_wave10_11_sentence(
             (t, None)
         };
         let free = contains_ascii_ci(main_t.as_bytes(), b"without paying");
-        let any_color = contains_ascii_ci(main_t.as_bytes(), b"any color")
-            || contains_ascii_ci(main_t.as_bytes(), b"any type");
         let pay_life_mv = contains_ascii_ci(main_t.as_bytes(), b"pay life equal to its mana value")
             || contains_ascii_ci(main_t.as_bytes(), b"lose life equal to its mana value");
         let dur = if contains_ascii_ci(main_t.as_bytes(), b"for as long as it remains exiled")
@@ -21839,6 +21837,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: false,
                             without_paying_mana_cost: true,
@@ -21921,6 +21920,7 @@ fn parse_wave10_11_sentence(
                     let mut st = make_step(
                         EffectOp::CastFree {
                             spec: Some(Box::new(CastFreeSpec {
+                                spend_mana_as_any_color: false,
                                 cast_for: None,
                                 copy_card_first: false,
                                 without_paying_mana_cost: true,
@@ -22062,6 +22062,11 @@ fn parse_wave10_11_sentence(
                 Selector::Binding {
                     name: bname.clone(),
                 }
+            } else if contains_ascii_ci(main_t.as_bytes(), b"the exiled card")
+                && let of = it::exiled_card(state)
+                && of != Ref::LinkedExile
+            {
+                ref_to_selector(&of)
             } else {
                 state
                     .it()
@@ -22115,6 +22120,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: is_copy,
                             without_paying_mana_cost: free,
@@ -22165,10 +22171,8 @@ fn parse_wave10_11_sentence(
                 return true;
             }
             // Without a time, it's now, while this resolves (CR 608.2g).
-            let now = contains_word_ci(main_t, "you may cast")
-                && !any_color
-                && !is_owner_actor
-                && !says_when(main_t);
+            let now =
+                contains_word_ci(main_t, "you may cast") && !is_owner_actor && !says_when(main_t);
             if now {
                 let spec = CastFreeSpec {
                     without_paying_mana_cost: free,
@@ -22193,7 +22197,7 @@ fn parse_wave10_11_sentence(
                     spec: PlayFromExileSpec {
                         one_of_them: false,
                         duration: dur,
-                        spend_mana_as_any_color: any_color,
+                        spend_mana_as_any_color: false,
                         spells_only: contains_ascii_ci(main_t.as_bytes(), b"you may cast")
                             || contains_ascii_ci(main_t.as_bytes(), b"its owner may cast"),
                         without_paying_mana_cost: free,
@@ -23944,37 +23948,6 @@ fn parse_extra_precon_ops(
     }
 
     // 6. GrantGraveyardCast
-    if let Some((fb_subj_s, _dur)) = {
-        let (body_no_dur, has_dur) = if let Some(r) = strip_suffix_word_ci(t, "until end of turn") {
-            (r, true)
-        } else {
-            (t, false)
-        };
-        strip_suffix_word_ci(body_no_dur, "gains flashback")
-            .or_else(|| strip_suffix_word_ci(body_no_dur, "gain flashback"))
-            .filter(|s| contains_word_ci(s, "graveyard"))
-            .map(|s| (s, has_dur))
-    } && let Some(po) = parse_object_selector(fb_subj_s, ZoneMask::GRAVEYARD, ctx, state)
-    {
-        state.push_step(
-            make_step(
-                EffectOp::GrantGraveyardCast {
-                    spec: Some(GraveyardCastGrantSpec {
-                        until_end_of_next_turn: false,
-                        flashback_equal_mana_cost: true,
-                        alternative_mana_cost: None,
-                        without_paying_mana_cost: false,
-                        exile_if_would_enter_graveyard: true,
-                    }),
-                    grant_adventure_until_end_of_next_turn: false,
-                },
-                po.into_selector(),
-                span,
-            ),
-            true,
-        );
-        return true;
-    }
     let (gy_body, gy_next_turn_pref, gy_once_turn) =
         if let Some(r) = strip_prefix_word_ci(t, "until end of turn,") {
             (r.trim(), false, false)
@@ -24013,8 +23986,8 @@ fn parse_extra_precon_ops(
                 make_step(
                     EffectOp::GrantGraveyardCast {
                         spec: Some(GraveyardCastGrantSpec {
+                            spend_mana_as_any_color: false,
                             until_end_of_next_turn: true,
-                            flashback_equal_mana_cost: false,
                             alternative_mana_cost: None,
                             without_paying_mana_cost: false,
                             exile_if_would_enter_graveyard: false,
@@ -24117,8 +24090,7 @@ fn parse_extra_precon_ops(
             || gy_once_turn
             || gy_low.contains("this turn")
             || gy_low.contains("next turn")
-            || gy_low.contains("until ")
-            || gy_low.contains("flashback");
+            || gy_low.contains("until ");
         // Which cards wasn't understood. And "you may cast a creature spell from your graveyard this
         // turn" is one of all that are there by then, where a grant is for each that's there now.
         let one_of_all = is_timed_gy_grant
@@ -24176,6 +24148,7 @@ fn parse_extra_precon_ops(
             let mut st = make_step(
                 EffectOp::CastFree {
                     spec: Some(Box::new(CastFreeSpec {
+                        spend_mana_as_any_color: false,
                         cast_for: None,
                         copy_card_first: false,
                         without_paying_mana_cost: gy_low.contains("without paying"),
@@ -24222,8 +24195,8 @@ fn parse_extra_precon_ops(
         let mut st = make_step(
             EffectOp::GrantGraveyardCast {
                 spec: Some(GraveyardCastGrantSpec {
+                    spend_mana_as_any_color: false,
                     until_end_of_next_turn: gy_next_turn_pref || gy_low.contains("next turn"),
-                    flashback_equal_mana_cost: gy_low.contains("flashback"),
                     alternative_mana_cost: None,
                     without_paying_mana_cost: gy_low.contains("without paying"),
                     exile_if_would_enter_graveyard: gy_low.contains("exile it instead"),
@@ -26094,6 +26067,20 @@ fn parse_clauses_into_depth(
         return false;
     }
     state.clause_split_budget -= 1;
+    if let Some((who, given)) = super::given::this_turn(text, ctx) {
+        let mark = state.mark(ctx);
+        if let Some(cards) = parse_object_selector(who, ZoneMask::GRAVEYARD, ctx, state) {
+            let given = Box::new(given);
+            let span = Span {
+                start: base_offset,
+                end: base_offset + text.len() as u32,
+            };
+            let step = make_step(EffectOp::GiveCards { given }, cards.into_selector(), span);
+            state.push_step(step, true);
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     if let Some(pos) = find_word_ci(text, ", and ") {
         let left = text[..pos].trim();
         let right = text[pos + ", and ".len()..].trim();
@@ -26308,6 +26295,8 @@ fn parse_sentences_into(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) {
+    let apart = cast::any_mana_apart(sentences);
+    let sentences = apart.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {
@@ -26885,6 +26874,7 @@ fn parse_sentences_into(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: true,
                             without_paying_mana_cost: true,
@@ -27207,16 +27197,7 @@ fn parse_sentences_into(
                             spec: PlayFromExileSpec {
                                 one_of_them: false,
                                 duration: dur,
-                                spend_mana_as_any_color: contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana of any color",
-                                ) || contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana as though it were mana of any",
-                                ) || contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana of any type",
-                                ),
+                                spend_mana_as_any_color: false,
                                 spells_only: contains_ascii_ci(
                                     s1_clean.as_bytes(),
                                     b"you may cast",
@@ -27720,6 +27701,13 @@ fn parse_sentences_into(
                 continue;
             }
         }
+        if cast::says_any_mana(s_clean_choose) && cast::with_any_mana(&mut state.steps) {
+            if let Some(step) = state.steps.last_mut() {
+                step.span.end = sent.span.end;
+            }
+            sent_idx += 1;
+            continue;
+        }
         if cast::the_rest(s_clean_choose, sent.span, state) {
             sent_idx += 1;
             continue;
@@ -27741,19 +27729,9 @@ fn parse_sentences_into(
             }
         }
         if let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::GrantGraveyardCast {
-                spec: Some(spec), ..
-            } = &mut last_step.op
-            && (eq_ci(
-                s_clean_choose,
-                "the flashback cost is equal to that card's mana cost",
-            ) || eq_ci(
-                s_clean_choose,
-                "the flashback cost is equal to its mana cost",
-            ))
+            && let EffectOp::GiveCards { given } = &mut last_step.op
+            && super::given::its_cost(s_clean_choose, given, ctx)
         {
-            spec.flashback_equal_mana_cost = true;
-            spec.exile_if_would_enter_graveyard = true;
             last_step.span.end = sent.span.end;
             sent_idx += 1;
             continue;

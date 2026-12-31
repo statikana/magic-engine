@@ -246,10 +246,7 @@ fn accumulate_static_dirty_reads(
         | StaticBody::DamageNotRemovedInCleanup { .. }
         | StaticBody::MayLookAtExiledWithSelf
         | StaticBody::SelfGraveyardKeywordCast { .. }
-        | StaticBody::GrantGraveyardEscape { .. }
-        | StaticBody::GrantGraveyardKeywordAbility { .. }
-        | StaticBody::GrantHandForetell { .. }
-        | StaticBody::GrantHandKeyword { .. }
+        | StaticBody::CardsHave { .. }
         | StaticBody::LandsCantEnterBattlefield
         | StaticBody::CantEnterFromZones { .. }
         | StaticBody::TokenReplacement { .. } => {}
@@ -7210,9 +7207,9 @@ mod tests {
                         defense: None,
                     },
                     abilities: vec![static_ab(
-                        StaticBody::GrantHandForetell {
+                        StaticBody::CardsHave {
                             filter: Box::new(ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(magic_ir::KeywordId(0), 2),
                         },
                         None,
                     )],
@@ -7436,7 +7433,7 @@ mod tests {
                 .contains(StaticPresenceFlags::ALT_CAST_PERMISSION)
         );
 
-        // Deploy remaining BF statics + DFC front (no flag) then flip DFC to back face (GRANT_HAND_FORETELL).
+        // Deploy remaining BF statics + DFC front (no flag) then flip DFC to back face (CARDS_HAVE).
         let hand_vis_bf = move_card_to_bf(&mut state, PlayerId(0), CardDefId(1));
         let _top_vis_bf = move_card_to_bf(&mut state, PlayerId(0), CardDefId(2));
         let dfc_bf = move_card_to_bf(&mut state, PlayerId(0), CardDefId(5));
@@ -7445,7 +7442,7 @@ mod tests {
         let _look_exile_bf = move_card_to_bf(&mut state, PlayerId(0), CardDefId(8));
 
         let before_transform = state.evaluate_board().static_presence;
-        assert!(!before_transform.contains(StaticPresenceFlags::GRANT_HAND_FORETELL));
+        assert!(!before_transform.contains(StaticPresenceFlags::CARDS_HAVE));
         assert!(before_transform.contains(StaticPresenceFlags::HAND_VISIBILITY));
         assert!(before_transform.contains(StaticPresenceFlags::TOP_OF_LIBRARY_VISIBILITY));
         assert!(before_transform.contains(StaticPresenceFlags::CANT_ACTIVATE_ABILITIES));
@@ -7459,7 +7456,7 @@ mod tests {
                 | StaticPresenceFlags::TOP_OF_LIBRARY_VISIBILITY
                 | StaticPresenceFlags::ZONE_PLAY_PERMISSION
                 | StaticPresenceFlags::ALT_CAST_PERMISSION
-                | StaticPresenceFlags::GRANT_HAND_FORETELL
+                | StaticPresenceFlags::CARDS_HAVE
                 | StaticPresenceFlags::CANT_ACTIVATE_ABILITIES
                 | StaticPresenceFlags::ACTIVATE_AS_THOUGH_HASTE
                 | StaticPresenceFlags::MAY_LOOK_AT_EXILED_WITH_SELF

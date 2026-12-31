@@ -10,7 +10,7 @@ use table::*;
 
 fn aura(text: &str) -> RawCardInput {
     let text = format!("Enchant creature\n{text}");
-    card("t_aura", "Test Aura", "", "Enchantment — Aura", &text)
+    card("t_aura", "Test Aura", "{0}", "Enchantment — Aura", &text)
 }
 
 fn zap() -> RawCardInput {
@@ -225,7 +225,7 @@ fn the_creature_it_hit() {
 #[test]
 fn what_it_was_on_then() {
     let text = "Sacrifice Test Wings: You gain 1 life. Sacrifice equipped creature at the beginning of the next end step.\nEquip {0}";
-    let wings = card("t_wings", "Test Wings", "", "Artifact — Equipment", text);
+    let wings = card("t_wings", "Test Wings", "{0}", "Artifact — Equipment", text);
     let mut t = Table::new(&[bear(), wings], &[&["t_wings", "t_bear"], &["t_bear"]]);
     t.main(1);
     t.play(ME, "t_bear", vec![]);

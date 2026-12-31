@@ -797,6 +797,15 @@ fn remap_cost_object_target(
     }
 }
 
+fn remap_given_ids(
+    given: &mut magic_ir::GivenKeyword,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    given.keyword = remapper.remap_keyword(given.keyword)?;
+    let mut costs = given.plus.iter_mut();
+    costs.try_for_each(|cost| remap_cost_def_ids(cost, remapper))
+}
+
 fn remap_cost_def_ids(
     cost: &mut CostDef,
     remapper: &mut impl IdRemapper,
@@ -1527,9 +1536,6 @@ fn remap_static_body_ids(
         | StaticBody::ActivateAsThoughHaste { filter }
         | StaticBody::TapForManaMultiplier { filter, .. }
         | StaticBody::DefilerCostReduction { filter, .. }
-        | StaticBody::GrantGraveyardEscape { filter, .. }
-        | StaticBody::GrantGraveyardKeywordAbility { filter, .. }
-        | StaticBody::GrantHandForetell { filter, .. }
         | StaticBody::CantEnterFromZones { filter, .. } => {
             remap_object_filter_ids(filter, remapper)?;
         }
@@ -1558,11 +1564,9 @@ fn remap_static_body_ids(
                 *kw = remapper.remap_keyword(*kw)?;
             }
         }
-        StaticBody::GrantHandKeyword {
-            keyword, filter, ..
-        } => {
+        StaticBody::CardsHave { filter, given } => {
             remap_object_filter_ids(filter, remapper)?;
-            *keyword = remapper.remap_keyword(*keyword)?;
+            remap_given_ids(given, remapper)?;
         }
         StaticBody::CantBeTargetedBy {
             affected,
@@ -2641,6 +2645,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
+        EffectOp::GiveCards { given } => remap_given_ids(given, remapper),
         EffectOp::RepeatThis { times: Some(n) } => remap_amount_ids(n, remapper),
         EffectOp::RepeatThis { times: None } => Ok(()),
         EffectOp::ConditionalSequence {

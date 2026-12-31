@@ -365,13 +365,29 @@ pub enum PrintedPt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ManaPip {
-    Colored { color: ManaColor },
+    Colored {
+        color: ManaColor,
+    },
     Snow,
-    Hybrid { a: ManaColor, b: ManaColor },
-    TwoBrid { color: ManaColor },
-    Phyrexian { color: ManaColor },
-    HybridPhyrexian { a: ManaColor, b: ManaColor },
-    ColorlessHybrid { color: ManaColor },
+    Hybrid {
+        a: ManaColor,
+        b: ManaColor,
+    },
+    TwoBrid {
+        color: ManaColor,
+    },
+    Phyrexian {
+        color: ManaColor,
+    },
+    HybridPhyrexian {
+        a: ManaColor,
+        b: ManaColor,
+    },
+    ColorlessHybrid {
+        color: ManaColor,
+    },
+    /// What a card without a mana cost has instead: nothing pays for that (CR 118.6).
+    Unpayable,
 }
 
 /// Pre-parsed MTG mana cost (`{2}{U}{U}`, `{X}{R}{G/P}`, etc.).
@@ -407,6 +423,7 @@ fn symbol(p: &ManaPip) -> String {
     match p {
         ManaPip::Colored { color } => format!("{{{color:?}}}"),
         ManaPip::Snow => "{S}".into(),
+        ManaPip::Unpayable => String::new(),
         ManaPip::Hybrid { a, b } => format!("{{{a:?}/{b:?}}}"),
         ManaPip::TwoBrid { color } => format!("{{2/{color:?}}}"),
         ManaPip::Phyrexian { color } => format!("{{{color:?}/P}}"),
@@ -508,6 +525,7 @@ impl ManaCost {
         for pip in &self.pips {
             mv = mv.saturating_add(match pip {
                 ManaPip::TwoBrid { .. } => 2,
+                ManaPip::Unpayable => 0,
                 _ => 1,
             });
         }

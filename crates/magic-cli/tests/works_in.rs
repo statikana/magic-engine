@@ -106,7 +106,7 @@ fn some_abilities_work_in_the_hand() {
     let land = card(
         "t_it",
         "Test It",
-        "",
+        "{0}",
         "Land",
         "{0}: Put Test It from your hand onto the battlefield.",
     );
@@ -131,7 +131,7 @@ fn dying_together_doesnt_count() {
     let wipe = card(
         "t_wipe",
         "Test Wipe",
-        "",
+        "{0}",
         "Sorcery",
         "Destroy all creatures.",
     );
@@ -149,7 +149,7 @@ fn dying_together_doesnt_count() {
     let killer = card(
         "t_kill2",
         "Test Killer",
-        "",
+        "{0}",
         "Sorcery",
         "Destroy target creature.",
     );
@@ -180,8 +180,8 @@ fn cycled_or_dead_is_once() {
 #[test]
 fn each_half_has_its_own_place() {
     let text = "Whenever you cycle Test It or cycle another card while Test It is on the battlefield, you gain 1 life.\nCycling {0}";
-    let it = card("t_it", "Test It", "", "Enchantment", text);
-    let other = card("t_other", "Test Other", "", "Enchantment", "Cycling {0}");
+    let it = card("t_it", "Test It", "{0}", "Enchantment", text);
+    let other = card("t_other", "Test Other", "{0}", "Enchantment", "Cycling {0}");
     let hand = ["t_it", "t_it", "t_other", "t_other"];
     let mut t = Table::new(&[bear(), it, other], &[&hand, &["t_bear"]]);
     t.main(1);

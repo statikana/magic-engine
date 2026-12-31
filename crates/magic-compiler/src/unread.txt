@@ -197,17 +197,12 @@ ExchangeKind::lifeTotals
 ExchangeKind::swapAllControlledCreatures
 ExchangeSpec.second
 ExileUntilSpec.actor
-ExileUntilSpec.spend_mana_as_any_color
 GiftKind::card
 GiftKind::extraTurn
 GiftKind::food
 GiftKind::octopus
 GiftKind::tappedFish
 GiftKind::treasure
-GraveyardCastGrantSpec.exile_if_would_enter_graveyard
-GraveyardCastGrantSpec.flashback_equal_mana_cost
-GraveyardGrantKeyword::scavenge
-GraveyardGrantKeyword::unearth
 GraveyardSelfCastKeyword::bestow
 GraveyardSelfCastKeyword::blitz
 GraveyardSelfCastKeyword::dash
@@ -252,7 +247,6 @@ PlanarActionKind::chaos
 PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic
 PlayFromExileSpec.plotted
-PlayFromExileSpec.spend_mana_as_any_color
 PlayerCounterKind::ticket
 PreventedToAmount::prevented
 PunisherSpec.track_done_kind
@@ -303,9 +297,6 @@ StaticBody::castFromLibraryWhileSearching
 StaticBody::damageNotRemovedInCleanup
 StaticBody::draftNoOp
 StaticBody::entersPrepared
-StaticBody::grantGraveyardEscape
-StaticBody::grantGraveyardKeywordAbility.filter
-StaticBody::grantGraveyardKeywordAbility.keyword
 StaticBody::loyaltyActivationsPerTurn
 StaticBody::offering
 StaticBody::selfGraveyardKeywordCast

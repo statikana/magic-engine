@@ -2188,7 +2188,7 @@ fn kicker_tags_for_entry(raw_entry: &str, defs: &[CostDef]) -> Vec<String> {
                     | magic_ir::ManaPip::HybridPhyrexian { a, b } => {
                         colors |= ColorMask::from_mana_color(a) | ColorMask::from_mana_color(b);
                     }
-                    magic_ir::ManaPip::Snow => {}
+                    magic_ir::ManaPip::Snow | magic_ir::ManaPip::Unpayable => {}
                 }
             }
         }
