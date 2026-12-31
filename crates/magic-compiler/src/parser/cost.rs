@@ -3603,6 +3603,10 @@ fn parse_cost_metric_amount_tokens_inner(
     }
     cur.restore(0);
 
+    if let Some(counted) = super::counted::just(toks, ctx) {
+        return Some(counted);
+    }
+
     // Compound: "<A> and each <B>" (Gargantuan Leech)
     if let Some(pos) = toks
         .windows(2)
@@ -3797,15 +3801,6 @@ fn parse_cost_metric_amount_tokens_inner(
             };
             return Some(Amount::DistinctManaValuesInGraveyard { filter });
         }
-    }
-    cur.restore(0);
-
-    // "creature type[s] among creatures you control"
-    if (cur.eat_words(&["creature", "type", "among", "creatures", "you", "control"])
-        || cur.eat_words(&["creature", "types", "among", "creatures", "you", "control"]))
-        && cur.is_empty()
-    {
-        return Some(Amount::DistinctCreatureTypesControlled);
     }
     cur.restore(0);
 
@@ -4865,8 +4860,7 @@ fn parse_self_cost_condition_tokens(
         return Some(cond);
     }
     ctx.interner.rollback(cp);
-
-    None
+    crate::parser::effect::parse_condition_str(raw, ctx, &mut NullScope)
 }
 
 fn strip_ability_word_prefix(s: &str) -> &str {
@@ -7976,9 +7970,8 @@ pub fn parse_mana_spending_restriction(
     {
         return Some(ManaSpendingRestriction {
             allow_abilities: Some(AllowAbilitiesRestriction {
-                any_ability: false,
-                source_filter: None,
                 foretell: true,
+                ..Default::default()
             }),
             ..Default::default()
         });
@@ -8116,9 +8109,8 @@ pub fn parse_mana_spending_restriction(
                                 ..Default::default()
                             }),
                             allow_abilities: Some(AllowAbilitiesRestriction {
-                                any_ability: false,
                                 source_filter: Some(ab_pmf),
-                                foretell: false,
+                                ..Default::default()
                             }),
                             ..Default::default()
                         });

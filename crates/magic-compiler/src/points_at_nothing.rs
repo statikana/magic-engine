@@ -388,7 +388,7 @@ fn outside_a_loop(v: &Value) -> bool {
         Value::String(s) => s == "eachLoopPlayer",
         Value::Array(a) => a.iter().any(outside_a_loop),
         Value::Object(m) => {
-            let loops = ["forEachPlayerLoop", "punisherChoice"];
+            let loops = ["forEachPlayerLoop", "punisherChoice", "opponentsLike"];
             let mut inside = m.iter().filter(|(k, _)| !loops.contains(&k.as_str()));
             inside.any(|(_, v)| outside_a_loop(v))
         }
@@ -530,7 +530,7 @@ fn means_nobody(ability: &Value, has_event: bool) -> bool {
             Value::Object(m) if m.contains_key("trigger") && !has_event => walk(v, true, names),
             Value::Object(m) => {
                 let name = m.get("binding").and_then(|b| b["name"].as_str());
-                let name = name.map(|n| n.trim_end_matches(magic_ir::ALL_TURNED));
+                let name = name.map(magic_ir::given_name);
                 name.is_some_and(|n| n != magic_ir::DAMAGED && !names.iter().any(|k| k == n))
                     || (!has_event && m.keys().any(|k| OF_AN_EVENT.contains(&k.as_str())))
                     || m.iter().any(|(k, x)| {

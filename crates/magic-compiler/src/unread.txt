@@ -10,7 +10,6 @@ Condition::cameUnderControlSinceLastUpkeep
 Condition::cardsPutIntoGraveyardFromAnywhereThisTurn
 Condition::castTriggerCreatureSpell
 Condition::counterPutOnSelfThisTurn
-Condition::diedThisWay.of
 Condition::eventAbilityIsNotMana
 Condition::eventAbilityLifePaid
 Condition::eventCrewCountEquals

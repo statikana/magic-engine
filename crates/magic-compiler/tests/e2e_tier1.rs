@@ -322,7 +322,7 @@ fn t1_input_05_derive_colors_from_hybrid_phyrexian_twobrid() {
 
 #[test]
 fn t1_ovr_01_all_38_overrides_present_and_fully_supported() {
-    assert_eq!(OVERRIDES.len(), 34);
+    assert_eq!(OVERRIDES.len(), 35);
     for slot in &OVERRIDES {
         let entry = get_or_parse(slot).expect("override json must parse");
         assert!(entry.card.fully_supported);

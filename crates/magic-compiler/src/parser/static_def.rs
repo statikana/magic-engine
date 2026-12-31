@@ -154,6 +154,11 @@ pub fn parse_spell_alt_cast_or_flash_sentence(
 // Section 1: Zero-Regex ASCII & Slice Helpers
 // ============================================================================
 
+fn every_creature_type(text: &str) -> bool {
+    let text = text.trim();
+    eq_ci(text, "every creature type") || eq_ci(text, "all creature types")
+}
+
 #[inline]
 pub(super) fn eq_ci(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
@@ -973,6 +978,9 @@ fn is_valid_single_keyword(kw: &str, ctx: &mut ParseCtx<'_>) -> Option<String> {
     if let Some(prot) = normalize_protection_keyword(t, ctx.interner) {
         return Some(prot);
     }
+    if let Some(from) = strip_prefix_ci(t, "hexproof from ") {
+        return parse_color_word(from).map(|_| t.to_ascii_lowercase());
+    }
     if let Some(cost_str) = strip_prefix_ci(t, "ward ") {
         let cp = ctx.interner.checkpoint();
         let cparse = parse_cost_list(cost_str.trim(), 0, ctx);
@@ -1012,7 +1020,8 @@ pub(super) fn parse_keyword_id_list(
     ctx: &mut ParseCtx<'_>,
 ) -> Option<SmallVec<[KeywordId; 2]>> {
     let cp = ctx.interner.checkpoint();
-    let mut t = trim_clause_punct(raw);
+    let raw = super::shielded::said_each_time(raw);
+    let mut t = trim_clause_punct(&raw);
     t = strip_suffix_ci(t, " until end of turn").unwrap_or(t).trim();
     if t.is_empty() {
         return None;
@@ -1951,7 +1960,7 @@ impl ParserScope for AttachedStaticScope {
 }
 
 fn parse_static_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condition> {
-    parse_static_condition_with_attached(raw, false, ctx)
+    parse_static_condition_with_attached(raw, false, false, ctx)
 }
 
 fn parse_static_condition_for_affected(
@@ -1959,12 +1968,15 @@ fn parse_static_condition_for_affected(
     affected: &Affected,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Condition> {
-    parse_static_condition_with_attached(raw, matches!(affected, Affected::AttachedTo), ctx)
+    let attached = matches!(affected, Affected::AttachedTo);
+    let itself = matches!(affected, Affected::SelfObj);
+    parse_static_condition_with_attached(raw, attached, itself, ctx)
 }
 
 fn parse_static_condition_with_attached(
     raw: &str,
     attached_pronoun: bool,
+    about_itself: bool,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Condition> {
     let mut t = trim_clause_punct(raw);
@@ -1996,7 +2008,17 @@ fn parse_static_condition_with_attached(
         return Some(cond);
     }
     ctx.interner.rollback(cp);
-    None
+    if attached_pronoun {
+        super::effect::parse_condition_str(t, ctx, &mut AttachedStaticScope)
+    } else {
+        // Here nobody has said yet who "it" is.
+        let pronoun = ["it ", "it's ", "that ", "they "];
+        let turn = starts_with_ci(t, "it's your ");
+        if !about_itself && !turn && pronoun.iter().any(|p| starts_with_ci(t, p)) {
+            return None;
+        }
+        super::effect::parse_condition_str(t, ctx, &mut NullScope)
+    }
 }
 
 fn strip_implicit_bf_zone_in_cond(cond: &mut Condition) {
@@ -2125,6 +2147,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                 choose_basic_land_type: false,
                 choose_color: None,
                 as_it_enters: false,
+                all_creature_types: false,
             },
             subject: Selector::SelfObj,
             actor: None,
@@ -2473,7 +2496,7 @@ fn parse_granted_activated_ability(
                 }
             }
         }
-    } else if let Some(idx) = find_ci(eff_body, " Activate ") {
+    } else if let Some(idx) = eff_body.find(" Activate ") {
         let main_eff = eff_body[..idx].trim();
         let full_tail = eff_body[idx + 1..].trim();
         eff_body = main_eff;
@@ -2707,7 +2730,8 @@ fn parse_granted_abilities(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Gran
                     for kw in kws {
                         grants.push(GrantedItem::Keyword(kw));
                     }
-                } else if starts_with_ci(q_clean, "cumulative upkeep")
+                } else if (starts_with_ci(q_clean, "cumulative upkeep")
+                    || starts_with_ci(q_clean, "ward\u{2014}"))
                     && let Some(all) = super::shorthand::said_by(ctx, q_clean)
                 {
                     let all = all.into_iter().map(Box::new);
@@ -6388,16 +6412,28 @@ fn parse_rule_modifier_multi_sentence(
             condition,
         )]);
     }
-    if eq_ci(t, "you have hexproof") {
-        return Some(vec![make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::PlayerHexproof,
-                who: PlayerFilter {
-                    relation: PlayerRelation::You,
-                },
-            },
-            condition,
-        )]);
+    if let Some((said, keywords)) = split_once_ci(t, " have ")
+        && let Some((relation, too)) = super::shielded::who(said)
+        && let Some(rules) = super::shielded::rules(keywords)
+    {
+        let mut out: Vec<StaticDef> = rules
+            .into_iter()
+            .map(|rule| {
+                let who = PlayerFilter { relation };
+                make_static(StaticBody::RuleModifier { rule, who }, condition.clone())
+            })
+            .collect();
+        if let Some(too) = too {
+            let affected = parse_affected(too, ctx)?;
+            let keywords = parse_keyword_id_list(keywords, ctx)?;
+            let modifier = LayerMod::AddKeywords {
+                keywords,
+                protection_attachment_exemption: None,
+            };
+            let body = wrap_layer_mod(Layer::Layer6, affected, modifier);
+            out.push(make_static(body, condition));
+        }
+        return Some(out);
     }
     if let Some(rest) = strip_prefix_ci(t, "you, ")
         && let Some((subj_list, kw_tail)) = split_once_ci(rest, " have ")
@@ -6487,15 +6523,23 @@ fn parse_rule_modifier_sentence(
             condition,
         ));
     }
-    if let Some(rest) = strip_prefix_ci(t, "your maximum hand size is reduced by ")
-        && let Some(n) = parse_num_word_or_int(rest)
-    {
+    let less = [
+        ("your ", PlayerRelation::You),
+        ("each opponent's ", PlayerRelation::Opponent),
+        ("your opponents' ", PlayerRelation::Opponent),
+        ("each player's ", PlayerRelation::EachPlayer),
+    ]
+    .into_iter()
+    .find_map(|(whose, who)| {
+        let less = strip_prefix_ci(t, whose)?;
+        let n = strip_prefix_ci(less, "maximum hand size is reduced by ")?;
+        Some((who, parse_num_word_or_int(n)?))
+    });
+    if let Some((relation, n)) = less {
         return Some(make_static(
             StaticBody::RuleModifier {
                 rule: RuleMod::MaxHandSizeDelta { delta: -n },
-                who: PlayerFilter {
-                    relation: PlayerRelation::You,
-                },
+                who: PlayerFilter { relation },
             },
             condition,
         ));
@@ -7838,12 +7882,26 @@ fn parse_zone_play_and_visibility_sentence(
         )]);
     }
 
-    if let Some(rest) = strip_prefix_ci(t, "you may cast ")
+    // "If it's your turn, you may cast ~ as though it had flash" is that said the other way round.
+    if let Some((cond, rest)) = strip_prefix_ci(t, "if ").and_then(|r| split_once_ci(r, ", "))
+        && eq_ci(rest, "you may cast ~ as though it had flash")
+    {
+        return parse_zone_play_and_visibility_sentence(
+            &format!("{rest} if {cond}"),
+            condition,
+            ctx,
+        );
+    }
+    let whose_flash = match strip_prefix_ci(t, "any player may cast ") {
+        Some(rest) => Some((rest, PlayerRelation::EachPlayer)),
+        None => strip_prefix_ci(t, "you may cast ").map(|rest| (rest, PlayerRelation::You)),
+    };
+    if let Some((rest, relation)) = whose_flash
         && let Some((what_s_raw, after_flash)) = split_once_ci(rest, " as though it had flash")
             .or_else(|| split_once_ci(rest, " as though they had flash"))
     {
         let flash_cond = if let Some(if_rest) = strip_prefix_ci(after_flash.trim(), "if ") {
-            parse_static_condition(if_rest, ctx)
+            Some(parse_static_condition(if_rest, ctx)?)
         } else {
             None
         };
@@ -7862,14 +7920,15 @@ fn parse_zone_play_and_visibility_sentence(
             what_s = core.trim();
         }
         if is_self_phrase(what_s) {
-            let kw = ctx.interner.intern_keyword("flash");
             return Some(vec![make_static(
-                StaticBody::SpellGrantKeyword {
-                    filter: Box::new(ObjectFilter::default()),
-                    keywords: smallvec![kw],
-                    evoke_cost: None,
-                    cascade_count: None,
-                    param_n: None,
+                StaticBody::RuleModifier {
+                    rule: RuleMod::CastAsThoughFlash {
+                        spells: None,
+                        self_only: true,
+                        first_matching_this_turn: false,
+                        sacrifice_at_next_cleanup_if_non_sorcery: false,
+                    },
+                    who: PlayerFilter { relation },
                 },
                 combined,
             )]);
@@ -7905,9 +7964,11 @@ fn parse_zone_play_and_visibility_sentence(
             } else {
                 what_clean.to_string()
             };
-            if let Some(mut parsed) =
-                parse_object_with_qualifiers(&query, ctx, FilterOpts::default())
-            {
+            let opts = FilterOpts {
+                allow_plural_and_disjunction: true,
+                ..Default::default()
+            };
+            if let Some(mut parsed) = parse_object_with_qualifiers(&query, ctx, opts) {
                 parsed.zones = ZoneMask::empty();
                 Some(Box::new(parsed))
             } else {
@@ -7923,9 +7984,7 @@ fn parse_zone_play_and_visibility_sentence(
                     first_matching_this_turn,
                     sacrifice_at_next_cleanup_if_non_sorcery: false,
                 },
-                who: PlayerFilter {
-                    relation: PlayerRelation::You,
-                },
+                who: PlayerFilter { relation },
             },
             combined,
         )]);
@@ -7964,6 +8023,40 @@ fn parse_zone_play_and_visibility_sentence(
         ctx.interner.rollback(cp);
     }
 
+    if let Some(first) = strip_prefix_ci(t, "the first ")
+        && condition.is_none()
+        && let Some((what, has)) = split_once_ci(first, " has ")
+        && let Some((kind, from)) = split_once_ci(&format!("{what} "), "spell you cast ")
+    {
+        // "During each of your turns" is each turn, when it's yours.
+        let yours = strip_suffix_ci(from.trim(), "during each of your turns");
+        let from = yours.or_else(|| strip_suffix_ci(from.trim(), "each turn"))?;
+        let all = format!("{kind}spells you cast {}", from.trim());
+        let all = format!("{} have {has}", all.trim());
+        let mut out = parse_zone_play_and_visibility_sentence(&all, None, ctx)?;
+        for one in &mut out {
+            let of = match &mut one.body {
+                StaticBody::SpellGrantKeyword { filter, .. }
+                | StaticBody::ExtraPrice {
+                    of_spells: Some(filter),
+                    ..
+                } => filter.clone(),
+                _ => return None,
+            };
+            let first = Condition::NthMatchingSpellThisTurn {
+                ordinal: 1,
+                filter: (*of != ObjectFilter::default()).then_some(of),
+            };
+            one.condition = Some(Box::new(match yours {
+                Some(_) => Condition::And {
+                    of: vec![Condition::IsYourTurn, first],
+                },
+                None => first,
+            }));
+        }
+        return Some(out);
+    }
+
     if let Some((left_spells, kw_tail_raw)) = strip_prefix_ci(t, "spells you cast ")
         .or_else(|| strip_prefix_ci(t, "spell you cast "))
         .or_else(|| strip_prefix_ci(t, "spells you control "))
@@ -7984,6 +8077,9 @@ fn parse_zone_play_and_visibility_sentence(
             kw_tail = r.trim();
         } else if let Some(r) = strip_prefix_ci(kw_tail, "from exile ") {
             cast_zone = Some(ZoneMask::EXILE);
+            kw_tail = r.trim();
+        } else if let Some(r) = strip_prefix_ci(kw_tail, "from anywhere other than your hand ") {
+            cast_zone = Some(ZoneMask::all() - ZoneMask::HAND);
             kw_tail = r.trim();
         }
         let mut mv_ge: Option<u16> = None;
@@ -8503,7 +8599,8 @@ fn parse_global_change_sentence(
             if let Some(r) = strip_prefix_ci(t, "it's ") {
                 Some(("it", r))
             } else {
-                split_once_ci(t, " is ").filter(|(s, _)| is_self_phrase(s.trim()))
+                split_once_ci(t, " is ")
+                    .filter(|(s, is)| is_self_phrase(s.trim()) || every_creature_type(is))
             }
         })
         && !contains_ci(rhs, "power")
@@ -8511,7 +8608,7 @@ fn parse_global_change_sentence(
     {
         if let Some(aff) = parse_affected(subj_s, ctx) {
             let rhs_t = rhs.trim();
-            if eq_ci(rhs_t, "every creature type") {
+            if every_creature_type(rhs_t) {
                 return Some(vec![make_static(
                     wrap_layer_mod(Layer::Layer4, aff, LayerMod::AllCreatureTypes),
                     condition,
@@ -9285,7 +9382,8 @@ fn parse_combat_and_activation_rule_sentence(
                 // Fallback: split trailing " unless <cond>" or " if <cond>"
                 let split_cond = if let Some((l_tail, unless_s)) =
                     split_once_ci(raw_tail, " unless ")
-                    && let Some(uc) = parse_static_condition(unless_s.trim(), ctx)
+                    && let Some(uc) =
+                        parse_static_condition_for_affected(unless_s.trim(), &aff, ctx)
                 {
                     let negated = Condition::Not { of: Box::new(uc) };
                     let combined = match condition.as_ref() {
@@ -9296,7 +9394,7 @@ fn parse_combat_and_activation_rule_sentence(
                     };
                     Some((l_tail.trim(), Some(combined)))
                 } else if let Some((l_tail, if_s)) = split_once_ci(raw_tail, " if ")
-                    && let Some(ic) = parse_static_condition(if_s.trim(), ctx)
+                    && let Some(ic) = parse_static_condition_for_affected(if_s.trim(), &aff, ctx)
                 {
                     let combined = match condition.as_ref() {
                         Some(outer) => Condition::And {
@@ -10377,6 +10475,36 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
     let cp = ctx.interner.checkpoint();
 
     let mut active_zone: Option<Zone> = None;
+    if let Some(when) = strip_prefix_ci(t, "if an opponent would lose life")
+        .and_then(|r| strip_suffix_ci(r, ", they lose twice that much life instead"))
+    {
+        let condition = match when {
+            "" => None,
+            " during your turn" => Some(Condition::IsYourTurn),
+            _ => return None,
+        };
+        let who = PlayerFilter {
+            relation: PlayerRelation::EachOpponent,
+        };
+        let rule = RuleMod::LosesTwiceTheLife;
+        let body = StaticBody::RuleModifier { rule, who };
+        return Some(vec![StaticItem::Static(make_static(body, condition))]);
+    }
+    if let Some((both, _)) = split_once_ci(t, " and is ").filter(|(_, is)| every_creature_type(is))
+        && let Some(verb) = [" gets ", " has "]
+            .iter()
+            .filter_map(|v| find_ci(both, v))
+            .min()
+    {
+        // "Equipped creature gets +1/+1 and is every creature type".
+        let mut all = parse_sentence(both.trim_end_matches(','), ctx)?;
+        let what = &both[..verb];
+        all.extend(parse_sentence(
+            &format!("{what} is every creature type"),
+            ctx,
+        )?);
+        return Some(all);
+    }
     let (condition, body_str) = if let Some(after) = strip_prefix_ci(t, "as long as ") {
         if let Some((cond_s, rest_s)) = after.split_once(',') {
             let cond_trim = cond_s.trim();
@@ -10434,6 +10562,10 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         } else {
             (None, t)
         }
+    } else if let Some(does) = strip_suffix_ci(t, " during your turn")
+        && split_once_ci(does, " has ").is_some_and(|(who, _)| is_self_phrase(who))
+    {
+        return parse_sentence(&format!("during your turn, {does}"), ctx);
     } else if let Some(rest_s) = strip_prefix_ci(t, "during your turn, ") {
         if let Some(sts) = parse_rule_modifier_multi_sentence(t, None, ctx) {
             return Some(sts.into_iter().map(StaticItem::Static).collect());

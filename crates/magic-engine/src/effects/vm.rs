@@ -50,6 +50,13 @@ pub(crate) fn rare_turn_state_mut(state: &mut GameState) -> &mut RareTurnState {
     state.rare_turn_state_mut()
 }
 
+pub(crate) fn began(frame: &ControlFlowFrame) -> Option<u16> {
+    match frame {
+        ControlFlowFrame::ForEachPlayer { began, .. } => Some(*began),
+        _ => None,
+    }
+}
+
 /// What this ability has done so far.
 pub(crate) fn done(vm: &ResolutionVmState) -> Done<'_> {
     let before = vm.subframes.iter().rev().find_map(|f| match f {
@@ -59,6 +66,7 @@ pub(crate) fn done(vm: &ResolutionVmState) -> Done<'_> {
     Done {
         all: vm.did.get(before.unwrap_or(0)..).unwrap_or(&[]),
         step: vm.step,
+        in_round: vm.subframes.iter().rev().find_map(began),
     }
 }
 
@@ -609,18 +617,58 @@ pub(crate) fn record_step_bindings(
     }
     if let Some(fr) = state.resolution_frames_mut().last_mut() {
         if let Some(existing) = fr.bindings.iter_mut().find(|b| b.name == name) {
-            existing.objects = objects;
-            existing.lki = lki;
+            existing.objects.clone_from(&objects);
+            existing.lki.clone_from(&lki);
             existing.expected = false;
         } else {
             fr.bindings.push(ResolutionBinding {
                 expected: false,
                 name: name.to_string(),
-                objects,
-                lki,
+                objects: objects.clone(),
+                lki: lki.clone(),
             });
         }
     }
+    if loop_began(state).is_some() {
+        together(state, name, &objects, &lki);
+    }
+}
+
+/// The step at which the round began that this is in, where one player after the other does it.
+fn loop_began(state: &GameState) -> Option<u16> {
+    let vm = state.resolution_vms().last()?;
+    vm.subframes.iter().rev().find_map(began)
+}
+
+/// See [`magic_ir::ALL_PLAYERS`].
+fn together(state: &mut GameState, name: &str, ids: &[ObjectId], was: &[Arc<LkiSnapshot>]) {
+    let Some(fr) = state.resolution_frames_mut().last_mut() else {
+        return;
+    };
+    let name = format!("{name}{}", magic_ir::ALL_PLAYERS);
+    match fr.bindings.iter_mut().find(|b| b.name == name) {
+        Some(all) => {
+            all.objects.extend_from_slice(ids);
+            all.lki.extend_from_slice(was);
+        }
+        None => fr.bindings.push(ResolutionBinding {
+            expected: false,
+            name,
+            objects: ids.to_vec(),
+            lki: was.to_vec(),
+        }),
+    }
+}
+
+/// The same where all of them did it at once.
+pub(crate) fn all_together(state: &mut GameState, bind_name: Option<&str>) {
+    let frame = state.resolution_frames().last();
+    let Some(name) = bind_name else {
+        return;
+    };
+    let given = frame.and_then(|f| f.bindings.iter().find(|b| b.name == name));
+    let (ids, was) = given.map_or_else(Default::default, |b| (b.objects.clone(), b.lki.clone()));
+    together(state, name, &ids, &was);
 }
 
 /// "If you don't put the card onto the battlefield": it wasn't a land, or nobody wanted to.
@@ -694,6 +742,9 @@ pub(crate) fn append_step_binding(
         return;
     };
     let snap = maybe_snap.or_else(|| crate::picture::remembered(state, id));
+    if loop_began(state).is_some() {
+        together(state, name, &[id], snap.as_slice());
+    }
     if let Some(fr) = state.resolution_frames_mut().last_mut() {
         if let Some(existing) = fr.bindings.iter_mut().find(|b| b.name == name) {
             if std::mem::take(&mut existing.expected) {

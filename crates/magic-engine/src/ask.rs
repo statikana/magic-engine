@@ -94,6 +94,8 @@ pub enum About {
         copy: bool,
         must_change: bool,
     },
+    /// Which of its targets is changed.
+    WhichTarget,
     PhaseOut,
     Reveal,
     Play,
@@ -273,6 +275,7 @@ impl About {
             Self::NewTarget { .. } => {
                 "Choose a target for the copy. The first one is what it has now."
             }
+            Self::WhichTarget => "Change which of its targets?",
             Self::Piles(..) => "Choose a pile.",
             Self::Opponent => "Choose an opponent.",
             Self::Mode | Self::PowerToughness => "Choose one.",

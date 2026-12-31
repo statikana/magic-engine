@@ -1561,6 +1561,7 @@ pub(crate) fn each_at_once(
         _ => move_these(state, step, ids)?,
     };
     did::note_nothing(state, &step.op);
+    super::vm::all_together(state, step.bind_as.as_deref());
     Ok(Some(done))
 }
 

@@ -1,10 +1,10 @@
 use magic_ir::{
     Amount, CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
     DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EachChooses, EffectOp, EffectStep,
-    GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
-    PunisherSpec, RedirectMode, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
-    ZoneMask,
+    ExtraPhaseAfter, GamePhase, GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter,
+    PlayFromExileDuration, PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind,
+    PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, RuleMod, SelectionMod,
+    Selector, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -25,7 +25,7 @@ use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 use super::vm::{
     StepExecOutcome, allocate_continuous_effect_id, can_pay_cost_list, choose, note_paid,
     rare_turn_state_mut, resolve_selector_objects, resolve_selector_targets, resolve_step_actor,
-    resolve_target_players, vm_controller, vm_source, with_vm_eval,
+    resolve_step_amount, resolve_target_players, vm_controller, vm_source, with_vm_eval,
 };
 
 fn resolve_stack_item_for_target(state: &GameState, tref: TargetRef) -> Option<StackItemId> {
@@ -156,10 +156,15 @@ pub(crate) fn exec_redirect_targets(
     };
     let who = resolve_step_actor(state, step);
     let how = match (spec.force_target_self, vm_source(state), spec.mode) {
+        (true, Some(id), RedirectMode::ChangeOneTarget) => {
+            NewTargets::OneTo(TargetRef::Object { id })
+        }
         (true, Some(id), _) => NewTargets::This(TargetRef::Object { id }),
         (true, None, _) => return Ok(StepExecOutcome::Done),
         (false, _, RedirectMode::ChooseNewTargets) => NewTargets::OrTheSame,
-        (false, _, RedirectMode::ChangeSingleTarget) => NewTargets::Another,
+        (false, _, RedirectMode::ChangeSingleTarget | RedirectMode::ChangeOneTarget) => {
+            NewTargets::Another
+        }
     };
     let new = crate::stack::change_targets(state, sid, who, how)?;
     let Some(entry) = state.stack_entries().iter().find(|e| e.id == sid) else {
@@ -239,6 +244,7 @@ pub(crate) fn exec_for_each_player_loop(
         LoopPlayersKind::EachPlayer
         | LoopPlayersKind::EachOpponent
         | LoopPlayersKind::WithoutVotes
+        | LoopPlayersKind::Subject
         | LoopPlayersKind::WhoDid { .. }
         | LoopPlayersKind::EachOtherPlayer => state.active_player(),
         _ => ctrl,
@@ -278,6 +284,11 @@ pub(crate) fn exec_for_each_player_loop(
             let none = |p: &PlayerId| ctx.done.votes(i32::from(p.0)) == 0;
             ordered_alive.into_iter().filter(none).collect()
         }),
+        LoopPlayersKind::Subject => {
+            let those = super::vm::resolve_target_players(state, step);
+            ordered_alive.retain(|p| those.contains(p));
+            ordered_alive
+        }
         LoopPlayersKind::OpponentsVoted { alike } => super::votes::opponents(state, ctrl, alike),
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent => {
             let opps: Vec<PlayerId> = ordered_alive
@@ -370,6 +381,7 @@ fn run_player_loop(
         }
         vm.each_loop_player = Some(first);
         vm.subframes.push(ControlFlowFrame::ForEachPlayer {
+            began: vm.step,
             players,
             next_player_idx: 0,
             steps: steps.to_vec(),
@@ -1109,9 +1121,30 @@ pub(crate) fn exec_end_turn(
     }
 }
 
-pub(crate) fn exec_extra_combat_phase(state: &mut GameState) -> Result<StepExecOutcome, Stop> {
-    let next = state.additional_combat_phases().saturating_add(1);
-    state.set_additional_combat_phases(next);
+pub(crate) fn exec_extra_combat_phase(
+    state: &mut GameState,
+    step: &EffectStep,
+    after: ExtraPhaseAfter,
+    then_main: bool,
+) -> Result<StepExecOutcome, Stop> {
+    let main = matches!(state.phase(), GamePhase::Main1 | GamePhase::Main2);
+    let fits = match after {
+        ExtraPhaseAfter::ThisPhase => true,
+        ExtraPhaseAfter::ThisMainPhase => main,
+        ExtraPhaseAfter::ThisCombatPhase => crate::legality::is_combat_phase(state.phase()),
+    };
+    if !fits {
+        return Ok(StepExecOutcome::Done);
+    }
+    let n = resolve_step_amount(state, step, 1).max(0);
+    let rts = rare_turn_state_mut(state);
+    // The last one comes first.
+    if then_main {
+        rts.extra_phases.push(GamePhase::Main2);
+    }
+    for _ in 0..n {
+        rts.extra_phases.push(GamePhase::BeginCombat);
+    }
     Ok(StepExecOutcome::Done)
 }
 

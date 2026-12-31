@@ -529,19 +529,7 @@ fn untap_for_it(
 }
 
 fn lose_for_it(state: &mut GameState, payer: PlayerId, n: i32) {
-    if let Some(p) = state.player_mut(payer) {
-        p.life -= n;
-    }
-    state.mark_dirty(DirtyMask::LIFE);
-    if n > 0 {
-        emit_event(
-            state,
-            AtomicEventKind::LifeChange {
-                player: payer,
-                delta: -n,
-            },
-        );
-    }
+    crate::life::lose(state, payer, n);
 }
 
 fn ask(

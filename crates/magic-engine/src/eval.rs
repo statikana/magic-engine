@@ -444,15 +444,26 @@ fn spells_before(
 ) -> usize {
     ctx.board.record_read(DirtyMask::TURN_HISTORY);
     // They were on the stack.
-    let filter = filter.map(|f| ObjectFilter {
-        zones: ZoneMask::empty(),
-        ..f.clone()
+    let mut from = ZoneMask::all();
+    let filter = filter.map(|f| {
+        let mut f = f.clone();
+        f.zones = ZoneMask::empty();
+        f.extra.retain(|e| match e {
+            magic_ir::ObjectPredicate::CastFromZones { zones } => {
+                from &= *zones;
+                false
+            }
+            _ => true,
+        });
+        f
     });
+    let there = |z: Zone| from.contains(ZoneMask::from_zone(z));
     let is = |spell: &crate::events::SpellCast| {
-        filter.as_ref().is_none_or(|f| {
-            let spell = crate::picture::of_cast(state, spell, ctx.board);
-            crate::filter::matches_lki_filter(state, &spell, f, ctx)
-        })
+        spell.from.is_none_or(there)
+            && filter.as_ref().is_none_or(|f| {
+                let spell = crate::picture::of_cast(state, spell, ctx.board);
+                crate::filter::matches_lki_filter(state, &spell, f, ctx)
+            })
     };
     let all = state.turn_history().spells_this_turn.iter();
     let all = all.take_while(|spell| it.is_none_or(|it| spell.id != it));
@@ -577,6 +588,9 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
         Ref::Affected => ctx.affected,
         Ref::AttachedTo => ctx.host(state),
         Ref::LinkedExile => {
+            if let Some(paid) = exiled_as_a_price(ctx) {
+                return crate::became::next(state, paid.object_id).or(Some(paid.object_id));
+            }
             let src = ctx.source?;
             for p in state.players() {
                 for &ex in &p.exile {
@@ -590,6 +604,13 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
         Ref::Sacrificed => ctx.cost_lki().first().map(|l| l.object_id),
         Ref::Revealed => ctx.done.of(What::Revealed).find_map(|d| d.which),
     }
+}
+
+/// "Exile a creature you control: ... the exiled creature": this one, whatever was exiled before.
+fn exiled_as_a_price<'a>(ctx: &EvalContext<'a>) -> Option<&'a LkiSnapshot> {
+    let mut paid = ctx.done.all.iter().take_while(|d| d.step == 0);
+    let one = paid.find(|d| d.what == What::Exiled)?;
+    one.was.as_deref()
 }
 
 /// Resolves an object [`Ref`] to an [`LkiSnapshot`] (CR 608.2h).
@@ -673,6 +694,7 @@ pub fn resolve_ref_lki(
             let mut shown = ctx.done.of(What::Revealed);
             shown.find_map(|d| d.was.as_deref().cloned())
         }
+        Ref::LinkedExile if let Some(paid) = exiled_as_a_price(ctx) => Some(paid.clone()),
         Ref::Giver { .. } | Ref::Affected | Ref::AttachedTo | Ref::LinkedExile => {
             let id = resolve_ref(state, r, ctx)?;
             if prefer_lki && let Some(snap) = state.lki(id) {
@@ -3124,38 +3146,16 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             mvs.len() as i32
         }
-        Amount::DistinctCreatureTypesControlled => {
-            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
+        Amount::CreatureTypesAmong { filter } => {
             let db = state.db();
             let mut seen: Vec<SubtypeId> = Vec::new();
             let mut has_changeling = false;
-            for p in state.players() {
-                if p.lost {
-                    continue;
-                }
-                for &id in &p.battlefield {
-                    let Some(obj) = state.object(id) else {
-                        continue;
-                    };
-                    if obj.is_phased_out()
-                        || effective_controller_for_object(state, id, &child_ctx)
-                            != Some(child_ctx.controller)
-                    {
-                        continue;
-                    }
-                    let (types, subtypes, all_ct) = object_types_subtypes(state, id, &child_ctx);
-                    if !types.contains(CardTypeMask::CREATURE) {
-                        continue;
-                    }
-                    if all_ct {
-                        has_changeling = true;
-                    }
-                    for sid in subtypes {
-                        if db.subtype_kind(sid).goes_with_creatures()
-                            && !seen.contains(&sid)
-                        {
-                            seen.push(sid);
-                        }
+            for id in find_objects(state, filter, &child_ctx) {
+                let (_, subtypes, all_ct) = object_types_subtypes(state, id, &child_ctx);
+                has_changeling |= all_ct;
+                for sid in subtypes {
+                    if db.subtype_kind(sid).goes_with_creatures() && !seen.contains(&sid) {
+                        seen.push(sid);
                     }
                 }
             }
@@ -3772,6 +3772,50 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let cast = spells_before(state, &child_ctx, theirs, filter.as_deref(), None, it);
             cast as i32
         }
+        Amount::EnteredThisTurn { filter } => {
+            let you = |p| p == child_ctx.controller;
+            entered_this_turn(state, &child_ctx, you, filter) as i32
+        }
+        Amount::DiedThisTurn { filter } => {
+            child_ctx
+                .board
+                .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
+            let is = |was: &&Arc<LkiSnapshot>| {
+                crate::filter::matches_lki_filter(state, was, filter, &child_ctx)
+            };
+            state.turn_history().died_this_turn.iter().filter(is).count() as i32
+        }
+        Amount::OpponentsLike { like } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let them = |p: &&crate::state::PlayerState| !p.lost && p.id != child_ctx.controller;
+            let like = |p: &&crate::state::PlayerState| {
+                let one = EvalContext {
+                    each_loop_player: Some(p.id),
+                    ..child_ctx
+                };
+                evaluate_condition(state, like, &one)
+            };
+            state.players().iter().filter(them).filter(like).count() as i32
+        }
+        Amount::OpponentsAttackedThisTurn => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let all = state.turn_history().attacked_this_turn.iter();
+            all.filter(|(who, _)| *who == child_ctx.controller).count() as i32
+        }
+        Amount::CardsDrawnThisTurn { player } => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let drawn = &state.turn_history().cards_drawn_this_turn;
+            let who = resolve_player_ref(state, player, &child_ctx);
+            who.map_or(0, |p| i32::from(TurnEventHistory::get_u16(drawn, p)))
+        }
+        Amount::LifeLostThisTurn { player } => {
+            child_ctx
+                .board
+                .record_read(DirtyMask::LIFE | DirtyMask::TURN_HISTORY);
+            let lost = &state.turn_history().life_lost_this_turn;
+            let who = resolve_player_ref(state, player, &child_ctx);
+            who.map_or(0, |p| TurnEventHistory::get_u32(lost, p) as i32)
+        }
         Amount::CardsDiscardedThisTurn => {
             child_ctx
                 .board
@@ -3898,10 +3942,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::NotSpellControllerTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let spell_ctrl = child_ctx
-                .stack_item
-                .map_or(child_ctx.controller, |s| s.controller);
-            state.active_player() != spell_ctrl
+            // While its cost is worked out, it's whoever casts it.
+            let spell_ctrl = child_ctx.stack_item.map(|s| s.controller);
+            let spell_ctrl = spell_ctrl.or(child_ctx.event_player);
+            state.active_player() != spell_ctrl.unwrap_or(child_ctx.controller)
         }
         Condition::NotEventPlayerTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
@@ -5528,9 +5572,12 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .any(|&(pid, c)| pid != child_ctx.controller && c >= *min)
         }
         Condition::OpponentCastSpellsAtLeast { n, filter } => {
-            let them = |p| p != child_ctx.controller;
-            let cast = spells_this_turn(state, &child_ctx, them, filter.as_deref(), None);
-            cast >= usize::from(*n)
+            let of = filter.as_deref();
+            state.players().iter().any(|p| {
+                p.id != child_ctx.controller
+                    && spells_this_turn(state, &child_ctx, |who| who == p.id, of, None)
+                        >= usize::from(*n)
+            })
         }
         Condition::FirstCombatPhaseOfTurn => {
             child_ctx
@@ -5551,7 +5598,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::NoSpellCastFromHandThisTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
             let mut cast = state.turn_history().spells_this_turn.iter();
-            !cast.any(|s| s.who == child_ctx.controller && s.from_hand)
+            !cast.any(|s| s.who == child_ctx.controller && s.from == Some(Zone::Hand))
         }
         Condition::NoSpellCastThisTurn => {
             child_ctx
@@ -5720,10 +5767,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             only_during_your_turn,
         } => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let pcount = (state.players().len() as u32).max(1);
-            let approx_turns = state.turn_number().div_ceil(pcount);
+            let you = state.player(child_ctx.controller);
+            let begun = you.map_or(0, |p| p.turns_begun);
             let ok_turn = !*only_during_your_turn || state.active_player() == child_ctx.controller;
-            ok_turn && approx_turns >= u32::from(*min)
+            ok_turn && begun >= *min
         }
         Condition::CastCreatureAndNoncreatureThisTurn => {
             child_ctx
@@ -5735,10 +5782,18 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             })
         }
         Condition::VoteWon { n, or_tied } => child_ctx.done.vote_won(i32::from(*n), *or_tied),
-        Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
-            let was = d.was.as_ref();
-            d.to == Some(Zone::Graveyard) && was.is_some_and(|w| w.last_zone == Zone::Battlefield)
-        }),
+        Condition::DiedThisWay { of } => {
+            let one = of.as_ref().map(|r| {
+                let was = resolve_ref_lki(state, r, true, &child_ctx);
+                was.map(|w| w.object_id)
+            });
+            child_ctx.done.all.iter().any(|d| {
+                let was = d.was.as_ref();
+                let that = |w: &Arc<LkiSnapshot>| one.is_none_or(|id| id == Some(w.object_id));
+                d.to == Some(Zone::Graveyard)
+                    && was.is_some_and(|w| w.last_zone == Zone::Battlefield && that(w))
+            })
+        }
         Condition::NotPutOntoBattlefieldByThisAbility
         | Condition::DidntPutOntoBattlefieldThisWay => child_ctx.done.any(What::LeftWhereItWas),
         Condition::PlayerDidntDiscardNonlandThisWay => {

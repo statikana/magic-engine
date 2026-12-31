@@ -60,6 +60,8 @@ pub enum What {
 pub struct Did {
     /// A step that comes later has a higher number, also in a loop. 0 is paying for it.
     pub step: u16,
+    /// The step that said "each player": this was one of them, in their turn.
+    pub round: Option<u16>,
     pub what: What,
     pub who: Option<PlayerId>,
     pub which: Option<ObjectId>,
@@ -73,6 +75,7 @@ impl Did {
     pub(crate) fn number(what: What, who: Option<PlayerId>, amount: i32) -> Self {
         Self {
             step: 0,
+            round: None,
             what,
             who,
             which: None,
@@ -123,7 +126,12 @@ pub(crate) fn from_the_start(state: &GameState, item: crate::id::StackItemId) ->
 pub(crate) fn note(state: &mut GameState, did: Did) {
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         let step = vm.step;
-        vm.did.push(Did { step, ..did });
+        let round = vm
+            .subframes
+            .iter()
+            .rev()
+            .find_map(crate::effects::vm::began);
+        vm.did.push(Did { step, round, ..did });
     }
 }
 
@@ -163,6 +171,25 @@ pub(crate) fn by_paying(state: &GameState, plan: &PendingCostPaymentPlan) -> Vec
         out.push(Did::number(What::RemovedCounters, None, n));
     }
     out
+}
+
+/// The same where it was paid for at once: what became of what was chosen.
+pub(crate) fn by_paying_now(state: &GameState, gone: &[Arc<LkiSnapshot>]) -> Vec<Did> {
+    let what = |lki: &LkiSnapshot| {
+        let id = lki.object_id;
+        let next = ObjectId {
+            generation: id.generation + 1,
+            ..id
+        };
+        match state.object(next).map(|o| o.zone) {
+            _ if state.object(id).is_some() => What::Tapped,
+            Some(Zone::Exile) => What::Exiled,
+            Some(Zone::Graveyard) if lki.last_zone == Zone::Hand => What::Discarded,
+            _ => What::Sacrificed,
+        }
+    };
+    let all = gone.iter().map(|l| Did::card(what(l), Arc::clone(l), None));
+    all.collect()
 }
 
 /// What this kind of price does to the things that are chosen for it.
@@ -236,6 +263,8 @@ pub struct Done<'a> {
     pub all: &'a [Did],
     /// The step that's asking.
     pub step: u16,
+    /// Where it's one player after the other: the step that said so.
+    pub in_round: Option<u16>,
 }
 
 impl<'a> Done<'a> {
@@ -266,7 +295,14 @@ impl<'a> Done<'a> {
         let counts = || self.all.iter().filter(|d| d.counts());
         let before = counts().map(|d| d.step).filter(|&s| s < self.step).max();
         let step = before.or_else(|| counts().map(|d| d.step).max())?;
-        let those = counts().filter(|d| d.step == step);
+        let last = counts().rfind(|d| d.step == step)?;
+        // "Each opponent loses half their life. You gain life equal to the life lost this way": once
+        // everybody had their turn it's about all of them.
+        let everybody = last.round.is_some() && last.round != self.in_round;
+        let those = counts().filter(|d| match everybody {
+            true => (d.round, d.what) == (last.round, last.what),
+            false => d.step == step,
+        });
         Some(those.map(|d| d.amount).sum())
     }
 

@@ -2956,7 +2956,8 @@ fn test_m2_r5_collect_name_tokens_comma_and_stopword_regressions() {
         let mut ctx = make_ctx("Test", &ch, "", &mut i);
         let toks = tokenize("cards named Life Burst in each graveyard", 0);
         let (f, used) = parse_object_filter(&toks, &mut ctx, disj_opts, &NullScope).unwrap();
-        assert_eq!(used, 4);
+        assert_eq!(used, toks.len());
+        assert_eq!(f.zones, ZoneMask::GRAVEYARD);
         assert_eq!(
             f.extra,
             vec![ObjectPredicate::Named {

@@ -371,7 +371,28 @@ pub enum Amount {
         #[serde(default)]
         filter: Option<Box<ObjectFilter>>,
     },
-    DistinctCreatureTypesControlled,
+    CreatureTypesAmong {
+        filter: Box<ObjectFilter>,
+    },
+    CardsDrawnThisTurn {
+        player: PlayerRef,
+    },
+    LifeLostThisTurn {
+        player: PlayerRef,
+    },
+    OpponentsAttackedThisTurn,
+    /// How many opponents this holds for. In there, each of them is `PlayerRef::EachLoopPlayer`.
+    OpponentsLike {
+        like: Box<Condition>,
+    },
+    /// Under your control. It counts what it was when it left, too.
+    EnteredThisTurn {
+        filter: Box<ObjectFilter>,
+    },
+    /// Put into a graveyard from the battlefield.
+    DiedThisTurn {
+        filter: Box<ObjectFilter>,
+    },
     DistinctLandNamesControlled,
     DistinctNamesControlled {
         #[serde(default)]

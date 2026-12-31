@@ -222,8 +222,6 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         mulligan_bottom_remaining: _,
         passed_priority_mask: _,
         last_normal_turn_player: _,
-        additional_combat_phases,
-        additional_main_after_combat,
         combat_phases_this_turn: _,
         turn_serial: _,
         initiative,
@@ -274,7 +272,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         "{turn_number} {phase:?} {prevention_shields:?} {damage_cant_be_prevented_this_turn} \
          {combat_damage_cant_be_prevented_this_turn} {delayed_triggers:?} {monarch:?} {blessed:?} \
          {day_night:?} {mana_riders:?} {combat:?} {continuous_effects:?} \
-         {player_continuous_effects:?} {additional_combat_phases} {additional_main_after_combat} \
+         {player_continuous_effects:?} \
          {initiative:?} {rare_turn_state:?}"
     );
     out

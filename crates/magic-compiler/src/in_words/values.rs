@@ -171,6 +171,9 @@ impl Words<'_> {
             Amount::ExcessDamage => "the excess damage dealt this way".into(),
             Amount::ColorsAmongPermanents { filter, player } => {
                 let what = filter.as_ref().map_or("permanents".into(), |f| among(f));
+                if what.contains(" control") {
+                    return format!("the number of colors among {what}");
+                }
                 format!(
                     "the number of colors among {what} {} control",
                     self.player(player)
@@ -213,8 +216,38 @@ impl Words<'_> {
                 let what = filter.as_ref().map_or("cards".into(), |f| among(f));
                 format!("the number of different mana values among {what} in your graveyard")
             }
-            Amount::DistinctCreatureTypesControlled => {
-                "the number of creature types among creatures you control".into()
+            Amount::CreatureTypesAmong { filter } => {
+                format!("the number of creature types among {}", among(filter))
+            }
+            Amount::EnteredThisTurn { filter } => format!(
+                "the number of {} that entered under your control this turn",
+                among(filter)
+            ),
+            Amount::DiedThisTurn { filter } => format!(
+                "the number of {} put into a graveyard from the battlefield this turn",
+                among(filter)
+            ),
+            Amount::OpponentsLike { like } => format!(
+                "the number of opponents for whom this holds: {}",
+                self.condition(like)
+            ),
+            Amount::OpponentsAttackedThisTurn => {
+                "the number of opponents you attacked this turn".into()
+            }
+            Amount::CardsDrawnThisTurn { player } => {
+                format!(
+                    "the number of cards drawn this turn by {}",
+                    self.player(player)
+                )
+            }
+            Amount::DistinctLandNamesControlled => {
+                "the number of differently named lands you control".into()
+            }
+            Amount::ColorsOfObject { of } => {
+                format!("the number of colors of {}", self.thing(of))
+            }
+            Amount::LifeLostThisTurn { player } => {
+                format!("the life lost this turn by {}", self.player(player))
             }
             Amount::DistinctNamesControlled { filter } => {
                 let what = filter
@@ -548,6 +581,9 @@ impl Words<'_> {
                             zone(*z),
                             op(*o, &n)
                         )
+                    }
+                    (Amount::OpponentsLike { like }, CompareOp::Ge, Amount::Const { n: 1 }) => {
+                        format!("for one of your opponents, {}", self.condition(like))
                     }
                     (left, o, _) => format!("{} is {}", self.amount(left), op(*o, &n)),
                 }
@@ -943,12 +979,12 @@ impl Words<'_> {
 /// "You haven't cast a spell this turn".
 fn negated(c: &str) -> String {
     const TURNS: [(&str, &str); 9] = [
+        ("there is ", "there isn't "),
         ("you've ", "you haven't "),
         ("you have ", "you don't have "),
         ("you control ", "you don't control "),
         ("it's ", "it's not "),
         ("you're ", "you're not "),
-        ("there is ", "there isn't "),
         (" was ", " wasn't "),
         (" is ", " isn't "),
         (" are ", " aren't "),

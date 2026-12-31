@@ -933,8 +933,12 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                             if !zone_ok {
                                 continue;
                             }
+                            let by_caster = EvalContext {
+                                event_player: Some(caster),
+                                ..src_ctx
+                            };
                             if let Some(cond) = st.static_def.condition.as_deref()
-                                && !evaluate_condition(state, cond, &src_ctx)
+                                && !evaluate_condition(state, cond, &by_caster)
                             {
                                 continue;
                             }
@@ -6169,19 +6173,7 @@ pub fn execute_non_mana_cost_step(
                     evaluate_amount(state, amount, &ctx).max(0)
                 }
             };
-            if let Some(p) = state.player_mut(payer) {
-                p.life -= amt;
-            }
-            state.mark_dirty(DirtyMask::LIFE);
-            if amt > 0 {
-                emit_event(
-                    state,
-                    AtomicEventKind::LifeChange {
-                        player: payer,
-                        delta: -amt,
-                    },
-                );
-            }
+            crate::life::lose(state, payer, amt);
             Ok(CostStepOutcome::Paid)
         }
         CostDef::OpponentGainsLife {

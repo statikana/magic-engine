@@ -369,8 +369,9 @@ pub(crate) fn copy_gone_spell(
 
 fn copy_spell(state: &mut GameState, id: StackItemId, of: LeftStack, controller: PlayerId) {
     let mut rare = of.rare;
-    // It wasn't cast, so no mana was spent on it: converge finds none.
+    // It wasn't cast, from anywhere, so no mana was spent on it: converge finds none.
     if let Some(r) = &mut rare {
+        r.cast_from_zone = None;
         r.paid_mana_colors = magic_ir::ColorMask::empty();
         r.mana_spent_count = 0;
         r.mana_spent_counts = [0; 6];
@@ -422,6 +423,8 @@ pub(crate) enum NewTargets {
     Another,
     /// "Change the target to ~", where that could be its target.
     This(TargetRef),
+    /// "Change a target to ~" (CR 115.7b).
+    OneTo(TargetRef),
 }
 
 /// Changes its targets, and says which are new.
@@ -445,8 +448,37 @@ pub(crate) fn change_targets(
         true => vec![entry.targets.clone()],
         false => entry.choices.targets_by_spec.clone(),
     };
+    // Which one becomes that: those that could, and what they are now.
+    let only = if let NewTargets::OneTo(to) = how {
+        let mut could = Vec::new();
+        for (si, spec) in specs.iter().enumerate().take(all.len()) {
+            for ti in 0..all[si].len() {
+                let mut others = all[si].clone();
+                let now = others.remove(ti);
+                let info = TargetSourceInfo {
+                    targets_by_spec: &all[..si],
+                    ..build_stack_entry_target_source_info(state, &entry, &all)
+                };
+                let legal = legal_targets_for_spec(state, spec, &info, &others);
+                if now != to && legal.contains(&to) {
+                    could.push(((si, ti), now));
+                }
+            }
+        }
+        let which = could.iter().map(|(_, now)| *now).collect();
+        let picked = ask::one_of(state, who, About::WhichTarget, which)?;
+        let Some(at) = could.into_iter().find(|(_, now)| Some(*now) == picked) else {
+            return Ok(changed);
+        };
+        Some(at.0)
+    } else {
+        None
+    };
     for (si, spec) in specs.iter().enumerate().take(all.len()) {
         for ti in 0..all[si].len() {
+            if only.is_some_and(|at| at != (si, ti)) {
+                continue;
+            }
             let now = all[si][ti];
             let others: Vec<TargetRef> = {
                 let mut others = all[si].clone();
@@ -463,7 +495,9 @@ pub(crate) fn change_targets(
             let could: Vec<TargetRef> = match how {
                 NewTargets::OrTheSame => std::iter::once(now).chain(other).collect(),
                 NewTargets::Another => other.collect(),
-                NewTargets::This(to) => other.filter(|t| *t == to).collect(),
+                NewTargets::This(to) | NewTargets::OneTo(to) => {
+                    other.filter(|t| *t == to).collect()
+                }
             };
             let gone = matches!(now, TargetRef::Object { id } if state.object(id).is_none());
             let about = About::NewTarget {

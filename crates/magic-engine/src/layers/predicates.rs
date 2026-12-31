@@ -199,6 +199,7 @@ pub struct EvaluatedPlayerState {
     pub cast_only_during_own_turn: bool,
     pub activate_only_during_own_turn: bool,
     pub hexproof: bool,
+    pub hexproof_from: ColorMask,
     pub shroud: bool,
     pub life_cant_change: bool,
     pub extra_land_plays: u16,
@@ -953,6 +954,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
+        ObjectPredicate::ThisTurn { .. } => DirtyMask::TURN_HISTORY,
 
         ObjectPredicate::ManaValueParity { parity } => match parity {
             magic_ir::ParityFilter::Odd | magic_ir::ParityFilter::Even => DirtyMask::TOPOLOGY,
@@ -974,7 +976,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
             DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY
         }
 
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             let mut acc = DirtyMask::empty();
             for sub in filters {
                 acc |= dirty_mask_for_filter(sub);
@@ -1049,7 +1051,12 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::LeastStatAmong { filter, .. }
         | Amount::TotalStatAmong { filter, .. }
         | Amount::GreatestStatAmongControlledAsCast { filter, .. }
+        | Amount::CreatureTypesAmong { filter }
         | Amount::GreatestControlledCount { filter } => dirty_mask_for_filter(filter),
+        Amount::EnteredThisTurn { filter } | Amount::DiedThisTurn { filter } => {
+            DirtyMask::TOPOLOGY | DirtyMask::TURN_HISTORY | dirty_mask_for_filter(filter)
+        }
+        Amount::OpponentsLike { like } => DirtyMask::PLAYER_STATE | dirty_mask_for_condition(like),
 
         Amount::GreatestBaseToughnessControlled { filter }
         | Amount::DistinctNamesControlled { filter }
@@ -1071,7 +1078,6 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::Domain { .. }
         | Amount::PartyCount { .. }
         | Amount::ColorsOfObject { .. }
-        | Amount::DistinctCreatureTypesControlled
         | Amount::DistinctLandNamesControlled
         | Amount::DistinctColorsAmongControlled
         | Amount::DistinctPowersControlled
@@ -1095,6 +1101,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::FractionalLifeLoss { .. } => DirtyMask::LIFE,
 
         Amount::LifeGainedThisTurn
+        | Amount::LifeLostThisTurn { .. }
         | Amount::OpponentsLifeLostThisTurn
         | Amount::PlayersLostLifeThisTurnCount => DirtyMask::LIFE | DirtyMask::TURN_HISTORY,
 
@@ -1138,6 +1145,8 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TokensCreatedThisTurn { .. }
         | Amount::CardsPutIntoGraveyardFromHandOrLibraryThisTurn { .. }
         | Amount::SacrificedPermsThisTurn
+        | Amount::CardsDrawnThisTurn { .. }
+        | Amount::OpponentsAttackedThisTurn
         | Amount::GreatestOpponentCardsDrawnThisTurn => {
             DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS
         }

@@ -4,7 +4,7 @@ use magic_ir::{
     AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget, FilterFlags,
     KeywordId, ObjectFilter, ObjectPredicate, PlayerFilter, PlayerRef, PlayerRelation, Ref,
     RelativeControl, SelectionMod, Selector, Shared, StackTargetKind, StatKind, SubtypeId,
-    SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
+    SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone, ZoneMask,
 };
 
 use super::{GIVER, Words, name_of, raw, rest};
@@ -501,6 +501,11 @@ impl Words<'_> {
         match p {
             P::NotSelf => "other than ~".into(),
             P::AnyOf { .. } => String::new(),
+            P::NoneOf { filters } => {
+                let each: Vec<_> = filters.iter().map(|f| self.kind(f, false)).collect();
+                let each = list(&each.iter().map(String::as_str).collect::<Vec<_>>(), "or");
+                format!("that isn't {each}")
+            }
             P::Named { name } => format!("named {name}"),
             P::ControllerRef { player } => format!("{} controls", self.player(player)),
             P::OwnerRef { player } => format!("{} owns", self.player(player)),
@@ -524,6 +529,20 @@ impl Words<'_> {
             P::ExiledWithSelf => "exiled with ~".into(),
             P::CreatedWithSelf => "created with ~".into(),
             P::CrewedSourceThisTurn => "that crewed or saddled ~ this turn".into(),
+            P::ThisTurn { did, not } => {
+                let did: Vec<&str> = did
+                    .iter()
+                    .map(|did| match did {
+                        ThisTurn::Attacked => "attacked",
+                        ThisTurn::Blocked => "blocked",
+                        ThisTurn::WasBlocked => "was blocked",
+                        ThisTurn::DealtDamage => "dealt damage",
+                        ThisTurn::DealtDamageToYou => "dealt damage to you",
+                    })
+                    .collect();
+                let not = if *not { "it's not true that it " } else { "" };
+                format!("that {not}{} this turn", list(&did, "or"))
+            }
             P::MostVotes => "with the most votes or tied for it".into(),
             P::ExiledByAnyPlayer => "exiled by anyone".into(),
             P::ChosenObject => "that was chosen".into(),
@@ -573,10 +592,19 @@ impl Words<'_> {
             P::DealtDamageByAttachedThisTurn => {
                 "dealt damage by equipped creature this turn".into()
             }
-            P::GreatestStatAmongControlled { stat, scope_types } => {
+            P::GreatestStatAmongControlled {
+                stat,
+                scope_types,
+                everybody,
+            } => {
                 let among = list(&types(*scope_types), "or");
+                let whose = if *everybody {
+                    "there is"
+                } else {
+                    "they control"
+                };
                 format!(
-                    "with the greatest {} among {among} they control",
+                    "with the greatest {} among {among} {whose}",
                     stat_name(*stat)
                 )
             }
@@ -691,6 +719,9 @@ impl Words<'_> {
     }
 
     pub(super) fn it(&self, name: &str) -> String {
+        if let Some(one) = name.strip_suffix(magic_ir::ALL_PLAYERS) {
+            return format!("all of {}", self.it(one));
+        }
         let bound = self.bound.borrow();
         match bound.iter().rev().find(|(n, _)| n == name) {
             Some((_, what)) => format!("it⟨{what}⟩"),

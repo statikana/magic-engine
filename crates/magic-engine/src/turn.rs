@@ -332,6 +332,7 @@ fn prompt_or_start_turn_one(
     let active = first_alive_from(state, state.active_player()).unwrap_or(PlayerId(0));
     state.set_active_player(active);
     state.set_turn_number(1);
+    begin_a_turn(state);
     state.set_turn_serial(1);
     state.set_last_normal_turn_player(Some(active));
     // Nothing triggers while hands are being chosen, and that's over: there's a first upkeep.
@@ -1042,13 +1043,8 @@ pub(crate) fn advance_phase_or_step(
     let next_phase = match prev_phase {
         GamePhase::Untap => GamePhase::Upkeep,
         GamePhase::Upkeep => GamePhase::Draw,
-        GamePhase::Draw => GamePhase::Main1,
-        GamePhase::Main1 => {
-            if should_skip_next_combat(state, state.active_player()) {
-                GamePhase::Main2
-            } else {
-                GamePhase::BeginCombat
-            }
+        GamePhase::Draw | GamePhase::Main1 | GamePhase::EndCombat | GamePhase::Main2 => {
+            phase_after(state, prev_phase)
         }
         GamePhase::BeginCombat => GamePhase::DeclareAttackers,
         GamePhase::DeclareAttackers => {
@@ -1068,32 +1064,46 @@ pub(crate) fn advance_phase_or_step(
         }
         GamePhase::FirstStrikeDamage => GamePhase::CombatDamage,
         GamePhase::CombatDamage => GamePhase::EndCombat,
-        GamePhase::EndCombat => {
-            if state.additional_combat_phases() > 0 {
-                if state.additional_main_after_combat() {
-                    state.set_additional_main_after_combat(false);
-                    GamePhase::Main2
-                } else {
-                    state.set_additional_combat_phases(state.additional_combat_phases() - 1);
-                    GamePhase::BeginCombat
-                }
-            } else {
-                GamePhase::Main2
-            }
-        }
-        GamePhase::Main2 => {
-            if state.additional_combat_phases() > 0 {
-                state.set_additional_combat_phases(state.additional_combat_phases() - 1);
-                GamePhase::BeginCombat
-            } else {
-                GamePhase::EndStep
-            }
-        }
         GamePhase::EndStep => GamePhase::Cleanup,
         GamePhase::Cleanup => unreachable!(),
     };
 
     enter_phase(state, next_phase)
+}
+
+/// What follows a phase that has ended: the ones added after it first (CR 500.8).
+fn phase_after(state: &mut GameState, ended: GamePhase) -> GamePhase {
+    let resume = if state.rare_turn_state().is_some() {
+        state.rare_turn_state_mut().phase_after_extra.take()
+    } else {
+        None
+    };
+    let mut then = resume.unwrap_or(match ended {
+        GamePhase::Draw => GamePhase::Main1,
+        GamePhase::Main1 => GamePhase::BeginCombat,
+        GamePhase::EndCombat => GamePhase::Main2,
+        _ => GamePhase::EndStep,
+    });
+    let next = loop {
+        let extra = if state.rare_turn_state().is_some() {
+            state.rare_turn_state_mut().extra_phases.pop()
+        } else {
+            None
+        };
+        let next = extra.unwrap_or(then);
+        if next == GamePhase::BeginCombat && should_skip_next_combat(state, state.active_player()) {
+            if extra.is_none() {
+                then = GamePhase::Main2;
+            }
+            continue;
+        }
+        if extra.is_some() {
+            state.rare_turn_state_mut().phase_after_extra = Some(then);
+        }
+        break next;
+    };
+    state.prune_rare_turn_state_if_empty();
+    next
 }
 
 fn enter_phase(state: &mut GameState, phase: GamePhase) -> Result<TurnAdvanceOutcome, EngineError> {
@@ -1755,8 +1765,12 @@ fn advance_to_next_turn(state: &mut GameState) -> Result<TurnAdvanceOutcome, Eng
     }
     state.mark_dirty(DirtyMask::TURN_HISTORY | DirtyMask::PLAYER_STATE);
 
-    state.set_additional_combat_phases(0);
-    state.set_additional_main_after_combat(false);
+    if state.rare_turn_state().is_some() {
+        let rare = state.rare_turn_state_mut();
+        rare.extra_phases.clear();
+        rare.phase_after_extra = None;
+        state.prune_rare_turn_state_if_empty();
+    }
     state.set_combat_phases_this_turn(0);
 
     // Pick next player: LIFO extra turns (`CR 500.7`) first, else normal turn order from last_normal_turn_player.
@@ -1797,8 +1811,16 @@ fn advance_to_next_turn(state: &mut GameState) -> Result<TurnAdvanceOutcome, Eng
 
     state.set_active_player(next_player);
     state.set_turn_number(state.turn_number().saturating_add(1));
+    begin_a_turn(state);
     state.set_turn_serial(state.turn_serial().saturating_add(1));
     enter_phase(state, GamePhase::Untap)
+}
+
+fn begin_a_turn(state: &mut GameState) {
+    let who = state.active_player();
+    if let Some(p) = state.player_mut(who) {
+        p.turns_begun = p.turns_begun.saturating_add(1);
+    }
 }
 
 fn effective_max_hand_size(state: &GameState, player: PlayerId) -> Option<u32> {
@@ -2774,59 +2796,6 @@ mod tests {
             2
         );
         assert_eq!(state.stack().len(), 1);
-    }
-
-    #[test]
-    fn synth_additional_combat_with_additional_main_after_combat() {
-        let mut state = synth_state(2, true);
-        begin_opening_mulligans(&mut state).unwrap();
-        apply_mulligan_action(&mut state, PlayerId(0), &Action::KeepHand).unwrap();
-        apply_mulligan_action(&mut state, PlayerId(1), &Action::KeepHand).unwrap();
-        skip_to_first_main(&mut state);
-
-        // Enter BeginCombat -> DeclareAttackers (0 attackers) with 1 additional combat + additional main after combat.
-        state.set_additional_combat_phases(1);
-        state.set_additional_main_after_combat(true);
-
-        // Pass Main1 -> BeginCombat -> DeclareAttackers
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::BeginCombat);
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::DeclareAttackers);
-        crate::combat::apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers)
-            .unwrap();
-
-        // Without attackers it goes on at the end of combat (CR 508.8), and from there it enters extra Main2 (preserving additional_combat_phases == 1).
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::EndCombat);
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::Main2);
-        assert_eq!(state.additional_combat_phases(), 1);
-
-        // Passing Main2 enters the extra BeginCombat!
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::BeginCombat);
-        assert_eq!(state.additional_combat_phases(), 0);
-
-        // Completing extra combat enters Main2 then EndStep.
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        crate::combat::apply_combat_action(&mut state, PlayerId(0), &Action::ConfirmAttackers)
-            .unwrap();
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::EndCombat);
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::Main2);
-        pass_priority(&mut state, PlayerId(0)).unwrap();
-        pass_priority(&mut state, PlayerId(1)).unwrap();
-        assert_eq!(state.phase(), GamePhase::EndStep);
     }
 
     #[test]

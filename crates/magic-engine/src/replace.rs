@@ -5261,18 +5261,7 @@ fn apply_etb_interactive_answer(
                         "cannot pay life to enter untapped".into(),
                     ));
                 }
-                if let Some(p) = state.player_mut(chooser) {
-                    p.life -= i32::from(*life);
-                }
-                state.mark_dirty(DirtyMask::LIFE);
-                // CR 119.4: paying life is losing it.
-                crate::events::emit_event(
-                    state,
-                    crate::events::AtomicEventKind::LifeChange {
-                        player: chooser,
-                        delta: -i32::from(*life),
-                    },
-                );
+                crate::life::lose(state, chooser, i32::from(*life));
                 mods.enter_tapped = Some(false);
             } else {
                 mods.enter_tapped = Some(true);
@@ -5965,6 +5954,15 @@ fn matches_token_spec_filter(
 
     for pred in &filter.extra {
         match pred {
+            ObjectPredicate::NoneOf { filters } => {
+                if filters.iter().any(|sub| {
+                    matches_token_spec_filter(
+                        state, tok_ctrl, tok_owner, tapped_opt, spec, sub, ctx,
+                    )
+                }) {
+                    return false;
+                }
+            }
             ObjectPredicate::AnyOf { filters } => {
                 if !filters.iter().any(|sub| {
                     matches_token_spec_filter(

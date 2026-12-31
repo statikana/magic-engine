@@ -552,6 +552,18 @@ fn parse_amount_term(
         ));
     }
 
+    // "Five times X"
+    if let Some((factor, of, used)) = cur.try_parse(|c| {
+        let factor = parse_small_number(c.bump()?.raw)?;
+        if factor < 3 || !c.eat_ci("times") {
+            return None;
+        }
+        let (of, used) = parse_amount_term(c.remaining(), ctx, scope)?;
+        Some((factor, Box::new(of), c.pos() + used))
+    }) {
+        return Some((Amount::Mul { factor, of }, used));
+    }
+
     // "half [of] <amt>, rounded up/down"
     if let Some((amt, total_used)) = cur.try_parse(|c| {
         if !c.eat_ci("half") {
@@ -775,9 +787,17 @@ fn parse_amount_term(
         return Some((Amount::OpponentsLifeLostThisTurn, cur.pos()));
     }
 
+    if let Some((amt, used)) = super::counted::life_lost(cur.remaining(), scope) {
+        return Some((amt, cur.pos() + used));
+    }
+
     // "the number of ..." / "for each ..."
     if cur.eat_words(&["the", "number", "of"]) {
         let cp = ctx.interner.checkpoint();
+        if let Some((amt, used)) = super::counted::counted(&tokens[cur.pos()..], ctx, scope) {
+            return Some((amt, cur.pos() + used));
+        }
+        ctx.interner.rollback(cp);
         if let Some((amt, used)) = parse_the_number_of(&tokens[cur.pos()..], ctx, scope) {
             return Some((amt, cur.pos() + used));
         }
@@ -800,7 +820,29 @@ fn parse_amount_term(
         }
         ctx.interner.rollback(cp);
         scope.truncate_targets(tlen);
-        return None;
+        if let Some((amt, used)) = super::counted::counted(&tokens[cur.pos()..], ctx, scope) {
+            return Some((amt, cur.pos() + used));
+        }
+        ctx.interner.rollback(cp);
+        scope.truncate_targets(tlen);
+        // "For each card type among cards in your graveyard": there it's said of all of them.
+        let mut all = tokens[cur.pos()..].to_vec();
+        let one = all.iter_mut().take(2).find_map(|t| {
+            let more = match t.raw {
+                "type" => "types",
+                "value" => "values",
+                _ => return None,
+            };
+            Some((t, more))
+        });
+        let (t, more) = one?;
+        *t = Token {
+            kind: TokenKind::Word(more),
+            raw: more,
+            span: t.span,
+        };
+        let (amt, used) = parse_the_number_of(&all, ctx, scope)?;
+        return Some((amt, cur.pos() + used));
     }
 
     // "the (sacrificed|revealed) (creature|permanent|...)'s (power|toughness|mana value)"
@@ -810,6 +852,8 @@ fn parse_amount_term(
             Ref::Sacrificed
         } else if c.eat_ci("revealed") {
             Ref::Revealed
+        } else if c.eat_ci("exiled") {
+            it::exiled_card(scope)
         } else {
             return None;
         };
@@ -1226,7 +1270,9 @@ fn parse_cards_in_zone(
         ));
     }
     let rem = cur.remaining();
-    let (player, after_p_pos) = if let Some((p, used)) = parse_player_ref(rem, scope) {
+    let (player, after_p_pos) = if rem.first().is_some_and(|t| t.eq_ci("their")) {
+        (scope.last_player_ref()?, cur.pos() + 1)
+    } else if let Some((p, used)) = parse_player_ref(rem, scope) {
         let mut c2 = TokenCursor::new(&rem[used..]);
         if !c2.eat_possessive_s() {
             return None;
@@ -2360,7 +2406,7 @@ fn parse_leaf_condition(
             for _ in 0..c_used {
                 c.bump();
             }
-            let Some((mut f, f_used)) = parse_object_filter(
+            let Some((f, f_used)) = parse_object_filter(
                 c.remaining(),
                 ctx,
                 FilterOpts {
@@ -2376,17 +2422,15 @@ fn parse_leaf_condition(
             for _ in 0..f_used {
                 c.bump();
             }
-            if f.controller.is_none() {
-                f.controller = Some(RelativeControl::Opponent);
-            }
-            return Some((
-                Condition::Compare {
+            let theirs = match f.controller {
+                None => super::counted::an_opponent_controls(f, cmp.op, cmp.value),
+                Some(_) => Condition::Compare {
                     left: Box::new(Amount::Count { of: Box::new(f) }),
                     op: cmp.op,
                     right: cmp.value,
                 },
-                c.pos(),
-            ));
+            };
+            return Some((theirs, c.pos()));
         }
         ctx.interner.rollback(cp);
         let _ = c.eat_ci("a") || c.eat_ci("an");

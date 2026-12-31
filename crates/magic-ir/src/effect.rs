@@ -429,6 +429,13 @@ pub enum ManaProduction {
         colors: ColorMask,
     },
     FromExiledColors,
+    /// "One mana of any color among legendary permanents you control", or of any color those could
+    /// produce.
+    AnyColorAmong {
+        among: Box<ObjectFilter>,
+        #[serde(default)]
+        could_produce: bool,
+    },
     PerColorControlled,
     LandProducedTypes,
     ChosenColorAmount {
@@ -649,6 +656,8 @@ pub enum CounterReplacementZone {
 #[serde(rename_all = "camelCase")]
 pub enum RedirectMode {
     ChangeSingleTarget,
+    /// "Change a target of": only one, whichever they like.
+    ChangeOneTarget,
     ChooseNewTargets,
 }
 
@@ -675,6 +684,15 @@ pub enum ExileUntilHitAction {
 
 /// After the name of a `TurnOver`: every card that was turned over, not only what it went on for.
 pub const ALL_TURNED: char = '*';
+
+/// After the name in a step of a `ForEachPlayerLoop`: what it was for each of the players, all of it
+/// together. The bare name is what it was for the last of them.
+pub const ALL_PLAYERS: char = '+';
+
+/// The name a step gave, without one of those.
+pub fn given_name(name: &str) -> &str {
+    name.trim_end_matches([ALL_TURNED, ALL_PLAYERS])
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -988,6 +1006,8 @@ pub enum LoopPlayersKind {
     },
     /// "Each player who received no votes".
     WithoutVotes,
+    /// "Any number of target players each mill half their library": the subject of the step.
+    Subject,
     /// "Each opponent who didn't": did, or didn't, what everybody was just told to do.
     WhoDid {
         did: bool,
@@ -1106,6 +1126,15 @@ pub struct DelayedInlineTriggerSpec {
     pub duration: DelayedInlineDuration,
     #[serde(default)]
     pub sub_trigger_index: Option<u16>,
+}
+
+/// Which phase an added one comes right after. In any other phase nothing is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtraPhaseAfter {
+    ThisPhase,
+    ThisMainPhase,
+    ThisCombatPhase,
 }
 
 /// Strongly-typed effect operation enum replacing TS's `Verb` + 150-field `EffectParams` bag.
@@ -1419,6 +1448,9 @@ pub enum EffectOp {
         /// counts as it enters, what it becomes or gains only after that (CR 611.2e).
         #[serde(default)]
         as_it_enters: bool,
+        /// "Gains all creature types".
+        #[serde(default)]
+        all_creature_types: bool,
     },
     Attach {
         #[serde(default)]
@@ -1467,7 +1499,11 @@ pub enum EffectOp {
         #[serde(default)]
         active_player_may: bool,
     },
-    ExtraCombatPhase,
+    /// `amount` of them, or one (CR 500.8).
+    ExtraCombatPhase {
+        after: ExtraPhaseAfter,
+        then_main: bool,
+    },
     SkipCombatPhase,
     EndCombatPhase,
     Sacrifice {

@@ -3424,6 +3424,16 @@ fn matches_event_detail(
                 && let Some(caster) = sub.event_player
             {
                 let by = |p| p == caster;
+                // "Your first spell from exile": others don't count.
+                let from = cast_from_zone.map(ZoneMask::from_zone);
+                let from = from.or(cast_from_not_hand.then(|| !ZoneMask::HAND));
+                let of = from.map(|zones| {
+                    let mut kind = kind.cloned().unwrap_or_default();
+                    kind.extra
+                        .push(magic_ir::ObjectPredicate::CastFromZones { zones });
+                    kind
+                });
+                let kind = of.as_ref().or(kind);
                 let count = crate::eval::spells_this_turn(state, ctx, by, kind, None);
                 // "Other than their first".
                 let right = match usize::try_from(*ord) {
@@ -4921,6 +4931,7 @@ fn execute_inline_mana_trigger(state: &mut GameState, t: &PendingTrigger) {
             }
             ManaProduction::LandProducedTypes
             | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. }
             | ManaProduction::PerColorControlled => {
                 let _ = crate::mana::add_mana_from_production(
                     state,

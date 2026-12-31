@@ -290,6 +290,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         next_player_idx,
                         steps,
                         step_pc,
+                        ..
                     } => {
                         if *next_player_idx >= players.len() {
                             SubAction::PopAndAdvanceParent
@@ -759,6 +760,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             choose_basic_land_type: _,
             choose_color: _,
             as_it_enters: _,
+            all_creature_types: _,
         } => counters_mods::exec_animate(
             state,
             step,
@@ -1017,7 +1019,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::EndTurn { active_player_may } => {
             stack_control::exec_end_turn(state, step, *active_player_may)
         }
-        EffectOp::ExtraCombatPhase => stack_control::exec_extra_combat_phase(state),
+        EffectOp::ExtraCombatPhase { after, then_main } => {
+            stack_control::exec_extra_combat_phase(state, step, *after, *then_main)
+        }
         EffectOp::SkipCombatPhase => stack_control::exec_skip_combat_phase(state, step),
         EffectOp::EndCombatPhase => stack_control::exec_end_combat_phase(state),
         EffectOp::Win { condition } => stack_control::exec_win(state, step, condition.as_deref()),

@@ -509,3 +509,22 @@ fn cards_stay_in_graveyards() {
     t.play(ME, "t_back", vec![object(dead)]);
     assert_eq!(t.count(ME, "t_bear"), 0);
 }
+
+/// "Its controller" is whoever casts the spell, not whose permanent says so.
+#[test]
+fn more_except_in_your_own_turn() {
+    let text = "Each spell costs {3} more to cast except during its controller's turn.";
+    let grid = card("t_grid", "Test Grid", "{0}", "Artifact", text);
+    let fast = card("t_fast", "Test Fast", "{0}", "Instant", "You gain 1 life.");
+    let mut t = Table::new(&[grid, fast], &[&["t_grid", "t_fast"], &["t_fast"]]);
+    t.main(1);
+    t.play(ME, "t_grid", vec![]);
+    let (mine, theirs) = (t.in_hand(ME, "t_fast"), t.in_hand(THEM, "t_fast"));
+    assert!(!t.offered(ME, mine).is_empty());
+    t.drv.pass_priority();
+    assert!(t.offered(THEM, theirs).is_empty());
+    t.main(2);
+    assert!(!t.offered(THEM, theirs).is_empty());
+    t.drv.pass_priority();
+    assert!(t.offered(ME, mine).is_empty());
+}

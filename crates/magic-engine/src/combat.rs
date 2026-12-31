@@ -1484,16 +1484,8 @@ fn apply_resolved_combat_damage_packet(
                         p.poison = p.poison.saturating_add(amt.min(u32::from(u16::MAX)) as u16);
                         state.mark_dirty(DirtyMask::PLAYER_STATE);
                     }
-                } else if !life_cant_change && let Some(p) = state.player_mut(player_id) {
-                    p.life = p.life.saturating_sub(amt as i32);
-                    state.mark_dirty(DirtyMask::LIFE | DirtyMask::PLAYER_STATE);
-                    emit_event(
-                        state,
-                        AtomicEventKind::LifeChange {
-                            player: player_id,
-                            delta: -(amt as i32),
-                        },
-                    );
+                } else if !life_cant_change {
+                    crate::life::lose(state, player_id, amt as i32);
                 }
                 if pkt.is_commander
                     && let Some(src_id) = source

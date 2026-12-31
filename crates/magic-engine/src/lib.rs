@@ -32,6 +32,7 @@ mod inherent;
 pub mod keywords;
 pub mod layers;
 pub mod legality;
+mod life;
 pub mod mana;
 pub mod miracle;
 pub mod observe;

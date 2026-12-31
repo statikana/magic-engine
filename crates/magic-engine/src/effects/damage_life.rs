@@ -201,22 +201,7 @@ fn apply_single_damage_packet(
                 }
                 state.mark_dirty(DirtyMask::PLAYER_STATE);
             } else if !life_cant_change {
-                let mut actual_loss = amount as i32;
-                if let Some(p) = state.player_mut(pid) {
-                    let next = p.life.saturating_sub(actual_loss);
-                    actual_loss = p.life.saturating_sub(next);
-                    p.life = next;
-                }
-                if actual_loss > 0 {
-                    state.mark_dirty(DirtyMask::LIFE);
-                    emit_event(
-                        state,
-                        AtomicEventKind::LifeChange {
-                            player: pid,
-                            delta: -actual_loss,
-                        },
-                    );
-                }
+                crate::life::lose(state, pid, amount as i32);
             }
             if is_combat
                 && src_commander
@@ -622,13 +607,7 @@ pub(crate) fn lose_life(state: &mut GameState, player: PlayerId, amount: u32) {
     if board.player(player).is_some_and(|p| p.life_cant_change) {
         return;
     }
-    let amount = amount as i32;
-    if let Some(p) = state.player_mut(player) {
-        p.life = p.life.saturating_sub(amount);
-    }
-    state.mark_dirty(DirtyMask::LIFE);
-    let delta = -amount;
-    emit_event(state, AtomicEventKind::LifeChange { player, delta });
+    let amount = crate::life::lose(state, player, amount as i32);
     did::note_number(state, What::LostLife, player, amount);
 }
 

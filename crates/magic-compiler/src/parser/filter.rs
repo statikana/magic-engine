@@ -2,7 +2,8 @@ use magic_ir::{
     Amount, AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget,
     FilterFlags, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, ParityFilter,
     PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl, Shared,
-    StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
+    StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone,
+    ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -611,6 +612,99 @@ pub fn subtypes_among(
     Some(out)
 }
 
+/// "That isn't legendary", "that's red or green", "that aren't all colors".
+fn described(c: &mut TokenCursor<'_>) -> Option<ObjectPredicate> {
+    let is = ["that's", "that is", "that are"];
+    let not = [
+        "that's not",
+        "that isn't",
+        "that aren't",
+        "that is not",
+        "that are not",
+    ];
+    let mut eat = |all: &[&str]| {
+        all.iter()
+            .any(|t| c.eat_words(&t.split(' ').collect::<Vec<_>>()))
+    };
+    let none = eat(&not);
+    if !none && !eat(&is) {
+        return None;
+    }
+    let mut filters = Vec::new();
+    loop {
+        let _ = c.eat_ci("a") || c.eat_ci("an");
+        let mut one = ObjectFilter::default();
+        if c.eat_words(&["all", "colors"]) {
+            one.colors_all = ColorMask::ALL_COLORS;
+        } else if c.eat_ci("colorless") {
+            one.flags = FilterFlags::IS_COLORLESS;
+        } else if c.eat_ci("historic") {
+            one.flags = FilterFlags::HISTORIC;
+        } else if c.eat_ci("enchanted") {
+            one.flags = FilterFlags::ENCHANTED;
+        } else if c.eat_ci("equipped") {
+            one.flags = FilterFlags::EQUIPPED;
+        } else {
+            let word = c.bump()?.raw;
+            one.supertypes_any = is_known_supertype_word(word);
+            one.types_any = is_known_card_type_word(word);
+            if let Some(color) = parse_color_word(word) {
+                one.colors_any = color;
+            } else if one.supertypes_any.is_empty() && one.types_any.is_empty() {
+                return None;
+            }
+        }
+        filters.push(one);
+        if !c.eat_ci("or") {
+            break;
+        }
+    }
+    // "That's red and has flying", "that are enchanted by", "that's an artifact creature".
+    let goes_on = |t: &Token<'_>| {
+        t.eq_ci("and") || t.eq_ci("by") || !is_known_card_type_word(t.raw).is_empty()
+    };
+    if c.peek().is_some_and(goes_on) {
+        return None;
+    }
+    Some(match none {
+        true => ObjectPredicate::NoneOf { filters },
+        false => ObjectPredicate::AnyOf { filters },
+    })
+}
+
+/// "That blocked or was blocked this turn", "that didn't attack this turn".
+fn this_turn(c: &mut TokenCursor<'_>) -> Option<ObjectPredicate> {
+    if !c.eat_words(&["that"]) {
+        return None;
+    }
+    if c.eat_words(&["didn't", "attack", "this", "turn"]) {
+        let did = vec![ThisTurn::Attacked];
+        return Some(ObjectPredicate::ThisTurn { did, not: true });
+    }
+    let all: [(&[&str], ThisTurn); 7] = [
+        (&["attacked"], ThisTurn::Attacked),
+        (&["blocked"], ThisTurn::Blocked),
+        (&["was", "blocked"], ThisTurn::WasBlocked),
+        (&["were", "blocked"], ThisTurn::WasBlocked),
+        (
+            &["dealt", "damage", "to", "you"],
+            ThisTurn::DealtDamageToYou,
+        ),
+        (&["dealt", "damage"], ThisTurn::DealtDamage),
+        (&["had", "dealt", "damage"], ThisTurn::DealtDamage),
+    ];
+    let mut did = Vec::new();
+    loop {
+        let (_, one) = all.iter().find(|(words, _)| c.eat_words(words))?;
+        did.push(*one);
+        if !c.eat_words(&["or"]) {
+            break;
+        }
+    }
+    c.eat_words(&["this", "turn"])
+        .then_some(ObjectPredicate::ThisTurn { did, not: false })
+}
+
 /// Public entry point: parses an [`ObjectFilter`] prefix from `tokens`.
 pub fn parse_object_filter(
     tokens: &[Token<'_>],
@@ -904,6 +998,17 @@ fn try_parse_top_level_disjunction(
             break;
         }
 
+        // "Card that's an instant or sorcery": that "or" is about what it is.
+        if tok.eq_ci("that's") || tok.eq_ci("that") {
+            let mark = ctx.interner.checkpoint();
+            let mut said = TokenCursor::new(&tokens[i..]);
+            let known = described(&mut said).is_some();
+            ctx.interner.rollback(mark);
+            if known {
+                i += said.pos();
+                continue;
+            }
+        }
         if tok.eq_ci("or") && !is_disjunction_excluded_pair(tokens, i) {
             // Do not split "or more" / "or less" / "or greater" / "or fewer"
             if tokens.get(i + 1).is_some_and(|n| {
@@ -1071,6 +1176,13 @@ fn try_parse_top_level_disjunction(
     let shared_mana_value = last_branch.mana_value.clone();
     let shared_power = last_branch.power.clone();
     let shared_toughness = last_branch.toughness.clone();
+    // "Creature or planeswalker that's red or white": either of them has to be.
+    let what_they_are = (0..last_used).find_map(|at| {
+        let mark = ctx.interner.checkpoint();
+        let is = described(&mut TokenCursor::new(&tail_tokens[at..last_used]));
+        ctx.interner.rollback(mark);
+        is
+    });
     let shared_ctrl_preds: Vec<ObjectPredicate> = last_branch
         .extra
         .iter()
@@ -1087,6 +1199,7 @@ fn try_parse_top_level_disjunction(
                     | ObjectPredicate::ManaValueParity { .. }
                     | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
             ) || said_of_all.contains(p)
+                || Some(*p) == what_they_are.as_ref()
         })
         .cloned()
         .collect();
@@ -2236,7 +2349,10 @@ fn parse_trailing_qualifiers(
             filter.owner = Some(RelativeControl::You);
             continue;
         }
-        if cur.eat_words(&["in", "all", "graveyards"]) || cur.eat_words(&["in", "graveyards"]) {
+        if cur.eat_words(&["in", "all", "graveyards"])
+            || cur.eat_words(&["in", "each", "graveyard"])
+            || cur.eat_words(&["in", "graveyards"])
+        {
             add_explicit_zone(filter, ZoneMask::GRAVEYARD);
             filter.owner = Some(RelativeControl::All);
             continue;
@@ -2969,6 +3085,10 @@ fn parse_trailing_qualifiers(
             filter.extra.push(ObjectPredicate::CrewedSourceThisTurn);
             continue;
         }
+        if let Some(did) = cur.try_parse(this_turn) {
+            filter.extra.push(did);
+            continue;
+        }
         if cur.eat_words(&["that", "was", "dealt", "damage", "this", "turn"])
             || cur.eat_words(&["that", "were", "dealt", "damage", "this", "turn"])
         {
@@ -3070,7 +3190,9 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::IS_COLORED;
             continue;
         }
-        if cur.eat_words(&["with", "different", "controllers"]) {
+        if cur.eat_words(&["with", "different", "controllers"])
+            || cur.eat_words(&["controlled", "by", "different", "players"])
+        {
             filter.extra.push(ObjectPredicate::DifferentControllers);
             continue;
         }
@@ -3099,6 +3221,11 @@ fn parse_trailing_qualifiers(
             filter
                 .extra
                 .push(ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn);
+            continue;
+        }
+
+        if let Some(what) = cur.try_parse(described) {
+            filter.extra.push(what);
             continue;
         }
 
@@ -3475,6 +3602,8 @@ pub fn object_filter_to_plain_mana_filter(f: &ObjectFilter) -> Option<PlainManaF
         of_chosen_type,
         kicked: f.flags.contains(FilterFlags::KICKED_SPELL),
         not_from_hand: f.flags.contains(FilterFlags::CAST_OUTSIDE_HAND),
+        not_owned: false,
+        of_chosen_color: false,
         any_of,
     })
 }
@@ -3596,6 +3725,33 @@ fn parse_stack_target_qualifiers(
         }) {
             filter.extra.push(ObjectPredicate::AbilitySourceFilter {
                 filter: Box::new(src_f),
+            });
+            continue;
+        }
+        if cur.eat_words(&["that", "targets", "you"]) {
+            let you = PlayerFilter {
+                relation: PlayerRelation::You,
+            };
+            // "You or a creature you control".
+            let or = cur.try_parse(|c| {
+                if !c.eat_ci("or") {
+                    return None;
+                }
+                let _ = c.eat_ci("a") || c.eat_ci("an");
+                let opts = FilterOpts {
+                    default_zone: ZoneMask::BATTLEFIELD,
+                    allow_plural_and_disjunction: true,
+                    ..Default::default()
+                };
+                let (f, used) = parse_object_filter(c.remaining(), ctx, opts, scope)?;
+                for _ in 0..used {
+                    c.bump();
+                }
+                Some(Box::new(f))
+            });
+            filter.extra.push(match or {
+                Some(filter) => ObjectPredicate::TargetsYouOrFilter { filter },
+                None => ObjectPredicate::TargetsPlayer { player: you },
             });
             continue;
         }
@@ -3774,6 +3930,10 @@ pub fn parse_target_spec(
     if cur.eat_ci("another") {
         other_target = true;
     }
+    if cur.peek_ci("other") && cur.peek_n_ci(1, "targets") {
+        cur.bump();
+        other_target = true;
+    }
     if (min == 0 || max > 1) && cur.eat_ci("targets") {
         return Some((
             TargetSpec {
@@ -3795,8 +3955,8 @@ pub fn parse_target_spec(
                 other_target,
                 divide_total: None,
                 with_single_target: false,
-                dynamic_count: None,
-                dynamic_up_to: false,
+                dynamic_count,
+                dynamic_up_to,
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
@@ -4053,7 +4213,9 @@ pub fn parse_target_spec(
             max = 99;
             continue;
         }
-        if cur.eat_words(&["with", "different", "controllers"]) {
+        if cur.eat_words(&["with", "different", "controllers"])
+            || cur.eat_words(&["controlled", "by", "different", "players"])
+        {
             different_controllers = true;
             continue;
         }

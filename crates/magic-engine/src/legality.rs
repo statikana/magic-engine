@@ -56,7 +56,7 @@ fn is_main_phase(phase: GamePhase) -> bool {
     matches!(phase, GamePhase::Main1 | GamePhase::Main2)
 }
 
-fn is_combat_phase(phase: GamePhase) -> bool {
+pub(crate) fn is_combat_phase(phase: GamePhase) -> bool {
     matches!(
         phase,
         GamePhase::BeginCombat
@@ -1551,6 +1551,28 @@ fn spell_has_flash_cached(
     if zone_perm_grant_flash {
         return true;
     }
+    // "You may cast this spell as though it had flash if you control a Faerie".
+    let own = EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
+    let said = face.abilities.iter().any(|ab| {
+        let AbilityDef::Static(st) = ab else {
+            return false;
+        };
+        let itself = matches!(
+            &st.static_def.body,
+            StaticBody::RuleModifier {
+                rule: RuleMod::CastAsThoughFlash {
+                    self_only: true,
+                    ..
+                },
+                ..
+            }
+        );
+        let when = st.static_def.condition.as_deref();
+        itself && when.is_none_or(|c| evaluate_condition(state, c, &own))
+    });
+    if said {
+        return true;
+    }
     if let Some(ep) = cache.player(player) {
         let p_ctx = EvalContext::new(player).with_board(BoardView::Cached(cache));
         let flash = |gets: &magic_ir::StaticBody| {
@@ -2567,12 +2589,14 @@ fn permanent_cant_activate_non_mana_cached(
                 .map_or(perm_obj.controller, |e| e.controller);
             let ctx =
                 EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
-            let abilities = active_abilities_with_card_for_object(state, perm_id, &ctx);
-            for ab in abilities {
-                if let AbilityDef::Static(st) = ab.ability
-                    && let StaticBody::CantActivateAbilities { affected, .. } = &st.static_def.body
-                {
-                    if let Some(cond) = st.static_def.condition.as_deref()
+            let own = active_abilities_with_card_for_object(state, perm_id, &ctx).into_iter();
+            let own = own.filter_map(|ab| match ab.ability {
+                AbilityDef::Static(st) => Some(&st.static_def),
+                _ => None,
+            });
+            for st in own.chain(crate::observe::given_statics(state, perm_id, cache)) {
+                if let StaticBody::CantActivateAbilities { affected, .. } = &st.body {
+                    if let Some(cond) = st.condition.as_deref()
                         && !evaluate_condition(state, cond, &ctx)
                     {
                         continue;

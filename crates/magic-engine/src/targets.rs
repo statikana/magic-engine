@@ -776,7 +776,8 @@ fn player_blocked_by_protection_cached(
     if ep.shroud {
         return true;
     }
-    if ep.hexproof && target_player != info.caster && !caster_ignores_hexproof {
+    let hexproof = ep.hexproof || info.source_colors.intersects(ep.hexproof_from);
+    if hexproof && target_player != info.caster && !caster_ignores_hexproof {
         return true;
     }
     if !(info.source_types & ep.protection_from_card_types).is_empty() {
@@ -1576,7 +1577,9 @@ fn predicate_may_depend_on_prior(pred: &ObjectPredicate) -> bool {
         | ObjectPredicate::SingleTargetPlayer { player } => {
             player.relation == PlayerRelation::Target
         }
-        ObjectPredicate::AnyOf { filters } => filters.iter().any(filter_may_depend_on_prior),
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
+            filters.iter().any(filter_may_depend_on_prior)
+        }
         ObjectPredicate::TargetsFilter { filter }
         | ObjectPredicate::TargetsYouOrFilter { filter }
         | ObjectPredicate::SingleTargetFilter { filter }

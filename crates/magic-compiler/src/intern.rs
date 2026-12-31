@@ -1057,7 +1057,7 @@ fn remap_object_predicate_ids(
         }
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => remap_compare_ids(cmp, remapper),
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             for sub in filters {
                 remap_object_filter_ids(sub, remapper)?;
             }
@@ -1097,9 +1097,11 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::DistinctNamesCount { of }
         | Amount::TargetsMatchingCount { filter: of }
         | Amount::OpponentsControllingMoreCount { filter: of }
-        | Amount::OpponentsControllingFilterCount { filter: of } => {
-            remap_object_filter_ids(of, remapper)
-        }
+        | Amount::OpponentsControllingFilterCount { filter: of }
+        | Amount::CreatureTypesAmong { filter: of }
+        | Amount::EnteredThisTurn { filter: of }
+        | Amount::DiedThisTurn { filter: of } => remap_object_filter_ids(of, remapper),
+        Amount::OpponentsLike { like } => remap_condition_ids(like, remapper),
         Amount::CountersAmong { filter, counter } => {
             remap_object_filter_ids(filter, remapper)?;
             *counter = remapper.remap_counter(*counter)?;
@@ -2302,8 +2304,14 @@ fn remap_effect_op_ids(
             delayed_rider,
             ..
         } => {
-            if let ManaProduction::ChosenColorAmount { amount } = production {
-                remap_amount_ids(amount, remapper)?;
+            match production {
+                ManaProduction::ChosenColorAmount { amount } => {
+                    remap_amount_ids(amount, remapper)?;
+                }
+                ManaProduction::AnyColorAmong { among, .. } => {
+                    remap_object_filter_ids(among, remapper)?;
+                }
+                _ => {}
             }
             if let Some(rs) = restriction_spec {
                 if let Some(al) = &mut rs.allow_spells {
@@ -2656,7 +2664,7 @@ fn remap_effect_op_ids(
         | EffectOp::ExtraTurn
         | EffectOp::SkipTurn
         | EffectOp::EndTurn { .. }
-        | EffectOp::ExtraCombatPhase
+        | EffectOp::ExtraCombatPhase { .. }
         | EffectOp::SkipCombatPhase
         | EffectOp::EndCombatPhase
         | EffectOp::SuspendTick

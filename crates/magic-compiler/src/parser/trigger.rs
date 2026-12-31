@@ -2456,6 +2456,21 @@ fn object_event(
                 },
             ));
         }
+        "enters tapped" | "enter tapped"
+            if let TriggerSubject::Filter { filter } = &subject.object =>
+        {
+            let mut tapped = filter.clone();
+            tapped.flags |= FilterFlags::TAPPED;
+            let mut enters = def(
+                EventKind::ZoneChange,
+                EventFilterBuilder {
+                    to: Some(Zone::Battlefield),
+                    ..Default::default()
+                },
+            );
+            enters.filter.object = Some(TriggerSubject::Filter { filter: tapped });
+            return Some(enters);
+        }
         "enters from a graveyard"
         | "enter from a graveyard"
         | "enters the battlefield from a graveyard" => {
@@ -5200,6 +5215,22 @@ fn player_event(
             EventKind::LandPlayed,
             EventFilterBuilder {
                 player: Some(player),
+                ..Default::default()
+            },
+        ));
+    }
+    if rest_low == "plays another land" || rest_low == "play another land" {
+        let another = ObjectFilter {
+            flags: FilterFlags::OTHER,
+            ..Default::default()
+        };
+        return Some(make_trigger(
+            EventKind::LandPlayed,
+            EventFilterBuilder {
+                player: Some(player),
+                object: Some(TriggerSubject::Filter {
+                    filter: Box::new(another),
+                }),
                 ..Default::default()
             },
         ));
@@ -10587,6 +10618,10 @@ fn parse_trigger_condition_core(
             && f.controller.is_none()
             && object_filter_problem(&f).is_none()
         {
+            if starts_with_word_ci(t, "if an") {
+                let none = const_amount(0);
+                return Some(super::counted::an_opponent_controls(f, CompareOp::Eq, none));
+            }
             f.controller = Some(RelativeControl::Opponent);
             return Some(Condition::Compare {
                 left: Box::new(Amount::Count { of: Box::new(f) }),
@@ -10617,6 +10652,10 @@ fn parse_trigger_condition_core(
                 && f.controller.is_none()
                 && object_filter_problem(&f).is_none()
             {
+                if cnt > 1 && starts_with_word_ci(t, "if an") {
+                    let many = const_amount(cnt);
+                    return Some(super::counted::an_opponent_controls(f, CompareOp::Ge, many));
+                }
                 f.controller = Some(RelativeControl::Opponent);
                 return Some(Condition::Compare {
                     left: Box::new(Amount::Count { of: Box::new(f) }),
@@ -10846,7 +10885,8 @@ fn parse_trigger_condition_depth(
         }
     }
     ctx.interner.rollback(cp);
-    None
+    let cond = super::effect::parse_condition_str(t, ctx, &mut OfTheEvent(of.clone()))?;
+    (allow_dungeon_completion || !cond_uses_dungeon_completion(&cond)).then_some(cond)
 }
 
 /// Parses an intervening-if or inline-while condition string (e.g. `"if ~ was kicked"`).
@@ -10857,6 +10897,27 @@ pub fn parse_trigger_condition(
 ) -> Option<Condition> {
     let of = Mentions::before(None, ctx.characteristics.types);
     parse_trigger_condition_depth(text, allow_dungeon_completion, &of, ctx, 0)
+}
+
+/// What only asks about players and the table reads the same wherever it's said: "you gained 3 or more
+/// life this turn", without its "if". Words that point at something are for whoever knows at what.
+pub(super) fn about_the_table(text: &str, ctx: &mut ParseCtx<'_>) -> Option<Condition> {
+    const POINTS: [&str; 12] = [
+        "it", "its", "it's", "that", "they", "them", "their", "those", "~", "that's", "he", "she",
+    ];
+    let points = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '~'))
+        .any(|w| POINTS.iter().any(|p| w.eq_ignore_ascii_case(p)));
+    if points {
+        return None;
+    }
+    let cp = ctx.interner.checkpoint();
+    let of = Mentions::before(None, magic_ir::CardTypeMask::empty());
+    let found = parse_trigger_condition_core(&format!("if {text}"), false, &of, ctx);
+    if found.is_none() {
+        ctx.interner.rollback(cp);
+    }
+    found
 }
 
 fn parse_extra_restriction_str(s: &str) -> Option<ActivatedExtraRestriction> {
@@ -10927,6 +10988,8 @@ fn trigger_head_with_inline_while(
         both,
         "cast a spell you don't own or play a land you don't own",
     );
+    let by_you = "a spell or ability you control counters";
+    let raw_head = &*replace_ci_sep(raw_head, by_you, "you counter");
     {
         let cp = ctx.interner.checkpoint();
         if let Some(direct) = trigger_head(raw_head, ctx, 0) {

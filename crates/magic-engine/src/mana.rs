@@ -28,6 +28,7 @@ use crate::payment::{self, After, Payment};
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, ManaAbilityPromptState, ObjectFlags,
     PendingManaDelayedRider, PendingPromptContext, PlayerState, PromptOwner, RestrictedManaBucket,
+    StaticPresenceFlags,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry};
 use crate::zones::{self, MoveObjectOutcome, MoveRawOptions};
@@ -648,7 +649,7 @@ fn is_cant_activate_blocked_cached(
             {
                 continue;
             }
-            if !object_might_have_mana_static(state, src_id, |st| {
+            let bans = |st: &magic_ir::StaticDef| {
                 matches!(
                     st.body,
                     StaticBody::CantActivateAbilities {
@@ -656,30 +657,30 @@ fn is_cant_activate_blocked_cached(
                         ..
                     } if !(is_mana && allow_mana_abilities)
                 )
-            }) {
-                continue;
-            }
+            };
             let src_ctrl = cache.get(src_id).map_or(obj.controller, |e| e.controller);
             let ctx =
                 EvalContext::for_source(src_ctrl, src_id).with_board(BoardView::Cached(cache));
+            let hits = |st: &magic_ir::StaticDef| {
+                let StaticBody::CantActivateAbilities { affected, .. } = &st.body else {
+                    return false;
+                };
+                let holds = |c: &magic_ir::Condition| evaluate_condition(state, c, &ctx);
+                bans(st)
+                    && st.condition.as_deref().is_none_or(holds)
+                    && matches_affected(state, id, affected, &ctx)
+            };
+            if crate::observe::given_statics(state, src_id, cache).any(hits) {
+                return true;
+            }
+            if !object_might_have_mana_static(state, src_id, bans) {
+                continue;
+            }
             for ab_ref in active_abilities_with_card_for_object(state, src_id, &ctx) {
                 if let AbilityDef::Static(st) = ab_ref.ability
-                    && let StaticBody::CantActivateAbilities {
-                        affected,
-                        allow_mana_abilities,
-                    } = &st.static_def.body
+                    && hits(&st.static_def)
                 {
-                    if is_mana && *allow_mana_abilities {
-                        continue;
-                    }
-                    if let Some(cond) = st.static_def.condition.as_deref()
-                        && !evaluate_condition(state, cond, &ctx)
-                    {
-                        continue;
-                    }
-                    if matches_affected(state, id, affected, &ctx) {
-                        return true;
-                    }
+                    return true;
                 }
             }
         }
@@ -948,12 +949,8 @@ fn choice_colors_for_kind_cached(
             let ci = state
                 .player(player)
                 .map_or(ColorMask::empty(), |p| p.commander_color_identity);
-            let cs = colors_from_mask(ci & ColorMask::ALL_COLORS);
-            if cs.is_empty() {
-                SmallVec::from_slice(&[ManaColor::C])
-            } else {
-                cs
-            }
+            // CR 106.5: with no color to choose, there's no mana.
+            colors_from_mask(ci & ColorMask::ALL_COLORS)
         }
         ManaChoiceKind::OpponentLandColors => {
             if depth >= MAX_MANA_PRODUCED_DEPTH {
@@ -1070,6 +1067,42 @@ fn production_color_mask_cached(
             }
             m
         }
+        ManaProduction::AnyColorAmong {
+            among,
+            could_produce,
+        } => {
+            if depth >= MAX_MANA_PRODUCED_DEPTH {
+                return ColorMask::empty();
+            }
+            let ctx = EvalContext::for_source(player, source).with_board(BoardView::Cached(cache));
+            let mut m = ColorMask::empty();
+            let on_board =
+                among.zones.is_empty() || among.zones.contains(magic_ir::ZoneMask::BATTLEFIELD);
+            for p in state.players().iter().filter(|p| !p.lost) {
+                let ids = if on_board {
+                    &p.battlefield
+                } else {
+                    &p.graveyard
+                };
+                for &id in ids {
+                    if !matches_object_filter(state, id, among, &ctx) {
+                        continue;
+                    }
+                    m |= match (state.object(id), *could_produce) {
+                        (_, true) => {
+                            land_producible_colors_with_depth_cached(state, id, depth + 1, cache)
+                        }
+                        (Some(o), _) if !on_board => {
+                            let zone = Zone::Graveyard;
+                            crate::eval::off_battlefield_characteristics(state, id, o, zone, &ctx)
+                                .colors
+                        }
+                        _ => cache.get(id).map_or(ColorMask::empty(), |ev| ev.colors),
+                    };
+                }
+            }
+            m & ColorMask::ALL_COLORS
+        }
         ManaProduction::PerColorControlled => {
             let mut m = ColorMask::empty();
             if let Some(p) = state.player(player) {
@@ -1177,7 +1210,10 @@ pub(crate) fn enumerate_mana_abilities_cached(
 
     // Single zero-alloc pre-scan over active battlefield permanents & command emblems to detect
     // whether any global cant-activate, mana-multiplier, or activate-as-though-haste static exists.
-    let mut any_cant_activate_mana = false;
+    // Also one that something was given: the scan only sees what's printed.
+    let mut any_cant_activate_mana = cache
+        .static_presence
+        .contains(StaticPresenceFlags::CANT_ACTIVATE_ABILITIES);
     let mut any_tap_mana_multiplier = false;
     let mut any_activate_as_though_haste = false;
     'prescan: for p in state.players() {
@@ -1593,10 +1629,13 @@ pub(crate) fn enumerate_mana_abilities_cached(
                             let choices = choice_colors_for_kind_cached(
                                 state, player, id, *kind, *colors, 0, cache,
                             );
+                            if !choices.is_empty() {
+                                max_any_color_amount =
+                                    max_any_color_amount.saturating_add(step_mult);
+                            }
                             for c in choices {
                                 produces_colors |= ColorMask::from_mana_color(c);
                             }
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
                         }
                         ManaProduction::Bundles { options } => {
                             for b in options {
@@ -1643,12 +1682,17 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                 }
                             }
                         }
-                        ManaProduction::FromExiledColors => {
+                        ManaProduction::FromExiledColors
+                        | ManaProduction::AnyColorAmong { .. }
+                        | ManaProduction::LandProducedTypes => {
                             let m = production_color_mask_cached(
                                 state, player, id, production, 0, cache,
                             );
                             produces_colors |= m;
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
+                            if !m.is_empty() {
+                                max_any_color_amount =
+                                    max_any_color_amount.saturating_add(step_mult);
+                            }
                         }
                         ManaProduction::PerColorControlled => {
                             let m = production_color_mask_cached(
@@ -1660,13 +1704,6 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                 produces_amounts[idx] =
                                     produces_amounts[idx].saturating_add(step_mult);
                             }
-                        }
-                        ManaProduction::LandProducedTypes => {
-                            let m = production_color_mask_cached(
-                                state, player, id, production, 0, cache,
-                            );
-                            produces_colors |= m;
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
                         }
                         ManaProduction::ChosenColorAmount { amount } => {
                             if let Some(cm) = state.rare(id).and_then(|r| r.chosen_color) {
@@ -2032,6 +2069,7 @@ pub(crate) fn colors_to_say(
         (
             ManaProduction::OrChosenColor { .. }
             | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. }
             | ManaProduction::LandProducedTypes,
             Some(s),
         ) => colors_from_mask(production_color_mask_cached(
@@ -2323,7 +2361,9 @@ fn detect_mana_choice_options_cached(
                     return Some((cs, Vec::new()));
                 }
             }
-            ManaProduction::LandProducedTypes | ManaProduction::FromExiledColors => {
+            ManaProduction::LandProducedTypes
+            | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. } => {
                 let m = production_color_mask_cached(state, player, object, production, 0, cache);
                 let cs = colors_from_mask(m);
                 if cs.len() > 1 {
@@ -2580,8 +2620,10 @@ fn make_mana(
             eff_ctx.sacrificed_cost_lki = &paid.gone;
             eff_ctx.x_value = Some(paid.x);
             // "For each counter removed this way": there's no other X among these costs.
-            let removed = [Did::number(What::RemovedCounters, None, paid.x as i32)];
-            eff_ctx.done.all = &removed;
+            let removed = Did::number(What::RemovedCounters, None, paid.x as i32);
+            let mut took = vec![removed];
+            took.extend(crate::did::by_paying_now(state, &paid.gone));
+            eff_ctx.done.all = &took;
             if let Some(magic_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {
@@ -2738,6 +2780,7 @@ pub(crate) fn add_mana_ignores_step_amount(production: &ManaProduction) -> bool 
         ManaProduction::Choice { .. }
         | ManaProduction::Combination { .. }
         | ManaProduction::FromExiledColors
+        | ManaProduction::AnyColorAmong { .. }
         | ManaProduction::PerColorControlled
         | ManaProduction::LandProducedTypes
         | ManaProduction::FromProducedEvent => false,
@@ -2848,12 +2891,12 @@ pub fn add_mana_from_production(
                 } else {
                     colors_from_mask(*colors)
                 };
+                // CR 106.5: no color, no mana.
                 let picked = chosen_color
-                    .filter(|c| options.is_empty() || options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .filter(|c| options.contains(c) || source.is_none() && options.is_empty())
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::Bundles { options } => {
@@ -2917,19 +2960,19 @@ pub fn add_mana_from_production(
                     }
                 }
             }
-            ManaProduction::FromExiledColors => {
+            ManaProduction::FromExiledColors | ManaProduction::AnyColorAmong { .. } => {
                 let m = if let Some(sid) = source {
                     production_color_mask_cached(state, player, sid, prod, 0, cache)
                 } else {
                     ColorMask::empty()
                 };
+                // CR 106.5: no color, no mana.
                 let options = colors_from_mask(m);
                 let picked = chosen_color
                     .filter(|c| options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::PerColorControlled => {
@@ -2960,10 +3003,9 @@ pub fn add_mana_from_production(
                 };
                 let picked = chosen_color
                     .filter(|c| options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::ChosenColorAmount { amount } => {
@@ -3171,6 +3213,9 @@ pub(crate) fn can_spend_restriction_for_context_cached(
             let Some(allow) = &spec.allow_abilities else {
                 return false;
             };
+            if allow.has_x_in_cost && !ctx.has_x_in_cost {
+                return false;
+            }
             if allow.any_ability {
                 return true;
             }
@@ -3199,7 +3244,11 @@ pub(crate) fn can_spend_restriction_for_context_cached(
         ManaSpendContextKind::ForetellAction => {
             spec.allow_abilities.as_ref().is_some_and(|a| a.foretell)
         }
-        ManaSpendContextKind::SpecialAction | ManaSpendContextKind::WardOrCost => false,
+        ManaSpendContextKind::SpecialAction => {
+            let face_up = |a: &AllowAbilitiesRestriction| a.turn_face_up && ctx.is_face_down;
+            spec.allow_abilities.as_ref().is_some_and(face_up)
+        }
+        ManaSpendContextKind::WardOrCost => false,
     }
 }
 
@@ -4637,17 +4686,7 @@ pub fn deduct_mana_for_context(
     }
 
     if plan.life_paid > 0 {
-        if let Some(p) = state.player_mut(player) {
-            p.life -= plan.life_paid as i32;
-        }
-        state.mark_dirty(DirtyMask::LIFE);
-        emit_event(
-            state,
-            AtomicEventKind::LifeChange {
-                player,
-                delta: -(plan.life_paid as i32),
-            },
-        );
+        crate::life::lose(state, player, plan.life_paid as i32);
     }
 
     // Queue delayed riders from spent mana
@@ -4841,28 +4880,40 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
         }
 
         if let Some(ext_ro) = p.mana_ext() {
-            let has_expired_buckets = ext_ro
-                .restricted_mana
-                .iter()
-                .any(|b| !(b.retain_until_eot && b.colors.iter().any(|&v| v > 0)));
+            let goes = |b: &RestrictedManaBucket, i: usize| {
+                let color = ColorMask::from_mana_color(ALL_MANA_COLORS[i]);
+                !b.retain_until_eot && b.colors[i] > 0 && !combined_retain.contains(color)
+            };
+            let some_go = |b: &RestrictedManaBucket| {
+                b.colors.iter().all(|&n| n == 0) || (0..6).any(|i| goes(b, i))
+            };
+            let some_go = ext_ro.restricted_mana.iter().any(some_go);
             let ext_needs_clamp = need_ext_sync
                 && (0..6).any(|i| {
                     ext_ro.retained_mana_counts[i] > p.mana_pool[i]
                         || ext_ro.snow_mana_pool[i] > p.mana_pool[i]
                 });
-            if has_expired_buckets || ext_needs_clamp {
+            if some_go || ext_needs_clamp {
                 let pool_after = p.mana_pool;
                 let ext = p.mana_ext_mut();
                 for i in 0..6 {
                     ext.retained_mana_counts[i] = ext.retained_mana_counts[i].min(pool_after[i]);
                     ext.snow_mana_pool[i] = ext.snow_mana_pool[i].min(pool_after[i]);
                 }
-                let before_buckets = ext.restricted_mana.len();
-                ext.restricted_mana
-                    .retain(|b| b.retain_until_eot && b.colors.iter().any(|&v| v > 0));
-                if ext.restricted_mana.len() != before_buckets {
-                    changed = true;
+                // CR 106.6: what it can be spent on stays with it, also when it becomes colorless.
+                for b in &mut ext.restricted_mana {
+                    for i in 0..6 {
+                        if goes(b, i) {
+                            let n = std::mem::take(&mut b.colors[i]);
+                            if let Some(to) = convert_to {
+                                b.colors[color_to_index(to)] += n;
+                            }
+                        }
+                    }
                 }
+                ext.restricted_mana
+                    .retain(|b| b.colors.iter().any(|&v| v > 0));
+                changed |= some_go;
                 p.prune_mana_ext_if_default();
             }
         }
@@ -4873,34 +4924,23 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
     }
 }
 
+/// The turn ends: so does "until end of turn, you don't lose this mana". What a permanent keeps is
+/// still there in the next turn.
 pub fn clear_mana_pools_at_cleanup(state: &mut GameState) {
-    let player_count = state.players().len();
-    let mut changed = false;
-    for seat in 0..player_count {
-        if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
-            if p.mana_pool != [0; 6] {
-                p.mana_pool = [0; 6];
-                changed = true;
+    for seat in 0..state.players().len() {
+        if let Some(p) = state.player_mut(PlayerId(seat as u8))
+            && p.mana_ext().is_some()
+        {
+            let m = p.mana_ext_mut();
+            m.retained_mana_counts = [0; 6];
+            m.unemptied_mana_colors_this_turn = ColorMask::empty();
+            for b in &mut m.restricted_mana {
+                b.retain_until_eot = false;
             }
-            if let Some(ext) = p.mana_ext()
-                && (ext.snow_mana_pool != [0; 6]
-                    || ext.retained_mana_counts != [0; 6]
-                    || !ext.restricted_mana.is_empty()
-                    || !ext.unemptied_mana_colors_this_turn.is_empty())
-            {
-                let m = p.mana_ext_mut();
-                m.snow_mana_pool = [0; 6];
-                m.retained_mana_counts = [0; 6];
-                m.restricted_mana.clear();
-                m.unemptied_mana_colors_this_turn = ColorMask::empty();
-                p.prune_mana_ext_if_default();
-                changed = true;
-            }
+            p.prune_mana_ext_if_default();
         }
     }
-    if changed {
-        state.mark_dirty(DirtyMask::PLAYER_STATE);
-    }
+    empty_mana_pools_for_step(state);
 }
 
 #[allow(dead_code)]

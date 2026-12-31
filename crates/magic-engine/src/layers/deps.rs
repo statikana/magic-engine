@@ -662,6 +662,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn
         | ObjectPredicate::CrewedSourceThisTurn
+        | ObjectPredicate::ThisTurn { .. }
         | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => BoardFieldsMask::empty(),
 
@@ -749,7 +750,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             m
         }
 
-        ObjectPredicate::AnyOf { filters } => {
+        ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             let mut m = BoardFieldsMask::empty();
             for f in filters {
                 m |= reads_for_filter(f);
@@ -984,9 +985,12 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
                 reads_for_off_bf_filter
             },
         ),
-        Amount::DistinctCreatureTypesControlled => {
-            BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::CONTROLLER
+        Amount::CreatureTypesAmong { filter } => {
+            BoardFieldsMask::TYPES_SUBTYPES | reads_for_filter(filter)
         }
+        Amount::EnteredThisTurn { filter } => reads_for_filter(filter),
+        Amount::DiedThisTurn { filter } => reads_for_off_bf_filter(filter),
+        Amount::OpponentsLike { like } => reads_for_condition(like),
         Amount::DistinctLandNamesControlled => {
             BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::NAME | BoardFieldsMask::CONTROLLER
         }
@@ -1061,6 +1065,9 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::OpponentsDealtCombatDamageBySelfOrSubtypeThisTurn { .. }
         | Amount::PlayersLostLifeThisTurnCount
         | Amount::SacrificedPermsThisTurn
+        | Amount::CardsDrawnThisTurn { .. }
+        | Amount::LifeLostThisTurn { .. }
+        | Amount::OpponentsAttackedThisTurn
         | Amount::GreatestOpponentCardsDrawnThisTurn
         | Amount::TimesAttackedThisTurn { .. }
         | Amount::DamageDealtToOpponentsThisTurn => BoardFieldsMask::empty(),
