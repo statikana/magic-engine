@@ -2404,10 +2404,10 @@ mod tests {
             .unwrap();
             assert_ne!(in_hand.name, sec_name);
         }
-        assert!(castable_faces(&db, CardDefId(6), Zone::Exile).len() == 1);
-        assert!(castable_faces(&db, CardDefId(6), Zone::Exile)[0].face_index == 0);
         // What lets it be cast from there says which half (CR 715.3).
         assert_eq!(castable_faces(&db, CardDefId(6), Zone::Exile).len(), 2);
+        assert_eq!(castable_faces(&db, CardDefId(8), Zone::Hand).len(), 1);
+
         // Meld: back face MV = sum of component front MVs (3 + 4 = 7), or 0 for copy.
         let meld = resolve_object_faces(
             &db,

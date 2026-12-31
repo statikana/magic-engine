@@ -126,7 +126,7 @@ fn apply_resolved_draw(
     reveal_drawn: bool,
     bind_as: Option<&str>,
 ) -> Result<(), Stop> {
-    if outcome.mods.skipped {
+    if outcome.mods.skipped && outcome.mods.draw_stealer.is_none() {
         did::note_number(state, What::Drew, None, 0);
         return Ok(());
     }

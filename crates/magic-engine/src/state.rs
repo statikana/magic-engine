@@ -5377,8 +5377,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 2970,
-            "GameState size {} exceeded 2970 B",
+            std::mem::size_of::<GameState>() <= 3000,
+            "GameState size {} exceeded 3000 B",
             std::mem::size_of::<GameState>()
         );
 

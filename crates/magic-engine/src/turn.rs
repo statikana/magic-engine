@@ -1511,7 +1511,7 @@ fn apply_draw_replacement_outcome(
     default_player: PlayerId,
     outcome: ReplacementOutcome,
 ) -> Result<(), EngineError> {
-    if outcome.mods.skipped {
+    if outcome.mods.skipped && outcome.mods.draw_stealer.is_none() {
         return Ok(());
     }
     let drawer = outcome.mods.draw_stealer.unwrap_or(default_player);

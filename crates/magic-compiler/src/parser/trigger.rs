@@ -3990,6 +3990,7 @@ fn counter_event(head: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerDef> {
     let h = head_norm.as_str();
 
     // Counter removed: "(the last|one or more|a|an) [<ctr> ]counters? (is|are) removed from (~|<subj>)[ while it's exiled]"
+    let several = strip_prefix_word_ci(h, "one or more").is_some();
     let (last_counter, rem_after_qty) = if let Some(r) = strip_prefix_word_ci(h, "the last") {
         (true, Some(r))
     } else if let Some(r) = strip_prefix_word_ci(h, "one or more")
@@ -4030,6 +4031,7 @@ fn counter_event(head: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerDef> {
                         object: Some(TriggerSubject::SelfObj),
                         counter: ctr,
                         last_counter,
+                        one_or_more: several,
                         ..Default::default()
                     },
                 );
@@ -4048,6 +4050,7 @@ fn counter_event(head: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerDef> {
                         object: Some(subj.object),
                         counter: ctr,
                         last_counter,
+                        one_or_more: several,
                         ..Default::default()
                     },
                 ));
@@ -4117,6 +4120,7 @@ fn counter_event(head: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerDef> {
                         EventFilterBuilder {
                             object: Some(TriggerSubject::SelfObj),
                             counter: ctr,
+                            one_or_more: is_one_or_more,
                             ..Default::default()
                         },
                     ));
@@ -5331,6 +5335,7 @@ fn player_event(
                             object: Some(TriggerSubject::SelfObj),
                             put_by_player: Some(put_by),
                             counter: ctr,
+                            one_or_more: is_one_or_more,
                             ..Default::default()
                         },
                     ));
