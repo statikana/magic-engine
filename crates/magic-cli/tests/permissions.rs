@@ -3,7 +3,7 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_compiler::RawCardInput;
+use magic_compiler::{RawCardInput, RawFaceInput};
 use magic_engine::{Action, ObjectId, PlayerId, TargetRef};
 use table::*;
 
@@ -203,4 +203,82 @@ fn a_target_for_a_spell_from_the_graveyard() {
     t.drv.step(ME, Action::SelectTarget { target }).unwrap();
     t.finish();
     assert_eq!(t.life(THEM), 17);
+}
+
+/// Somebody else's graveyard isn't yours, though the card in it is an Equipment too.
+#[test]
+fn only_your_own_graveyard() {
+    let text = "You may cast creature spells from your graveyard.";
+    let cards = [free("t_book", "Artifact", text), dump(), bear()];
+    let hands: [&[&str]; 2] = [&["t_dump", "t_book", "t_bear"], &["t_dump", "t_bear"]];
+    let mut t = Table::new(&cards, &hands);
+    t.main(1);
+    t.play(ME, "t_book", vec![]);
+    t.play(ME, "t_dump", vec![]);
+    empty_the_hand(&mut t);
+    t.main(2);
+    t.play(THEM, "t_dump", vec![]);
+    let dump = t.on_table(THEM, "t_dump").unwrap();
+    t.activate(THEM, dump, &[]);
+    t.main(3);
+    let [mine, theirs] = [ME, THEM].map(|who| t.in_graveyard(who, "t_bear").unwrap());
+    assert_eq!(
+        (ways(&t, ME, mine).len(), ways(&t, ME, theirs).len()),
+        (1, 0)
+    );
+}
+
+fn adventurer() -> RawCardInput {
+    let face = |name: &str, cost: &str, line: &str, text: &str| RawFaceInput {
+        name: name.into(),
+        mana_cost: cost.into(),
+        type_line: line.into(),
+        oracle_text: text.into(),
+        power: line.contains("Creature").then(|| "2".into()),
+        toughness: line.contains("Creature").then(|| "2".into()),
+        ..Default::default()
+    };
+    RawCardInput {
+        oracle_id: "t_trip".into(),
+        name: "Test Bear // Test Trip".into(),
+        layout: Some("adventure".into()),
+        mana_cost: "{4}".into(),
+        type_line: "Creature — Bear".into(),
+        faces: vec![
+            face("Test Bear", "{4}", "Creature — Bear", ""),
+            face(
+                "Test Trip",
+                "{2}",
+                "Sorcery — Adventure",
+                "Target opponent loses 5 life.",
+            ),
+        ],
+        ..Default::default()
+    }
+}
+
+/// CR 715.3a, 118.9: another price can be paid for either half, and it still goes on an adventure.
+#[test]
+fn another_price_for_a_half() {
+    let text = "You may cast spells from your hand without paying their mana costs.";
+    let only = "You may cast sorcery spells from your hand without paying their mana costs.";
+    for (text, all) in [(text, 2), (only, 1)] {
+        let cards = [free("t_book", "Enchantment", text), adventurer(), bear()];
+        let hands: [&[&str]; 2] = [&["t_book", "t_trip"], &["t_bear"]];
+        let mut t = Table::new(&cards, &hands);
+        t.main(1);
+        t.play(ME, "t_book", vec![]);
+        let trip = t.in_hand(ME, "t_trip");
+        let ways = ways(&t, ME, trip);
+        assert_eq!(ways.len(), all, "{text}");
+        t.drv.step(ME, ways[all - 1].clone()).unwrap();
+        let target = TargetRef::Player { id: THEM };
+        t.drv.step(ME, Action::SelectTarget { target }).unwrap();
+        t.finish();
+        let me = t.drv.session.state().player(ME).unwrap();
+        assert_eq!(
+            (t.life(THEM), me.exile.len(), me.graveyard.len()),
+            (15, 1, 0)
+        );
+    }
 }

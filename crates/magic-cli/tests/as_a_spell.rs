@@ -5,7 +5,7 @@
 mod table;
 
 use magic_compiler::{RawCardInput, RawFaceInput};
-use magic_engine::{Action, GameState, ObjectId, StackEntryKind, TargetRef};
+use magic_engine::{Action, ChoiceAnswer, GameState, ObjectId, StackEntryKind, TargetRef};
 use magic_ir::{CardTypeMask, GamePhase, Zone};
 use table::*;
 
@@ -362,4 +362,42 @@ fn not_from_there() {
     assert_eq!(casts(&t, ME, it).len(), 1);
     t.play(ME, "t_rule", vec![]);
     assert!(casts(&t, ME, it).is_empty());
+}
+
+/// CR 601.2b, 601.2f: what makes it cheaper is taken from what X makes it cost.
+#[test]
+fn cheaper_with_x() {
+    for (less, most) in [(1, 3), (4, 6)] {
+        let text = format!("Sorcery spells you cast cost {{{less}}} less to cast.");
+        let it = costs(
+            free("t_it", "Sorcery", "You gain X life. X can't be 0."),
+            "{X}{C}",
+        );
+        let hands: [&[&str]; 2] = [&["t_less", "t_mana", "t_it"], &["t_it"]];
+        let cards = [
+            free("t_less", "Artifact", &text),
+            free("t_mana", "Artifact", "{T}: Add {C}{C}{C}."),
+            it,
+        ];
+        let mut t = Table::new(&cards, &hands);
+        t.main(1);
+        t.play(ME, "t_less", vec![]);
+        t.play(ME, "t_mana", vec![]);
+        let it = t.in_hand(ME, "t_it");
+        let way = t.offered(ME, it).remove(0);
+        t.drv.step(ME, way).unwrap();
+        let number = |a| match a {
+            Action::Answer {
+                answer: ChoiceAnswer::PickNumber { value },
+                ..
+            } => Some(value),
+            _ => None,
+        };
+        let legal = t.drv.session.legal_actions(ME).into_iter();
+        let all: Vec<i32> = legal.filter_map(number).collect();
+        assert_eq!(all, (1..=most).collect::<Vec<_>>());
+        t.say(ChoiceAnswer::PickNumber { value: most });
+        t.finish();
+        assert_eq!(t.life(ME), 20 + most);
+    }
 }

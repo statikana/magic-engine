@@ -622,8 +622,10 @@ fn estimate_max_affordable_x_with_aids_cached(
     }
 
     let total_avail = pool_sum.saturating_add(tap_mana).saturating_add(aid_extra);
-    let base_at_zero = casting_breakdown_cached(state, cs, Some(0), cache);
-    let mut base_req = base_at_zero.as_ref().map_or(0, |b| {
+    // With an X nobody pays, so that all that makes it cheaper has something to be taken from.
+    let high = 500;
+    let at_high = casting_breakdown_cached(state, cs, Some(high), cache);
+    let mut base_req = at_high.as_ref().map_or(0, |b| {
         let non_phyrexian_pips = b
             .locked_mana
             .pips
@@ -635,16 +637,17 @@ fn estimate_max_affordable_x_with_aids_cached(
                 )
             })
             .count() as u32;
-        b.locked_mana.generic.saturating_add(non_phyrexian_pips)
+        let generic = b.locked_mana.generic as i32 - high as i32 * x_div;
+        generic + non_phyrexian_pips as i32
     });
-    if base_at_zero
+    if at_high
         .as_ref()
         .is_some_and(|b| b.defiler_phyrexian_available.is_some())
     {
-        base_req = base_req.saturating_sub(1);
+        base_req -= 1;
     }
 
-    let rem = total_avail.saturating_sub(base_req) as i32;
+    let rem = total_avail as i32 - base_req;
     let mut mana_cap = (rem / x_div).max(0);
     let spend_ctx =
         sync_spend_ctx_with_breakdown(build_casting_spend_ctx_cached(state, cs, cache), base_bd);

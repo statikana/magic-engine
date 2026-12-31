@@ -396,8 +396,11 @@ fn zone_permissions(
                 {
                     continue;
                 }
-                if let Some(rel) = card_owner
-                    && !crate::filter::matches_relative_control(obj.owner, *rel, &perm_ctx)
+                // "From your graveyard", "from the top of your library". Exile isn't anybody's.
+                let whose = card_owner
+                    .or((from_zone != Zone::Exile).then_some(magic_ir::RelativeControl::You));
+                if let Some(rel) = whose
+                    && !crate::filter::matches_relative_control(obj.owner, rel, &perm_ctx)
                 {
                     continue;
                 }
@@ -1247,16 +1250,6 @@ fn options_with(
                         if zone == Zone::Hand && obj.owner != player && !*any_player {
                             continue;
                         }
-                        let aff_ok = match affected {
-                            Affected::SelfObj => perm_id == object,
-                            Affected::AttachedTo => false,
-                            Affected::Filter { filter } => {
-                                matches_object_filter(state, object, filter, &perm_ctx)
-                            }
-                        };
-                        if !aff_ok {
-                            continue;
-                        }
                         let slot = once_each_turn.then_some(Slot {
                             source: perm_id,
                             ability: ab.ability_index as u16,
@@ -1274,10 +1267,15 @@ fn options_with(
                         {
                             continue;
                         }
-                        if let Some(f0) = card.faces.first()
-                            && !f0.characteristics.types.contains(CardTypeMask::LAND)
-                        {
-                            let printed = &f0.characteristics.mana_cost;
+                        // Each half has a price of its own, and is or isn't what this is about.
+                        for half in face_opts.iter().filter(|h| !h.is_aftermath) {
+                            let Some(face) = card.faces.get(usize::from(half.face_index)) else {
+                                continue;
+                            };
+                            if half.is_fuse && *additional_only {
+                                continue;
+                            }
+                            let printed = &face.characteristics.mana_cost;
                             let ov = if *use_printed_mana_cost {
                                 None
                             } else if *additional_only {
@@ -1296,31 +1294,44 @@ fn options_with(
                                     half_life_rounded_up: false,
                                 });
                             }
-                            let ext_idx = out.len() as u16;
-                            push_opt(
-                                &mut out,
-                                CastOption {
-                                    option_id: 0,
-                                    face_idx: 0,
-                                    from_zone: zone,
-                                    alt_kind: AltCastKind::ExternalPermission(ext_idx),
-                                    kicker_indices: SmallVec::new(),
-                                    is_kicked: false,
-                                    gift_to: None,
-                                    fused: false,
-                                    cleaved: false,
-                                    spree_required: false,
-                                    optional_cost_indices: SmallVec::new(),
-                                    mana_cost_override: ov,
-                                    extra_costs,
-                                    permission_source: Some(perm_id),
-                                    slot,
-                                    flash: *grant_flash,
-                                    any_mana: false,
-                                    exile_after: false,
-                                    one_of: None,
-                                },
-                            );
+                            let option = CastOption {
+                                option_id: 0,
+                                face_idx: half.face_index,
+                                from_zone: zone,
+                                alt_kind: AltCastKind::ExternalPermission(out.len() as u16),
+                                kicker_indices: SmallVec::new(),
+                                is_kicked: false,
+                                gift_to: None,
+                                fused: half.is_fuse,
+                                cleaved: false,
+                                spree_required: false,
+                                optional_cost_indices: SmallVec::new(),
+                                mana_cost_override: ov,
+                                extra_costs,
+                                permission_source: Some(perm_id),
+                                slot,
+                                flash: *grant_flash,
+                                any_mana: false,
+                                exile_after: false,
+                                one_of: None,
+                            };
+                            let about_it = match affected {
+                                Affected::SelfObj => perm_id == object,
+                                Affected::AttachedTo => false,
+                                Affected::Filter { filter } if face_opts.len() > 1 => {
+                                    let then = crate::casting::as_the_spell(
+                                        state, player, object, &option,
+                                    );
+                                    let then = then.as_ref().unwrap_or(state);
+                                    matches_object_filter(then, object, filter, &perm_ctx)
+                                }
+                                Affected::Filter { filter } => {
+                                    matches_object_filter(state, object, filter, &perm_ctx)
+                                }
+                            };
+                            if about_it {
+                                push_opt(&mut out, option);
+                            }
                         }
                     }
                 }

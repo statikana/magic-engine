@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, CardTypeMask, CounterReplacementZone, EffectStep, ModalDef, TargetSpec, Zone,
+    AbilityDef, CardLayout, CardTypeMask, CounterReplacementZone, EffectStep, ModalDef, TargetSpec,
+    Zone,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,9 +21,9 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::resolve_activated_abilities;
 use crate::sba::check_sbas;
 use crate::state::{
-    AltCastKind, BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot,
-    MergedComponent, ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding,
-    StackChoices, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
+    BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, MergedComponent,
+    ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding, StackChoices,
+    StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::targets::{
     TargetRevalidation, TargetSourceInfo, build_stack_entry_target_source_info,
@@ -690,7 +691,7 @@ fn finalize_resolved_stack_entry(
                 }
             } else {
                 // Instant / Sorcery / AdventureHalf / OmenHalf
-                let is_adventure = entry.choices.alt_cast_kind == AltCastKind::AdventureHalf;
+                let is_adventure = is_half(state, object, &entry.choices, CardLayout::Adventure);
                 // CR 702.27a
                 let bought_back = entry.choices.kicked_tags.iter().any(|t| t == BUYBACK);
                 let rebounds = entry.choices.from_zone == Zone::Hand
@@ -699,7 +700,7 @@ fn finalize_resolved_stack_entry(
                     && crate::keywords::has_keyword(state, object, "rebound");
                 let dest = if is_adventure || entry.choices.exile_on_leave_stack || rebounds {
                     Zone::Exile
-                } else if entry.choices.alt_cast_kind == AltCastKind::OmenHalf {
+                } else if is_half(state, object, &entry.choices, CardLayout::Omen) {
                     Zone::Library
                 } else if bought_back {
                     Zone::Hand
@@ -1329,13 +1330,19 @@ fn fallback_activated_ability_from_lki<'a>(
     }
 }
 
+/// Whether it's the Adventure or the Omen of its card, whatever was paid for it.
+fn is_half(state: &GameState, spell: ObjectId, choices: &StackChoices, of: CardLayout) -> bool {
+    let card = crate::faces::shown(state, spell).and_then(|(card, _)| state.db().get(card));
+    choices.face_index == 1 && card.is_some_and(|c| c.layout == of)
+}
+
 fn spell_resolves_as_permanent(
     state: &GameState,
     object: ObjectId,
     choices: &StackChoices,
 ) -> bool {
-    if choices.alt_cast_kind == AltCastKind::AdventureHalf
-        || choices.alt_cast_kind == AltCastKind::OmenHalf
+    if is_half(state, object, choices, CardLayout::Adventure)
+        || is_half(state, object, choices, CardLayout::Omen)
     {
         return false;
     }
@@ -1542,6 +1549,7 @@ mod tests {
     use super::*;
     use crate::action::DeckSpec;
     use crate::config::GameConfig;
+    use crate::state::AltCastKind;
     use magic_ir::{
         AbilityDef, Affected, CardDatabase, CardDef, CardDefId, CardLayout, CardTypeMask,
         Characteristics, ColorMask, EffectOp, EffectStep, FaceDef, IR_V2_VERSION, InternTables,
