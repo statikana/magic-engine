@@ -173,6 +173,25 @@ pub(crate) fn by_paying(state: &GameState, plan: &PendingCostPaymentPlan) -> Vec
     out
 }
 
+/// The same where it was paid for at once: what became of what was chosen.
+pub(crate) fn by_paying_now(state: &GameState, gone: &[Arc<LkiSnapshot>]) -> Vec<Did> {
+    let what = |lki: &LkiSnapshot| {
+        let id = lki.object_id;
+        let next = ObjectId {
+            generation: id.generation + 1,
+            ..id
+        };
+        match state.object(next).map(|o| o.zone) {
+            _ if state.object(id).is_some() => What::Tapped,
+            Some(Zone::Exile) => What::Exiled,
+            Some(Zone::Graveyard) if lki.last_zone == Zone::Hand => What::Discarded,
+            _ => What::Sacrificed,
+        }
+    };
+    let all = gone.iter().map(|l| Did::card(what(l), Arc::clone(l), None));
+    all.collect()
+}
+
 /// What this kind of price does to the things that are chosen for it.
 pub(crate) fn price(cost: &CostDef) -> Option<What> {
     match cost {

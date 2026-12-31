@@ -4,7 +4,7 @@ use magic_ir::{
     AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget, FilterFlags,
     KeywordId, ObjectFilter, ObjectPredicate, PlayerFilter, PlayerRef, PlayerRelation, Ref,
     RelativeControl, SelectionMod, Selector, Shared, StackTargetKind, StatKind, SubtypeId,
-    SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
+    SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone, ZoneMask,
 };
 
 use super::{GIVER, Words, name_of, raw, rest};
@@ -524,6 +524,20 @@ impl Words<'_> {
             P::ExiledWithSelf => "exiled with ~".into(),
             P::CreatedWithSelf => "created with ~".into(),
             P::CrewedSourceThisTurn => "that crewed or saddled ~ this turn".into(),
+            P::ThisTurn { did, not } => {
+                let did: Vec<&str> = did
+                    .iter()
+                    .map(|did| match did {
+                        ThisTurn::Attacked => "attacked",
+                        ThisTurn::Blocked => "blocked",
+                        ThisTurn::WasBlocked => "was blocked",
+                        ThisTurn::DealtDamage => "dealt damage",
+                        ThisTurn::DealtDamageToYou => "dealt damage to you",
+                    })
+                    .collect();
+                let not = if *not { "it's not true that it " } else { "" };
+                format!("that {not}{} this turn", list(&did, "or"))
+            }
             P::MostVotes => "with the most votes or tied for it".into(),
             P::ExiledByAnyPlayer => "exiled by anyone".into(),
             P::ChosenObject => "that was chosen".into(),
@@ -573,10 +587,19 @@ impl Words<'_> {
             P::DealtDamageByAttachedThisTurn => {
                 "dealt damage by equipped creature this turn".into()
             }
-            P::GreatestStatAmongControlled { stat, scope_types } => {
+            P::GreatestStatAmongControlled {
+                stat,
+                scope_types,
+                everybody,
+            } => {
                 let among = list(&types(*scope_types), "or");
+                let whose = if *everybody {
+                    "there is"
+                } else {
+                    "they control"
+                };
                 format!(
-                    "with the greatest {} among {among} they control",
+                    "with the greatest {} among {among} {whose}",
                     stat_name(*stat)
                 )
             }

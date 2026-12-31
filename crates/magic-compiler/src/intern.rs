@@ -2304,8 +2304,14 @@ fn remap_effect_op_ids(
             delayed_rider,
             ..
         } => {
-            if let ManaProduction::ChosenColorAmount { amount } = production {
-                remap_amount_ids(amount, remapper)?;
+            match production {
+                ManaProduction::ChosenColorAmount { amount } => {
+                    remap_amount_ids(amount, remapper)?;
+                }
+                ManaProduction::AnyColorAmong { among, .. } => {
+                    remap_object_filter_ids(among, remapper)?;
+                }
+                _ => {}
             }
             if let Some(rs) = restriction_spec {
                 if let Some(al) = &mut rs.allow_spells {
@@ -2658,7 +2664,7 @@ fn remap_effect_op_ids(
         | EffectOp::ExtraTurn
         | EffectOp::SkipTurn
         | EffectOp::EndTurn { .. }
-        | EffectOp::ExtraCombatPhase
+        | EffectOp::ExtraCombatPhase { .. }
         | EffectOp::SkipCombatPhase
         | EffectOp::EndCombatPhase
         | EffectOp::SuspendTick

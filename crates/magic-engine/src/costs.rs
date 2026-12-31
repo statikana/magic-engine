@@ -6169,19 +6169,7 @@ pub fn execute_non_mana_cost_step(
                     evaluate_amount(state, amount, &ctx).max(0)
                 }
             };
-            if let Some(p) = state.player_mut(payer) {
-                p.life -= amt;
-            }
-            state.mark_dirty(DirtyMask::LIFE);
-            if amt > 0 {
-                emit_event(
-                    state,
-                    AtomicEventKind::LifeChange {
-                        player: payer,
-                        delta: -amt,
-                    },
-                );
-            }
+            crate::life::lose(state, payer, amt);
             Ok(CostStepOutcome::Paid)
         }
         CostDef::OpponentGainsLife {

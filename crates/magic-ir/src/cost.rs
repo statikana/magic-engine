@@ -341,6 +341,11 @@ pub struct AllowAbilitiesRestriction {
     pub source_filter: Option<PlainManaFilter>,
     #[serde(default)]
     pub foretell: bool,
+    #[serde(default)]
+    pub turn_face_up: bool,
+    /// Only where the cost has {X}.
+    #[serde(default)]
+    pub has_x_in_cost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

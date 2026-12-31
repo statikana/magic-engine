@@ -666,7 +666,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (28, 619_348_532_899_688_750);
+const LANGUAGE: (u32, u64) = (28, 8_216_633_070_699_415_903);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

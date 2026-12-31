@@ -279,7 +279,12 @@ pub enum RuleMod {
         affected: Option<Affected>,
     },
     PlayerHexproof,
+    /// "If an opponent would lose life, they lose twice that much life instead."
+    LosesTwiceTheLife,
     PlayerShroud,
+    PlayerHexproofFrom {
+        colors: ColorMask,
+    },
     SearchControl {
         #[serde(default)]
         exiles_found_cards: bool,

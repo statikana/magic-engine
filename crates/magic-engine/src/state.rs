@@ -1950,6 +1950,12 @@ pub struct RareTurnState {
     #[serde(default)]
     pub became_crewed: Vec<ObjectId>,
     pub extra_turn_queue: Vec<PlayerId>,
+    /// Phases added after the one going on, the next one last (CR 500.8).
+    #[serde(default)]
+    pub extra_phases: Vec<GamePhase>,
+    /// What the turn goes on with once those are over.
+    #[serde(default)]
+    pub phase_after_extra: Option<GamePhase>,
     pub skip_next_combat_phases: Vec<(PlayerId, u8)>,
     pub skip_next_turns: Vec<(PlayerId, u8)>,
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
@@ -1967,6 +1973,8 @@ impl RareTurnState {
     pub fn is_empty(&self) -> bool {
         self.extra_turn_queue.is_empty()
             && self.skip_next_combat_phases.is_empty()
+            && self.extra_phases.is_empty()
+            && self.phase_after_extra.is_none()
             && self.skip_next_turns.is_empty()
             && self.cant_be_regenerated_this_turn.is_empty()
             && self.regeneration_shields.is_empty()
@@ -2172,6 +2180,8 @@ pub struct PlayerState {
     /// A bit for each of `magic_ir::dungeon::DUNGEONS`.
     pub dungeons_completed: u8,
     pub ventured_this_turn: bool,
+    /// Counting the one they're in.
+    pub turns_begun: u16,
     pub library: Vec<ObjectId>,
     pub hand: Vec<ObjectId>,
     pub battlefield: Vec<ObjectId>,
@@ -2231,6 +2241,7 @@ impl PlayerState {
             room: 0,
             dungeons_completed: 0,
             ventured_this_turn: false,
+            turns_begun: 0,
             library: Vec::with_capacity(100),
             hand: Vec::with_capacity(10),
             battlefield: Vec::with_capacity(24),
@@ -2487,8 +2498,6 @@ pub struct GameStateSnapshot {
     pub mulligan_bottom_remaining: [u8; 8],
     pub passed_priority_mask: u8,
     pub last_normal_turn_player: Option<PlayerId>,
-    pub additional_combat_phases: u8,
-    pub additional_main_after_combat: bool,
     pub combat_phases_this_turn: u8,
     pub turn_serial: u32,
     pub initiative: Option<PlayerId>,
@@ -2568,8 +2577,6 @@ pub struct GameState {
     mulligan_bottom_remaining: [u8; 8],
     passed_priority_mask: u8,
     last_normal_turn_player: Option<PlayerId>,
-    additional_combat_phases: u8,
-    additional_main_after_combat: bool,
     combat_phases_this_turn: u8,
     turn_serial: u32,
     initiative: Option<PlayerId>,
@@ -2649,8 +2656,6 @@ impl Clone for GameState {
             mulligan_bottom_remaining: self.mulligan_bottom_remaining,
             passed_priority_mask: self.passed_priority_mask,
             last_normal_turn_player: self.last_normal_turn_player,
-            additional_combat_phases: self.additional_combat_phases,
-            additional_main_after_combat: self.additional_main_after_combat,
             combat_phases_this_turn: self.combat_phases_this_turn,
             turn_serial: self.turn_serial,
             initiative: self.initiative,
@@ -2819,8 +2824,6 @@ impl GameState {
             mulligan_bottom_remaining: [0; 8],
             passed_priority_mask: 0,
             last_normal_turn_player: None,
-            additional_combat_phases: 0,
-            additional_main_after_combat: false,
             combat_phases_this_turn: 0,
             turn_serial: 1,
             initiative: None,
@@ -3845,26 +3848,6 @@ impl GameState {
     #[inline]
     pub(crate) fn set_last_normal_turn_player(&mut self, player: Option<PlayerId>) {
         self.last_normal_turn_player = player;
-    }
-
-    #[inline]
-    pub fn additional_combat_phases(&self) -> u8 {
-        self.additional_combat_phases
-    }
-
-    #[inline]
-    pub(crate) fn set_additional_combat_phases(&mut self, val: u8) {
-        self.additional_combat_phases = val;
-    }
-
-    #[inline]
-    pub fn additional_main_after_combat(&self) -> bool {
-        self.additional_main_after_combat
-    }
-
-    #[inline]
-    pub(crate) fn set_additional_main_after_combat(&mut self, val: bool) {
-        self.additional_main_after_combat = val;
     }
 
     #[inline]
@@ -4896,8 +4879,6 @@ impl GameState {
             mulligan_bottom_remaining: self.mulligan_bottom_remaining,
             passed_priority_mask: self.passed_priority_mask,
             last_normal_turn_player: self.last_normal_turn_player,
-            additional_combat_phases: self.additional_combat_phases,
-            additional_main_after_combat: self.additional_main_after_combat,
             combat_phases_this_turn: self.combat_phases_this_turn,
             turn_serial: self.turn_serial,
             initiative: self.initiative,
@@ -4974,8 +4955,6 @@ impl GameState {
             mulligan_bottom_remaining: snap.mulligan_bottom_remaining,
             passed_priority_mask: snap.passed_priority_mask,
             last_normal_turn_player: snap.last_normal_turn_player,
-            additional_combat_phases: snap.additional_combat_phases,
-            additional_main_after_combat: snap.additional_main_after_combat,
             combat_phases_this_turn: snap.combat_phases_this_turn,
             turn_serial: snap.turn_serial,
             initiative: snap.initiative,
@@ -5879,8 +5858,7 @@ mod tests {
         state.mulligan_bottom_remaining = [1, 2, 0, 0, 0, 0, 0, 0];
         state.passed_priority_mask = 0b01;
         state.last_normal_turn_player = Some(PlayerId(0));
-        state.additional_combat_phases = 1;
-        state.additional_main_after_combat = true;
+        state.rare_turn_state_mut().phase_after_extra = Some(GamePhase::Main2);
         state.combat_phases_this_turn = 1;
         state.turn_serial = 5;
         state.pending_sba_in_cleanup = true;

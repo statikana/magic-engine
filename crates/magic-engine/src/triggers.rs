@@ -4921,6 +4921,7 @@ fn execute_inline_mana_trigger(state: &mut GameState, t: &PendingTrigger) {
             }
             ManaProduction::LandProducedTypes
             | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. }
             | ManaProduction::PerColorControlled => {
                 let _ = crate::mana::add_mana_from_production(
                     state,

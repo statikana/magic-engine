@@ -429,6 +429,13 @@ pub enum ManaProduction {
         colors: ColorMask,
     },
     FromExiledColors,
+    /// "One mana of any color among legendary permanents you control", or of any color those could
+    /// produce.
+    AnyColorAmong {
+        among: Box<ObjectFilter>,
+        #[serde(default)]
+        could_produce: bool,
+    },
     PerColorControlled,
     LandProducedTypes,
     ChosenColorAmount {
@@ -649,6 +656,8 @@ pub enum CounterReplacementZone {
 #[serde(rename_all = "camelCase")]
 pub enum RedirectMode {
     ChangeSingleTarget,
+    /// "Change a target of": only one, whichever they like.
+    ChangeOneTarget,
     ChooseNewTargets,
 }
 
@@ -1119,6 +1128,15 @@ pub struct DelayedInlineTriggerSpec {
     pub sub_trigger_index: Option<u16>,
 }
 
+/// Which phase an added one comes right after. In any other phase nothing is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtraPhaseAfter {
+    ThisPhase,
+    ThisMainPhase,
+    ThisCombatPhase,
+}
+
 /// Strongly-typed effect operation enum replacing TS's `Verb` + 150-field `EffectParams` bag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1430,6 +1448,9 @@ pub enum EffectOp {
         /// counts as it enters, what it becomes or gains only after that (CR 611.2e).
         #[serde(default)]
         as_it_enters: bool,
+        /// "Gains all creature types".
+        #[serde(default)]
+        all_creature_types: bool,
     },
     Attach {
         #[serde(default)]
@@ -1478,7 +1499,11 @@ pub enum EffectOp {
         #[serde(default)]
         active_player_may: bool,
     },
-    ExtraCombatPhase,
+    /// `amount` of them, or one (CR 500.8).
+    ExtraCombatPhase {
+        after: ExtraPhaseAfter,
+        then_main: bool,
+    },
     SkipCombatPhase,
     EndCombatPhase,
     Sacrifice {

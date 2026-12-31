@@ -728,6 +728,7 @@ fn apply_rule_mod(
         RuleMod::ActivateOnlyDuringOwnTurn => player_state.activate_only_during_own_turn = true,
         RuleMod::PlayerHexproof => player_state.hexproof = true,
         RuleMod::PlayerShroud => player_state.shroud = true,
+        RuleMod::PlayerHexproofFrom { colors } => player_state.hexproof_from |= *colors,
         RuleMod::LifeTotalCantChange => player_state.life_cant_change = true,
         RuleMod::ExtraLandPlays { count } => {
             player_state.extra_land_plays = player_state.extra_land_plays.saturating_add(*count);
@@ -776,6 +777,7 @@ fn apply_rule_mod(
         }
         RuleMod::FilteredSpellCapPerTurn { .. }
         | RuleMod::CastAsThoughFlash { .. }
+        | RuleMod::LosesTwiceTheLife
         | RuleMod::AttackTax { .. }
         | RuleMod::BlockTax { .. }
         | RuleMod::SearchControl { .. }

@@ -10846,7 +10846,8 @@ fn parse_trigger_condition_depth(
         }
     }
     ctx.interner.rollback(cp);
-    None
+    let cond = super::effect::parse_condition_str(t, ctx, &mut OfTheEvent(of.clone()))?;
+    (allow_dungeon_completion || !cond_uses_dungeon_completion(&cond)).then_some(cond)
 }
 
 /// Parses an intervening-if or inline-while condition string (e.g. `"if ~ was kicked"`).

@@ -199,6 +199,7 @@ pub struct EvaluatedPlayerState {
     pub cast_only_during_own_turn: bool,
     pub activate_only_during_own_turn: bool,
     pub hexproof: bool,
+    pub hexproof_from: ColorMask,
     pub shroud: bool,
     pub life_cant_change: bool,
     pub extra_land_plays: u16,
@@ -953,6 +954,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
+        ObjectPredicate::ThisTurn { .. } => DirtyMask::TURN_HISTORY,
 
         ObjectPredicate::ManaValueParity { parity } => match parity {
             magic_ir::ParityFilter::Odd | magic_ir::ParityFilter::Even => DirtyMask::TOPOLOGY,

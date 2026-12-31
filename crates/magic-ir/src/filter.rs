@@ -150,6 +150,17 @@ pub enum Shared {
     CardType,
 }
 
+/// What a creature may have done, or had done to it, this turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThisTurn {
+    Attacked,
+    Blocked,
+    WasBlocked,
+    DealtDamage,
+    DealtDamageToYou,
+}
+
 /// Rarer relational/dynamic predicates on [`ObjectFilter`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -268,6 +279,9 @@ pub enum ObjectPredicate {
     GreatestStatAmongControlled {
         stat: StatKind,
         scope_types: CardTypeMask,
+        /// Among everybody's, not only its controller's.
+        #[serde(default)]
+        everybody: bool,
     },
     LeastStatAmongControlled {
         stat: StatKind,
@@ -280,6 +294,12 @@ pub enum ObjectPredicate {
     MostVotes,
     /// "That crewed it this turn", "that saddled it this turn" (CR 702.122c, 702.171c).
     CrewedSourceThisTurn,
+    /// "That attacked or blocked this turn", "that didn't attack this turn".
+    ThisTurn {
+        did: Vec<ThisTurn>,
+        #[serde(default)]
+        not: bool,
+    },
 
     AnyOf {
         filters: Vec<ObjectFilter>,
@@ -379,6 +399,12 @@ pub struct PlainManaFilter {
     pub kicked: bool,
     #[serde(default)]
     pub not_from_hand: bool,
+    /// "Spells you don't own".
+    #[serde(default)]
+    pub not_owned: bool,
+    /// Of the color chosen for what the mana came from.
+    #[serde(default)]
+    pub of_chosen_color: bool,
     #[serde(default)]
     pub any_of: Vec<PlainManaFilter>,
 }

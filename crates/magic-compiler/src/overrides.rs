@@ -31,8 +31,8 @@ macro_rules! override_slot {
     };
 }
 
-/// All 36 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
-pub static OVERRIDES: [EmbeddedOverride; 34] = [
+/// All hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
+pub static OVERRIDES: [EmbeddedOverride; 35] = [
     override_slot!("0636b6c3-0662-420a-b30d-f0a14e7c512d", "db593f4b"), // Mirkwood Bats
     override_slot!("08becc07-28bc-4a2f-a6b0-28a2998d2f50", "b1259b19"), // Windfall
     override_slot!("15d5b198-edbe-40f3-87e2-d72f7f0c58ab", "738e4f34"), // Dance of the Dead
@@ -63,6 +63,7 @@ pub static OVERRIDES: [EmbeddedOverride; 34] = [
     override_slot!("e8863518-0bfa-49c3-8c6e-6c9116a81051", "e22d5724"), // Worldly Tutor
     override_slot!("ee6099b0-fb1f-42f1-b862-7708c6e36d05", "1b302029"), // Lion's Eye Diamond
     override_slot!("f36d1d8b-8303-44a9-ab56-531931641ea2", "4ba458fb"), // Academy Manufactor
+    override_slot!("f666c38d-e601-4aa9-b140-4b6607bb12dd", "892268a0"), // Once and Future
     override_slot!("fb60739e-1dc3-481d-a056-ad72e665c680", "7b023cda"), // Rite of Replication
     override_slot!("fb773114-6161-46a3-ab30-1853958fbcb0", "3130c7b2"), // Bello, Bard of the Brambles
     override_slot!("fb88fb3d-6a85-4bb1-b316-7f759b45a0fa", "63533634"), // The Chain Veil

@@ -747,7 +747,13 @@ fn test_spell_restrictions_and_cast_mods() {
     .expect("cast as though flash");
     assert!(matches!(
         r3.body,
-        StaticBody::SpellGrantKeyword { keywords, .. } if keywords.len() == 1
+        StaticBody::RuleModifier {
+            rule: RuleMod::CastAsThoughFlash {
+                self_only: true,
+                ..
+            },
+            ..
+        }
     ));
 
     let r4 =

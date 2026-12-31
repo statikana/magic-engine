@@ -577,6 +577,9 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
         Ref::Affected => ctx.affected,
         Ref::AttachedTo => ctx.host(state),
         Ref::LinkedExile => {
+            if let Some(paid) = exiled_as_a_price(ctx) {
+                return crate::became::next(state, paid.object_id).or(Some(paid.object_id));
+            }
             let src = ctx.source?;
             for p in state.players() {
                 for &ex in &p.exile {
@@ -590,6 +593,13 @@ pub fn resolve_ref(state: &GameState, r: &Ref, ctx: &EvalContext<'_>) -> Option<
         Ref::Sacrificed => ctx.cost_lki().first().map(|l| l.object_id),
         Ref::Revealed => ctx.done.of(What::Revealed).find_map(|d| d.which),
     }
+}
+
+/// "Exile a creature you control: ... the exiled creature": this one, whatever was exiled before.
+fn exiled_as_a_price<'a>(ctx: &EvalContext<'a>) -> Option<&'a LkiSnapshot> {
+    let mut paid = ctx.done.all.iter().take_while(|d| d.step == 0);
+    let one = paid.find(|d| d.what == What::Exiled)?;
+    one.was.as_deref()
 }
 
 /// Resolves an object [`Ref`] to an [`LkiSnapshot`] (CR 608.2h).
@@ -673,6 +683,7 @@ pub fn resolve_ref_lki(
             let mut shown = ctx.done.of(What::Revealed);
             shown.find_map(|d| d.was.as_deref().cloned())
         }
+        Ref::LinkedExile if let Some(paid) = exiled_as_a_price(ctx) => Some(paid.clone()),
         Ref::Giver { .. } | Ref::Affected | Ref::AttachedTo | Ref::LinkedExile => {
             let id = resolve_ref(state, r, ctx)?;
             if prefer_lki && let Some(snap) = state.lki(id) {
@@ -5550,9 +5561,12 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .any(|&(pid, c)| pid != child_ctx.controller && c >= *min)
         }
         Condition::OpponentCastSpellsAtLeast { n, filter } => {
-            let them = |p| p != child_ctx.controller;
-            let cast = spells_this_turn(state, &child_ctx, them, filter.as_deref(), None);
-            cast >= usize::from(*n)
+            let of = filter.as_deref();
+            state.players().iter().any(|p| {
+                p.id != child_ctx.controller
+                    && spells_this_turn(state, &child_ctx, |who| who == p.id, of, None)
+                        >= usize::from(*n)
+            })
         }
         Condition::FirstCombatPhaseOfTurn => {
             child_ctx
@@ -5742,10 +5756,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             only_during_your_turn,
         } => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let pcount = (state.players().len() as u32).max(1);
-            let approx_turns = state.turn_number().div_ceil(pcount);
+            let you = state.player(child_ctx.controller);
+            let begun = you.map_or(0, |p| p.turns_begun);
             let ok_turn = !*only_during_your_turn || state.active_player() == child_ctx.controller;
-            ok_turn && approx_turns >= u32::from(*min)
+            ok_turn && begun >= *min
         }
         Condition::CastCreatureAndNoncreatureThisTurn => {
             child_ctx

@@ -840,6 +840,8 @@ fn parse_amount_term(
             Ref::Sacrificed
         } else if c.eat_ci("revealed") {
             Ref::Revealed
+        } else if c.eat_ci("exiled") {
+            it::exiled_card(scope)
         } else {
             return None;
         };

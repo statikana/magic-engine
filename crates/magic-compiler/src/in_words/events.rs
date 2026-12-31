@@ -545,6 +545,9 @@ impl Words<'_> {
                     )),
                     Some(DamageRecipient::Creature) => Some("a creature".into()),
                 };
+                if *damage_to == Some(DamageRecipient::Creature) {
+                    self.event.replace("the creature it was dealt to".into());
+                }
                 if let Some(to) = to {
                     out += &format!(" to {to}");
                 }

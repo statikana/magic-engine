@@ -976,12 +976,12 @@ impl Words<'_> {
 /// "You haven't cast a spell this turn".
 fn negated(c: &str) -> String {
     const TURNS: [(&str, &str); 9] = [
+        ("there is ", "there isn't "),
         ("you've ", "you haven't "),
         ("you have ", "you don't have "),
         ("you control ", "you don't control "),
         ("it's ", "it's not "),
         ("you're ", "you're not "),
-        ("there is ", "there isn't "),
         (" was ", " wasn't "),
         (" is ", " isn't "),
         (" are ", " aren't "),

@@ -1113,6 +1113,21 @@ pub(crate) fn exec_animate(
             dur,
         );
     }
+    if let EffectOp::Animate {
+        all_creature_types: true,
+        ..
+    } = &step.op
+    {
+        register_timed_effect(
+            state,
+            ctrl,
+            src,
+            Layer::Layer4,
+            ContinuousTarget::Objects(targets.clone()),
+            LayerMod::AllCreatureTypes,
+            dur,
+        );
+    }
     if let Some(c) = set_colors {
         register_timed_effect(
             state,

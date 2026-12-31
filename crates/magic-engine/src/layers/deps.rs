@@ -662,6 +662,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn
         | ObjectPredicate::CrewedSourceThisTurn
+        | ObjectPredicate::ThisTurn { .. }
         | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => BoardFieldsMask::empty(),
 

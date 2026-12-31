@@ -1070,6 +1070,42 @@ fn production_color_mask_cached(
             }
             m
         }
+        ManaProduction::AnyColorAmong {
+            among,
+            could_produce,
+        } => {
+            if depth >= MAX_MANA_PRODUCED_DEPTH {
+                return ColorMask::empty();
+            }
+            let ctx = EvalContext::for_source(player, source).with_board(BoardView::Cached(cache));
+            let mut m = ColorMask::empty();
+            let on_board =
+                among.zones.is_empty() || among.zones.contains(magic_ir::ZoneMask::BATTLEFIELD);
+            for p in state.players().iter().filter(|p| !p.lost) {
+                let ids = if on_board {
+                    &p.battlefield
+                } else {
+                    &p.graveyard
+                };
+                for &id in ids {
+                    if !matches_object_filter(state, id, among, &ctx) {
+                        continue;
+                    }
+                    m |= match (state.object(id), *could_produce) {
+                        (_, true) => {
+                            land_producible_colors_with_depth_cached(state, id, depth + 1, cache)
+                        }
+                        (Some(o), _) if !on_board => {
+                            let zone = Zone::Graveyard;
+                            crate::eval::off_battlefield_characteristics(state, id, o, zone, &ctx)
+                                .colors
+                        }
+                        _ => cache.get(id).map_or(ColorMask::empty(), |ev| ev.colors),
+                    };
+                }
+            }
+            m & ColorMask::ALL_COLORS
+        }
         ManaProduction::PerColorControlled => {
             let mut m = ColorMask::empty();
             if let Some(p) = state.player(player) {
@@ -1643,7 +1679,7 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                 }
                             }
                         }
-                        ManaProduction::FromExiledColors => {
+                        ManaProduction::FromExiledColors | ManaProduction::AnyColorAmong { .. } => {
                             let m = production_color_mask_cached(
                                 state, player, id, production, 0, cache,
                             );
@@ -2032,6 +2068,7 @@ pub(crate) fn colors_to_say(
         (
             ManaProduction::OrChosenColor { .. }
             | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. }
             | ManaProduction::LandProducedTypes,
             Some(s),
         ) => colors_from_mask(production_color_mask_cached(
@@ -2323,7 +2360,9 @@ fn detect_mana_choice_options_cached(
                     return Some((cs, Vec::new()));
                 }
             }
-            ManaProduction::LandProducedTypes | ManaProduction::FromExiledColors => {
+            ManaProduction::LandProducedTypes
+            | ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. } => {
                 let m = production_color_mask_cached(state, player, object, production, 0, cache);
                 let cs = colors_from_mask(m);
                 if cs.len() > 1 {
@@ -2580,8 +2619,10 @@ fn make_mana(
             eff_ctx.sacrificed_cost_lki = &paid.gone;
             eff_ctx.x_value = Some(paid.x);
             // "For each counter removed this way": there's no other X among these costs.
-            let removed = [Did::number(What::RemovedCounters, None, paid.x as i32)];
-            eff_ctx.done.all = &removed;
+            let removed = Did::number(What::RemovedCounters, None, paid.x as i32);
+            let mut took = vec![removed];
+            took.extend(crate::did::by_paying_now(state, &paid.gone));
+            eff_ctx.done.all = &took;
             if let Some(magic_ir::StepGate::Condition { condition }) = &step.gate
                 && !evaluate_condition(state, condition, &eff_ctx)
             {
@@ -2738,6 +2779,7 @@ pub(crate) fn add_mana_ignores_step_amount(production: &ManaProduction) -> bool 
         ManaProduction::Choice { .. }
         | ManaProduction::Combination { .. }
         | ManaProduction::FromExiledColors
+        | ManaProduction::AnyColorAmong { .. }
         | ManaProduction::PerColorControlled
         | ManaProduction::LandProducedTypes
         | ManaProduction::FromProducedEvent => false,
@@ -2917,19 +2959,19 @@ pub fn add_mana_from_production(
                     }
                 }
             }
-            ManaProduction::FromExiledColors => {
+            ManaProduction::FromExiledColors | ManaProduction::AnyColorAmong { .. } => {
                 let m = if let Some(sid) = source {
                     production_color_mask_cached(state, player, sid, prod, 0, cache)
                 } else {
                     ColorMask::empty()
                 };
+                // CR 106.5: no color, no mana.
                 let options = colors_from_mask(m);
                 let picked = chosen_color
                     .filter(|c| options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::PerColorControlled => {
@@ -3171,6 +3213,9 @@ pub(crate) fn can_spend_restriction_for_context_cached(
             let Some(allow) = &spec.allow_abilities else {
                 return false;
             };
+            if allow.has_x_in_cost && !ctx.has_x_in_cost {
+                return false;
+            }
             if allow.any_ability {
                 return true;
             }
@@ -3199,7 +3244,11 @@ pub(crate) fn can_spend_restriction_for_context_cached(
         ManaSpendContextKind::ForetellAction => {
             spec.allow_abilities.as_ref().is_some_and(|a| a.foretell)
         }
-        ManaSpendContextKind::SpecialAction | ManaSpendContextKind::WardOrCost => false,
+        ManaSpendContextKind::SpecialAction => {
+            let face_up = |a: &AllowAbilitiesRestriction| a.turn_face_up && ctx.is_face_down;
+            spec.allow_abilities.as_ref().is_some_and(face_up)
+        }
+        ManaSpendContextKind::WardOrCost => false,
     }
 }
 
@@ -4637,17 +4686,7 @@ pub fn deduct_mana_for_context(
     }
 
     if plan.life_paid > 0 {
-        if let Some(p) = state.player_mut(player) {
-            p.life -= plan.life_paid as i32;
-        }
-        state.mark_dirty(DirtyMask::LIFE);
-        emit_event(
-            state,
-            AtomicEventKind::LifeChange {
-                player,
-                delta: -(plan.life_paid as i32),
-            },
-        );
+        crate::life::lose(state, player, plan.life_paid as i32);
     }
 
     // Queue delayed riders from spent mana

@@ -3039,6 +3039,7 @@ mod tests {
                             granted_ability_texts: vec![
                                 "{1}{B}: Target gets -1/-1. (Reminder {W} ignored.)".into(),
                             ],
+                            all_creature_types: false,
                             choose_creature_type: false,
                             choose_basic_land_type: false,
                             choose_color: None,

@@ -3771,7 +3771,7 @@ fn parse_restriction_if_condition(cond_str: &str, ctx: &mut ParseCtx<'_>) -> Opt
         }
     }
     ctx.interner.rollback(cp);
-    None
+    super::effect::parse_condition_str(norm.as_str(), ctx, &mut NullScope)
 }
 
 type ActivateOnlyResult = (

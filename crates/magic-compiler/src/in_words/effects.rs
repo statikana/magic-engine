@@ -489,8 +489,22 @@ impl Words<'_> {
                 active_player_may: true,
             } => "the player whose turn it is may end the turn".into(),
             EffectOp::EndTurn { .. } => "end the turn".into(),
-            EffectOp::ExtraCombatPhase => {
-                "after this phase, there is an additional combat phase".into()
+            EffectOp::ExtraCombatPhase { after, then_main } => {
+                let after = match after {
+                    magic_ir::ExtraPhaseAfter::ThisPhase => "phase",
+                    magic_ir::ExtraPhaseAfter::ThisMainPhase => "main phase",
+                    magic_ir::ExtraPhaseAfter::ThisCombatPhase => "combat phase",
+                };
+                let what = match n {
+                    None => "is an additional combat phase".into(),
+                    Some(n) => format!("are {} additional combat phases", self.amount(n)),
+                };
+                let main = if *then_main {
+                    " followed by an additional main phase"
+                } else {
+                    ""
+                };
+                format!("after this {after}, there {what}{main}")
             }
             EffectOp::Sacrifice { .. } if self.is_who(&s.subject) => {
                 let what = match n {
@@ -1536,6 +1550,7 @@ impl Words<'_> {
             choose_basic_land_type,
             choose_color,
             as_it_enters,
+            all_creature_types,
         } = op
         else {
             return raw(op);
@@ -1573,6 +1588,12 @@ impl Words<'_> {
         is.extend(types(*add_types).into_iter().map(String::from));
         if *choose_creature_type {
             is.push("the creature type of your choice".into());
+        }
+        if *all_creature_types {
+            is.push("every creature type".into());
+        }
+        if set_types.is_none() && set_subtypes.as_ref().is_some_and(|s| s.is_empty()) {
+            is.push("no creature type".into());
         }
         if *choose_basic_land_type {
             is.push("the basic land type of your choice".into());
@@ -1676,6 +1697,16 @@ impl Words<'_> {
             ManaProduction::OrChosenColor { colors: c } => {
                 format!("{} or one mana of the chosen color", list_of_mana(*c))
             }
+            ManaProduction::AnyColorAmong {
+                among,
+                could_produce,
+            } => match could_produce {
+                false => format!("one mana of any color among {}", self.kind(among, true)),
+                true => format!(
+                    "one mana of any color {} could produce",
+                    a(&self.kind(among, false))
+                ),
+            },
             ManaProduction::PerColorControlled => {
                 "one mana of each color among permanents you control".into()
             }
@@ -1736,13 +1767,20 @@ impl Words<'_> {
         if f.of_chosen_type {
             out.push("of the chosen type".into());
         }
+        if f.of_chosen_color {
+            out.push("of the chosen color".into());
+        }
+        if f.not_owned {
+            out.push("you don't own".into());
+        }
         out.retain(|w| !w.is_empty());
         out.join(" ")
             + &rest(
                 f,
                 "types_any types_all types_none supertypes_any supertypes_none \
             subtypes_any colors_any multicolored monocolored colorless min_mana_value \
-            max_mana_value has_keywords cast_from_zone of_chosen_type kicked not_from_hand any_of",
+            max_mana_value has_keywords cast_from_zone of_chosen_type kicked not_from_hand any_of \
+            not_owned of_chosen_color",
             )
     }
 
@@ -1769,6 +1807,8 @@ impl Words<'_> {
             on.push(match &x.source_filter {
                 Some(f) => format!("activate abilities of {}", a(&self.plain(f, "source"))),
                 None if x.foretell => "foretell cards".into(),
+                None if x.turn_face_up => "turn permanents face up".into(),
+                None if x.has_x_in_cost => "activate abilities with {X} in their cost".into(),
                 None => "activate abilities".into(),
             });
         }

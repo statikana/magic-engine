@@ -2,7 +2,8 @@ use magic_ir::{
     Amount, AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget,
     FilterFlags, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, ParityFilter,
     PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl, Shared,
-    StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
+    StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone,
+    ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -609,6 +610,39 @@ pub fn subtypes_among(
         }
     }
     Some(out)
+}
+
+/// "That blocked or was blocked this turn", "that didn't attack this turn".
+fn this_turn(c: &mut TokenCursor<'_>) -> Option<ObjectPredicate> {
+    if !c.eat_words(&["that"]) {
+        return None;
+    }
+    if c.eat_words(&["didn't", "attack", "this", "turn"]) {
+        let did = vec![ThisTurn::Attacked];
+        return Some(ObjectPredicate::ThisTurn { did, not: true });
+    }
+    let all: [(&[&str], ThisTurn); 7] = [
+        (&["attacked"], ThisTurn::Attacked),
+        (&["blocked"], ThisTurn::Blocked),
+        (&["was", "blocked"], ThisTurn::WasBlocked),
+        (&["were", "blocked"], ThisTurn::WasBlocked),
+        (
+            &["dealt", "damage", "to", "you"],
+            ThisTurn::DealtDamageToYou,
+        ),
+        (&["dealt", "damage"], ThisTurn::DealtDamage),
+        (&["had", "dealt", "damage"], ThisTurn::DealtDamage),
+    ];
+    let mut did = Vec::new();
+    loop {
+        let (_, one) = all.iter().find(|(words, _)| c.eat_words(words))?;
+        did.push(*one);
+        if !c.eat_words(&["or"]) {
+            break;
+        }
+    }
+    c.eat_words(&["this", "turn"])
+        .then_some(ObjectPredicate::ThisTurn { did, not: false })
 }
 
 /// Public entry point: parses an [`ObjectFilter`] prefix from `tokens`.
@@ -2972,6 +3006,10 @@ fn parse_trailing_qualifiers(
             filter.extra.push(ObjectPredicate::CrewedSourceThisTurn);
             continue;
         }
+        if let Some(did) = cur.try_parse(this_turn) {
+            filter.extra.push(did);
+            continue;
+        }
         if cur.eat_words(&["that", "was", "dealt", "damage", "this", "turn"])
             || cur.eat_words(&["that", "were", "dealt", "damage", "this", "turn"])
         {
@@ -3478,6 +3516,8 @@ pub fn object_filter_to_plain_mana_filter(f: &ObjectFilter) -> Option<PlainManaF
         of_chosen_type,
         kicked: f.flags.contains(FilterFlags::KICKED_SPELL),
         not_from_hand: f.flags.contains(FilterFlags::CAST_OUTSIDE_HAND),
+        not_owned: false,
+        of_chosen_color: false,
         any_of,
     })
 }

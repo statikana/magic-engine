@@ -56,7 +56,7 @@ fn is_main_phase(phase: GamePhase) -> bool {
     matches!(phase, GamePhase::Main1 | GamePhase::Main2)
 }
 
-fn is_combat_phase(phase: GamePhase) -> bool {
+pub(crate) fn is_combat_phase(phase: GamePhase) -> bool {
     matches!(
         phase,
         GamePhase::BeginCombat
@@ -1549,6 +1549,28 @@ fn spell_has_flash_cached(
         return true;
     }
     if zone_perm_grant_flash {
+        return true;
+    }
+    // "You may cast this spell as though it had flash if you control a Faerie".
+    let own = EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
+    let said = face.abilities.iter().any(|ab| {
+        let AbilityDef::Static(st) = ab else {
+            return false;
+        };
+        let itself = matches!(
+            &st.static_def.body,
+            StaticBody::RuleModifier {
+                rule: RuleMod::CastAsThoughFlash {
+                    self_only: true,
+                    ..
+                },
+                ..
+            }
+        );
+        let when = st.static_def.condition.as_deref();
+        itself && when.is_none_or(|c| evaluate_condition(state, c, &own))
+    });
+    if said {
         return true;
     }
     if let Some(ep) = cache.player(player) {

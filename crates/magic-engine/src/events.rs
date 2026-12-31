@@ -532,6 +532,9 @@ pub struct TurnEventHistory {
     pub attacked_this_turn: SmallVec<[(PlayerId, PlayerId); 4]>,
     pub put_into_graveyard_from_non_battlefield_this_turn: Vec<ObjectId>,
     pub creatures_attacked_this_turn: Vec<(PlayerId, ObjectId)>,
+    /// What blocked, and what.
+    #[serde(default)]
+    pub blocks_this_turn: Vec<(ObjectId, ObjectId)>,
     pub previous_turn_active_player: Option<PlayerId>,
 }
 
@@ -654,6 +657,7 @@ impl TurnEventHistory {
         self.put_into_graveyard_from_non_battlefield_this_turn
             .clear();
         self.creatures_attacked_this_turn.clear();
+        self.blocks_this_turn.clear();
     }
 
     /// Performs [`Self::end_turn_rollover`] and records `finished_player` as
@@ -1190,6 +1194,10 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                     th.attacked_this_turn.push((*player, id));
                 }
             }
+        }
+        AtomicEventKind::BlockersDeclared { blocks, .. } => {
+            let blocks = blocks.iter().map(|b| (b.blocker, b.attacker));
+            state.turn_history_mut().blocks_this_turn.extend(blocks);
         }
         AtomicEventKind::LifeChange { player, delta } => {
             if *delta > 0 {

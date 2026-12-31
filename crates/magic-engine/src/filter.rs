@@ -1,8 +1,8 @@
 use magic_ir::{
     AttachedHostRef, CardDatabase, CardLayout, CardTypeMask, ColorMask, CounterTarget, FilterFlags,
     GamePhase, KeywordId, ObjectFilter, ObjectPredicate, ParityFilter, PlainManaFilter,
-    PlayerFilter, PlayerRelation, RelativeControl, StackTargetKind, SubtypeId, SupertypeMask, Zone,
-    ZoneMask, is_creature_type,
+    PlayerFilter, PlayerRelation, RelativeControl, StackTargetKind, SubtypeId, SupertypeMask,
+    ThisTurn, Zone, ZoneMask, is_creature_type,
 };
 use smallvec::SmallVec;
 
@@ -922,6 +922,12 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            ObjectPredicate::ThisTurn { did, not } => {
+                let id = lki.object_id;
+                if did.iter().any(|did| did_it(state, id, *did, &child_ctx)) == *not {
+                    return false;
+                }
+            }
             // Only what's still there.
             ObjectPredicate::CrewedSourceThisTurn => {
                 if !crewed_it(state, lki.object_id, child_ctx.source) {
@@ -1136,6 +1142,9 @@ pub fn matches_plain_mana_filter(
     if filter.not_from_hand && from_zone == Zone::Hand {
         return false;
     }
+    if filter.not_owned && obj.owner == ctx.controller {
+        return false;
+    }
     let rare = state.rare(id);
     if filter.kicked {
         // Said before anything is paid (CR 601.2b).
@@ -1195,6 +1204,12 @@ pub fn matches_plain_mana_filter(
         return false;
     }
 
+    if filter.of_chosen_color {
+        let chosen = ctx.source.and_then(|s| state.rare(s)?.chosen_color);
+        if chosen.is_none_or(|c| !chars.colors().intersects(c)) {
+            return false;
+        }
+    }
     let color_cnt = (chars.colors() & ColorMask::ALL_COLORS).color_count();
     if let Some(want_mc) = filter.multicolored
         && (color_cnt >= 2) != want_mc
@@ -2218,7 +2233,11 @@ fn matches_object_predicate(
                 .record_read(DirtyMask::COMBAT | DirtyMask::TURN_HISTORY);
             false
         }
-        ObjectPredicate::GreatestStatAmongControlled { stat, scope_types } => {
+        ObjectPredicate::GreatestStatAmongControlled {
+            stat,
+            scope_types,
+            everybody,
+        } => {
             let Some(obj_val) = read_object_stat(state, id, *stat, ctx) else {
                 return false;
             };
@@ -2226,8 +2245,8 @@ fn matches_object_predicate(
             let theirs = state.object(id).map_or(ctx.controller, |o| o.controller);
             let max_val = state
                 .players()
-                .get(usize::from(theirs.0))
-                .into_iter()
+                .iter()
+                .filter(|p| p.id == theirs || (*everybody && !p.lost))
                 .flat_map(|p| p.battlefield.iter().copied())
                 .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
                 .filter(|&pid| {
@@ -2289,6 +2308,10 @@ fn matches_object_predicate(
         ObjectPredicate::MostVotes => ctx.done.has_most_votes(id),
         ObjectPredicate::NotYetChosenInStep => !ctx.step_acted_ids.contains(&id),
         ObjectPredicate::CrewedSourceThisTurn => crewed_it(state, id, ctx.source),
+        ObjectPredicate::ThisTurn { did, not } => {
+            ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            did.iter().any(|did| did_it(state, id, *did, ctx)) != *not
+        }
         ObjectPredicate::AnyOf { filters } => filters
             .iter()
             .any(|sub| matches_object_filter(state, id, sub, ctx)),
@@ -2414,6 +2437,27 @@ fn shares_creature_type_with_commander(
         }
     }
     false
+}
+
+fn did_it(state: &GameState, id: ObjectId, did: ThisTurn, ctx: &EvalContext<'_>) -> bool {
+    let turn = state.turn_history();
+    let hit = |you: Option<PlayerId>| {
+        let mut players = turn.damage_dealt_to_players_this_turn.iter();
+        players
+            .any(|(source, player, ..)| *source == Some(id) && you.is_none_or(|you| you == *player))
+    };
+    match did {
+        ThisTurn::Attacked => turn
+            .creatures_attacked_this_turn
+            .iter()
+            .any(|(_, attacker)| *attacker == id),
+        ThisTurn::Blocked => turn.blocks_this_turn.iter().any(|(by, _)| *by == id),
+        ThisTurn::WasBlocked => turn.blocks_this_turn.iter().any(|(_, it)| *it == id),
+        ThisTurn::DealtDamage => {
+            hit(None) || turn.damaged_by_this_turn.iter().any(|(by, _)| *by == id)
+        }
+        ThisTurn::DealtDamageToYou => hit(Some(ctx.controller)),
+    }
 }
 
 fn crewed_it(state: &GameState, creature: ObjectId, it: Option<ObjectId>) -> bool {

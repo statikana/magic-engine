@@ -6,9 +6,12 @@ mod copied;
 mod distribute;
 mod each;
 mod exchange;
+mod extra_phase;
 mod for_a_while;
+mod mana_for;
 mod milled;
 mod own_cards;
+mod said_otherwise;
 mod until;
 mod villainous;
 
@@ -1612,7 +1615,7 @@ fn parse_amount_str(
     None
 }
 
-fn parse_condition_str(
+pub(super) fn parse_condition_str(
     s: &str,
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
@@ -1642,6 +1645,10 @@ fn parse_condition_str(
     if let Some(c) = super::votes::condition(body, &ctx.vote_words) {
         return Some(c);
     }
+    if let Some(c) = super::happened::condition(body, ctx) {
+        return Some(c);
+    }
+    ctx.interner.rollback(cp);
     if let Some(c) = super::rolls::condition(body, &mut |t| parse_amount_str(t, ctx, scope)) {
         return Some(c);
     }
@@ -1945,6 +1952,13 @@ fn parse_mana_pip_sequence(s: &str) -> Option<Vec<ManaColor>> {
     if t.is_empty() {
         return None;
     }
+    // "Six {G}".
+    if let Some((n, one)) = t.split_once(' ')
+        && let Some(n) = super::value::parse_small_number(n).filter(|n| *n > 1)
+        && let Some(&[one]) = parse_mana_pip_sequence(one).as_deref()
+    {
+        return Some(vec![one; n as usize]);
+    }
     let bytes = t.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
@@ -1985,7 +1999,8 @@ fn parse_color_list_str(s: &str) -> ColorMask {
 }
 
 fn parse_keyword_list_ids(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<SmallVec<[KeywordId; 2]>> {
-    let cleaned = raw.trim().replace(", and ", ", ").replace(" and ", ", ");
+    let cleaned = super::shielded::said_each_time(raw.trim());
+    let cleaned = cleaned.replace(", and ", ", ").replace(" and ", ", ");
     let mut out = SmallVec::new();
     for part in cleaned.split(',') {
         let kw = trim_trailing_period(part).trim();
@@ -2013,6 +2028,9 @@ fn is_grantable_or_wave_keyword(kw: &str) -> bool {
     // Parameterized keywords: "annihilator N", "firebending N", "crew N", "ward {N}", "protection from ..."
     if starts_with_word_ci(&low, "protection from ") {
         return true;
+    }
+    if let Some(from) = low.strip_prefix("hexproof from ") {
+        return parse_color_word(from).is_some();
     }
     for prefix in [
         "annihilator ",
@@ -3300,10 +3318,9 @@ fn parse_mana_spending_restriction_full(
             })),
         ));
     }
-    if let Some(spec) = parse_mana_spending_restriction(t, ctx) {
-        return Some((None, Some(Box::new(spec))));
-    }
-    None
+    let spec = parse_mana_spending_restriction(t, ctx);
+    let spec = spec.or_else(|| mana_for::only_for(t, ctx))?;
+    Some((None, Some(Box::new(spec))))
 }
 
 fn parse_add_mana_sentence(
@@ -3680,6 +3697,15 @@ fn parse_add_mana_core(
             false,
         );
         return true;
+    }
+
+    if let Some(rest) = strip_prefix_word_ci(body_main, "one mana of any color") {
+        let made = mana_for::any_color_of(rest, ctx, state);
+        if let Some(production) = made {
+            let one = Some(Amount::Const { n: 1 });
+            state.push_step(make_mana_step(production, one), false);
+            return true;
+        }
     }
 
     // Variant: OrChosenColor — "{G} or one mana of the chosen color"
@@ -5623,7 +5649,8 @@ fn parse_wave_condition_str(
                         types_any: CardTypeMask::CREATURE,
                         extra: vec![ObjectPredicate::GreatestStatAmongControlled {
                             stat,
-                            scope_types: CardTypeMask::empty(),
+                            scope_types: CardTypeMask::CREATURE,
+                            everybody: true,
                         }],
                         ..Default::default()
                     }),
@@ -5747,6 +5774,26 @@ fn parse_wave_condition_str(
                 any: false,
             });
         }
+        if let Some(what) = is_what(body) {
+            let cp = ctx.interner.checkpoint();
+            let what = format!("{what} spell");
+            let toks = tokenize(&what, 0);
+            let opts = FilterOpts {
+                allow_plural_and_disjunction: true,
+                ..Default::default()
+            };
+            if let Some((mut f, used)) = parse_object_filter(&toks, ctx, opts, scope)
+                && used == toks.len()
+            {
+                f.zones = ZoneMask::empty();
+                return Some(Condition::MatchesFilter {
+                    target: Some(it::meant(scope, Word::It)),
+                    filter: Box::new(f),
+                    any: false,
+                });
+            }
+            ctx.interner.rollback(cp);
+        }
         if let Some(after_it) = strip_prefix_word_ci(body, "it's a")
             .or_else(|| strip_prefix_word_ci(body, "it's an"))
             .or_else(|| strip_prefix_word_ci(body, "it is a"))
@@ -5779,6 +5826,36 @@ fn parse_wave_condition_str(
         }
         None
     }
+}
+
+/// "It's blue", "that creature was blue or black": the "blue or black".
+fn is_what(body: &str) -> Option<&str> {
+    let what = ["it's", "it is", "it was"]
+        .iter()
+        .find_map(|it| strip_prefix_word_ci(body, it))
+        .or_else(|| {
+            let (thing, what) = strip_prefix_word_ci(body, "that")?.split_once(' ')?;
+            let known = ["creature", "permanent", "land", "card", "target", "spell"];
+            known.iter().find(|k| eq_ci(k, thing))?;
+            strip_prefix_word_ci(what, "is").or_else(|| strip_prefix_word_ci(what, "was"))
+        })?;
+    const LOOKS: [&str; 12] = [
+        "white",
+        "blue",
+        "black",
+        "red",
+        "green",
+        "colorless",
+        "multicolored",
+        "monocolored",
+        "legendary",
+        "equipped",
+        "enchanted",
+        "blocking",
+    ];
+    let mut words = what.split([' ', ',']).filter(|w| !w.is_empty());
+    let all = words.all(|w| LOOKS.iter().any(|l| eq_ci(l, w)) || eq_ci(w, "or"));
+    all.then_some(what)
 }
 
 fn substitute_defined_x_in_amount(amt: &mut Amount, x_amt: &Amount) {
@@ -5897,16 +5974,19 @@ fn is_about_a_player(t: &TriggerDef) -> bool {
 }
 
 /// The condition with what a step will be about in place of the name that step gives it.
-fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition {
+fn about_the_same<T>(what: T, name: &str, subject: &Selector) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
     let of = match subject {
         Selector::Target { index } => Ref::Target { index: *index },
         Selector::SelfObj => Ref::SelfObj,
         Selector::EventObject => Ref::EventObject,
         Selector::AttachedTo => Ref::AttachedTo,
-        _ => return cond,
+        _ => return what,
     };
     let named = Ref::Binding { name: name.into() };
-    instead_of(&cond, &named, &of).unwrap_or(cond)
+    instead_of(&what, &named, &of).unwrap_or(what)
 }
 
 /// The same with one thing in place of another everywhere.
@@ -9876,6 +9956,7 @@ fn parse_sacrifice_clause(
                     {
                         greatest_pred = Some(ObjectPredicate::GreatestStatAmongControlled {
                             stat,
+                            everybody: false,
                             scope_types: sf.types_any,
                         });
                         sac_body = lhs;
@@ -14326,6 +14407,16 @@ fn parse_damage_or_object_predicate(
             for pos in to_positions.into_iter().rev() {
                 let amt_s = after_eq[..pos].trim();
                 let recip_s = after_eq[pos + 4..].trim();
+                // "To each other creature and each opponent".
+                let too = |players: &str, relation| {
+                    let rest = strip_suffix_word_ci(recip_s, players)?;
+                    let each = starts_with_word_ci(rest, "each");
+                    each.then_some((rest, Some(PlayerFilter { relation })))
+                };
+                let (recip_s, also_players) =
+                    too("and each opponent", PlayerRelation::EachOpponent)
+                        .or_else(|| too("and each player", PlayerRelation::EachPlayer))
+                        .unwrap_or((recip_s, None));
                 let mark_try = state.mark(ctx);
                 if (eq_ci(
                     recip_s,
@@ -14340,19 +14431,20 @@ fn parse_damage_or_object_predicate(
                     })
                 ) && let Some(amt) = parse_amount_str(amt_s, ctx, state)
                 {
-                    matched = Some((amt, Selector::None, Some(PlayerRef::ChosenOpponent)));
+                    let who = Some(PlayerRef::ChosenOpponent);
+                    matched = Some((amt, Selector::None, who, None));
                     break;
                 }
                 state.rollback(mark_try.clone(), ctx);
                 if let Some(amt) = parse_amount_str(amt_s, ctx, state)
                     && let Some(recip_sel) = parse_any_recipient_selector(recip_s, ctx, state)
                 {
-                    matched = Some((amt, recip_sel, None));
+                    matched = Some((amt, recip_sel, None, also_players));
                     break;
                 }
                 state.rollback(mark_try, ctx);
             }
-            if let Some((amt, recip_sel, or_pw)) = matched {
+            if let Some((amt, recip_sel, or_pw, also_players)) = matched {
                 let src_ref = match &src_sel {
                     Selector::Target { index } => Some(Ref::Target { index: *index }),
                     Selector::Binding { name } => Some(Ref::Binding { name: name.clone() }),
@@ -14368,7 +14460,7 @@ fn parse_damage_or_object_predicate(
                         } else {
                             Some(Box::new(src_sel))
                         },
-                        also_players: None,
+                        also_players,
                         divided: false,
                         excess_to_controller: false,
                         excess_to_controller_if_trample: false,
@@ -14987,6 +15079,75 @@ fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// "Gets +2/+0 and gains all creature types until end of turn": that without the creature types, and
+/// whether it gains them all or loses them all.
+fn creature_types_apart(pred: &str) -> Option<(String, bool)> {
+    let said = [
+        (" with all creature types", true),
+        (" and all creature types", true),
+        (", gains all creature types, and", true),
+        (" and gains all creature types", true),
+        (" and gain all creature types", true),
+        (" and loses all creature types", false),
+        (" and lose all creature types", false),
+        ("gains all creature types", true),
+        ("gain all creature types", true),
+        ("loses all creature types", false),
+        ("lose all creature types", false),
+    ];
+    let quote = pred.find(['"', '“']).unwrap_or(pred.len());
+    said.iter().find_map(|(words, all)| {
+        let at = find_word_ci(&pred[..quote], words)?;
+        // What isn't joined to anything has to be all there is.
+        if !words.starts_with([' ', ',']) && at != 0 {
+            return None;
+        }
+        let and = if words.ends_with(", and") { " and" } else { "" };
+        let rest = format!("{}{and}{}", &pred[..at], &pred[at + words.len()..]);
+        Some((rest.trim().to_string(), *all))
+    })
+}
+
+fn types_and_the_rest(
+    subj: Selector,
+    rest: &str,
+    all: bool,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let (says, how_long) = parse_duration_suffix(rest);
+    let mark = state.mark(ctx);
+    if !says.is_empty() && !parse_object_predicate_tail(subj.clone(), rest, span, ctx, state) {
+        state.rollback(mark, ctx);
+        return false;
+    }
+    // "It's still a land" is said of the last step.
+    if all
+        && let Some(step) = state.steps.last_mut()
+        && !says.is_empty()
+        && step.subject == subj
+        && let EffectOp::Animate {
+            all_creature_types, ..
+        } = &mut step.op
+    {
+        *all_creature_types = true;
+        return true;
+    }
+    let mut op = make_empty_animate(how_long.unwrap_or(Duration::Permanent));
+    if let EffectOp::Animate {
+        all_creature_types,
+        set_subtypes,
+        ..
+    } = &mut op
+    {
+        *all_creature_types = all;
+        *set_subtypes = (!all).then(SmallVec::new);
+    }
+    state.push_step(make_step(op, subj, span), true);
+    true
+}
+
 fn parse_object_predicate_tail(
     subj: Selector,
     pred: &str,
@@ -15020,6 +15181,9 @@ fn parse_object_predicate_tail(
             }
         }
     };
+    if let Some((rest, all)) = creature_types_apart(pred) {
+        return types_and_the_rest(subj, &rest, all, span, ctx, state);
+    }
     let (body_no_dur, dur_opt) = parse_duration_suffix(pred_body);
     let dur = dur_opt.or(Some(Duration::EndOfTurn));
 
@@ -15597,6 +15761,7 @@ fn parse_object_predicate_tail(
                     choose_basic_land_type: false,
                     choose_color: None,
                     as_it_enters: false,
+                    all_creature_types: false,
                 },
                 subj,
                 span,
@@ -16071,6 +16236,7 @@ fn parse_object_predicate_tail(
                     choose_basic_land_type: false,
                     choose_color: None,
                     as_it_enters,
+                    all_creature_types: false,
                 },
                 subj,
                 span,
@@ -16148,6 +16314,7 @@ fn parse_object_predicate_tail(
                             choose_color: None,
                             as_it_enters: says_what_it_is(body_no_dur)
                                 && put_there(&state.steps, &subj),
+                            all_creature_types: false,
                         },
                         subj,
                         span,
@@ -16330,6 +16497,7 @@ fn parse_object_predicate_tail(
                         choose_basic_land_type: false,
                         choose_color: None,
                         as_it_enters,
+                        all_creature_types: false,
                     },
                     subj,
                     span,
@@ -16383,6 +16551,7 @@ fn parse_object_predicate_tail(
                         choose_basic_land_type: false,
                         choose_color: None,
                         as_it_enters: false,
+                        all_creature_types: false,
                     },
                     subj,
                     span,
@@ -18475,43 +18644,50 @@ fn parse_prefixed_or_conditional_clause(
     if let Some(dur) = dur_pre {
         let before = state.steps.len();
         let mark = state.mark(ctx);
-        let parsed_dur_body = parse_clauses_into(rest_dur, span.start, ctx, state) || {
-            state.rollback(mark.clone(), ctx);
-            if rest_dur.contains(',') {
-                let mut segs: Vec<&str> = Vec::new();
-                let mut start = 0usize;
-                let mut depth = 0usize;
-                for (idx, ch) in rest_dur.char_indices() {
-                    match ch {
-                        '(' => depth += 1,
-                        ')' => depth = depth.saturating_sub(1),
-                        ',' if depth == 0 => {
-                            let s = rest_dur[start..idx].trim();
-                            if !s.is_empty() {
-                                segs.push(s);
-                            }
-                            start = idx + 1;
-                        }
-                        _ => {}
-                    }
-                }
-                let last = rest_dur[start..].trim();
-                if !last.is_empty() {
-                    segs.push(last);
-                }
-                segs.len() >= 2
-                    && segs.iter().enumerate().all(|(i, s)| {
-                        let seg = if i > 0 {
-                            strip_prefix_word_ci(s, "and").unwrap_or(s)
-                        } else {
-                            *s
-                        };
-                        parse_core_imperative(seg, span, ctx, state)
-                    })
-            } else {
-                false
+        // "Creatures you control have base power and toughness 3/3 and gain flying" is one thing.
+        let parsed_dur_body = parse_clauses_into(rest_dur, span.start, ctx, state)
+            || {
+                state.rollback(mark.clone(), ctx);
+                contains_word_ci(rest_dur, "base power and toughness")
+                    && parse_core_imperative(rest_dur, span, ctx, state)
             }
-        };
+            || {
+                state.rollback(mark.clone(), ctx);
+                if rest_dur.contains(',') {
+                    let mut segs: Vec<&str> = Vec::new();
+                    let mut start = 0usize;
+                    let mut depth = 0usize;
+                    for (idx, ch) in rest_dur.char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' => depth = depth.saturating_sub(1),
+                            ',' if depth == 0 => {
+                                let s = rest_dur[start..idx].trim();
+                                if !s.is_empty() {
+                                    segs.push(s);
+                                }
+                                start = idx + 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let last = rest_dur[start..].trim();
+                    if !last.is_empty() {
+                        segs.push(last);
+                    }
+                    segs.len() >= 2
+                        && segs.iter().enumerate().all(|(i, s)| {
+                            let seg = if i > 0 {
+                                strip_prefix_word_ci(s, "and").unwrap_or(s)
+                            } else {
+                                *s
+                            };
+                            parse_core_imperative(seg, span, ctx, state)
+                        })
+                } else {
+                    false
+                }
+            };
         // Cast now isn't cast later.
         let now = |s: &EffectStep| matches!(s.op, EffectOp::CastFree { .. });
         let parsed_dur_body = parsed_dur_body && !state.steps[before..].iter().any(now);
@@ -20726,7 +20902,17 @@ fn try_complete_pending_dig(
     }
 
     // "Destroy target nonblack creature and target land. They can't be regenerated": both.
-    let both = eq_ci(clean, "they can't be regenerated");
+    let both = eq_ci(clean, "they can't be regenerated")
+        || [
+            "a creature",
+            "a permanent",
+            "a land",
+            "creatures",
+            "permanents",
+        ]
+        .iter()
+        .filter_map(|what| strip_prefix_word_ci(clean, what))
+        .any(|rest| eq_ci(rest, "destroyed this way can't be regenerated"));
     if both || eq_ci(clean, "it can't be regenerated") {
         let mut any = false;
         for step in state.steps.iter_mut().rev() {
@@ -21303,23 +21489,10 @@ fn parse_wave10_11_sentence(
     }
 
     // 3. ExtraCombatPhase / SkipCombatPhase / SkipTurn / EndTurn
-    if eq_ci(
-        t,
-        "after this main phase, there is an additional combat phase",
-    ) || eq_ci(t, "after this phase, there is an additional combat phase")
-        || eq_ci(t, "there is an additional combat phase after this one")
-        || eq_ci(t, "there is an additional combat phase after this phase")
-        || eq_ci(t, "there's an additional combat phase after this phase")
-        || eq_ci(t, "there's an additional combat phase after this one")
-        || eq_ci(
-            t,
-            "after this main phase, there's an additional combat phase",
-        )
-    {
-        state.push_step(
-            make_step(EffectOp::ExtraCombatPhase, Selector::None, span),
-            false,
-        );
+    if let Some((op, n)) = extra_phase::reads(t) {
+        let mut step = make_step(op, Selector::None, span);
+        step.amount = n.map(|n| Box::new(Amount::Const { n }));
+        state.push_step(step, false);
         return true;
     }
     if eq_ci(t, "the player whose turn it is may end the turn") {
@@ -22542,11 +22715,18 @@ fn parse_wave10_11_sentence(
     }
 
     // 11. RedirectTargets
-    if let Some(rest_raw) = strip_prefix_word_ci(t, "you may change the target of")
-        .map(|r| (r, true))
-        .or_else(|| strip_prefix_word_ci(t, "change the target of").map(|r| (r, false)))
-    {
-        let (rest, is_opt) = rest_raw;
+    let changes = |t| {
+        let the = strip_prefix_word_ci(t, "change the target of");
+        let the = the.map(|r| (r, RedirectMode::ChangeSingleTarget));
+        // CR 115.7b
+        the.or_else(|| {
+            let one = strip_prefix_word_ci(t, "change a target of")?;
+            Some((one, RedirectMode::ChangeOneTarget))
+        })
+    };
+    let optional = strip_prefix_word_ci(t, "you may");
+    if let Some((rest, mode)) = changes(optional.unwrap_or(t)) {
+        let is_opt = optional.is_some();
         let rest_trimmed = trim_trailing_period(rest).trim();
         let (tgt_part, force_self) = if let Some(p) = strip_suffix_word_ci(rest_trimmed, "to ~")
             .or_else(|| strip_suffix_word_ci(rest_trimmed, "to this creature"))
@@ -22566,7 +22746,7 @@ fn parse_wave10_11_sentence(
             let mut st = make_step(
                 EffectOp::RedirectTargets {
                     spec: RedirectTargetsSpec {
-                        mode: RedirectMode::ChangeSingleTarget,
+                        mode,
                         force_target_self: force_self,
                     },
                 },
@@ -24390,75 +24570,29 @@ fn parse_extra_precon_ops(
         }
     }
 
-    // Surge of Salvation: "You and permanents you control gain hexproof [until end of turn]"
+    // "You and permanents you control gain hexproof until end of turn".
+    if let (body, Some(duration)) = parse_duration_suffix(t)
+        && let Some(at) = find_word_ci(body, " gain ")
+        && let Some((relation, too)) = super::shielded::who(&body[..at])
+        && let keywords = &body[at + " gain ".len()..]
+        && let Some(rules) = super::shielded::rules(keywords)
     {
-        let (body, dur) = parse_duration_suffix(t);
-        if let Some(kw_raw) = strip_prefix_word_ci(body, "you and permanents you control gain")
-            && let Some(kws) = parse_keyword_list_ids(kw_raw, ctx)
-            && kws.len() == 1
-            && eq_ci(kw_raw, "hexproof")
-        {
-            let eff_dur = dur.or(Some(Duration::EndOfTurn));
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::Hexproof],
-                        duration: eff_dur,
-                        extra_land_plays: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::None,
-                    span,
-                ),
-                false,
-            );
-            state.push_step(
-                make_step(
-                    EffectOp::Grant {
-                        keywords: kws,
-                        remove_keywords: SmallVec::new(),
-                        cant_have_or_gain: false,
-                        duration: eff_dur,
-                        granted_ability_texts: Vec::new(),
-                        choose_keyword_options: SmallVec::new(),
-                        choose_lose_keyword_options: SmallVec::new(),
-                        protection_color: None,
-                        remove_all_abilities: false,
-                        can_attack_no_defender: false,
-                        must_attack_this_turn: false,
-                        must_be_blocked_this_turn: false,
-                        must_block_this_turn: false,
-                        must_block_self_this_turn: false,
-                        cant_block_self_this_turn: false,
-                        cant_be_blocked_by_opponents_creatures: false,
-                        assigns_no_combat_damage_this_turn: false,
-                        grant_suspend_if_missing: false,
-                        exile_resolving_spell_to_linked: false,
-                        grant_trigger_spell_sunburst: false,
-                        pay_any_mana_for_damage: None,
-                        pay_up_to_life_gained_mana_to_draw: false,
-                        gambit_combat_directive: false,
-                    },
-                    Selector::All {
-                        filter: Box::new(ObjectFilter {
-                            zones: ZoneMask::BATTLEFIELD,
-                            controller: Some(RelativeControl::You),
-                            ..Default::default()
-                        }),
-                    },
-                    span,
-                ),
-                false,
-            );
-            return true;
+        let mark = state.mark(ctx);
+        for rule in rules {
+            let filter = PlayerFilter { relation };
+            push_rule(rule, Selector::Player { filter }, duration, span, state);
         }
+        let predicate = &t[at..];
+        let done = too.is_none_or(|too| {
+            parse_object_selector(too, ZoneMask::BATTLEFIELD, ctx, state).is_some_and(|what| {
+                let what = what.into_selector();
+                parse_object_predicate_tail(what, predicate.trim(), span, ctx, state)
+            })
+        });
+        if !done {
+            state.rollback(mark, ctx);
+        }
+        return done;
     }
 
     // Reverse Damage: "The next time a source of your choice would deal damage to you this turn, prevent that damage"
@@ -25029,6 +25163,7 @@ fn make_empty_animate(duration: Duration) -> EffectOp {
         choose_basic_land_type: false,
         choose_color: None,
         as_it_enters: false,
+        all_creature_types: false,
     }
 }
 
@@ -26080,6 +26215,8 @@ fn parse_sentences_into(
     let sentences = apart.as_deref().unwrap_or(sentences);
     let said = no_end(sentences);
     let sentences = said.as_deref().unwrap_or(sentences);
+    let other_words = said_otherwise::made_plain(sentences);
+    let sentences = other_words.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
     let rounded = each::made_plain(sentences);
@@ -26414,6 +26551,7 @@ fn parse_sentences_into(
                                 greatest_pred =
                                     Some(ObjectPredicate::GreatestStatAmongControlled {
                                         stat,
+                                        everybody: false,
                                         scope_types: sf.types_any,
                                     });
                                 obj_part = lhs;
@@ -27697,7 +27835,12 @@ fn parse_sentences_into(
                     state.rollback(mark_inst.clone(), ctx);
                     parse_clauses_into(body_no_instead, sent.span.start, ctx, state)
                 };
-                if parsed_alt && state.steps.len() > prev_s_end {
+                // "Instead return those cards", and what came just before is about this one card.
+                let those = contains_word_ci(body_no_instead, "those")
+                    && state.steps[prev_s_start..prev_s_end]
+                        .iter()
+                        .all(|s| s.subject == Selector::SelfObj);
+                if parsed_alt && !those && state.steps.len() > prev_s_end {
                     let fold_amt_pair: Option<(Box<Amount>, Box<Amount>)> =
                         if is_single_copy_or_token && state.steps.len() == prev_s_end + 1 {
                             let ops = (&state.steps[prev_s_start].op, &state.steps[prev_s_end].op);
@@ -27782,6 +27925,14 @@ fn parse_sentences_into(
                             st.subject = of.subject.clone();
                         }
                     }
+                    let mut cond = cond;
+                    for of in first.iter() {
+                        let Some(name) = &of.bind_as else { continue };
+                        cond = about_the_same(cond, name, &of.subject);
+                        for st in alt.iter_mut() {
+                            *st = about_the_same(st.clone(), name, &of.subject);
+                        }
+                    }
                     // "You may put it on top instead": when you don't, the first half happens.
                     if let ([first], [alt]) = (first, alt)
                         && let Some(may) = &alt.optional
@@ -27793,11 +27944,6 @@ fn parse_sentences_into(
                         if matches!(alt.subject, Selector::Binding { .. }) {
                             alt.subject = first.subject.clone();
                         }
-                        // "If that creature is attacking": nothing has called it that so far.
-                        let cond = match &first.bind_as {
-                            Some(name) => about_the_same(cond, name, &first.subject),
-                            None => cond,
-                        };
                         attach_gate_condition(&mut alt.gate, cond);
                         first.gate = Some(StepGate::IfPrecedingDeclined {
                             step_index: prev_s_start as u16,
@@ -28798,6 +28944,7 @@ fn mana_step_complete_impl(step: &EffectStep) -> bool {
             ManaProduction::OrChosenColor { colors } => !colors.is_empty(),
             ManaProduction::WithChosenColor { colors } => !colors.is_empty(),
             ManaProduction::FromExiledColors
+            | ManaProduction::AnyColorAmong { .. }
             | ManaProduction::PerColorControlled
             | ManaProduction::LandProducedTypes
             | ManaProduction::ChosenColorAmount { .. }

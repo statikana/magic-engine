@@ -4860,8 +4860,7 @@ fn parse_self_cost_condition_tokens(
         return Some(cond);
     }
     ctx.interner.rollback(cp);
-
-    None
+    crate::parser::effect::parse_condition_str(raw, ctx, &mut NullScope)
 }
 
 fn strip_ability_word_prefix(s: &str) -> &str {
@@ -7971,9 +7970,8 @@ pub fn parse_mana_spending_restriction(
     {
         return Some(ManaSpendingRestriction {
             allow_abilities: Some(AllowAbilitiesRestriction {
-                any_ability: false,
-                source_filter: None,
                 foretell: true,
+                ..Default::default()
             }),
             ..Default::default()
         });
@@ -8111,9 +8109,8 @@ pub fn parse_mana_spending_restriction(
                                 ..Default::default()
                             }),
                             allow_abilities: Some(AllowAbilitiesRestriction {
-                                any_ability: false,
                                 source_filter: Some(ab_pmf),
-                                foretell: false,
+                                ..Default::default()
                             }),
                             ..Default::default()
                         });

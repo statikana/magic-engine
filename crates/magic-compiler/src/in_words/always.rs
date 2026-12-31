@@ -742,6 +742,12 @@ impl Words<'_> {
                 "creatures can't attack unless their controller pays".to_string() + &rest_of(r, "")
             }
             RuleMod::PlayerHexproof => "has hexproof".into(),
+            RuleMod::PlayerHexproofFrom { colors: from } => {
+                format!("has hexproof from {}", list(&colors(*from), "and"))
+            }
+            RuleMod::LosesTwiceTheLife => {
+                "loses twice that much life whenever they would lose life".into()
+            }
             RuleMod::PlayerShroud => "has shroud".into(),
             RuleMod::SpellsCantBeCountered { filter } => {
                 format!("{} they control can't be countered", spells(filter))
