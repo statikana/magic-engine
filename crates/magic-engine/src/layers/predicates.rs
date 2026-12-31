@@ -1049,7 +1049,12 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::LeastStatAmong { filter, .. }
         | Amount::TotalStatAmong { filter, .. }
         | Amount::GreatestStatAmongControlledAsCast { filter, .. }
+        | Amount::CreatureTypesAmong { filter }
         | Amount::GreatestControlledCount { filter } => dirty_mask_for_filter(filter),
+        Amount::EnteredThisTurn { filter } | Amount::DiedThisTurn { filter } => {
+            DirtyMask::TOPOLOGY | DirtyMask::TURN_HISTORY | dirty_mask_for_filter(filter)
+        }
+        Amount::OpponentsLike { like } => DirtyMask::PLAYER_STATE | dirty_mask_for_condition(like),
 
         Amount::GreatestBaseToughnessControlled { filter }
         | Amount::DistinctNamesControlled { filter }
@@ -1071,7 +1076,6 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::Domain { .. }
         | Amount::PartyCount { .. }
         | Amount::ColorsOfObject { .. }
-        | Amount::DistinctCreatureTypesControlled
         | Amount::DistinctLandNamesControlled
         | Amount::DistinctColorsAmongControlled
         | Amount::DistinctPowersControlled
@@ -1095,6 +1099,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::FractionalLifeLoss { .. } => DirtyMask::LIFE,
 
         Amount::LifeGainedThisTurn
+        | Amount::LifeLostThisTurn { .. }
         | Amount::OpponentsLifeLostThisTurn
         | Amount::PlayersLostLifeThisTurnCount => DirtyMask::LIFE | DirtyMask::TURN_HISTORY,
 
@@ -1138,6 +1143,8 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TokensCreatedThisTurn { .. }
         | Amount::CardsPutIntoGraveyardFromHandOrLibraryThisTurn { .. }
         | Amount::SacrificedPermsThisTurn
+        | Amount::CardsDrawnThisTurn { .. }
+        | Amount::OpponentsAttackedThisTurn
         | Amount::GreatestOpponentCardsDrawnThisTurn => {
             DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS
         }

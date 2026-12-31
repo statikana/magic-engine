@@ -15196,6 +15196,12 @@ fn parse_object_predicate_tail(
         if let Some(each_pos) = find_word_ci(after_gets, " for each ") {
             let left_raw = after_gets[..each_pos].trim();
             let each_raw = after_gets[each_pos + " for each ".len()..].trim();
+            // "Target creature gets +2/+2 for each of its colors".
+            if let Selector::Target { index } = &subj
+                && (contains_word_ci(each_raw, "its") || contains_word_ci(each_raw, "it"))
+            {
+                state.set_last(Some((Ref::Target { index: *index }, state.steps.len())));
+            }
             let (pt_side, dur_each) = parse_duration_suffix(left_raw);
             let final_dur = dur_opt.or(dur_each).or(Some(Duration::EndOfTurn));
             if let Some((pw_raw, tg_raw)) = parse_pt_pair(pt_side)

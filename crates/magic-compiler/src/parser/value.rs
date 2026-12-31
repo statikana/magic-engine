@@ -778,6 +778,10 @@ fn parse_amount_term(
     // "the number of ..." / "for each ..."
     if cur.eat_words(&["the", "number", "of"]) {
         let cp = ctx.interner.checkpoint();
+        if let Some((amt, used)) = super::counted::counted(&tokens[cur.pos()..], ctx, scope) {
+            return Some((amt, cur.pos() + used));
+        }
+        ctx.interner.rollback(cp);
         if let Some((amt, used)) = parse_the_number_of(&tokens[cur.pos()..], ctx, scope) {
             return Some((amt, cur.pos() + used));
         }
@@ -800,7 +804,29 @@ fn parse_amount_term(
         }
         ctx.interner.rollback(cp);
         scope.truncate_targets(tlen);
-        return None;
+        if let Some((amt, used)) = super::counted::counted(&tokens[cur.pos()..], ctx, scope) {
+            return Some((amt, cur.pos() + used));
+        }
+        ctx.interner.rollback(cp);
+        scope.truncate_targets(tlen);
+        // "For each card type among cards in your graveyard": there it's said of all of them.
+        let mut all = tokens[cur.pos()..].to_vec();
+        let one = all.iter_mut().take(2).find_map(|t| {
+            let more = match t.raw {
+                "type" => "types",
+                "value" => "values",
+                _ => return None,
+            };
+            Some((t, more))
+        });
+        let (t, more) = one?;
+        *t = Token {
+            kind: TokenKind::Word(more),
+            raw: more,
+            span: t.span,
+        };
+        let (amt, used) = parse_the_number_of(&all, ctx, scope)?;
+        return Some((amt, cur.pos() + used));
     }
 
     // "the (sacrificed|revealed) (creature|permanent|...)'s (power|toughness|mana value)"

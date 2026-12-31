@@ -12,7 +12,7 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::{GrantedAbilityEntry, StaticGrantOrigin};
 use crate::state::{
     AttackerEntry, BlockerEntry, DirtyMask, EvaluatedObject, GameState, LkiSnapshot,
-    ReplacementGrantOrigin, arc_serde, opt_arc_serde,
+    ReplacementGrantOrigin, arc_serde, opt_arc_serde, vec_arc_serde,
 };
 
 /// A deterministic, sequence-numbered game event emitted during action resolution (CR 603.2).
@@ -525,6 +525,11 @@ pub struct TurnEventHistory {
     pub first_turn_of_game_done: bool,
     pub combat_phases_this_turn: u8,
     pub permanents_put_into_gy_from_bf_this_turn: u16,
+    /// Those, as they were.
+    #[serde(with = "vec_arc_serde")]
+    pub died_this_turn: Vec<Arc<LkiSnapshot>>,
+    /// Who attacked which player.
+    pub attacked_this_turn: SmallVec<[(PlayerId, PlayerId); 4]>,
     pub put_into_graveyard_from_non_battlefield_this_turn: Vec<ObjectId>,
     pub creatures_attacked_this_turn: Vec<(PlayerId, ObjectId)>,
     pub previous_turn_active_player: Option<PlayerId>,
@@ -644,6 +649,8 @@ impl TurnEventHistory {
         self.first_turn_of_game_done = true;
         self.combat_phases_this_turn = 0;
         self.permanents_put_into_gy_from_bf_this_turn = 0;
+        self.died_this_turn.clear();
+        self.attacked_this_turn.clear();
         self.put_into_graveyard_from_non_battlefield_this_turn
             .clear();
         self.creatures_attacked_this_turn.clear();
@@ -1121,6 +1128,7 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                     th.permanents_put_into_gy_from_bf_this_turn = th
                         .permanents_put_into_gy_from_bf_this_turn
                         .saturating_add(1);
+                    th.died_this_turn.extend(lki.clone());
                 }
                 let mut is_creature_death = false;
                 let mut is_nontoken = false;
@@ -1176,6 +1184,11 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             let th = state.turn_history_mut();
             for a in attackers {
                 th.creatures_attacked_this_turn.push((*player, a.attacker));
+                if let crate::action::AttackTarget::Player { id } = a.target
+                    && !th.attacked_this_turn.contains(&(*player, id))
+                {
+                    th.attacked_this_turn.push((*player, id));
+                }
             }
         }
         AtomicEventKind::LifeChange { player, delta } => {

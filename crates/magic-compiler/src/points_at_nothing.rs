@@ -388,7 +388,7 @@ fn outside_a_loop(v: &Value) -> bool {
         Value::String(s) => s == "eachLoopPlayer",
         Value::Array(a) => a.iter().any(outside_a_loop),
         Value::Object(m) => {
-            let loops = ["forEachPlayerLoop", "punisherChoice"];
+            let loops = ["forEachPlayerLoop", "punisherChoice", "opponentsLike"];
             let mut inside = m.iter().filter(|(k, _)| !loops.contains(&k.as_str()));
             inside.any(|(_, v)| outside_a_loop(v))
         }

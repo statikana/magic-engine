@@ -2236,7 +2236,10 @@ fn parse_trailing_qualifiers(
             filter.owner = Some(RelativeControl::You);
             continue;
         }
-        if cur.eat_words(&["in", "all", "graveyards"]) || cur.eat_words(&["in", "graveyards"]) {
+        if cur.eat_words(&["in", "all", "graveyards"])
+            || cur.eat_words(&["in", "each", "graveyard"])
+            || cur.eat_words(&["in", "graveyards"])
+        {
             add_explicit_zone(filter, ZoneMask::GRAVEYARD);
             filter.owner = Some(RelativeControl::All);
             continue;
@@ -3795,8 +3798,8 @@ pub fn parse_target_spec(
                 other_target,
                 divide_total: None,
                 with_single_target: false,
-                dynamic_count: None,
-                dynamic_up_to: false,
+                dynamic_count,
+                dynamic_up_to,
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,

@@ -1097,9 +1097,11 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::DistinctNamesCount { of }
         | Amount::TargetsMatchingCount { filter: of }
         | Amount::OpponentsControllingMoreCount { filter: of }
-        | Amount::OpponentsControllingFilterCount { filter: of } => {
-            remap_object_filter_ids(of, remapper)
-        }
+        | Amount::OpponentsControllingFilterCount { filter: of }
+        | Amount::CreatureTypesAmong { filter: of }
+        | Amount::EnteredThisTurn { filter: of }
+        | Amount::DiedThisTurn { filter: of } => remap_object_filter_ids(of, remapper),
+        Amount::OpponentsLike { like } => remap_condition_ids(like, remapper),
         Amount::CountersAmong { filter, counter } => {
             remap_object_filter_ids(filter, remapper)?;
             *counter = remapper.remap_counter(*counter)?;

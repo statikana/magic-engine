@@ -3124,38 +3124,16 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             mvs.len() as i32
         }
-        Amount::DistinctCreatureTypesControlled => {
-            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
+        Amount::CreatureTypesAmong { filter } => {
             let db = state.db();
             let mut seen: Vec<SubtypeId> = Vec::new();
             let mut has_changeling = false;
-            for p in state.players() {
-                if p.lost {
-                    continue;
-                }
-                for &id in &p.battlefield {
-                    let Some(obj) = state.object(id) else {
-                        continue;
-                    };
-                    if obj.is_phased_out()
-                        || effective_controller_for_object(state, id, &child_ctx)
-                            != Some(child_ctx.controller)
-                    {
-                        continue;
-                    }
-                    let (types, subtypes, all_ct) = object_types_subtypes(state, id, &child_ctx);
-                    if !types.contains(CardTypeMask::CREATURE) {
-                        continue;
-                    }
-                    if all_ct {
-                        has_changeling = true;
-                    }
-                    for sid in subtypes {
-                        if db.subtype_kind(sid).goes_with_creatures()
-                            && !seen.contains(&sid)
-                        {
-                            seen.push(sid);
-                        }
+            for id in find_objects(state, filter, &child_ctx) {
+                let (_, subtypes, all_ct) = object_types_subtypes(state, id, &child_ctx);
+                has_changeling |= all_ct;
+                for sid in subtypes {
+                    if db.subtype_kind(sid).goes_with_creatures() && !seen.contains(&sid) {
+                        seen.push(sid);
                     }
                 }
             }
@@ -3771,6 +3749,50 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let it = child_ctx.event_object.filter(|_| *before_it);
             let cast = spells_before(state, &child_ctx, theirs, filter.as_deref(), None, it);
             cast as i32
+        }
+        Amount::EnteredThisTurn { filter } => {
+            let you = |p| p == child_ctx.controller;
+            entered_this_turn(state, &child_ctx, you, filter) as i32
+        }
+        Amount::DiedThisTurn { filter } => {
+            child_ctx
+                .board
+                .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
+            let is = |was: &&Arc<LkiSnapshot>| {
+                crate::filter::matches_lki_filter(state, was, filter, &child_ctx)
+            };
+            state.turn_history().died_this_turn.iter().filter(is).count() as i32
+        }
+        Amount::OpponentsLike { like } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let them = |p: &&crate::state::PlayerState| !p.lost && p.id != child_ctx.controller;
+            let like = |p: &&crate::state::PlayerState| {
+                let one = EvalContext {
+                    each_loop_player: Some(p.id),
+                    ..child_ctx
+                };
+                evaluate_condition(state, like, &one)
+            };
+            state.players().iter().filter(them).filter(like).count() as i32
+        }
+        Amount::OpponentsAttackedThisTurn => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let all = state.turn_history().attacked_this_turn.iter();
+            all.filter(|(who, _)| *who == child_ctx.controller).count() as i32
+        }
+        Amount::CardsDrawnThisTurn { player } => {
+            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
+            let drawn = &state.turn_history().cards_drawn_this_turn;
+            let who = resolve_player_ref(state, player, &child_ctx);
+            who.map_or(0, |p| i32::from(TurnEventHistory::get_u16(drawn, p)))
+        }
+        Amount::LifeLostThisTurn { player } => {
+            child_ctx
+                .board
+                .record_read(DirtyMask::LIFE | DirtyMask::TURN_HISTORY);
+            let lost = &state.turn_history().life_lost_this_turn;
+            let who = resolve_player_ref(state, player, &child_ctx);
+            who.map_or(0, |p| TurnEventHistory::get_u32(lost, p) as i32)
         }
         Amount::CardsDiscardedThisTurn => {
             child_ctx
