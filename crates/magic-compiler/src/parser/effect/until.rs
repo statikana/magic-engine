@@ -124,6 +124,10 @@ pub(super) fn when_it_turned_up(
         return None;
     }
     let later = state.steps.split_off(at + 1);
+    // "That card", whatever was done with it since.
+    if let Some(name) = state.steps[at].bind_as.clone() {
+        state.set_last(Some((Ref::Binding { name }, at)));
+    }
     let when = ReflexiveEventFilter::WhenYouDo;
     let done = attach_reflexive_trigger(when, None, then.trim(), span, ctx, state);
     state.steps.extend(later);

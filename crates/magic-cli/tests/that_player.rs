@@ -88,3 +88,31 @@ fn only_that_players_can_be_the_other_target() {
     t.play(ME, "t_spell", vec![first, object(two)]);
     assert_eq!((t.count(THEM, "t_two"), t.count(THEM, "t_big")), (0, 1));
 }
+
+/// Whose size counts is known before anything is done to it.
+#[test]
+fn by_its_own_power() {
+    for (text, size) in [
+        (
+            "Put X +1/+1 counters on target creature, where X is that creature's power.",
+            10,
+        ),
+        (
+            "Target creature gets +X/+X until end of turn, where X is that creature's power.",
+            10,
+        ),
+        (
+            "Target creature gets +2/+2 until end of turn. If it's an Elf, instead it gets +3/+3 until end of turn.",
+            8,
+        ),
+        (
+            "Target creature gets +2/+2 until end of turn. If it's a Human, instead it gets +3/+3 until end of turn.",
+            7,
+        ),
+    ] {
+        let mut t = cast(text);
+        let big = t.on_table(THEM, "t_big").unwrap();
+        t.play(ME, "t_spell", vec![object(big)]);
+        assert_eq!(t.size(big), (size, size), "{text}");
+    }
+}

@@ -153,6 +153,18 @@ fn a_target_chosen_once_its_there() {
 }
 
 #[test]
+fn how_big_it_was_after_it_went_to_the_hand() {
+    let text = "Reveal cards from the top of your library until you reveal a creature card. Put that card into your hand and the rest on the bottom of your library in a random order. When you reveal a creature card this way, target opponent loses X life, where X is the mana value of that card.";
+    let mut t = cast(text, &["t_elf", "t_land"], vec![]);
+    let (life, hand) = (t.life(THEM), there(&t, Zone::Hand));
+    t.settle();
+    let target = TargetRef::Player { id: THEM };
+    t.drv.step(ME, Action::SelectTarget { target }).unwrap();
+    t.settle();
+    assert_eq!((t.life(THEM), there(&t, Zone::Hand)), (life - 1, hand + 1));
+}
+
+#[test]
 fn what_may_be_cast_later_stays_in_exile() {
     let text = "Exile cards from the top of your library until you exile a nonland card. Until end of turn, you may cast that card without paying its mana cost. Put each other card exiled this way on the bottom of your library in a random order.";
     let mut t = cast(text, &["t_life", "t_land", "t_land"], vec![]);
