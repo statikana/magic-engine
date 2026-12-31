@@ -2907,7 +2907,11 @@ pub fn parse_keyword_line(
                     .map(|c| c.raw.as_str())
                     .or(kd.param.as_deref())
                     .unwrap_or("");
-                let norm = normalize_keyword_cost_text(raw_c);
+                let mut norm = normalize_keyword_cost_text(raw_c);
+                // CR 702.188a
+                if kw_name == "web-slinging" {
+                    norm.push_str(", Return a tapped creature you control to its owner's hand");
+                }
                 let cp = {
                     let mut sub_ctx = ctx.with_normalized_text(&norm);
                     parse_cost_list(&norm, 0, &mut sub_ctx)

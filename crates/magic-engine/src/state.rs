@@ -384,6 +384,12 @@ pub enum AltCastKind {
     CommandZoneCast,
     ExternalPermission(u16),
     Surge,
+    Spectacle,
+    Prowl,
+    Freerunning,
+    WebSlinging,
+    Mayhem,
+    Retrace,
 }
 
 /// What a keyword let a player pay on top for this spell (CR 702.157, 702.175 and others).
@@ -439,6 +445,9 @@ pub struct RareObjectState {
     pub came_under_control_at: Option<u64>,
     pub goaded_by: SmallVec<[PlayerId; 2]>,
     pub playable_from_exile_by: Option<PlayableFromExileState>,
+    /// The turn it was discarded in, for the card it became.
+    #[serde(default)]
+    pub discarded_in: Option<u32>,
     pub used_loyalty_this_turn: bool,
     pub doesnt_untap_next_untap: bool,
     pub switched_pt_count: u8,
@@ -508,6 +517,7 @@ impl RareObjectState {
             && self.came_under_control_at.is_none()
             && self.goaded_by.is_empty()
             && self.playable_from_exile_by.is_none()
+            && self.discarded_in.is_none()
             && !self.used_loyalty_this_turn
             && !self.doesnt_untap_next_untap
             && self.switched_pt_count == 0
@@ -655,6 +665,7 @@ bitflags! {
         const CANT_ACTIVATE_ABILITIES      = 1 << 5;
         const ACTIVATE_AS_THOUGH_HASTE     = 1 << 6;
         const MAY_LOOK_AT_EXILED_WITH_SELF = 1 << 7;
+        const KEYWORDS_IN_GRAVEYARD        = 1 << 8;
     }
 }
 
@@ -678,6 +689,9 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
         }
         magic_ir::StaticBody::MayLookAtExiledWithSelf => {
             StaticPresenceFlags::MAY_LOOK_AT_EXILED_WITH_SELF
+        }
+        body if crate::keywords::for_the_graveyard(body).is_some() => {
+            StaticPresenceFlags::KEYWORDS_IN_GRAVEYARD
         }
         _ => StaticPresenceFlags::empty(),
     }

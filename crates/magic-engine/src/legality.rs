@@ -803,16 +803,12 @@ fn enumerate_cast_options_with_perms_cached(
                 ("emerge", AltCastKind::Emerge),
                 ("warp", AltCastKind::Warp),
                 ("surge", AltCastKind::Surge),
+                ("spectacle", AltCastKind::Spectacle),
+                ("prowl", AltCastKind::Prowl),
+                ("freerunning", AltCastKind::Freerunning),
+                ("web-slinging", AltCastKind::WebSlinging),
             ] {
-                let may = match kind {
-                    // CR 702.185a
-                    AltCastKind::Warp => zone == Zone::Hand,
-                    // CR 702.117a
-                    AltCastKind::Surge => state
-                        .player(player)
-                        .is_some_and(|p| p.spells_cast_this_turn > 0),
-                    _ => true,
-                };
+                let may = crate::prices::may_pay(state, player, zone, face, kind);
                 if !may {
                     continue;
                 }
@@ -920,19 +916,36 @@ fn enumerate_cast_options_with_perms_cached(
             ("encore", AltCastKind::Encore, 0u8),
             ("jump-start", AltCastKind::JumpStart, 0u8),
             ("harmonize", AltCastKind::Harmonize, 0u8),
+            ("mayhem", AltCastKind::Mayhem, 0u8),
+            ("retrace", AltCastKind::Retrace, 0u8),
         ] {
-            if let Some(kw) = find_keyword(f0, db, kw_name) {
-                // What jump-start costs is on top of the mana cost (CR 702.133a).
-                let cost_override = if kw_name == "jump-start" {
+            if kind == AltCastKind::Mayhem && !crate::prices::discarded_now(state, object) {
+                continue;
+            }
+            let kw = find_keyword(f0, db, kw_name);
+            let given = || {
+                kind == AltCastKind::Retrace
+                    && crate::keywords::given_in_graveyard(state, cache, object, kw_name)
+            };
+            if kw.is_some() || given() {
+                // What these cost is on top of the mana cost (CR 702.81a, 702.133a).
+                let on_top = matches!(kind, AltCastKind::JumpStart | AltCastKind::Retrace);
+                let cost_override = if on_top {
                     Some(f0.characteristics.mana_cost.clone())
                 } else {
-                    kw.mana_price()
+                    kw.and_then(KeywordDef::mana_price)
                 };
-                let mut extra_costs = kw.cost_defs.clone();
-                if kind == AltCastKind::JumpStart {
+                let mut extra_costs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
+                if on_top {
+                    let land = || magic_ir::CostObjectTarget::Filter {
+                        filter: Box::new(magic_ir::ObjectFilter {
+                            types_any: CardTypeMask::LAND,
+                            ..Default::default()
+                        }),
+                    };
                     extra_costs.push(CostDef::Discard {
                         count: Box::new(magic_ir::Amount::Const { n: 1 }),
-                        target: None,
+                        target: (kind == AltCastKind::Retrace).then(land),
                         random: false,
                         same_name_pair: false,
                         same_name_as_controlled: None,
@@ -1128,6 +1141,12 @@ fn enumerate_cast_options_with_perms_cached(
                     | AltCastKind::Blitz
                     | AltCastKind::Warp
                     | AltCastKind::Surge
+                    | AltCastKind::Spectacle
+                    | AltCastKind::Prowl
+                    | AltCastKind::Freerunning
+                    | AltCastKind::WebSlinging
+                    | AltCastKind::Mayhem
+                    | AltCastKind::Retrace
             )
     };
     let with_a_price: Vec<CastOption> = out.iter().filter(another_price).cloned().collect();
@@ -2710,15 +2729,26 @@ pub(crate) fn can_play_land_cached(
                 )
                 .is_empty()
         }
-        Zone::Graveyard => !matching_zone_play_permissions_cached(
-            state,
-            player,
-            object,
-            Zone::Graveyard,
-            true,
-            cache,
-        )
-        .is_empty(),
+        Zone::Graveyard => {
+            // CR 702.187c
+            let mayhem = || {
+                let card = state.db().get(obj.card_def);
+                let face = card.and_then(|c| c.faces.get(usize::from(face_index)));
+                obj.owner == player
+                    && crate::prices::discarded_now(state, object)
+                    && face.is_some_and(|f| has_keyword(f, state.db(), "mayhem"))
+            };
+            mayhem()
+                || !matching_zone_play_permissions_cached(
+                    state,
+                    player,
+                    object,
+                    Zone::Graveyard,
+                    true,
+                    cache,
+                )
+                .is_empty()
+        }
         Zone::Library => {
             state
                 .player(obj.owner)
