@@ -71,8 +71,10 @@ pub enum About {
     Attach,
     TurnOver,
     Copy,
-    /// What a copy of a spell targets. What the original does comes first.
-    NewTarget,
+    /// What a copy of a spell targets. What the original does comes first, also when that's gone.
+    NewTarget {
+        gone: bool,
+    },
     PhaseOut,
     Reveal,
     Play,
@@ -232,7 +234,9 @@ impl About {
             Self::Enchant(_) => "Choose what it goes on.",
             Self::AttackToo => "Choose the other opponents a copy attacks.",
             Self::Attacked(_) => "Choose what it attacks.",
-            Self::NewTarget => "Choose a target for the copy. The first one is what it has now.",
+            Self::NewTarget { .. } => {
+                "Choose a target for the copy. The first one is what it has now."
+            }
             Self::Piles(..) => "Choose a pile.",
             Self::Opponent => "Choose an opponent.",
             Self::Mode | Self::PowerToughness => "Choose one.",
@@ -321,11 +325,19 @@ impl Question {
         match &self.kind {
             Kind::Objects { of, .. } => ChoiceAnswer::PickObject { id: of[n] },
             Kind::Order { of } => ChoiceAnswer::OrderNext { id: of[n] },
-            Kind::OneOf(of) => match (of[n], all_objects(of)) {
+            Kind::OneOf(of) => match (of[n], self.all_there(of)) {
                 (TargetRef::Object { id }, Some(_)) => ChoiceAnswer::PickObject { id },
                 _ => ChoiceAnswer::PickMode { index },
             },
             _ => ChoiceAnswer::PickMode { index },
+        }
+    }
+
+    /// If they can be picked as objects.
+    fn all_there(&self, of: &[TargetRef]) -> Option<Vec<ObjectId>> {
+        match self.about {
+            About::NewTarget { gone: true } => None,
+            _ => all_objects(of),
         }
     }
 
@@ -348,7 +360,7 @@ impl Question {
             Kind::Objects { of, min, max } => objects(of.clone(), *min, *max),
             Kind::Players { of, min, max } => options(of.len(), *min, *max),
             Kind::Word(of) => options(of.len(), 1, 1),
-            Kind::OneOf(of) => match all_objects(of) {
+            Kind::OneOf(of) => match self.all_there(of) {
                 Some(of) => objects(of, 1, 1),
                 None => options(of.len(), 1, 1),
             },

@@ -393,3 +393,54 @@ fn entwined_for_free() {
     assert_eq!(t.life(ME), life + 3);
     assert!(t.on_table(ME, "t_bear").is_none());
 }
+
+/// What the original targets can be gone by then (Chain of Vapor). That's an option in words, not an
+/// object nobody can find.
+#[test]
+fn a_copy_of_a_spell_whose_target_is_gone() {
+    let chain = free(
+        "t_chain",
+        "Instant",
+        "Return target nonland permanent to its owner's hand. Then that permanent's controller may \
+         sacrifice a land of their choice. If the player does, they may copy this spell and may \
+         choose a new target for that copy.",
+    );
+    for leave_it in [true, false] {
+        let land = card("t_land", "Test Land", "", "Land", "{T}: Add {C}.");
+        let cards = [chain.clone(), land, bear()];
+        let mine = ["t_chain", "t_land", "t_bear", "t_bear"];
+        let mut t = Table::new(&cards, &[&mine, &["t_bear"]]);
+        t.main(1);
+        let land = t.in_hand(ME, "t_land");
+        let mut all = t.drv.session.legal_actions(ME);
+        all.retain(|a| matches!(a, Action::PlayLand { object, .. } if *object == land));
+        let play = all.remove(0);
+        t.drv.step(ME, play).unwrap();
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let first = t.all(ME, "t_bear")[0];
+        t.cast(ME, "t_chain", vec![object(first)]);
+        t.settle();
+        let mut asked = None;
+        while is_asked(&t) && asked.is_none() {
+            if let DecisionState::Prompt {
+                request: ChoiceRequest::ChooseMode { option_count, .. },
+            } = t.drv.decision()
+            {
+                asked = Some(option_count);
+                let index = u16::from(!leave_it);
+                t.say(ChoiceAnswer::PickMode { index });
+            } else {
+                let yes = answers(&t).into_iter().next().unwrap();
+                let who = t.drv.session.current_actor().unwrap();
+                t.drv.step(who, yes).unwrap();
+                t.settle();
+            }
+        }
+        assert!(asked.is_some_and(|n| n >= 2), "{asked:?}");
+        if leave_it {
+            t.finish();
+            assert_eq!(t.count(ME, "t_bear"), 1);
+        }
+    }
+}

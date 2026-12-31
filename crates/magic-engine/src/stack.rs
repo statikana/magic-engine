@@ -434,7 +434,8 @@ pub(crate) fn choose_new_targets(
             let mut could = vec![now];
             let legal = legal_targets_for_spec(state, spec, &info, &others);
             could.extend(legal.into_iter().filter(|t| *t != now));
-            let new = ask::one_of(state, who, About::NewTarget, could)?.unwrap_or(now);
+            let gone = matches!(now, TargetRef::Object { id } if state.object(id).is_none());
+            let new = ask::one_of(state, who, About::NewTarget { gone }, could)?.unwrap_or(now);
             all[si][ti] = new;
             for (target, _) in &mut entry.choices.divisions {
                 if *target == now {
