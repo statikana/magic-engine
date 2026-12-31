@@ -512,6 +512,53 @@ fn amplify() {
 
 // ---- In combat ----
 
+/// CR 702.25: each instance, and not against flanking.
+#[test]
+fn flanking() {
+    for (theirs, survives) in [("", false), ("Flanking", true)] {
+        let mine = being("t_mine", "1", "Flanking, flanking");
+        let theirs = being("t_theirs", "2", theirs);
+        let mut t = Table::new(&[mine, theirs], &[&["t_mine"], &["t_theirs"]]);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        t.main(2);
+        t.play(THEM, "t_theirs", vec![]);
+        let (mine, theirs) = (t.on_table(ME, "t_mine"), t.on_table(THEM, "t_theirs"));
+        let (mine, theirs) = (mine.unwrap(), theirs.unwrap());
+        hits(&mut t, 3, &[mine]);
+        t.block(&[(theirs, mine)]);
+        t.settle();
+        assert_eq!(t.count(THEM, "t_theirs") == 1, survives);
+        assert_eq!(t.size(mine), (1, 1));
+    }
+}
+
+/// CR 702.23a: for each creature beyond the first.
+#[test]
+fn rampage() {
+    for (blockers, size) in [(1, 2), (2, 5)] {
+        let mine = being("t_mine", "2", "Rampage 3");
+        let mut t = Table::new(&[mine, bear()], &[&["t_mine"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        let mine = t.on_table(ME, "t_mine").unwrap();
+        for turn in [2, 4] {
+            t.main(turn);
+            t.play(THEM, "t_bear", vec![]);
+        }
+        hits(&mut t, 5, &[mine]);
+        let bears = t.all(THEM, "t_bear");
+        let blocks: Vec<_> = bears
+            .into_iter()
+            .take(blockers)
+            .map(|b| (b, mine))
+            .collect();
+        t.block(&blocks);
+        t.settle();
+        assert_eq!(t.size(mine), (size, size));
+    }
+}
+
 fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
     while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
         t.drv.pass_priority();
@@ -522,6 +569,25 @@ fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
         t.drv.step(ME, assign).unwrap();
     }
     t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+}
+
+/// CR 702.121a: for each opponent attacked, and not for each creature.
+#[test]
+fn melee() {
+    let mine = being("t_mine", "2", "Melee");
+    let hands: [&[&str]; 3] = [&["t_mine", "t_bear"], &["t_bear"], &["t_bear"]];
+    for (second, size) in [(THEM, 3), (THIRD, 4)] {
+        let mut t = Table::new(&[mine.clone(), bear()], &hands);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        let (mine, bear) = (t.on_table(ME, "t_mine"), t.on_table(ME, "t_bear"));
+        let (mine, bear) = (mine.unwrap(), bear.unwrap());
+        t.main(4);
+        attack_both(&mut t, &[(mine, THEM), (bear, second)]);
+        t.settle();
+        assert_eq!(t.size(mine), (size, size));
+    }
 }
 
 /// CR 702.116a: a copy for each other opponent, if you like, attacking them and gone afterwards.
@@ -575,6 +641,30 @@ fn myriad_with_two_players() {
     unblocked(&mut t);
     assert_eq!((t.count(ME, "t_mine"), t.tokens(ME)), (1, 0));
 }
+
+/// CR 702.191a: more mana than the smaller of the two.
+#[test]
+fn increment() {
+    let it = being("t_it", "2", "Increment");
+    let mut two = being("t_two", "2", "");
+    two.mana_cost = "{2}".into();
+    let mut three = being("t_three", "2", "");
+    three.mana_cost = "{3}".into();
+    let hand = ["t_it", "t_two", "t_three", "t_mana"];
+    let mut t = Table::new(&[it, two, three, mana()], &[&hand, &["t_two"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.mana(ME);
+    cast(&mut t, ME, "t_two", &[], &[]);
+    t.settle();
+    assert_eq!(t.size(it), (2, 2));
+    cast(&mut t, ME, "t_three", &[], &[]);
+    t.settle();
+    assert_eq!(t.size(it), (3, 3));
+}
+
+// ---- Paid on top ----
 
 /// CR 707.10f: a copy of a creature spell becomes a token.
 #[test]
@@ -641,4 +731,23 @@ fn a_copied_ability() {
     t.say(ChoiceAnswer::PickMode { index });
     t.settle();
     assert_eq!([ME, THEM, THIRD].map(|p| t.life(p)), [20, 19, 19]);
+}
+
+/// Attackers by the number: "that many" tokens.
+#[test]
+fn that_many_for_the_attackers() {
+    let text = "Whenever you attack with one or more creatures, create that many 1/1 green Citizen \
+                creature tokens.";
+    let it = being("t_it", "2", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let all = [
+        t.on_table(ME, "t_it").unwrap(),
+        t.on_table(ME, "t_bear").unwrap(),
+    ];
+    hits(&mut t, 3, &all);
+    t.settle();
+    assert_eq!(t.tokens(ME), 2);
 }
