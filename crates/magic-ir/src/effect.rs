@@ -961,10 +961,6 @@ pub struct PunisherSpec {
     pub unless_effect: Vec<EffectStep>,
     pub unless_who: PlayerRef,
     #[serde(default)]
-    pub repeat_count: Option<Box<Amount>>,
-    #[serde(default)]
-    pub may_first: bool,
-    #[serde(default)]
     pub mandatory_if_able: bool,
     #[serde(default)]
     pub track_not_done_kind: Option<String>,
@@ -1768,11 +1764,17 @@ pub enum EffectOp {
         #[serde(default)]
         put_vow_counter: bool,
     },
+    /// These steps, as many times as it says, or once. `RepeatThis` among them has them done again.
     RepeatSequence {
         steps: Vec<EffectStep>,
-        condition: Box<Condition>,
         #[serde(default)]
-        max_iterations: Option<u16>,
+        times: Option<Box<Amount>>,
+    },
+    /// "Repeat this process": what it's in starts over when it has come to its end. "Once", "twice more":
+    /// at most that many times.
+    RepeatThis {
+        #[serde(default)]
+        times: Option<Box<Amount>>,
     },
     ConditionalSequence {
         condition: Box<Condition>,

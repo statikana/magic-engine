@@ -1,5 +1,5 @@
 use magic_ir::{
-    CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
+    Amount, CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
     DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp, EffectStep,
     GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
     PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
@@ -349,10 +349,10 @@ pub(crate) fn exec_conditional_sequence(
 pub(crate) fn exec_repeat_sequence(
     state: &mut GameState,
     steps: &[EffectStep],
-    condition: &Condition,
-    max_iterations: Option<u16>,
+    times: Option<&Amount>,
 ) -> Result<StepExecOutcome, Stop> {
-    if steps.is_empty() {
+    let times = times.map_or(1, |n| amount(state, n));
+    if steps.is_empty() || times == 0 {
         return Ok(StepExecOutcome::Done);
     }
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
@@ -360,11 +360,37 @@ pub(crate) fn exec_repeat_sequence(
             steps: steps.to_vec(),
             step_pc: 0,
             iterations: 0,
-            max_iterations: max_iterations.unwrap_or(64),
-            condition: condition.clone(),
+            times,
+            again: false,
+            did_before: 0,
         });
     }
     Ok(StepExecOutcome::EnterSubframe)
+}
+
+fn amount(state: &GameState, n: &Amount) -> u32 {
+    with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0) as u32
+}
+
+pub(crate) fn exec_repeat_this(
+    state: &mut GameState,
+    at_most: Option<&Amount>,
+) -> Result<StepExecOutcome, Stop> {
+    let at_most = at_most.map_or(u32::MAX, |n| amount(state, n));
+    let frames = state.resolution_vms_mut().last_mut();
+    let frames = frames
+        .into_iter()
+        .flat_map(|vm| vm.subframes.iter_mut().rev());
+    for frame in frames {
+        if let ControlFlowFrame::RepeatLoop {
+            iterations, again, ..
+        } = frame
+        {
+            *again = *iterations < at_most;
+            break;
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_punisher_choice(
@@ -405,8 +431,9 @@ pub(crate) fn exec_punisher_choice(
     let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
     let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
     let cost = super::vm::priced(state, &spec.unless_cost);
+    // "Each opponent sacrifices a creature or planeswalker. Each who can't discards a card."
     let pays = can_pay_cost_list(state, chooser, source, &cost, x)
-        && ask::yes(state, chooser, About::Unless(cost.clone()))?;
+        && (spec.mandatory_if_able || ask::yes(state, chooser, About::Unless(cost.clone()))?);
     if pays && !cost.is_empty() {
         let payment = Payment::new(chooser, source, cost, Some(x));
         let payment = ask::pay(state, payment)?;

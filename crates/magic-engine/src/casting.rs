@@ -128,6 +128,18 @@ fn find_modal_def_cached<'a>(
     }
 }
 
+fn modes_taken(state: &GameState, cs: &CastingState, modal: &ModalDef) -> u32 {
+    use crate::remembers::{Which, taken, which};
+    let it = match cs.kind {
+        CastKind::Spell => None,
+        CastKind::ActivatedAbility { ability_index, .. } => {
+            Some((cs.object, Which::Activated(usize::from(ability_index))))
+        }
+        CastKind::TriggeredAbility { stack_item } => which(state, stack_item),
+    };
+    it.map_or(0, |(of, which)| taken(state, modal, of, &which))
+}
+
 fn is_cycling(state: &GameState, cs: &CastingState) -> bool {
     let CastKind::ActivatedAbility { ability_index, .. } = cs.kind else {
         return false;
@@ -1287,6 +1299,7 @@ pub(crate) fn legal_casting_mode_choices(
         min,
         max,
         option_count,
+        taken: modes_taken(state, cs, modal.as_ref()),
     };
     legal_next_modes_and_done_cached(
         state,
@@ -1957,6 +1970,10 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     let bounds = info.with_eval_context_cached(cache, |eval_ctx| {
                         effective_modal_bounds_cached(state, &modal, eval_ctx)
                     });
+                    let bounds = EffectiveModalBounds {
+                        taken: modes_taken(state, &cs, &modal),
+                        ..bounds
+                    };
                     if bounds.choose_all {
                         let all_modes: SmallVec<[u16; 8]> = (0..bounds.option_count).collect();
                         let (specs, mode_pos) =
@@ -2964,6 +2981,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             if !riders.is_empty() {
                 state.push_stack_mana_riders(sid, riders);
             }
+            if !cs.chosen_modes.is_empty() {
+                crate::remembers::chose(state, sid, &cs.chosen_modes);
+            }
             state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::PLAYER_STATE);
             emit_event(
                 state,
@@ -2990,6 +3010,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.targets_by_spec = cs.targets_by_spec.clone();
                 se.choices.modes_chosen = true;
                 se.choices.targets_chosen = true;
+            }
+            if !cs.chosen_modes.is_empty() {
+                crate::remembers::chose(state, stack_item, &cs.chosen_modes);
             }
             emit_target_and_crime_events(state, cs.caster, false, Some(stack_item), &cs.targets);
         }
@@ -5488,7 +5511,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -5519,7 +5542,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -7986,7 +8008,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: true,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -7995,7 +8017,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8054,7 +8075,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -8063,7 +8084,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8942,12 +8962,11 @@ mod tests {
                         min: 0,
                         max: 2,
                         allow_repeat: true,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -9714,7 +9733,7 @@ mod tests {
                         min: 1,
                         max: 0,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -9730,7 +9749,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -11797,12 +11815,11 @@ mod tests {
                 min: 2,
                 max: 2,
                 allow_repeat: false,
-                once_per_turn_unique: false,
+                not_again: None,
                 up_to: false,
                 conditional_choose_all: None,
                 modes,
                 per_mode_costs: vec![],
-                unchosen_permanent: false,
                 opponent_chooses: None,
                 pawprint_budget: None,
                 pawprint_costs: vec![],
@@ -12094,12 +12111,11 @@ mod tests {
                         min,
                         max,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes,
                         per_mode_costs,
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -12238,12 +12254,11 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![mode_cr0, mode_cr_other],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -12611,7 +12626,7 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -12627,7 +12642,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

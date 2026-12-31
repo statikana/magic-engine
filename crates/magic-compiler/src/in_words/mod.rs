@@ -293,11 +293,10 @@ impl<'a> Words<'a> {
         if m.allow_repeat {
             out += ". you may choose the same mode more than once";
         }
-        if m.once_per_turn_unique {
-            out += " that hasn't been chosen this turn";
-        }
-        if m.unchosen_permanent {
-            out += " that hasn't been chosen";
+        match m.not_again {
+            Some(magic_ir::NotAgain::ThisTurn) => out += " that hasn't been chosen this turn",
+            Some(magic_ir::NotAgain::Ever) => out += " that hasn't been chosen",
+            None => {}
         }
         if let Some(n) = &m.dynamic_max {
             out += &format!(", at most {}", self.amount(n));
@@ -323,7 +322,7 @@ impl<'a> Words<'a> {
         self.aim(&[]);
         out += &format!(" —{}", modes.concat());
         out += &self.steps(&m.suffix_effect);
-        const SAID: &str = "min max up_to allow_repeat once_per_turn_unique unchosen_permanent \
+        const SAID: &str = "min max up_to allow_repeat not_again \
             random_mode dynamic_max conditional_choose_all \
             conditional_choose_range modes per_mode_costs prefix_effect \
             suffix_effect";

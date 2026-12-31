@@ -5124,7 +5124,7 @@ fn t1_f12_01_sequential_casting_sequence_substeps() {
                     min: 1,
                     max: 1,
                     allow_repeat: false,
-                    once_per_turn_unique: false,
+                    not_again: None,
                     up_to: false,
                     conditional_choose_all: None,
                     modes: vec![
@@ -5162,7 +5162,6 @@ fn t1_f12_01_sequential_casting_sequence_substeps() {
                         },
                     ],
                     per_mode_costs: vec![],
-                    unchosen_permanent: false,
                     opponent_chooses: None,
                     pawprint_budget: None,
                     pawprint_costs: vec![],
@@ -5719,7 +5718,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                     min: 1,
                     max: 1,
                     allow_repeat: false,
-                    once_per_turn_unique: false,
+                    not_again: None,
                     up_to: false,
                     conditional_choose_all: None,
                     modes: vec![
@@ -5749,7 +5748,6 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                         },
                     ],
                     per_mode_costs: vec![],
-                    unchosen_permanent: false,
                     opponent_chooses: None,
                     pawprint_budget: None,
                     pawprint_costs: vec![],

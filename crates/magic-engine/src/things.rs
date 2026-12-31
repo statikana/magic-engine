@@ -220,11 +220,14 @@ pub(crate) fn is_the_same(
         _ => None,
     });
     // Those aren't among the others anyway.
-    let is_elsewhere = |of: &Ref| matches!(of, Ref::LinkedExile | Ref::Sacrificed | Ref::Revealed);
+    let is_elsewhere = |of: &Ref| matches!(of, Ref::LinkedExile | Ref::Revealed);
     match compared {
         Some(of) if !is_elsewhere(of) => {
             let mut with = things(state, of, ctx).into_iter();
-            with.any(|t| matches!(t, Thing::Now(it) if it == id))
+            with.any(|t| match t {
+                Thing::Now(it) => it == id,
+                Thing::Was(was) => crate::became::now(state, was.object_id) == id,
+            })
         }
         _ => ctx.source == Some(id),
     }

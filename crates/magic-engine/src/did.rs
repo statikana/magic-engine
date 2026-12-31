@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use magic_ir::{CardTypeMask, CostDef, CostObjectTarget, CountedThisWayKind, EffectOp, Zone};
+use magic_ir::{
+    Alike, CardTypeMask, ColorMask, CostDef, CostObjectTarget, CountedThisWayKind, EffectOp, Zone,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::id::{ObjectId, PlayerId};
@@ -366,7 +368,64 @@ impl<'a> Done<'a> {
                 };
                 Some(self.of(What::Exiled).filter(from_hand).count() as i32)
             }
+            K::PutOntoBattlefieldThisWay | K::PutIntoGraveyardThisWay => {
+                let zone = match kind {
+                    K::PutIntoGraveyardThisWay => Zone::Graveyard,
+                    _ => Zone::Battlefield,
+                };
+                let there = self.all.iter().filter(|d| d.to == Some(zone));
+                Some(there.count() as i32)
+            }
+            K::DealtDamageThisWay | K::PlayersDealtDamageThisWay => {
+                let players = kind == K::PlayersDealtDamageThisWay;
+                let hit = self.of(What::Damage).filter(|d| d.amount > 0);
+                Some(hit.filter(|d| d.was.is_none() == players).count() as i32)
+            }
+            K::ExcessDamageThisWay => {
+                let excess = self.of(What::Excess).filter(|d| d.amount > 0);
+                Some(excess.count() as i32)
+            }
             _ => None,
         }
+    }
+
+    /// "If two cards that share a color were milled this way": the most that do.
+    pub(crate) fn sharing(
+        self,
+        shared: Alike,
+        kind: CountedThisWayKind,
+        you: PlayerId,
+    ) -> Option<i32> {
+        let was = || self.all.iter().filter_map(|d| d.was.as_deref());
+        let count = |same: &dyn Fn(&LkiSnapshot) -> bool| {
+            let those = self
+                .all
+                .iter()
+                .filter(|d| d.was.as_deref().is_some_and(same));
+            let those: Vec<Did> = those.cloned().collect();
+            Done {
+                all: &those,
+                ..self
+            }
+            .this_way(kind, you)
+        };
+        let most = |n: &mut dyn Iterator<Item = Option<i32>>| n.map(|n| n.unwrap_or(0)).max();
+        let most = match shared {
+            Alike::Color => most(
+                &mut ColorMask::ALL_COLORS
+                    .iter()
+                    .map(|c| count(&|w| w.colors.contains(c))),
+            ),
+            Alike::CardType => most(
+                &mut CardTypeMask::all()
+                    .iter()
+                    .map(|t| count(&|w| w.types.contains(t))),
+            ),
+            Alike::AllCardTypes => most(&mut was().map(|x| count(&|w| w.types == x.types))),
+            Alike::Name => {
+                most(&mut was().map(|x| count(&|w| crate::filter::lki_matches_name(w, &x.name))))
+            }
+        };
+        Some(most.unwrap_or(0))
     }
 }

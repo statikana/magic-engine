@@ -8574,7 +8574,7 @@ mod tests {
                         min: 1,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -8609,7 +8609,6 @@ mod tests {
                                 },
                             ],
                         ],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8647,7 +8646,7 @@ mod tests {
                         min: 1,
                         max: 3,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -8668,7 +8667,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

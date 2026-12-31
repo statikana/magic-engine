@@ -136,6 +136,10 @@ pub trait ParserScope {
     fn difference_hand_size(&self) -> Option<(Option<PlayerRef>, Option<i32>)> {
         None
     }
+    /// "If you have less life than ..., gain life equal to the difference".
+    fn difference(&self) -> Option<magic_ir::Amount> {
+        None
+    }
     fn alloc_target(&mut self, _spec: TargetSpec) -> Option<u16> {
         None
     }
@@ -192,6 +196,9 @@ impl ParserScope for ScopeRef<'_> {
     }
     fn difference_hand_size(&self) -> Option<(Option<PlayerRef>, Option<i32>)> {
         self.0.difference_hand_size()
+    }
+    fn difference(&self) -> Option<magic_ir::Amount> {
+        self.0.difference()
     }
     fn get_target(&self, idx: u16) -> Option<&TargetSpec> {
         self.0.get_target(idx)

@@ -5258,6 +5258,7 @@ fn has_legal_trigger_targets_and_modes(
         modal,
         &info,
         &eval_ctx,
+        0,
         |_| true,
         cache,
     )
@@ -5659,6 +5660,7 @@ pub fn clear_turn_trigger_flags_only(state: &mut GameState) {
 
     state.triggered_once_this_turn_mut().clear();
     state.do_this_once_taken_this_turn_mut().clear();
+    crate::remembers::turn_ends(state);
     state.batch_triggered_keys_mut().clear();
 
     state.delayed_triggers_mut().retain(|dt| match dt.expiry {
@@ -9590,7 +9592,7 @@ mod tests {
                     min: 2,
                     max: 2,
                     allow_repeat: false,
-                    once_per_turn_unique: false,
+                    not_again: None,
                     up_to: false,
                     conditional_choose_all: None,
                     modes: vec![
@@ -9613,7 +9615,6 @@ mod tests {
                         },
                     ],
                     per_mode_costs: vec![],
-                    unchosen_permanent: false,
                     opponent_chooses: None,
                     pawprint_budget: None,
                     pawprint_costs: vec![],

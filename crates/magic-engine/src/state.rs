@@ -1937,9 +1937,13 @@ pub enum ControlFlowFrame {
     RepeatLoop {
         steps: Vec<EffectStep>,
         step_pc: usize,
-        iterations: u16,
-        max_iterations: u16,
-        condition: magic_ir::Condition,
+        /// How often it has come to its end, and how often it has to.
+        iterations: u32,
+        times: u32,
+        /// It said "repeat this process".
+        again: bool,
+        /// How much was done before this time around. "This way" is about this time.
+        did_before: usize,
     },
     SubSteps {
         steps: Vec<EffectStep>,
@@ -2373,6 +2377,8 @@ pub struct GameStateSnapshot {
     pub pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     pub triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
     pub do_this_once_taken_this_turn: Vec<crate::triggers::OncePerTurnKey>,
+    #[serde(default)]
+    pub ability_past: Vec<crate::remembers::AbilityPast>,
     pub next_trigger_order: u64,
     pub next_delayed_id: u32,
     pub inline_mana_depth: u8,
@@ -2456,6 +2462,7 @@ pub struct GameState {
     pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
     do_this_once_taken_this_turn: Vec<crate::triggers::OncePerTurnKey>,
+    ability_past: Arc<Vec<crate::remembers::AbilityPast>>,
     next_trigger_order: u64,
     next_delayed_id: u32,
     inline_mana_depth: u8,
@@ -2536,6 +2543,7 @@ impl Clone for GameState {
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
             do_this_once_taken_this_turn: self.do_this_once_taken_this_turn.clone(),
+            ability_past: self.ability_past.clone(),
             next_trigger_order: self.next_trigger_order,
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
@@ -2705,6 +2713,7 @@ impl GameState {
             pending_trigger_order: None,
             triggered_once_this_turn: Vec::new(),
             do_this_once_taken_this_turn: Vec::new(),
+            ability_past: Arc::default(),
             next_trigger_order: 1,
             next_delayed_id: 1,
             inline_mana_depth: 0,
@@ -3584,6 +3593,14 @@ impl GameState {
         &mut self,
     ) -> &mut Vec<crate::triggers::OncePerTurnKey> {
         &mut self.triggered_once_this_turn
+    }
+
+    pub(crate) fn ability_past(&self) -> &[crate::remembers::AbilityPast] {
+        &self.ability_past
+    }
+
+    pub(crate) fn ability_past_mut(&mut self) -> &mut Vec<crate::remembers::AbilityPast> {
+        Arc::make_mut(&mut self.ability_past)
     }
 
     #[inline]
@@ -4773,6 +4790,7 @@ impl GameState {
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
             do_this_once_taken_this_turn: self.do_this_once_taken_this_turn.clone(),
+            ability_past: self.ability_past.to_vec(),
             next_trigger_order: self.next_trigger_order,
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
@@ -4850,6 +4868,7 @@ impl GameState {
             pending_trigger_order: snap.pending_trigger_order,
             triggered_once_this_turn: snap.triggered_once_this_turn,
             do_this_once_taken_this_turn: snap.do_this_once_taken_this_turn,
+            ability_past: Arc::new(snap.ability_past),
             next_trigger_order: snap.next_trigger_order,
             next_delayed_id: snap.next_delayed_id,
             inline_mana_depth: snap.inline_mana_depth,

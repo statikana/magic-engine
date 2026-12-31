@@ -474,12 +474,7 @@ fn scan_effect_steps(steps: &[EffectStep], ci: &mut ColorMask) {
                 scan_cost_defs(&spec.unless_cost, ci);
                 scan_effect_steps(&spec.unless_effect, ci);
             }
-            EffectOp::RepeatSequence {
-                steps, condition, ..
-            } => {
-                scan_effect_steps(steps, ci);
-                scan_condition(condition, ci);
-            }
+            EffectOp::RepeatSequence { steps, .. } => scan_effect_steps(steps, ci),
             EffectOp::ConditionalSequence {
                 condition,
                 then_steps,

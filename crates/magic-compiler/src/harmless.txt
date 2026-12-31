@@ -312,3 +312,6 @@ no cards in it [instead return a creature card from your graveyard to the battle
 
 == All of them go to the graveyard, also the one that was looked for
 until they reveal a land card [then puts those cards] into their graveyard
+
+== "One that hasn't been": the rest of it says which
+choose one [that] hasn't been chosen

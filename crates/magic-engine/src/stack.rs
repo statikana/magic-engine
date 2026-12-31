@@ -109,7 +109,10 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
 
     // Reload potentially updated entry and mark resolution_started = true.
     if let Some(pos) = state.stack_entries().iter().position(|e| e.id == stack_id) {
-        state.stack_entries_mut()[pos].choices.resolution_started = true;
+        let choices = &mut state.stack_entries_mut()[pos].choices;
+        if !std::mem::replace(&mut choices.resolution_started, true) {
+            crate::remembers::resolves(state, stack_id);
+        }
     }
     let Some(entry) = state
         .stack_entries()
@@ -2131,7 +2134,7 @@ mod tests {
             min: 1,
             max: 1,
             allow_repeat: false,
-            once_per_turn_unique: false,
+            not_again: None,
             up_to: false,
             conditional_choose_all: None,
             modes: vec![magic_ir::ModalMode {
@@ -2156,7 +2159,6 @@ mod tests {
                 span: Default::default(),
             }],
             per_mode_costs: vec![],
-            unchosen_permanent: false,
             opponent_chooses: None,
             pawprint_budget: None,
             pawprint_costs: vec![],

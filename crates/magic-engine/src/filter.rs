@@ -378,7 +378,7 @@ pub fn matches_stack_entry(
 }
 
 #[inline]
-fn lki_matches_name(lki: &LkiSnapshot, target: &str) -> bool {
+pub(crate) fn lki_matches_name(lki: &LkiSnapshot, target: &str) -> bool {
     if lki.face_down || lki.name.is_empty() {
         return false;
     }

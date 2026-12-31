@@ -1197,8 +1197,6 @@ fn synth_pausable_vm_choose_designation_color_number_and_pay_or_discard() {
                                 }],
                                 unless_effect: vec![],
                                 unless_who: PlayerRef::Target { index: 0 },
-                                repeat_count: None,
-                                may_first: false,
                                 mandatory_if_able: false,
                                 track_not_done_kind: None,
                                 track_done_kind: None,

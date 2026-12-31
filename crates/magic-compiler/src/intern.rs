@@ -1179,8 +1179,7 @@ fn remap_condition_ids(
         | Condition::YouControlGreatestManaValueFilter { filter }
         | Condition::YourTeamControlsOtherFilter { filter }
         | Condition::ZoneChangeFromToThisTurn { filter, .. }
-        | Condition::CountersAmongFilterAtLeast { filter, .. }
-        | Condition::ReturnedFilterToHandThisWay { filter } => {
+        | Condition::CountersAmongFilterAtLeast { filter, .. } => {
             remap_object_filter_ids(filter, remapper)
         }
         Condition::ObjectState { filter, .. }
@@ -2610,7 +2609,6 @@ fn remap_effect_op_ids(
                     default_steps,
                     unless_cost,
                     unless_effect,
-                    repeat_count,
                     ..
                 },
         } => {
@@ -2623,9 +2621,6 @@ fn remap_effect_op_ids(
             for s in unless_effect {
                 remap_effect_step_ids(s, remapper)?;
             }
-            if let Some(amt) = repeat_count {
-                remap_amount_ids(amt, remapper)?;
-            }
             Ok(())
         }
         EffectOp::PartitionKeepByTypes {
@@ -2637,14 +2632,17 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::RepeatSequence {
-            steps, condition, ..
-        } => {
+        EffectOp::RepeatSequence { steps, times } => {
             for s in steps {
                 remap_effect_step_ids(s, remapper)?;
             }
-            remap_condition_ids(condition, remapper)
+            if let Some(n) = times {
+                remap_amount_ids(n, remapper)?;
+            }
+            Ok(())
         }
+        EffectOp::RepeatThis { times: Some(n) } => remap_amount_ids(n, remapper),
+        EffectOp::RepeatThis { times: None } => Ok(()),
         EffectOp::ConditionalSequence {
             condition,
             then_steps,

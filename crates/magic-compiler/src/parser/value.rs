@@ -613,7 +613,7 @@ fn parse_amount_term(
         if let Some((target_player, cap)) = scope.difference_hand_size() {
             return Some((Amount::HandSizeDifference { target_player, cap }, c.pos()));
         }
-        None
+        Some((scope.difference()?, c.pos()))
     }) {
         return Some((amt, total_used));
     }
@@ -1811,6 +1811,7 @@ fn parse_this_way_metric(
                 kind: CountedThisWayKind::OpponentsDrewThisWay,
                 whose: None,
                 of: None,
+                sharing: None,
             },
             cur.pos(),
         ));
@@ -1848,6 +1849,7 @@ fn parse_this_way_metric(
                 kind: CountedThisWayKind::DestroyedThisWay,
                 whose: Some(Box::new(PlayerRef::EachLoopPlayer)),
                 of: None,
+                sharing: None,
             },
             cur.pos(),
         ));
@@ -1891,6 +1893,7 @@ fn parse_this_way_metric(
                 kind: CountedThisWayKind::LandCardsPutIntoGraveyardThisWay,
                 whose: None,
                 of: None,
+                sharing: None,
             },
             cur.pos(),
         ));
@@ -1903,6 +1906,7 @@ fn parse_this_way_metric(
                 kind: CountedThisWayKind::NonlandRevealedThisWay,
                 whose: None,
                 of: None,
+                sharing: None,
             },
             cur.pos(),
         ));
@@ -1915,6 +1919,7 @@ fn parse_this_way_metric(
                 kind: CountedThisWayKind::CreaturesDealtDamageThisWay,
                 whose: None,
                 of: None,
+                sharing: None,
             },
             cur.pos(),
         ));
@@ -1924,7 +1929,15 @@ fn parse_this_way_metric(
             return Some((Amount::EventAmount, used));
         }
         let whose = None;
-        return Some((Amount::CountedThisWay { kind, whose, of }, used));
+        return Some((
+            Amount::CountedThisWay {
+                kind,
+                whose,
+                of,
+                sharing: None,
+            },
+            used,
+        ));
     }
 
     if let Some(res) = cur.try_parse(|c| {
@@ -2550,18 +2563,12 @@ fn parse_leaf_condition(
     if cur.eat_words(&[
         "this", "is", "the", "second", "time", "this", "ability", "has", "resolved", "this", "turn",
     ]) {
-        return Some((
-            Condition::AbilityActivatedCountThisTurn { min: 2 },
-            cur.pos(),
-        ));
+        return Some((Condition::AbilityResolvedThisTurn { times: 2 }, cur.pos()));
     }
     if cur.eat_words(&[
         "this", "is", "the", "third", "time", "this", "ability", "has", "resolved", "this", "turn",
     ]) {
-        return Some((
-            Condition::AbilityActivatedCountThisTurn { min: 3 },
-            cur.pos(),
-        ));
+        return Some((Condition::AbilityResolvedThisTurn { times: 3 }, cur.pos()));
     }
     if let Some((cond, used)) = cur.try_parse(|c| {
         if !c.eat_words(&["at", "least"]) {

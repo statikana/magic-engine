@@ -279,7 +279,11 @@ fn apply_single_damage_packet(
                         (toughness - cur_marked).max(0) as u32
                     };
                     let excess = amount.saturating_sub(lethal) as i32;
-                    did::note_number(state, What::Excess, None, excess);
+                    let excess = Did {
+                        was: crate::picture::remembered(state, oid),
+                        ..Did::number(What::Excess, None, excess)
+                    };
+                    did::note(state, excess);
                     if let Some(obj) = state.object_mut(oid) {
                         obj.damage_marked = obj.damage_marked.saturating_add(amount as i32);
                         if src_deathtouch {

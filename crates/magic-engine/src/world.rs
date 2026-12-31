@@ -195,6 +195,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         pending_trigger_order: _,
         triggered_once_this_turn: _,
         do_this_once_taken_this_turn: _,
+        ability_past: _,
         next_trigger_order: _,
         next_delayed_id: _,
         inline_mana_depth: _,

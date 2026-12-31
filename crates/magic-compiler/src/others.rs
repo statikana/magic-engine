@@ -3,8 +3,8 @@
 //! all other creatures", "Target creature gets +3/+3. Other creatures you control get +1/+1".
 
 use magic_ir::{
-    AbilityDef, Amount, EffectOp, EffectStep, FilterFlags, ObjectFilter, ObjectPredicate, Ref,
-    Selector, SubtypeId, TargetSpec,
+    AbilityDef, Amount, Condition, CountedThisWayKind, EffectOp, EffectStep, FilterFlags,
+    ObjectFilter, ObjectPredicate, Ref, Selector, StepGate, SubtypeId, TargetSpec,
 };
 
 use crate::names;
@@ -19,13 +19,16 @@ enum Last {
 }
 
 pub(crate) fn settle(ability: &mut AbilityDef) {
-    let AbilityDef::Spell(spell) = ability else {
-        return;
+    let spell = match ability {
+        AbilityDef::Spell(spell) => spell,
+        AbilityDef::Triggered(t) => return than(&mut t.effect, exiled_with_it),
+        AbilityDef::Activated(a) => return than(&mut a.effect, exiled_with_it),
+        _ => return,
     };
-    than(&mut spell.effect);
+    than(&mut spell.effect, asks);
     another_target(&mut spell.targets);
     for mode in spell.modal.iter_mut().flat_map(|m| &mut m.modes) {
-        than(&mut mode.effect);
+        than(&mut mode.effect, asks);
         another_target(&mut mode.targets);
     }
 }
@@ -53,7 +56,21 @@ fn asks(f: &ObjectFilter) -> bool {
     f.flags.contains(FilterFlags::OTHER) && !f.extra.iter().any(says)
 }
 
-fn than(steps: &mut Vec<EffectStep>) {
+/// "Exile target creature. Return each other card exiled with ~": ~ isn't one of those.
+fn exiled_with_it(f: &ObjectFilter) -> bool {
+    asks(f) && f.extra.contains(&ObjectPredicate::ExiledWithSelf)
+}
+
+/// "If you sacrificed a permanent this way, you may return another": it's by whoever did that.
+fn after_a_sacrifice(step: &EffectStep) -> bool {
+    let Some(StepGate::Condition { condition }) = &step.gate else {
+        return false;
+    };
+    matches!(&**condition, Condition::Compare { left, .. }
+        if matches!(&**left, Amount::CountedThisWay { kind: CountedThisWayKind::SacrificedThisWay, .. }))
+}
+
+fn than(steps: &mut Vec<EffectStep>, asks: fn(&ObjectFilter) -> bool) {
     let mut last = None;
     let mut to_name = Vec::new();
     for (i, step) in steps.iter_mut().enumerate() {
@@ -69,7 +86,8 @@ fn than(steps: &mut Vec<EffectStep>) {
             EffectOp::BecomeCopy { copy_source, .. } => meant(copy_source).map(Last::Known),
             _ => None,
         };
-        let last_here = copied.as_ref().or(last.as_ref());
+        let sacrificed = after_a_sacrifice(step).then_some(Last::Known(Ref::Sacrificed));
+        let last_here = copied.as_ref().or(sacrificed.as_ref()).or(last.as_ref());
         // Damage is dealt to the others than what deals it, and the engine knows that.
         let deals = matches!(
             &step.op,

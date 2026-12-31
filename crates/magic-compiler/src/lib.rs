@@ -1,3 +1,4 @@
+mod aimed;
 pub mod error;
 pub mod in_words;
 pub mod input;

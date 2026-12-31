@@ -1502,6 +1502,7 @@ where
         spell_ab.modal.as_ref(),
         &info,
         eval_ctx,
+        0,
         cost_ok,
         cache,
     )
@@ -2639,6 +2640,10 @@ pub(crate) fn can_activate_ability_cached<'a>(
     let res_mana_as_any_color = res.mana_as_any_color;
     let is_commander = crate::commander::is_commander_object(state, object);
 
+    let taken = act.modal.as_ref().map_or(0, |modal| {
+        let which = crate::remembers::Which::Activated(usize::from(ability_index));
+        crate::remembers::taken(state, modal, object, &which)
+    });
     let ability_ok_at_x = |x_val: Option<u32>| -> bool {
         let tgt_info = build_ability_target_source_info_cached(
             state,
@@ -2659,6 +2664,7 @@ pub(crate) fn can_activate_ability_cached<'a>(
             act.modal.as_ref(),
             &tgt_info,
             &tgt_eval_ctx,
+            taken,
             |_| true,
             cache,
         ) {
@@ -4497,7 +4503,7 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -4513,7 +4519,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -4570,7 +4575,7 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -4586,7 +4591,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -4680,7 +4684,7 @@ mod tests {
                             min: 1,
                             max: 2,
                             allow_repeat: false,
-                            once_per_turn_unique: false,
+                            not_again: None,
                             up_to: false,
                             conditional_choose_all: None,
                             modes: vec![
@@ -4709,7 +4713,6 @@ mod tests {
                                     x_max_one_per_color: false,
                                 }],
                             ],
-                            unchosen_permanent: false,
                             opponent_chooses: None,
                             pawprint_budget: None,
                             pawprint_costs: vec![],
@@ -4772,7 +4775,7 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -4788,7 +4791,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

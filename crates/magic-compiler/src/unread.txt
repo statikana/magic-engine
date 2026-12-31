@@ -8,7 +8,6 @@ CastFreeSpec.exiled_with_self
 CombatRuleSpec::cantBlockUnlessMoreCreaturesThanAttacker
 CombatRuleSpec::crewSaddlePowerMod
 CombatRuleSpec::mustAttackAttachedController
-Condition::abilityActivatedCountThisTurn
 Condition::additionalCostPaid.mana_cost
 Condition::allPlayersCantCastCheck
 Condition::altCostPaid.mana_cost
@@ -231,8 +230,6 @@ LibraryChoiceBy::controller
 LibraryChoiceBy::owner
 ManaSourceKind::treasure
 ManaSpendScope::selfAbility
-ModalDef.once_per_turn_unique
-ModalDef.unchosen_permanent
 MoveCounterSpec.any_number
 MoveCounterSpec.choose_kind_on_permanent
 MoveCounterSpec.each_kind_not_on_dest
@@ -258,9 +255,6 @@ PlayFromExileSpec.plotted
 PlayFromExileSpec.spend_mana_as_any_color
 PlayerCounterKind::ticket
 PreventedToAmount::prevented
-PunisherSpec.mandatory_if_able
-PunisherSpec.may_first
-PunisherSpec.repeat_count
 PunisherSpec.track_done_kind
 PunisherSpec.track_not_done_kind
 ReflexiveTriggerSpec.object_filter

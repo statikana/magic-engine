@@ -52,8 +52,12 @@ pub(crate) fn rare_turn_state_mut(state: &mut GameState) -> &mut RareTurnState {
 
 /// What this ability has done so far.
 pub(crate) fn done(vm: &ResolutionVmState) -> Done<'_> {
+    let before = vm.subframes.iter().rev().find_map(|f| match f {
+        ControlFlowFrame::RepeatLoop { did_before, .. } => Some(*did_before),
+        _ => None,
+    });
     Done {
-        all: &vm.did,
+        all: vm.did.get(before.unwrap_or(0)..).unwrap_or(&[]),
         step: vm.step,
     }
 }

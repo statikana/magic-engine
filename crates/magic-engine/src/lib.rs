@@ -38,6 +38,7 @@ mod picture;
 pub mod pointing;
 mod prepared;
 mod prices;
+pub mod remembers;
 pub mod replace;
 pub mod replay;
 pub mod rng;

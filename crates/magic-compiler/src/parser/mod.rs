@@ -11,6 +11,7 @@ mod locks;
 mod put_right;
 pub(crate) mod shorthand;
 pub mod static_def;
+mod this_way;
 pub mod trigger;
 pub mod value;
 

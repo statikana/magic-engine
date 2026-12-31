@@ -1410,7 +1410,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::NoSpellCastThisTurn
         | Condition::EventObjectEnteredThisTurn
         | Condition::SelfEnteredThisTurn
-        | Condition::AbilityActivatedCountThisTurn { .. }
+        | Condition::AbilityResolvedThisTurn { .. }
         | Condition::YouDiscardedThisTurn
         | Condition::DiscardedCardThisTurn { .. }
         | Condition::OpponentDrewCardsAtLeastThisTurn { .. }
@@ -1444,16 +1444,8 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::PlayerDidntDiscardNonlandThisWay
         | Condition::PlayerDiscardedHandThisWay
         | Condition::DistinctCardTypesAmongSacrificedAtLeast { .. }
-        | Condition::CreatureCardMilledThisWay
-        | Condition::LandCardMilledThisWay
-        | Condition::DiscardedNonlandThisWay
-        | Condition::DiscardedCreatureThisWay
-        | Condition::DiscardedNoncreatureThisWay
-        | Condition::NotDrawnCardsThisWay
-        | Condition::ExiledCountAtLeast { .. }
         | Condition::DidRevealThisWay
         | Condition::WonClashThisWay
-        | Condition::SacrificedNonlandThisWay
         | Condition::DidntPutOntoBattlefieldThisWay
         | Condition::CastTriggerCreatureSpell
         | Condition::DidLastOptionalStep
@@ -1475,8 +1467,9 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::EventObjectGreatestPowerAmongAll => DirtyMask::empty(),
 
         Condition::EventPlayerControlsMoreThanYou { filter }
-        | Condition::EventPlayerControlsMoreThanEachOther { filter }
-        | Condition::ReturnedFilterToHandThisWay { filter } => dirty_mask_for_filter(filter),
+        | Condition::EventPlayerControlsMoreThanEachOther { filter } => {
+            dirty_mask_for_filter(filter)
+        }
     }
 }
 

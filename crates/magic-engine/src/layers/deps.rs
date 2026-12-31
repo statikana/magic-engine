@@ -1080,8 +1080,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::ControlsFilter { filter } => reads_for_filter(filter),
 
         Condition::NoMatchingCardsInHand { filter }
-        | Condition::AbilityTargetsFilter { filter }
-        | Condition::ReturnedFilterToHandThisWay { filter } => reads_for_off_bf_filter(filter),
+        | Condition::AbilityTargetsFilter { filter } => reads_for_off_bf_filter(filter),
 
         Condition::OnlyNamedOrNoMatchingInHand { filter } => {
             reads_for_off_bf_filter(filter) | BoardFieldsMask::NAME
@@ -1282,7 +1281,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::SelfEnteredThisTurn
         | Condition::DistinctManaValuesInGraveyardAtLeast { .. }
         | Condition::AnyGraveyardAtLeast { .. }
-        | Condition::AbilityActivatedCountThisTurn { .. }
+        | Condition::AbilityResolvedThisTurn { .. }
         | Condition::IsAttackingAlone { .. }
         | Condition::HasntDealtDamageYet { .. }
         | Condition::YourTurnsTakenAtLeast { .. }
@@ -1323,20 +1322,12 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::CreatedTokenThisTurn
         | Condition::PlayedLandThisTurn
         | Condition::DistinctCardTypesAmongSacrificedAtLeast { .. }
-        | Condition::CreatureCardMilledThisWay
-        | Condition::LandCardMilledThisWay
-        | Condition::DiscardedNonlandThisWay
-        | Condition::DiscardedCreatureThisWay
-        | Condition::DiscardedNoncreatureThisWay
         | Condition::PlayerHasFewerCountersThan { .. }
         | Condition::TargetHasFewerCountersThan { .. }
         | Condition::SpellCastFromZone { .. }
-        | Condition::NotDrawnCardsThisWay
-        | Condition::ExiledCountAtLeast { .. }
         | Condition::DidRevealThisWay
         | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::WonClashThisWay
-        | Condition::SacrificedNonlandThisWay
         | Condition::DidntPutOntoBattlefieldThisWay
         | Condition::CastTriggerCreatureSpell
         | Condition::AllPlayersCantCastCheck

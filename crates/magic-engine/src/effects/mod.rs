@@ -15,7 +15,6 @@ use smallvec::SmallVec;
 
 use crate::action::{ChoiceAnswer, DecisionState, TargetRef};
 use crate::ask::{self, Stop};
-use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::state::{
     ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ResolutionBinding,
@@ -24,7 +23,7 @@ use crate::state::{
 
 use self::vm::{
     StepExecOutcome, advance_active_pc, current_step_cloned, finish_accepted_step,
-    record_step_acceptance, with_vm_eval,
+    record_step_acceptance,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,14 +313,14 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         steps,
                         step_pc,
                         iterations,
-                        max_iterations,
-                        condition,
+                        times,
+                        again,
+                        ..
                     } => {
                         if *step_pc >= steps.len() {
-                            let cond_ok = with_vm_eval(state, |ctx, _| {
-                                evaluate_condition(state, condition, ctx)
-                            });
-                            let again = cond_ok && (*iterations + 1) < *max_iterations;
+                            let again = *again || *iterations + 1 < *times;
+                            // Two players who'd go on for ever are stopped (CR 732).
+                            let again = again && *iterations < 500;
                             SubAction::RepeatOrPop { again }
                         } else {
                             SubAction::ExecuteStep(Box::new(steps[*step_pc].clone()))
@@ -378,11 +377,15 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                             && let Some(ControlFlowFrame::RepeatLoop {
                                 step_pc,
                                 iterations,
+                                again,
+                                did_before,
                                 ..
                             }) = vm.subframes.last_mut()
                         {
                             *iterations += 1;
                             *step_pc = 0;
+                            *again = false;
+                            *did_before = vm.did.len();
                         }
                     } else {
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
@@ -903,11 +906,10 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             then_steps,
             else_steps,
         } => stack_control::exec_conditional_sequence(state, condition, then_steps, else_steps),
-        EffectOp::RepeatSequence {
-            steps,
-            condition,
-            max_iterations,
-        } => stack_control::exec_repeat_sequence(state, steps, condition, *max_iterations),
+        EffectOp::RepeatSequence { steps, times } => {
+            stack_control::exec_repeat_sequence(state, steps, times.as_deref())
+        }
+        EffectOp::RepeatThis { times } => stack_control::exec_repeat_this(state, times.as_deref()),
         EffectOp::PunisherChoice { spec } => stack_control::exec_punisher_choice(state, step, spec),
         EffectOp::PartitionKeepByTypes {
             types,
@@ -1689,8 +1691,7 @@ mod tests {
         loop_gain.amount = Some(Box::new(Amount::Const { n: 1 }));
         let mut repeat = make_step(EffectOp::RepeatSequence {
             steps: vec![loop_gain],
-            condition: Box::new(Condition::IsYourTurn),
-            max_iterations: Some(2),
+            times: Some(Box::new(Amount::Const { n: 2 })),
         });
         repeat.amount = Some(Box::new(Amount::Const { n: 2 }));
 

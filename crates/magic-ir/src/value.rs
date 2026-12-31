@@ -104,6 +104,21 @@ pub enum CountedThisWayKind {
     LandCardsMilledThisWay,
     ConvokedCreaturesCount,
     RevealedThisWay,
+    PutOntoBattlefieldThisWay,
+    PutIntoGraveyardThisWay,
+    /// Creatures, and whatever else can be dealt damage and isn't a player.
+    DealtDamageThisWay,
+    PlayersDealtDamageThisWay,
+    ExcessDamageThisWay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Alike {
+    Color,
+    CardType,
+    AllCardTypes,
+    Name,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -376,6 +391,9 @@ pub enum Amount {
         /// Only those that were like this: "for each creature card exiled this way".
         #[serde(default)]
         of: Option<Box<ObjectFilter>>,
+        /// The most of them that have this in common: "two cards that share a color".
+        #[serde(default)]
+        sharing: Option<Alike>,
     },
     CreaturesDiedThisTurn {
         #[serde(default)]
@@ -836,8 +854,9 @@ pub enum Condition {
     ControlledTargetAtResolution {
         target_index: u16,
     },
-    AbilityActivatedCountThisTurn {
-        min: u16,
+    /// "If this is the second time this ability has resolved this turn."
+    AbilityResolvedThisTurn {
+        times: u16,
     },
     IsAttackingAlone {
         of: Ref,
@@ -986,14 +1005,6 @@ pub enum Condition {
     DistinctCardTypesAmongSacrificedAtLeast {
         min: u16,
     },
-    CreatureCardMilledThisWay,
-    LandCardMilledThisWay,
-    ReturnedFilterToHandThisWay {
-        filter: Box<ObjectFilter>,
-    },
-    DiscardedNonlandThisWay,
-    DiscardedCreatureThisWay,
-    DiscardedNoncreatureThisWay,
     PlayerHasFewerHandThan {
         #[serde(default)]
         target_player: Option<PlayerRef>,
@@ -1011,16 +1022,11 @@ pub enum Condition {
     SpellCastFromZone {
         zone: Zone,
     },
-    NotDrawnCardsThisWay,
-    ExiledCountAtLeast {
-        min: u16,
-    },
     DidRevealThisWay,
     RingBearerAndTemptedAtLeast {
         min: u8,
     },
     WonClashThisWay,
-    SacrificedNonlandThisWay,
     DidntPutOntoBattlefieldThisWay,
     CastTriggerCreatureSpell,
     ControlAttackingLegendary,

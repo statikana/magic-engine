@@ -3688,7 +3688,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             seen.len() as i32
         }
-        Amount::CountedThisWay { kind, whose, of } => {
+        Amount::CountedThisWay {
+            kind,
+            whose,
+            of,
+            sharing,
+        } => {
             child_ctx
                 .board
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
@@ -3711,7 +3716,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 those = done.all.iter().filter(fits).cloned().collect();
                 done.all = &those;
             }
-            let done = done.this_way(*kind, child_ctx.controller);
+            let done = match sharing {
+                Some(shared) => done.sharing(*shared, *kind, child_ctx.controller),
+                None => done.this_way(*kind, child_ctx.controller),
+            };
             done.unwrap_or_else(|| {
                 crate::pointing::at_nothing("this way");
                 0
@@ -5733,39 +5741,11 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let types = was.filter_map(|d| d.was.as_ref()).map(|w| w.types.bits());
             types.fold(0, |a, b| a | b).count_ones() >= u32::from(*min)
         }
-        Condition::CreatureCardMilledThisWay => {
-            child_ctx.done.one_is(What::Milled, CardTypeMask::CREATURE)
-        }
-        Condition::LandCardMilledThisWay => {
-            child_ctx.done.one_is(What::Milled, CardTypeMask::LAND)
-        }
-        Condition::ReturnedFilterToHandThisWay { filter } => {
-            child_ctx.done.all.iter().any(|d| {
-                let was = d.was.as_ref();
-                d.to == Some(Zone::Hand)
-                    && was.is_some_and(|w| {
-                        crate::filter::matches_lki_filter(state, w, filter, &child_ctx)
-                    })
-            })
-        }
-        Condition::DiscardedNonlandThisWay => {
-            child_ctx.done.one_isnt(What::Discarded, CardTypeMask::LAND)
-        }
-        Condition::DiscardedCreatureThisWay => {
-            child_ctx.done.one_is(What::Discarded, CardTypeMask::CREATURE)
-        }
-        Condition::DiscardedNoncreatureThisWay => {
-            child_ctx.done.one_isnt(What::Discarded, CardTypeMask::CREATURE)
-        }
-        Condition::NotDrawnCardsThisWay => child_ctx.done.of(What::Drew).any(|d| d.amount == 0),
-        Condition::ExiledCountAtLeast { min } => {
-            child_ctx.done.sum(What::Exiled) >= i32::from(*min)
-        }
         Condition::DidRevealThisWay => child_ctx.done.any(What::Revealed),
-        Condition::SacrificedNonlandThisWay => {
-            child_ctx.done.one_isnt(What::Sacrificed, CardTypeMask::LAND)
-        }
         Condition::DidLastOptionalStep => child_ctx.done.agreed(),
+        Condition::AbilityResolvedThisTurn { times } => child_ctx
+            .stack_item
+            .is_some_and(|e| crate::remembers::times(state, e) == *times),
         Condition::SourceExiledThisWay => {
             child_ctx.board.record_read(DirtyMask::EXILE);
             let mut exiled = child_ctx.done.of(What::Exiled);
@@ -5789,7 +5769,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
         | Condition::ChoseOtherRingBearer
-        | Condition::AbilityActivatedCountThisTurn { .. }
         | Condition::OpponentCardsPutIntoGraveyardAtLeastThisTurn { .. }
         | Condition::OpponentSearchedLibraryThisTurn
         | Condition::YourCreatureSpellCounteredByOpponentThisTurn
@@ -8188,16 +8167,26 @@ mod tests {
             ),
             1
         );
-        assert!(evaluate_condition(
-            &state,
-            &Condition::ExiledCountAtLeast { min: 3 },
-            &ctx,
-        ));
-        assert!(evaluate_condition(
-            &state,
-            &Condition::DiscardedCreatureThisWay,
-            &ctx,
-        ));
+        let creatures = ObjectFilter {
+            types_any: CardTypeMask::CREATURE,
+            ..Default::default()
+        };
+        for (kind, of, n) in [
+            (magic_ir::CountedThisWayKind::ExiledThisWay, None, 3),
+            (
+                magic_ir::CountedThisWayKind::DiscardedThisWay,
+                Some(creatures),
+                1,
+            ),
+        ] {
+            let counted = Amount::CountedThisWay {
+                kind,
+                whose: None,
+                of: of.map(Box::new),
+                sharing: None,
+            };
+            assert_eq!(evaluate_amount(&state, &counted, &ctx), n);
+        }
 
         // Designations: IsDay / IsNight / IsMonarch / HasInitiative
         state.set_day_night(Some(false));
