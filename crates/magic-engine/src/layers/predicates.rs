@@ -182,6 +182,9 @@ pub struct ActiveRuleModEntry {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EvaluatedPlayerState {
     pub no_max_hand_size: bool,
+    pub more_dice: u8,
+    /// How many times the number of coins doubles.
+    pub more_coins: u8,
     pub max_hand_size_delta: i32,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,
@@ -986,8 +989,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
-        | Amount::LastRollResult
-        | Amount::CoinHeadsCount
+        | Amount::Rolled { .. }
         | Amount::ExcessDamage
         | Amount::LastEffectAmount
         | Amount::TargetsBeyondFirst

@@ -217,6 +217,10 @@ pub enum SpellOrAbilityFilter {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum RuleMod {
     NoMaxHandSize,
+    /// "Roll that many dice plus one and ignore the lowest roll".
+    OneMoreDie,
+    /// "Flip two coins and ignore one".
+    TwoCoins,
     MaxHandSizeDelta {
         delta: i32,
     },

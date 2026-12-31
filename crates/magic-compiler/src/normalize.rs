@@ -22,6 +22,23 @@ pub struct NormalizedLine {
     pub sentences: Vec<NormalizedSentence>,
 }
 
+impl NormalizedLine {
+    /// The next line is a part of this one.
+    fn goes_on_with(&mut self, raw: &str, text: &str) {
+        for (all, more) in [
+            (&mut self.raw, raw.trim()),
+            (&mut self.text, text),
+            (&mut self.body, text),
+        ] {
+            all.push('\n');
+            all.push_str(more);
+        }
+        self.span.end += 1 + text.len() as u32;
+        self.body_span.end = self.span.end;
+        self.sentences = split_sentences(&self.body, self.body_span.start);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedFace {
     pub text: String,
@@ -1840,7 +1857,9 @@ pub fn split_sentences(text: &str, base_offset: u32) -> Vec<NormalizedSentence> 
             continue;
         }
         let next_char = iter.peek().map(|&(_, nc)| nc);
-        if (ch == '.' || ch == '!') && (next_char.is_none() || next_char == Some(' ')) {
+        // "2—9 | Trapped! — You lose 3 life."
+        let a_name = text[i + ch.len_utf8()..].starts_with(" — ");
+        if (ch == '.' || ch == '!') && matches!(next_char, None | Some(' ' | '\n')) && !a_name {
             let end = i + ch.len_utf8();
             push_sentence(&mut out, text, start, end, base_offset);
             start = end;
@@ -1978,7 +1997,7 @@ fn normalize_face_with(
     is_character_legend: bool,
     own: char,
 ) -> NormalizedFace {
-    let mut lines = Vec::new();
+    let mut lines: Vec<NormalizedLine> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
     let mut offset: u32 = 0;
 
@@ -1995,6 +2014,14 @@ fn normalize_face_with(
         }
         if !parts.is_empty() {
             offset += 1; // '\n'
+        }
+        if let Some(above) = lines.last_mut()
+            && crate::parser::rolls::belongs_to(&text, &above.text)
+        {
+            offset += text.len() as u32;
+            above.goes_on_with(raw, &text);
+            parts.push(text);
+            continue;
         }
         let span = Span {
             start: offset,

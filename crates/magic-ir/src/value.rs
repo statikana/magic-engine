@@ -74,6 +74,24 @@ pub enum PlayerCounterScope {
     DefendingPlayer,
 }
 
+/// What's asked of dice that were rolled, or of coins that were flipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RollOutcome {
+    Total,
+    /// From here on: how many of them.
+    Between {
+        min: i32,
+        max: i32,
+    },
+    Even,
+    Odd,
+    Different,
+    /// Or heads.
+    Won,
+    Lost,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CountedThisWayKind {
@@ -261,8 +279,10 @@ pub enum Amount {
         zone: Zone,
         whose: ZoneScopeWhose,
     },
-    LastRollResult,
-    CoinHeadsCount,
+    /// Of the dice or the coins of the last step that rolled or flipped any.
+    Rolled {
+        outcome: RollOutcome,
+    },
     /// How many of these it devoured.
     DevouredCount {
         #[serde(default)]

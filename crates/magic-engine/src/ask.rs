@@ -51,6 +51,8 @@ pub enum About {
     Explored(ObjectId),
     /// Which creature becomes their Ring-bearer.
     RingBearer,
+    /// Which of the coins counts: they came up differently, and one of them is ignored.
+    Coin,
     /// This many +1/+1 counters on it, instead of a Spirit of that size.
     Endure(ObjectId, i32),
     Search,

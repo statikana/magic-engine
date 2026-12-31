@@ -3829,10 +3829,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .max()
                 .unwrap_or(0)
         }
-        Amount::LastRollResult | Amount::CoinHeadsCount => {
-            crate::pointing::at_nothing("a die or a coin");
-            0
-        }
+        Amount::Rolled { outcome } => child_ctx.done.rolled(*outcome),
         Amount::RingTempted { player } | Amount::PlayerSpeed { player } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             let who = resolve_player_ref(state, player, &child_ctx);

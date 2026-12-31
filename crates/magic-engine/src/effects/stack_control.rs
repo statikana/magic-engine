@@ -964,13 +964,15 @@ pub(crate) fn exec_extra_turn(
     step: &EffectStep,
 ) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
+    let turns = crate::effects::vm::resolve_step_amount(state, step, 1).max(0) as usize;
     for pid in players {
         let skipped = state
             .evaluate_board()
             .player(pid)
             .is_some_and(|ep| ep.skip_extra_turns);
         if !skipped {
-            rare_turn_state_mut(state).extra_turn_queue.push(pid);
+            let queue = &mut rare_turn_state_mut(state).extra_turn_queue;
+            queue.extend(std::iter::repeat_n(pid, turns));
         }
     }
     Ok(StepExecOutcome::Done)

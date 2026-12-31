@@ -344,7 +344,7 @@ fn normalize_and_strip(s: &str) -> Cow<'_, str> {
 }
 
 #[inline]
-fn trim_sentence(s: &str) -> &str {
+pub(super) fn trim_sentence(s: &str) -> &str {
     s.trim().trim_end_matches('.').trim()
 }
 
@@ -548,7 +548,7 @@ fn wrap_layer_mod(layer: Layer, affected: Affected, modifier: LayerMod) -> Stati
     }
 }
 
-fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
+pub(super) fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
     StaticDef {
         body,
         condition: condition.map(Box::new),
@@ -6443,6 +6443,9 @@ fn parse_rule_modifier_sentence(
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
+    if let Some(luck) = super::rolls::luck(t, condition.clone()) {
+        return Some(luck);
+    }
     if eq_ci(t, "you have no maximum hand size") {
         return Some(make_static(
             StaticBody::RuleModifier {

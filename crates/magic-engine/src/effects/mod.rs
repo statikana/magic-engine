@@ -4,6 +4,7 @@ pub mod damage_life;
 pub mod guided;
 pub mod keywords_do;
 pub mod library_hand;
+mod rolls;
 pub mod stack_control;
 pub mod vm;
 pub mod zones_tokens;
@@ -997,6 +998,14 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             keywords_do::cumulative_upkeep(state, step, cost, doing)
         }
 
+        EffectOp::FlipCoin { until_lose } => rolls::flip(state, step, *until_lose),
+        EffectOp::RollDie {
+            sides,
+            keep,
+            bonus,
+            table,
+        } => rolls::roll(state, step, *sides, *keep, bonus.as_deref(), table),
+
         EffectOp::Exploit => keywords_do::exploit(state, step),
         EffectOp::BecomeRenowned => keywords_do::become_renowned(state, step),
         EffectOp::Endure => library_hand::exec_endure(state, step),
@@ -1011,8 +1020,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Detain
         | EffectOp::TimeTravel
         | EffectOp::Fateseal
-        | EffectOp::FlipCoin { .. }
-        | EffectOp::RollDie { .. }
         | EffectOp::CreateRoleToken { .. }
         | EffectOp::Exchange { .. }
         | EffectOp::VentureIntoDungeon { .. }

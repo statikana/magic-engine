@@ -279,8 +279,16 @@ impl MatchSession {
                 object,
                 ability_index,
                 preferred_color,
-            } => activate_mana_ability(state, player, *object, *ability_index, *preferred_color)
-                .map(|_| ()),
+            } => {
+                let made = activate_mana_ability(
+                    state,
+                    player,
+                    *object,
+                    *ability_index,
+                    *preferred_color,
+                )?;
+                crate::choices::after_mana(state, made)
+            }
             Action::SpecialAction { kind } => apply_special_action(state, player, *kind),
             _ => Ok(()),
         }

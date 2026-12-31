@@ -1026,8 +1026,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
-        | Amount::LastRollResult
-        | Amount::CoinHeadsCount
+        | Amount::Rolled { .. }
         | Amount::DevouredCount { .. }
         | Amount::OpponentCount
         | Amount::ExcessDamage

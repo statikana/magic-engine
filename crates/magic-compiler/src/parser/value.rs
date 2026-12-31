@@ -671,6 +671,21 @@ fn parse_amount_term(
         return Some((Amount::ExcessDamage, cur.pos()));
     }
 
+    let results = [
+        &["the", "result"][..],
+        &["the", "total", "of", "those", "results"],
+        &["the", "total", "of", "the", "results"],
+    ];
+    if results.iter().any(|r| cur.eat_words(r)) {
+        let told = scope.in_trigger_context() && !scope.has_prior_step();
+        let outcome = magic_ir::RollOutcome::Total;
+        let result = match told {
+            true => Amount::EventAmount,
+            false => Amount::Rolled { outcome },
+        };
+        return Some((result, cur.pos()));
+    }
+
     // "that much" / "that many" / "that amount [of]" / "the [amount of] life lost this way" / "the [amount of] damage dealt this way"
     if cur.eat_words(&["that", "much"])
         || cur.eat_words(&["that", "many"])
@@ -1771,6 +1786,12 @@ fn parse_this_way_metric(
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
     let mut cur = TokenCursor::new(tokens);
+    for n in (2..=tokens.len().min(8)).rev() {
+        let words: Vec<&str> = tokens[..n].iter().map(|t| t.raw).collect();
+        if let Some(rolled) = super::rolls::counted(&words.join(" ")) {
+            return Some((rolled, n));
+        }
+    }
     // "<counter> counter(s) removed this way" / "counters removed this way"
     if cur.eat_words(&["counters", "removed", "this", "way"])
         || cur.eat_words(&["counter", "removed", "this", "way"])
@@ -1951,12 +1972,6 @@ fn parse_this_way_metric(
             return None;
         }
         Some((Amount::OpponentsWithHandMaxCount { max: n as u16 }, c.pos()))
-    }) {
-        return Some(res);
-    }
-    if let Some(res) = cur.try_parse(|c| {
-        c.eat_words(&["coins", "that", "came", "up", "heads"])
-            .then(|| (Amount::CoinHeadsCount, c.pos()))
     }) {
         return Some(res);
     }

@@ -63,15 +63,22 @@ pub fn current_actor(state: &GameState) -> Option<PlayerId> {
 }
 
 /// Returns all legal [`Action`]s for `player` when a prompt is active.
-/// Mana made while casting goes on with the cast.
-fn after_mana(state: &mut GameState, made: ManaActivationOutcome) -> Result<(), EngineError> {
-    if matches!(made, ManaActivationOutcome::Produced)
-        && let Some(cs) = state.casting()
-    {
+/// Mana made while casting goes on with the cast. Otherwise whoever made it has priority again, once
+/// what it triggered is on the stack (CR 117.3c and 117.5): City of Brass.
+pub(crate) fn after_mana(
+    state: &mut GameState,
+    made: ManaActivationOutcome,
+) -> Result<(), EngineError> {
+    if !matches!(made, ManaActivationOutcome::Produced) {
+        return Ok(());
+    }
+    if let Some(cs) = state.casting() {
         let caster = cs.caster;
         state.set_decision(DecisionState::CastingSequence);
         state.set_priority_player(caster);
         advance_casting_state_machine(state)?;
+    } else if matches!(state.decision(), DecisionState::Priority) {
+        crate::sba::check_sbas(state)?;
     }
     Ok(())
 }

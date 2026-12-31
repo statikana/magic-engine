@@ -866,6 +866,14 @@ pub struct ReflexiveTriggerSpec {
     pub object_filter: Option<Box<ObjectFilter>>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiceKept {
+    #[default]
+    All,
+    Highest,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DieRollBranch {
@@ -1658,16 +1666,16 @@ pub enum EffectOp {
     Endure,
     TimeTravel,
     Fateseal,
+    /// As many as the step's amount.
     FlipCoin {
         #[serde(default)]
         until_lose: bool,
-        #[serde(default)]
-        win_effect: Vec<EffectStep>,
-        #[serde(default)]
-        lose_effect: Vec<EffectStep>,
     },
+    /// As many as the step's amount.
     RollDie {
         sides: u16,
+        #[serde(default)]
+        keep: DiceKept,
         #[serde(default)]
         bonus: Option<Box<Amount>>,
         #[serde(default)]

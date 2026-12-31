@@ -2,7 +2,7 @@
 
 use magic_ir::{
     Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamagePreventionSpec,
-    DelayedInlineDuration, DelayedTriggerPayload, DigKeepTo, DigRestTo, DigSpec,
+    DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo, DigRestTo, DigSpec,
     DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
     ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
     ManaProduction, ManaSpendingRestriction, OptionalMode, PlainManaFilter, PlayFromExileDuration,
@@ -13,7 +13,7 @@ use magic_ir::{
 
 use super::costs::mana;
 use super::things::{a, colors, does, list, supertypes, types, zone, zones};
-use super::values::round;
+use super::values::{in_a_table, round};
 use super::{Words, name_of, raw, rest, rest_of};
 
 pub(super) fn until(d: Option<Duration>) -> &'static str {
@@ -780,33 +780,32 @@ impl Words<'_> {
                 };
                 format!("{it} {verb}")
             }
-            EffectOp::FlipCoin {
-                until_lose,
-                win_effect,
-                lose_effect,
-            } => {
-                let mut out = does(who, "flip a coin");
-                out += &mark(*until_lose, " until you lose a flip");
-                if !win_effect.is_empty() {
-                    out += &format!(". if you win the flip, {}", self.steps(win_effect));
-                }
-                if !lose_effect.is_empty() {
-                    out += &format!(" if you lose the flip, {}", self.steps(lose_effect));
-                }
-                out
+            EffectOp::FlipCoin { until_lose } => {
+                let coins = match &s.amount {
+                    Some(n) => format!("flip {} coins", self.amount(n)),
+                    None => "flip a coin".into(),
+                };
+                does(who, &coins) + &mark(*until_lose, " until you lose a flip")
             }
             EffectOp::RollDie {
                 sides,
+                keep,
                 bonus,
                 table,
             } => {
-                let mut out = does(who, &format!("roll a d{sides}"));
+                let dice = match &s.amount {
+                    Some(n) => format!("roll {} d{sides}", self.amount(n)),
+                    None => format!("roll a d{sides}"),
+                };
+                let mut out = does(who, &dice);
+                let highest = *keep == DiceKept::Highest;
+                out += &mark(highest, " and ignore all but the highest roll");
                 if let Some(b) = bonus {
-                    out += &format!(" plus {}", self.amount(b));
+                    out += &format!(" and add {}", self.amount(b));
                 }
                 for row in table {
                     let what = self.steps(&row.effect);
-                    out += &format!(" | {}—{}: {what}", row.min, row.max);
+                    out += &format!(" | {}: {what}", in_a_table(row.min, row.max));
                 }
                 out
             }

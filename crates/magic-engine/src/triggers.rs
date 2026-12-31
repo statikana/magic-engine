@@ -4099,7 +4099,7 @@ fn matches_event_detail(
             {
                 return false;
             }
-            if *won_coin_flip && !sub.won_coin_flip {
+            if won_coin_flip.is_some_and(|won| won != sub.won_coin_flip) {
                 return false;
             }
             true

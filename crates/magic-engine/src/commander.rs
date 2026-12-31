@@ -442,14 +442,6 @@ fn scan_effect_steps(steps: &[EffectStep], ci: &mut ColorMask) {
                     scan_condition(c, ci);
                 }
             }
-            EffectOp::FlipCoin {
-                win_effect,
-                lose_effect,
-                ..
-            } => {
-                scan_effect_steps(win_effect, ci);
-                scan_effect_steps(lose_effect, ci);
-            }
             EffectOp::RollDie { table, .. } => {
                 for b in table {
                     scan_effect_steps(&b.effect, ci);

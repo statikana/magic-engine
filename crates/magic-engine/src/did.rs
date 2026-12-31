@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    Alike, CardTypeMask, ColorMask, CostDef, CostObjectTarget, CountedThisWayKind, EffectOp, Zone,
+    Alike, CardTypeMask, ColorMask, CostDef, CostObjectTarget, CountedThisWayKind, EffectOp,
+    RollOutcome, Zone,
 };
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::id::{ObjectId, PlayerId};
 use crate::state::{GameState, LkiSnapshot, PendingCostPaymentPlan, opt_arc_serde};
@@ -43,6 +45,10 @@ pub enum What {
     LeftWhereItWas,
     /// Their library.
     Shuffled,
+    /// One die, and its result.
+    Rolled,
+    /// One coin: 1 for a flip that's won, or heads.
+    Flipped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +102,7 @@ impl Did {
                 | What::DiscardedNothing
                 | What::LeftWhereItWas
                 | What::Shuffled
+                | What::Flipped
         )
     }
 }
@@ -262,6 +269,32 @@ impl<'a> Done<'a> {
             crate::pointing::at_nothing("that many");
             0
         })
+    }
+
+    pub(crate) fn rolled(self, outcome: RollOutcome) -> i32 {
+        let coins = matches!(outcome, RollOutcome::Won | RollOutcome::Lost);
+        let what = if coins { What::Flipped } else { What::Rolled };
+        // "You may flip a coin" and didn't.
+        let Some(last) = self.of(what).map(|d| d.step).max() else {
+            return 0;
+        };
+        let results = self.of(what).filter(|d| d.step == last && d.who.is_some());
+        let results: SmallVec<[i32; 8]> = results.map(|d| d.amount).collect();
+        let how_many = |is: &dyn Fn(i32) -> bool| results.iter().filter(|&&n| is(n)).count() as i32;
+        match outcome {
+            RollOutcome::Total => results.iter().sum(),
+            RollOutcome::Between { min, max } => how_many(&|n| (min..=max).contains(&n)),
+            RollOutcome::Even => how_many(&|n| n % 2 == 0),
+            RollOutcome::Odd => how_many(&|n| n % 2 != 0),
+            RollOutcome::Different => {
+                let mut all = results.clone();
+                all.sort_unstable();
+                all.dedup();
+                all.len() as i32
+            }
+            RollOutcome::Won => how_many(&|n| n == 1),
+            RollOutcome::Lost => how_many(&|n| n == 0),
+        }
     }
 
     /// "Excess damage dealt this way", by the last step that dealt any.

@@ -502,7 +502,7 @@ pub enum EventDetail {
         #[serde(default)]
         die_roll_values: SmallVec<[u16; 4]>,
         #[serde(default)]
-        won_coin_flip: bool,
+        won_coin_flip: Option<bool>,
     },
     State {
         condition: Box<Condition>,

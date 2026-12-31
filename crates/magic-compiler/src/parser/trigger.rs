@@ -545,7 +545,7 @@ struct EventFilterBuilder {
     // DieOrCoin
     die_roll_min: Option<u16>,
     die_roll_values: SmallVec<[u16; 4]>,
-    won_coin_flip: bool,
+    won_coin_flip: Option<bool>,
 
     // State
     state_condition: Option<Box<Condition>>,
@@ -830,7 +830,7 @@ impl EventFilterBuilder {
             EventKind::DieRolled | EventKind::CoinFlipped => {
                 if self.die_roll_min.is_some()
                     || !self.die_roll_values.is_empty()
-                    || self.won_coin_flip
+                    || self.won_coin_flip.is_some()
                 {
                     Some(EventDetail::DieOrCoin {
                         die_roll_min: self.die_roll_min,
@@ -5983,6 +5983,7 @@ fn player_event(
             EventKind::DieRolled,
             EventFilterBuilder {
                 player: Some(player),
+                one_or_more: rest_low.ends_with("dice"),
                 ..Default::default()
             },
         ));
@@ -6040,7 +6041,7 @@ fn player_event(
             EventKind::CoinFlipped,
             EventFilterBuilder {
                 player: Some(player),
-                won_coin_flip: true,
+                won_coin_flip: Some(true),
                 ..Default::default()
             },
         ));
@@ -6050,7 +6051,7 @@ fn player_event(
             EventKind::CoinFlipped,
             EventFilterBuilder {
                 player: Some(player),
-                won_coin_flip: false,
+                won_coin_flip: Some(false),
                 ..Default::default()
             },
         ));
@@ -12265,7 +12266,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                     if ev != EventKind::DieRolled {
                         return Some("unsupported die roll detail");
                     }
-                } else if *won_coin_flip && ev != EventKind::CoinFlipped {
+                } else if (*won_coin_flip).is_some() && ev != EventKind::CoinFlipped {
                     return Some("unsupported coin flip detail");
                 }
             }

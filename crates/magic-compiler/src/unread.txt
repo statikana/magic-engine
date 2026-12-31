@@ -105,8 +105,6 @@ EffectOp::exile.duration
 EffectOp::exile.until_opponent_becomes_monarch
 EffectOp::exileInsteadOfDying.duration
 EffectOp::fateseal
-EffectOp::flipCoin
-EffectOp::flipCoin.until_lose
 EffectOp::forEachPlayerLoop.choose_object_to_bind
 EffectOp::forEachPlayerLoop.exclude_attacked_last_combat
 EffectOp::freezeUntap.duration
@@ -147,9 +145,6 @@ EffectOp::reselectAttackTarget
 EffectOp::reveal.special_tag
 EffectOp::revealAndDiscard.discard_all_matching_sacrificed_colors
 EffectOp::revealAndDiscard.discard_all_with_chosen_name
-EffectOp::rollDie
-EffectOp::rollDie.bonus
-EffectOp::rollDie.sides
 EffectOp::suspendCast
 EffectOp::suspendTick
 EffectOp::takeInitiative
@@ -161,9 +156,7 @@ EffectOp::vote
 EventKind::attackTriggered
 EventKind::becomesCrewed
 EventKind::clash
-EventKind::coinFlipped
 EventKind::crewedVehicle
-EventKind::dieRolled
 EventKind::dungeonCompleted
 EventKind::dungeonRoomEntered
 EventKind::evolved

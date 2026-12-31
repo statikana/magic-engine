@@ -942,18 +942,17 @@ fn test_graveyard_above_and_event_detail_sparsity() {
     let (coin_flip, _, _) = must_trigger("Whenever you flip a coin, draw a card.");
     assert!(coin_flip.filter.detail.is_none());
 
-    let (coin_lose, _, _) = must_trigger("Whenever you lose a coin flip, draw a card.");
-    assert!(coin_lose.filter.detail.is_none());
-
-    let (coin_win, _, _) = must_trigger("Whenever you win a coin flip, draw a card.");
-    assert_eq!(
-        coin_win.filter.detail,
-        Some(EventDetail::DieOrCoin {
-            die_roll_min: None,
-            die_roll_values: Default::default(),
-            won_coin_flip: true,
-        })
-    );
+    for (text, won) in [("win", true), ("lose", false)] {
+        let (coin, _, _) = must_trigger(&format!("Whenever you {text} a coin flip, draw a card."));
+        assert_eq!(
+            coin.filter.detail,
+            Some(EventDetail::DieOrCoin {
+                die_roll_min: None,
+                die_roll_values: Default::default(),
+                won_coin_flip: Some(won),
+            })
+        );
+    }
 }
 
 #[test]

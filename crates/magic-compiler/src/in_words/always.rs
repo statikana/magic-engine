@@ -716,6 +716,8 @@ impl Words<'_> {
         };
         match r {
             RuleMod::NoMaxHandSize => "no maximum hand size".into(),
+            RuleMod::OneMoreDie => "one more die, and the lowest roll ignored".into(),
+            RuleMod::TwoCoins => "two coins for each, and one of them ignored".into(),
             RuleMod::MaxHandSizeDelta { delta } => {
                 format!("maximum hand size changes by {delta:+}")
             }

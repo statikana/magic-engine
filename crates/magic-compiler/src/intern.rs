@@ -2525,19 +2525,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::FlipCoin {
-            win_effect,
-            lose_effect,
-            ..
-        } => {
-            for s in win_effect {
-                remap_effect_step_ids(s, remapper)?;
-            }
-            for s in lose_effect {
-                remap_effect_step_ids(s, remapper)?;
-            }
-            Ok(())
-        }
+        EffectOp::FlipCoin { .. } => Ok(()),
         EffectOp::RollDie { bonus, table, .. } => {
             if let Some(amt) = bonus {
                 remap_amount_ids(amt, remapper)?;

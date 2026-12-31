@@ -176,9 +176,15 @@ fn meaning<T: serde::Serialize>(what: &T) -> Option<Value> {
     Some(v)
 }
 
-/// Where a name for what follows is: "Landfall — ...", "II — Ultimate Jecht Shot — ...", and the
-/// modes of "• Cura — {1} — ...".
+/// Where a name for what follows is: "Landfall — ...", "II — Ultimate Jecht Shot — ...", the modes of
+/// "• Cura — {1} — ..." and the rows of "2—9 | Trapped! — ...".
 fn label(line: &str) -> std::ops::Range<usize> {
+    if let Some((row, name)) = line.split_once(" | ")
+        && let Some(end) = name.find("! — ")
+    {
+        let start = row.len() + " | ".len();
+        return start..start + end;
+    }
     let Some(first) = line.find(" — ") else {
         return 0..0;
     };
