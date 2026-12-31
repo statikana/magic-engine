@@ -5,6 +5,7 @@ mod cast;
 mod copied;
 mod distribute;
 mod exchange;
+mod milled;
 mod own_cards;
 mod villainous;
 
@@ -6394,6 +6395,9 @@ fn parse_core_imperative_inner(
         return false;
     }
     if exchange::resolves_anyway(t, span, state) {
+        return true;
+    }
+    if milled::put_some(t, None, span, ctx, state) {
         return true;
     }
     if copied::copy(t, span, ctx, state) || own_cards::of_yours(t, span, ctx, state) {
@@ -19308,7 +19312,10 @@ fn parse_prefixed_or_conditional_clause(
             })
             .or_else(|| {
                 let exchanges = |s: &EffectStep| matches!(s.op, EffectOp::Exchange { .. });
-                let can_fail = is_cant || state.steps.last().is_some_and(exchanges);
+                let up_to =
+                    |s: &EffectStep| matches!(&s.op, EffectOp::Move { select, .. } if select.up_to);
+                let last = state.steps.last();
+                let can_fail = is_cant || last.is_some_and(|s| exchanges(s) || up_to(s));
                 can_fail.then(|| state.steps.len().checked_sub(1)).flatten()
             })
     {

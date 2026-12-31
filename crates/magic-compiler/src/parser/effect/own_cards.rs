@@ -4,7 +4,7 @@
 use super::*;
 
 /// How many, and whether fewer will do.
-fn how_many(t: &str) -> Option<(i32, bool, &str)> {
+pub(super) fn how_many(t: &str) -> Option<(i32, bool, &str)> {
     if let Some(rest) = strip_prefix_word_ci(t, "any number of") {
         return Some((99, true, rest));
     }
