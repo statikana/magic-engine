@@ -20,9 +20,9 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::resolve_activated_abilities;
 use crate::sba::check_sbas;
 use crate::state::{
-    AltCastKind, BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot,
-    MergedComponent, ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding,
-    StackChoices, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
+    BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, MergedComponent,
+    ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding, StackChoices,
+    StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::targets::{
     TargetRevalidation, TargetSourceInfo, build_stack_entry_target_source_info,
@@ -91,6 +91,8 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
                             .clear();
                     }
                     state.mark_dirty(DirtyMask::DESIGNATIONS);
+                } else if resolves_anyway(state, &entry)? {
+                    filter_illegal_targets_on_entry(state, stack_id, &specs, &chosen_by_spec);
                 } else {
                     if !fizzle_stack_entry(state, &entry)? {
                         return Ok(false);
@@ -688,7 +690,7 @@ fn finalize_resolved_stack_entry(
                 }
             } else {
                 // Instant / Sorcery / AdventureHalf / OmenHalf
-                let is_adventure = entry.choices.alt_cast_kind == AltCastKind::AdventureHalf;
+                let (is_adventure, is_omen) = which_half(state, object, &entry.choices);
                 // CR 702.27a
                 let bought_back = entry.choices.kicked_tags.iter().any(|t| t == BUYBACK);
                 let rebounds = entry.choices.from_zone == Zone::Hand
@@ -697,7 +699,7 @@ fn finalize_resolved_stack_entry(
                     && crate::keywords::has_keyword(state, object, "rebound");
                 let dest = if is_adventure || entry.choices.exile_on_leave_stack || rebounds {
                     Zone::Exile
-                } else if entry.choices.alt_cast_kind == AltCastKind::OmenHalf {
+                } else if is_omen {
                     Zone::Library
                 } else if bought_back {
                     Zone::Hand
@@ -817,6 +819,11 @@ pub(crate) fn complete_stack_resolution_after_replacement(
     flush_triggers(state);
     let _ = prepare_next_untargeted_stack_trigger(state)?;
     Ok(())
+}
+
+fn resolves_anyway(state: &mut GameState, entry: &StackEntry) -> Result<bool, EngineError> {
+    let (steps, ..) = extract_resolution_payload(state, entry)?;
+    Ok(crate::effects::exchange::resolves_anyway(&steps))
 }
 
 /// CR 608.2b: which of the targets chosen for `entry` are still legal.
@@ -1322,14 +1329,22 @@ fn fallback_activated_ability_from_lki<'a>(
     }
 }
 
+/// Whether it's the Adventure of its card, and whether it's the Omen, whatever was paid for it.
+fn which_half(state: &GameState, spell: ObjectId, choices: &StackChoices) -> (bool, bool) {
+    let Some((card, _)) = crate::faces::shown(state, spell) else {
+        return (false, false);
+    };
+    let halves = crate::faces::castable_faces(state.db(), card, Zone::Hand);
+    let this = halves.iter().find(|h| h.face_index == choices.face_index);
+    this.map_or((false, false), |h| (h.is_adventure, h.is_omen))
+}
+
 fn spell_resolves_as_permanent(
     state: &GameState,
     object: ObjectId,
     choices: &StackChoices,
 ) -> bool {
-    if choices.alt_cast_kind == AltCastKind::AdventureHalf
-        || choices.alt_cast_kind == AltCastKind::OmenHalf
-    {
+    if let (true, _) | (_, true) = which_half(state, object, choices) {
         return false;
     }
     if choices.bestowed || choices.mutating {
@@ -1535,6 +1550,7 @@ mod tests {
     use super::*;
     use crate::action::DeckSpec;
     use crate::config::GameConfig;
+    use crate::state::AltCastKind;
     use magic_ir::{
         AbilityDef, Affected, CardDatabase, CardDef, CardDefId, CardLayout, CardTypeMask,
         Characteristics, ColorMask, EffectOp, EffectStep, FaceDef, IR_V2_VERSION, InternTables,

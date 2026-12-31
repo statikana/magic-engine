@@ -671,6 +671,125 @@ fn top_until(
     seen
 }
 
+/// What all of the cards are called that were turned over for this one.
+fn all_of(name: &str) -> String {
+    format!("{name}{}", magic_ir::ALL_TURNED)
+}
+
+/// "Reveal cards from the top of your library until you reveal a land card."
+pub(crate) fn exec_turn_over(
+    state: &mut GameState,
+    step: &EffectStep,
+    until: &ObjectFilter,
+    exile: bool,
+    together: bool,
+) -> Result<StepExecOutcome, Stop> {
+    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let whose = resolve_target_players(state, step).first().copied();
+    let whose = whose.filter(|_| n > 0);
+    let (mut all, mut found) = (Vec::new(), Vec::new());
+    if exile {
+        while let Some(player) = whose.filter(|_| found.len() < n)
+            && let Some(&top) = top_cards(state, player, 1).first()
+        {
+            let Some(raw) = place(state, top, Zone::Exile, Default::default())? else {
+                break;
+            };
+            let id = raw.new_id.unwrap_or(raw.old_id);
+            let source = vm_source(state);
+            if let Some(r) = state.rare_or_default(id) {
+                r.exiled_by = source;
+            }
+            state.mark_dirty(DirtyMask::EXILE);
+            all.push(id);
+            let fits = with_vm_eval(state, |ctx, _| matches_object_filter(state, id, until, ctx));
+            found.extend(fits.then_some(id));
+        }
+    } else if let Some(player) = whose {
+        all = top_until(state, player, until, n, &mut found);
+        for &id in &all {
+            zones::reveal_to_all(state, id);
+        }
+        super::vm::note_revealed(state, &all);
+    }
+    let done = if all.is_empty() {
+        StepExecOutcome::Declined
+    } else {
+        StepExecOutcome::Done
+    };
+    let named = |all: Vec<ObjectId>| all.into_iter().map(|id| (id, None)).collect::<Vec<_>>();
+    if let Some(name) = &step.bind_as {
+        if together {
+            for (cards, name) in [(all, &all_of(name)), (found, name)] {
+                for id in cards {
+                    append_step_binding(state, Some(name), id, None);
+                }
+            }
+            return Ok(done);
+        }
+        record_step_bindings(state, Some(&all_of(name)), &named(all));
+    }
+    record_step_bindings(state, step.bind_as.as_deref(), &named(found));
+    Ok(done)
+}
+
+/// "Put the rest on the bottom of your library in a random order."
+pub(crate) fn exec_put_left(
+    state: &mut GameState,
+    step: &EffectStep,
+    to: magic_ir::LeftTo,
+) -> Result<StepExecOutcome, Stop> {
+    use magic_ir::LeftTo;
+    let magic_ir::Selector::Binding { name } = &step.subject else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let frame = state.resolution_frames().last();
+    let all = frame.and_then(|f| f.bindings.iter().find(|b| b.name == *name));
+    let mut left = all.map(|b| b.objects.clone()).unwrap_or_default();
+    // What went somewhere else is another object by now (CR 400.7).
+    left.retain(|&id| {
+        let zone = state.object(id).map(|o| o.zone);
+        // "You may cast that card this turn. Put the rest ...": that one stays where it is.
+        let kept = state.rare(id).is_some_and(|r| !r.playable.is_empty());
+        matches!(zone, Some(Zone::Library | Zone::Exile)) && !kept
+    });
+    let whose = left.first().and_then(|&id| state.object(id));
+    let whose = whose.map_or(vm_controller(state), |o| o.owner);
+    if let LeftTo::LibraryBottom { random: true } = to {
+        state.rng_mut().shuffle(&mut left);
+    }
+    let (there, elsewhere): (Vec<_>, Vec<_>) = left
+        .into_iter()
+        .partition(|&id| state.object(id).is_some_and(|o| o.zone == Zone::Library));
+    let (zone, moved) = match to {
+        LeftTo::LibraryBottom { .. } => {
+            zones::rearrange_library(state, whose, &there, &[], &there)?;
+            (Zone::Library, elsewhere)
+        }
+        LeftTo::Shuffled => (Zone::Library, elsewhere),
+        LeftTo::Graveyard => (Zone::Graveyard, [there, elsewhere].concat()),
+        LeftTo::Hand => (Zone::Hand, [there, elsewhere].concat()),
+        LeftTo::Exile => (Zone::Exile, there),
+    };
+    at_once(state, |state| {
+        for id in moved {
+            let opts = MoveRawOptions {
+                position: match zone {
+                    Zone::Library => ZonePosition::Bottom,
+                    _ => ZonePosition::Default,
+                },
+                ..Default::default()
+            };
+            place(state, id, zone, opts)?;
+        }
+        Ok(())
+    })?;
+    if to == LeftTo::Shuffled {
+        shuffle(state, whose)?;
+    }
+    Ok(StepExecOutcome::Done)
+}
+
 /// `player` may play it from exile for this long.
 fn may_play(
     state: &mut GameState,

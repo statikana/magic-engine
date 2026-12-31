@@ -662,6 +662,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn
         | ObjectPredicate::CrewedSourceThisTurn
+        | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => BoardFieldsMask::empty(),
 
         ObjectPredicate::OwnerRef { player } => reads_for_player_ref(player),
@@ -1028,6 +1029,9 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
         | Amount::Rolled { .. }
+        | Amount::Votes { .. }
+        | Amount::VotesFor { .. }
+        | Amount::OpponentsVoted { .. }
         | Amount::DevouredCount { .. }
         | Amount::OpponentCount
         | Amount::ExcessDamage
@@ -1268,6 +1272,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::AnchorWordChosen { .. }
         | Condition::YouWereAttackedThisCombat
         | Condition::DiedThisWay { .. }
+        | Condition::VoteWon { .. }
         | Condition::NoSpellCastFromHandThisTurn
         | Condition::NoSpellCastThisTurn
         | Condition::PaidNamedAltCost { .. }

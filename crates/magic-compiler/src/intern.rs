@@ -15,7 +15,7 @@ use magic_ir::{
     ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod, Selector, SpellAbility,
     SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDamageSourceFilter, StaticDamageTarget,
     StaticDef, StaticOnPrevented, StepGate, SubtypeId, SubtypeKinds, TargetSpec, TokenSpec,
-    TriggerDef, TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteSpec, ZoneChangeMod,
+    TriggerDef, TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteBetween, ZoneChangeMod,
     is_in_the_rules, subtype_kinds,
 };
 
@@ -2559,6 +2559,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
+        EffectOp::TurnOver { until, .. } => remap_object_filter_ids(until, remapper),
         EffectOp::VillainousChoice { options, .. } => {
             for opt in options {
                 for s in opt {
@@ -2567,26 +2568,10 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::Vote {
-            spec:
-                VoteSpec {
-                    per_option_effect,
-                    per_winning_effect,
-                    ..
-                },
-        } => {
-            for steps in per_option_effect {
-                for s in steps {
-                    remap_effect_step_ids(s, remapper)?;
-                }
-            }
-            for steps in per_winning_effect {
-                for s in steps {
-                    remap_effect_step_ids(s, remapper)?;
-                }
-            }
-            Ok(())
-        }
+        EffectOp::Vote { spec } => match &mut spec.between {
+            VoteBetween::Objects { filter, .. } => remap_object_filter_ids(filter, remapper),
+            VoteBetween::Words { .. } | VoteBetween::Players { .. } => Ok(()),
+        },
         EffectOp::ForEachPlayerLoop {
             steps,
             each_chooses,
@@ -2661,6 +2646,7 @@ fn remap_effect_op_ids(
         | EffectOp::LookAndReorder { .. }
         | EffectOp::Investigate
         | EffectOp::Mill
+        | EffectOp::PutLeft { .. }
         | EffectOp::GainLife { .. }
         | EffectOp::LoseLife
         | EffectOp::PutPlayerCounters { .. }
@@ -2704,6 +2690,7 @@ fn remap_effect_op_ids(
         | EffectOp::Monstrosity
         | EffectOp::Bolster
         | EffectOp::Adapt
+        | EffectOp::ResolvesAnyway
         | EffectOp::Discover
         | EffectOp::Clash
         | EffectOp::Detain

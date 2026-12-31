@@ -2,12 +2,14 @@ pub(crate) mod cast_now;
 mod copied_cards;
 pub mod counters_mods;
 pub mod damage_life;
+pub(crate) mod exchange;
 pub mod guided;
 pub mod keywords_do;
 pub mod library_hand;
 mod rolls;
 pub mod stack_control;
 pub mod vm;
+pub(crate) mod votes;
 pub mod zones_tokens;
 
 use std::sync::Arc;
@@ -931,6 +933,17 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         }
         EffectOp::RepeatThis { times } => stack_control::exec_repeat_this(state, times.as_deref()),
         EffectOp::PunisherChoice { spec } => stack_control::exec_punisher_choice(state, step, spec),
+        EffectOp::TurnOver {
+            until,
+            exile,
+            together,
+        } => library_hand::exec_turn_over(state, step, until, *exile, *together),
+        EffectOp::PutLeft { to } => library_hand::exec_put_left(state, step, *to),
+        EffectOp::VillainousChoice {
+            options,
+            labels,
+            faced,
+        } => stack_control::villainous_choice(state, step, options, labels, *faced),
         EffectOp::PartitionKeepByTypes {
             types,
             keep_count_per_player,
@@ -1016,6 +1029,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             keywords_do::cumulative_upkeep(state, step, cost, doing)
         }
 
+        EffectOp::Exchange { spec } => exchange::exchange(state, step, spec),
+        EffectOp::ResolvesAnyway => Ok(StepExecOutcome::Done),
+        EffectOp::Vote { spec } => votes::vote(state, step, spec),
         EffectOp::FlipCoin { until_lose } => rolls::flip(state, step, *until_lose),
         EffectOp::RollDie {
             sides,
@@ -1046,9 +1062,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::TimeTravel
         | EffectOp::Fateseal
         | EffectOp::CreateRoleToken { .. }
-        | EffectOp::Exchange { .. }
-        | EffectOp::VillainousChoice { .. }
-        | EffectOp::Vote { .. }
         | EffectOp::Meld { .. }
         | EffectOp::ReselectAttackTarget
         | EffectOp::Assimilate

@@ -223,6 +223,10 @@ pub enum RuleMod {
     TwoCoins,
     /// "Can't venture into the dungeon more than once each turn".
     VentureOnce,
+    /// "While voting, you may vote an additional time."
+    OneMoreVote,
+    /// "If an opponent would face a villainous choice, they face that choice an additional time."
+    OneMoreVillainousChoice,
     MaxHandSizeDelta {
         delta: i32,
     },

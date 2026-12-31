@@ -326,10 +326,11 @@ fn test_tail_precon_effect_ops_coverage() {
         EffectOp::EndCombatPhase
     ));
     assert!(matches!(
-        parse_ok("Each opponent faces a villainous choice — They lose 3 life, or you draw a card.")
+        &parse_ok("Each opponent faces a villainous choice — They lose 3 life, or you draw a card.")
             .steps[0]
             .op,
-        EffectOp::VillainousChoice { .. }
+        EffectOp::ForEachPlayerLoop { steps, .. }
+            if matches!(steps[0].op, EffectOp::VillainousChoice { .. })
     ));
     assert!(matches!(
         parse_ok("Each player votes for grace or condemnation.").steps[0].op,
@@ -397,7 +398,7 @@ fn test_tail_precon_effect_ops_coverage() {
     ));
     assert!(matches!(
         parse_ok("Exile cards from the top of your library until you exile a nonland card, then put it into your hand.").steps[0].op,
-        EffectOp::ExileUntil { .. }
+        EffectOp::TurnOver { exile: true, .. }
     ));
     assert!(matches!(
         parse_ok("For each opponent, that player discards a card.").steps[0].op,

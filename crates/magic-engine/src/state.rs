@@ -1426,6 +1426,15 @@ pub enum PendingNonManaCostStep {
     },
 }
 
+/// "Once during each of your turns, you may cast ...": used up for this turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub source: ObjectId,
+    pub ability: u16,
+    /// "A permanent spell of each permanent type": as which one. Empty for once in all.
+    pub of: CardTypeMask,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CastOption {
     pub option_id: u16,
@@ -1443,6 +1452,12 @@ pub struct CastOption {
     pub mana_cost_override: Option<ManaCost>,
     pub extra_costs: Vec<CostDef>,
     pub permission_source: Option<ObjectId>,
+    /// What lets a player do this only so often.
+    #[serde(default)]
+    pub slot: Option<Slot>,
+    /// "As though it had flash", for this price.
+    #[serde(default)]
+    pub flash: bool,
     /// Whoever casts it may spend mana as though it were mana of any color.
     pub any_mana: bool,
     /// "If that spell would be put into a graveyard, exile it instead."
@@ -1923,9 +1938,14 @@ pub struct ToldToBlock {
 pub struct RareTurnState {
     #[serde(default)]
     pub told_to_block: Vec<ToldToBlock>,
+    /// Who voted for what in the last vote. Only which votes are equal means something.
+    #[serde(default)]
+    pub last_vote: Vec<(PlayerId, u64)>,
     /// Which creature crewed or saddled what.
     #[serde(default)]
     pub crewed_this_turn: Vec<(ObjectId, ObjectId)>,
+    #[serde(default)]
+    pub slots_used: Vec<Slot>,
     /// Once for every time it became crewed or saddled.
     #[serde(default)]
     pub became_crewed: Vec<ObjectId>,
@@ -1955,7 +1975,9 @@ impl RareTurnState {
             && self.timed_copiable_backups.is_empty()
             && self.shielded_now.is_empty()
             && self.told_to_block.is_empty()
+            && self.last_vote.is_empty()
             && self.crewed_this_turn.is_empty()
+            && self.slots_used.is_empty()
             && self.became_crewed.is_empty()
     }
 }

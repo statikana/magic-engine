@@ -66,7 +66,7 @@ fn register_timed_effect_with_color(
 }
 
 #[inline]
-fn register_timed_effect(
+pub(super) fn register_timed_effect(
     state: &mut GameState,
     controller: PlayerId,
     source: Option<ObjectId>,

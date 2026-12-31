@@ -33,7 +33,7 @@ use crate::mana::{
 };
 use crate::state::{
     AltCastKind, CastOption, GameState, LayerCache, NONE_OBJECT_ID, ObjectFlags,
-    PlayableFromExileState, StaticPresenceFlags,
+    PlayableFromExileState, Slot, StaticPresenceFlags,
 };
 use crate::targets::{
     build_ability_target_source_info_cached, build_spell_target_source_info_cached,
@@ -278,6 +278,22 @@ fn face_spell_ability(
 
 /// What lets this player play this card from this zone: permanents and emblems of theirs, and the card
 /// itself ("you may cast this card from your graveyard", which works wherever it is: CR 113.6f).
+/// What lets a player play a card from somewhere else than their hand.
+#[derive(Clone)]
+struct Permission {
+    source: ObjectId,
+    any_color: bool,
+    flash: bool,
+    costs: Vec<CostDef>,
+    slot: Option<Slot>,
+}
+
+/// Whether this can still be used this turn.
+fn free_slot(state: &GameState, slot: &Slot) -> bool {
+    let used = state.rare_turn_state().map(|r| r.slots_used.as_slice());
+    !used.unwrap_or_default().contains(slot)
+}
+
 fn matching_zone_play_permissions_cached(
     state: &GameState,
     player: PlayerId,
@@ -285,7 +301,7 @@ fn matching_zone_play_permissions_cached(
     from_zone: Zone,
     for_land: bool,
     cache: &LayerCache,
-) -> Vec<(ObjectId, bool, bool, Vec<CostDef>)> {
+) -> Vec<Permission> {
     zone_permissions(state, state, player, object, from_zone, for_land, cache)
 }
 
@@ -299,7 +315,7 @@ fn zone_permissions(
     from_zone: Zone,
     for_land: bool,
     cache: &LayerCache,
-) -> Vec<(ObjectId, bool, bool, Vec<CostDef>)> {
+) -> Vec<Permission> {
     let mut out = Vec::new();
     let Some(obj) = state.object(object) else {
         return out;
@@ -351,6 +367,7 @@ fn zone_permissions(
                     alt_cost_defs,
                     grant_flash,
                     put_into_graveyard_from_non_battlefield_this_turn,
+                    slot_mode,
                     ..
                 } = &st.static_def.body
             {
@@ -379,8 +396,11 @@ fn zone_permissions(
                 {
                     continue;
                 }
-                if let Some(rel) = card_owner
-                    && !crate::filter::matches_relative_control(obj.owner, *rel, &perm_ctx)
+                // "From your graveyard", "from the top of your library". Exile isn't anybody's.
+                let whose = card_owner
+                    .or((from_zone != Zone::Exile).then_some(magic_ir::RelativeControl::You));
+                if let Some(rel) = whose
+                    && !crate::filter::matches_relative_control(obj.owner, rel, &perm_ctx)
                 {
                     continue;
                 }
@@ -398,21 +418,70 @@ fn zone_permissions(
                 {
                     continue;
                 }
-                if let Some(sf) = spell_filter.as_deref()
+                if let Some(sf) = spell_filter.as_deref().filter(|_| !for_land)
                     && !matches_object_filter(half, object, sf, &perm_ctx)
                 {
                     continue;
                 }
-                out.push((
-                    perm_id,
-                    *spend_mana_as_any_color,
-                    *grant_flash,
-                    alt_cost_defs.clone(),
-                ));
+                let may = Permission {
+                    source: perm_id,
+                    any_color: *spend_mana_as_any_color,
+                    flash: *grant_flash,
+                    costs: alt_cost_defs.clone(),
+                    slot: None,
+                };
+                let of = |of| Slot {
+                    source: perm_id,
+                    ability: ab.ability_index as u16,
+                    of,
+                };
+                let slots: Vec<Slot> = match slot_mode {
+                    None | Some(magic_ir::SlotMode::Unlimited) => {
+                        out.push(may);
+                        continue;
+                    }
+                    Some(magic_ir::SlotMode::OncePerTurn) => vec![of(CardTypeMask::empty())],
+                    // "Play a land and cast a permanent spell of each permanent type."
+                    Some(magic_ir::SlotMode::PerPermanentType) if for_land => {
+                        vec![of(CardTypeMask::LAND)]
+                    }
+                    Some(magic_ir::SlotMode::PerPermanentType) => {
+                        let types = crate::eval::object_types_subtypes(half, object, &perm_ctx).0;
+                        let types = types & CardTypeMask::PERMANENT & !CardTypeMask::LAND;
+                        types.iter().map(of).collect()
+                    }
+                };
+                let left = slots.into_iter().filter(|s| free_slot(state, s));
+                out.extend(left.map(|slot| Permission {
+                    slot: Some(slot),
+                    ..may.clone()
+                }));
             }
         }
     }
+    // What can be used as often as they like comes first.
+    out.sort_by_key(|p| p.slot.is_some());
     out
+}
+
+/// What playing this land from there uses up for the turn.
+pub(crate) fn slot_for_land(
+    state: &GameState,
+    player: PlayerId,
+    land: ObjectId,
+    from: Zone,
+) -> Option<Slot> {
+    let turn = state.turn_number();
+    let lets = |p: &PlayableFromExileState| !p.spells_only && p.lets(player, turn);
+    if state
+        .rare(land)
+        .is_some_and(|r| r.playable.iter().any(lets))
+    {
+        return None;
+    }
+    let board = state.evaluate_board();
+    let by = matching_zone_play_permissions_cached(state, player, land, from, true, board);
+    by.into_iter().next()?.slot
 }
 
 /// Enumerates all structurally valid [`CastOption`]s for `object` in its current zone,
@@ -513,8 +582,8 @@ fn options_with(
         (Vec::new(), None)
     } else {
         let zp = matching_zone_play_permissions_cached(state, player, object, zone, false, cache);
-        let any_color = zp.iter().any(|(_, ac, _, _)| *ac);
-        let grant_flash = zp.iter().any(|(_, _, gf, _)| *gf);
+        let any_color = zp.iter().any(|p| p.any_color);
+        let grant_flash = zp.iter().any(|p| p.flash);
         (zp, Some((any_color, grant_flash)))
     };
 
@@ -522,6 +591,7 @@ fn options_with(
     let mut base_cost_override: Option<ManaCost> = None;
     let mut base_extra_costs: Vec<CostDef> = Vec::new();
     let mut base_perm_source: Option<ObjectId> = None;
+    let mut base_slot: Option<Slot> = None;
 
     match zone {
         Zone::Hand => {
@@ -538,20 +608,22 @@ fn options_with(
             } else if let Some(pe) = playable_exile {
                 base_zone_allowed = true;
                 base_cost_override = pe.cast_with_mana_cost.clone();
-            } else if let Some((src, _, _, extra)) = zone_perms.first() {
+            } else if let Some(by) = zone_perms.first() {
                 base_zone_allowed = true;
-                base_perm_source = Some(*src);
-                base_extra_costs = extra.clone();
+                base_perm_source = Some(by.source);
+                base_slot = by.slot;
+                base_extra_costs = by.costs.clone();
             }
         }
         Zone::Graveyard => {
             if let Some(pe) = playable_exile {
                 base_zone_allowed = true;
                 base_cost_override = pe.cast_with_mana_cost.clone();
-            } else if let Some((src, _, _, extra)) = zone_perms.first() {
+            } else if let Some(by) = zone_perms.first() {
                 base_zone_allowed = true;
-                base_perm_source = Some(*src);
-                base_extra_costs = extra.clone();
+                base_perm_source = Some(by.source);
+                base_slot = by.slot;
+                base_extra_costs = by.costs.clone();
             }
         }
         Zone::Library => {
@@ -559,10 +631,11 @@ fn options_with(
                 .player(obj.owner)
                 .and_then(|p| p.library.last().copied())
                 == Some(object);
-            if is_top && let Some((src, _, _, extra)) = zone_perms.first() {
+            if is_top && let Some(by) = zone_perms.first() {
                 base_zone_allowed = true;
-                base_perm_source = Some(*src);
-                base_extra_costs = extra.clone();
+                base_perm_source = Some(by.source);
+                base_slot = by.slot;
+                base_extra_costs = by.costs.clone();
             }
         }
         Zone::Battlefield | Zone::Stack => {}
@@ -579,6 +652,7 @@ fn options_with(
         base_cost_override = now.cost.clone();
         base_extra_costs.clear();
         base_perm_source = None;
+        base_slot = None;
     }
 
     let mut face_opts = castable_faces(db, eff_def, zone);
@@ -655,6 +729,8 @@ fn options_with(
                 mana_cost_override: base_cost_override.clone(),
                 extra_costs: base_extra_costs.clone(),
                 permission_source: base_perm_source,
+                slot: base_slot,
+                flash: false,
                 any_mana: false,
                 exile_after: false,
                 one_of: None,
@@ -670,12 +746,11 @@ fn options_with(
             let half = crate::casting::as_the_spell(state, player, object, &option);
             let half = half.as_ref().unwrap_or(state);
             let may = zone_permissions(state, half, player, object, zone, false, cache);
-            if let Some((source, _, _, extra)) = may.into_iter().next() {
-                let extra_costs = extra;
-                let permission_source = Some(source);
+            if let Some(by) = may.into_iter().next() {
                 out.push(CastOption {
-                    extra_costs,
-                    permission_source,
+                    extra_costs: by.costs,
+                    permission_source: Some(by.source),
+                    slot: by.slot,
                     ..option
                 });
             }
@@ -707,6 +782,8 @@ fn options_with(
                 mana_cost_override: Some(proto.mana_cost.clone()),
                 extra_costs: base_extra_costs.clone(),
                 permission_source: base_perm_source,
+                slot: base_slot,
+                flash: false,
                 any_mana: false,
                 exile_after: false,
                 one_of: None,
@@ -739,6 +816,8 @@ fn options_with(
             mana_cost_override: Some(ManaCost::parse("{3}")),
             extra_costs: base_extra_costs.clone(),
             permission_source: base_perm_source,
+            slot: base_slot,
+            flash: false,
             any_mana: false,
             exile_after: false,
             one_of: None,
@@ -756,9 +835,10 @@ fn options_with(
             let by = by.and_then(|all| all.into_iter().next());
             let there = state.player(obj.owner).and_then(|p| p.library.last());
             by.filter(|_| zone != Zone::Library || there == Some(&object))
-                .map(|(source, _, _, costs)| {
-                    option.permission_source = Some(source);
-                    option.extra_costs = costs;
+                .map(|by| {
+                    option.permission_source = Some(by.source);
+                    option.slot = by.slot;
+                    option.extra_costs = by.costs;
                 })
                 .is_some()
         } else {
@@ -794,6 +874,8 @@ fn options_with(
                             mana_cost_override: base_cost_override.clone(),
                             extra_costs: base_extra_costs.clone(),
                             permission_source: base_perm_source,
+                            slot: base_slot,
+                            flash: false,
                             any_mana: false,
                             exile_after: false,
                             one_of: None,
@@ -821,6 +903,8 @@ fn options_with(
                         mana_cost_override: ck.mana_price(),
                         extra_costs: ck.cost_defs.clone(),
                         permission_source: base_perm_source,
+                        slot: base_slot,
+                        flash: false,
                         any_mana: false,
                         exile_after: false,
                         one_of: None,
@@ -848,6 +932,8 @@ fn options_with(
                             mana_cost_override: base_cost_override.clone(),
                             extra_costs: base_extra_costs.clone(),
                             permission_source: base_perm_source,
+                            slot: base_slot,
+                            flash: false,
                             any_mana: false,
                             exile_after: false,
                             one_of: None,
@@ -891,6 +977,8 @@ fn options_with(
                             mana_cost_override: kw.mana_price(),
                             extra_costs: kw.cost_defs.clone(),
                             permission_source: base_perm_source,
+                            slot: base_slot,
+                            flash: false,
                             any_mana: false,
                             exile_after: false,
                             one_of: None,
@@ -932,6 +1020,8 @@ fn options_with(
                         .map_or_else(|| granted_fd_cost.cloned(), |fk| fk.mana_price()),
                     extra_costs: innate_fk.map(|fk| fk.cost_defs.clone()).unwrap_or_default(),
                     permission_source: None,
+                    slot: None,
+                    flash: false,
                     any_mana: false,
                     exile_after: false,
                     one_of: None,
@@ -967,6 +1057,8 @@ fn options_with(
                 mana_cost_override: Some(ManaCost::default()),
                 extra_costs: Vec::new(),
                 permission_source: None,
+                slot: None,
+                flash: false,
                 any_mana: false,
                 exile_after: false,
                 one_of: None,
@@ -1034,6 +1126,8 @@ fn options_with(
                         mana_cost_override: cost_override,
                         extra_costs,
                         permission_source: None,
+                        slot: None,
+                        flash: false,
                         any_mana: false,
                         exile_after: false,
                         one_of: None,
@@ -1060,6 +1154,8 @@ fn options_with(
                     mana_cost_override: dk.mana_price(),
                     extra_costs: dk.cost_defs.clone(),
                     permission_source: None,
+                    slot: None,
+                    flash: false,
                     any_mana: false,
                     exile_after: false,
                     one_of: None,
@@ -1127,6 +1223,10 @@ fn options_with(
                             during_your_turn_only,
                             any_player,
                             require_zone_permission,
+                            once_each_turn,
+                            grant_flash,
+                            additional_only,
+                            pay_life_equal_to_mv,
                             ..
                         } = &st.static_def.body
                     {
@@ -1150,14 +1250,16 @@ fn options_with(
                         if zone == Zone::Hand && obj.owner != player && !*any_player {
                             continue;
                         }
-                        let aff_ok = match affected {
-                            Affected::SelfObj => perm_id == object,
-                            Affected::AttachedTo => false,
-                            Affected::Filter { filter } => {
-                                matches_object_filter(state, object, filter, &perm_ctx)
-                            }
-                        };
-                        if !aff_ok {
+                        let slot = once_each_turn.then_some(Slot {
+                            source: perm_id,
+                            ability: ab.ability_index as u16,
+                            of: CardTypeMask::empty(),
+                        });
+                        if slot.is_some_and(|slot| !free_slot(state, &slot)) {
+                            continue;
+                        }
+                        // Nobody pays more for flash when it can be cast without.
+                        if *grant_flash && *additional_only && sorcery_time(state, player) {
                             continue;
                         }
                         if let Some(cond) = st.static_def.condition.as_deref()
@@ -1165,37 +1267,71 @@ fn options_with(
                         {
                             continue;
                         }
-                        if let Some(f0) = card.faces.first()
-                            && !f0.characteristics.types.contains(CardTypeMask::LAND)
-                        {
+                        // Each half has a price of its own, and is or isn't what this is about.
+                        for half in face_opts.iter().filter(|h| !h.is_aftermath) {
+                            let Some(face) = card.faces.get(usize::from(half.face_index)) else {
+                                continue;
+                            };
+                            if half.is_fuse && *additional_only {
+                                continue;
+                            }
+                            let printed = &face.characteristics.mana_cost;
                             let ov = if *use_printed_mana_cost {
                                 None
+                            } else if *additional_only {
+                                let mut both = printed.clone();
+                                both.generic += mana_cost.generic;
+                                both.pips.extend(mana_cost.pips.iter().copied());
+                                (both != *printed).then_some(both)
                             } else {
                                 Some(mana_cost.clone())
                             };
-                            let ext_idx = out.len() as u16;
-                            push_opt(
-                                &mut out,
-                                CastOption {
-                                    option_id: 0,
-                                    face_idx: 0,
-                                    from_zone: zone,
-                                    alt_kind: AltCastKind::ExternalPermission(ext_idx),
-                                    kicker_indices: SmallVec::new(),
-                                    is_kicked: false,
-                                    gift_to: None,
-                                    fused: false,
-                                    cleaved: false,
-                                    spree_required: false,
-                                    optional_cost_indices: SmallVec::new(),
-                                    mana_cost_override: ov,
-                                    extra_costs: cost_defs.clone(),
-                                    permission_source: Some(perm_id),
-                                    any_mana: false,
-                                    exile_after: false,
-                                    one_of: None,
-                                },
-                            );
+                            let mut extra_costs = cost_defs.clone();
+                            if *pay_life_equal_to_mv {
+                                let n = printed.mana_value() as i32;
+                                extra_costs.push(CostDef::PayLife {
+                                    amount: Box::new(magic_ir::Amount::Const { n }),
+                                    half_life_rounded_up: false,
+                                });
+                            }
+                            let option = CastOption {
+                                option_id: 0,
+                                face_idx: half.face_index,
+                                from_zone: zone,
+                                alt_kind: AltCastKind::ExternalPermission(out.len() as u16),
+                                kicker_indices: SmallVec::new(),
+                                is_kicked: false,
+                                gift_to: None,
+                                fused: half.is_fuse,
+                                cleaved: false,
+                                spree_required: false,
+                                optional_cost_indices: SmallVec::new(),
+                                mana_cost_override: ov,
+                                extra_costs,
+                                permission_source: Some(perm_id),
+                                slot,
+                                flash: *grant_flash,
+                                any_mana: false,
+                                exile_after: false,
+                                one_of: None,
+                            };
+                            let about_it = match affected {
+                                Affected::SelfObj => perm_id == object,
+                                Affected::AttachedTo => false,
+                                Affected::Filter { filter } if face_opts.len() > 1 => {
+                                    let then = crate::casting::as_the_spell(
+                                        state, player, object, &option,
+                                    );
+                                    let then = then.as_ref().unwrap_or(state);
+                                    matches_object_filter(then, object, filter, &perm_ctx)
+                                }
+                                Affected::Filter { filter } => {
+                                    matches_object_filter(state, object, filter, &perm_ctx)
+                                }
+                            };
+                            if about_it {
+                                push_opt(&mut out, option);
+                            }
                         }
                     }
                 }
@@ -1259,6 +1395,21 @@ fn options_with(
             });
         }
     }
+    // "A permanent spell of each permanent type": as which one is up to the player.
+    if let Some(slot) = base_slot.filter(|s| !s.of.is_empty()) {
+        let same = |p: &&Permission| p.source == slot.source;
+        let others = zone_perms.iter().filter(same).filter_map(|p| p.slot);
+        let others: Vec<Slot> = others.filter(|s| *s != slot).collect();
+        let by_it = |o: &&CastOption| o.slot == Some(slot);
+        let by_it: Vec<CastOption> = out.iter().filter(by_it).cloned().collect();
+        for option in others.iter().flat_map(|_| &by_it) {
+            push_opt(&mut out, option.clone());
+        }
+        let from = out.len() - others.len() * by_it.len();
+        for (k, option) in out[from..].iter_mut().enumerate() {
+            option.slot = Some(others[k / by_it.len()]);
+        }
+    }
     let any_color = reused_zone_perms.is_some_and(|(any_color, _)| any_color);
     for option in &mut out {
         option.any_mana = now.is_some_and(|now| now.any_mana)
@@ -1268,6 +1419,10 @@ fn options_with(
         option.one_of = given.and_then(|g| g.one_of);
     }
     (out, reused_zone_perms)
+}
+
+fn sorcery_time(state: &GameState, player: PlayerId) -> bool {
+    state.active_player() == player && is_main_phase(state.phase()) && state.stack().is_empty()
 }
 
 /// Builds a [`ManaSpendContext`] for casting `object` with `option`.
@@ -1296,7 +1451,7 @@ pub(crate) fn build_mana_spend_context_cached(
         cache,
     )
     .into_iter()
-    .any(|(_, any_color, _, _)| any_color);
+    .any(|p| p.any_color);
     build_mana_spend_context_with_any_color(state, player, object, option, spend_any_color)
 }
 
@@ -1932,13 +2087,9 @@ fn can_cast_spell_option_with_bound(
             );
             let mut any_color_acc = false;
             let mut grant_flash_acc = false;
-            for (_, any_color, grant_flash, _) in &zone_perms {
-                if *any_color {
-                    any_color_acc = true;
-                }
-                if *grant_flash {
-                    grant_flash_acc = true;
-                }
+            for by in &zone_perms {
+                any_color_acc |= by.any_color;
+                grant_flash_acc |= by.flash;
             }
             (any_color_acc, grant_flash_acc)
         };
@@ -1959,7 +2110,7 @@ fn can_cast_spell_option_with_bound(
         object,
         face,
         resolved.types,
-        zone_perm_grant_flash,
+        zone_perm_grant_flash || opt.flash,
         cache,
     );
     let sorcery_only =

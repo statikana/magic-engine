@@ -1733,7 +1733,7 @@ pub fn is_ability_or_flavor_word(raw_prefix: &str) -> bool {
     if RULES_SECTION_701_ACTIONS.contains(&low) || RULES_SECTION_702_KEYWORDS.contains(&low) {
         return false;
     }
-    if low.ends_with("cycling") {
+    if low.ends_with("cycling") || low.ends_with(" faces a villainous choice") {
         return false;
     }
     // The keyword is "gift a card".
@@ -1801,12 +1801,6 @@ fn match_ability_word_prefix(text: &str) -> Option<(String, usize)> {
                 false
             };
             let prefix_low = prefix.to_ascii_lowercase();
-            let is_villainous = prefix_low.ends_with("faces a villainous choice")
-                && prefix_low
-                    .strip_suffix("faces a villainous choice")
-                    .is_some_and(|h| {
-                        h.is_empty() || h.chars().next_back().is_some_and(|c| !is_word_char(c))
-                    });
             let starts_pawprint = prefix_low.starts_with("{p}");
 
             if !prefix.is_empty()
@@ -1815,7 +1809,6 @@ fn match_ability_word_prefix(text: &str) -> Option<(String, usize)> {
                 && next_ch.is_some_and(|c| {
                     c.is_uppercase() || c.is_ascii_digit() || matches!(c, '{' | '~')
                 })
-                && !is_villainous
                 && !starts_pawprint
                 && is_ability_or_flavor_word(prefix)
             {

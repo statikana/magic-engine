@@ -186,7 +186,9 @@ pub struct EvaluatedPlayerState {
     /// How many times the number of coins doubles.
     pub more_coins: u8,
     pub ventures_once: bool,
-    pub max_hand_size_delta: i32,
+    pub more_votes: u8,
+    pub more_villainous_choices: u8,
+    pub max_hand_size_delta: i16,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,
     pub dont_lose_at_zero_life: bool,
@@ -230,7 +232,7 @@ impl EvaluatedPlayerState {
             return None;
         }
         let base_val = i32::from(self.max_hand_size_set.unwrap_or(base));
-        Some((base_val + self.max_hand_size_delta).max(0) as u32)
+        Some((base_val + i32::from(self.max_hand_size_delta)).max(0) as u32)
     }
 }
 
@@ -949,6 +951,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::OfChosenName
         | ObjectPredicate::ManaValueEqualsChosenNumber
         | ObjectPredicate::CrewedSourceThisTurn
+        | ObjectPredicate::MostVotes
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
 
         ObjectPredicate::ManaValueParity { parity } => match parity {
@@ -992,6 +995,9 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
         | Amount::Rolled { .. }
+        | Amount::Votes { .. }
+        | Amount::VotesFor { .. }
+        | Amount::OpponentsVoted { .. }
         | Amount::ExcessDamage
         | Amount::LastEffectAmount
         | Amount::TargetsBeyondFirst
@@ -1443,6 +1449,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::ControlledTargetAtResolution { .. }
         | Condition::AllPlayersCantCastCheck
         | Condition::DiedThisWay { .. }
+        | Condition::VoteWon { .. }
         | Condition::NotPutOntoBattlefieldByThisAbility
         | Condition::PlayerDidntDiscardNonlandThisWay
         | Condition::PlayerDiscardedHandThisWay

@@ -104,14 +104,13 @@ fn what_points_at_nothing_is_said() {
         creature("{0}, Discard Test It: Shuffle Test It into your library from your graveyard."),
         artifact("{2}: Test It becomes a 3/3 Golem artifact creature until end of turn."),
         artifact("{T}: Remove all counters from target creature."),
+        artifact("Exile Test It from your hand: Add {R}."),
     ] {
         assert!(automatic(fine.clone()), "{}", fine.oracle_text);
     }
     for odd in [
         // It's in exile by then, and looked for in the graveyard.
         creature("{2}, Exile Test It: Return it to the battlefield under its owner's control."),
-        // The engine only looks on the battlefield for mana.
-        artifact("Exile Test It from your hand: Add {R}."),
         // There's no "that much" in attacking.
         creature("Whenever a creature you control attacks, you gain that much life."),
         creature("When Test It enters, create X 1/1 white Spirit creature tokens."),

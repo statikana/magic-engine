@@ -708,9 +708,12 @@ fn apply_rule_mod(
         RuleMod::OneMoreDie => player_state.more_dice += 1,
         RuleMod::TwoCoins => player_state.more_coins += 1,
         RuleMod::VentureOnce => player_state.ventures_once = true,
+        RuleMod::OneMoreVote => player_state.more_votes += 1,
+        RuleMod::OneMoreVillainousChoice => player_state.more_villainous_choices += 1,
         RuleMod::MaxHandSizeDelta { delta } => {
-            player_state.max_hand_size_delta =
-                player_state.max_hand_size_delta.saturating_add(*delta);
+            let sum = i32::from(player_state.max_hand_size_delta).saturating_add(*delta);
+            let fits = sum.clamp(i16::MIN.into(), i16::MAX.into());
+            player_state.max_hand_size_delta = fits as i16;
         }
         RuleMod::SetMaxHandSize { size } => {
             player_state.max_hand_size_set = Some(*size);

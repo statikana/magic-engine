@@ -32,7 +32,7 @@ macro_rules! override_slot {
 }
 
 /// All 36 hash-gated IR v2 overrides, sorted lexicographically by `oracle_id`.
-pub static OVERRIDES: [EmbeddedOverride; 35] = [
+pub static OVERRIDES: [EmbeddedOverride; 34] = [
     override_slot!("0636b6c3-0662-420a-b30d-f0a14e7c512d", "db593f4b"), // Mirkwood Bats
     override_slot!("08becc07-28bc-4a2f-a6b0-28a2998d2f50", "b1259b19"), // Windfall
     override_slot!("15d5b198-edbe-40f3-87e2-d72f7f0c58ab", "738e4f34"), // Dance of the Dead
@@ -48,7 +48,6 @@ pub static OVERRIDES: [EmbeddedOverride; 35] = [
     override_slot!("5f15125e-ae89-471e-b055-226a783bc7c1", "085536f8"), // Aetherflux Reservoir
     override_slot!("699b192c-f3f2-4ac5-9ca9-e35bcf08ad8a", "7214e43b"), // Necromancy
     override_slot!("723a66c3-2c2c-411c-bba5-922e8601981b", "8244ea97"), // Indominus Rex, Alpha
-    override_slot!("85ccae95-92c4-41ff-96fd-dcb515dc568e", "f4542288"), // Path of the Animist
     override_slot!("9b9a10ff-5a5d-4df8-88aa-18d84ff9117c", "1a87f6ef"), // Inspiring Call
     override_slot!("9f6828e3-39d9-45d9-9bf1-0e3737a0321e", "2f3d3d65"), // Ulalek, Fused Atrocity
     override_slot!("a54f0869-94c8-42af-9080-166efb9486a4", "635e437a"), // Gamble

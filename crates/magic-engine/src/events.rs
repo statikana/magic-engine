@@ -22,6 +22,14 @@ pub struct AtomicEvent {
     pub kind: AtomicEventKind,
 }
 
+/// What a player voted for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Voted {
+    Word(String),
+    Card(ObjectId),
+    Player(PlayerId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AtomicEventKind {
     ZoneChange {
@@ -377,6 +385,10 @@ pub enum AtomicEventKind {
     Evolved {
         player: PlayerId,
         object: ObjectId,
+    },
+    Voted {
+        player: PlayerId,
+        choice: Voted,
     },
     PlayersFinishedVoting {
         controller: PlayerId,
@@ -783,6 +795,7 @@ pub fn dirty_mask_for_event(kind: &AtomicEventKind) -> DirtyMask {
         | AtomicEventKind::CoinFlipped { .. }
         | AtomicEventKind::DieRolled { .. }
         | AtomicEventKind::Evolved { .. }
+        | AtomicEventKind::Voted { .. }
         | AtomicEventKind::PlayersFinishedVoting { .. }
         | AtomicEventKind::Clash { .. }
         | AtomicEventKind::SagaChapterResolved { .. }
@@ -1031,6 +1044,7 @@ pub(crate) fn event_count_tag(kind: &AtomicEventKind) -> (u16, PlayerId) {
         AtomicEventKind::ExhaustActivated { player, .. } => (75, *player),
         AtomicEventKind::Evolved { player, .. } => (76, *player),
         AtomicEventKind::PlayersFinishedVoting { controller } => (77, *controller),
+        AtomicEventKind::Voted { player, .. } => (84, *player),
         AtomicEventKind::Clash { player, .. } => (78, *player),
         AtomicEventKind::SagaChapterResolved { controller, .. } => (79, *controller),
         AtomicEventKind::GiftGiven { player, .. } => (80, *player),

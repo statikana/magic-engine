@@ -88,11 +88,43 @@ pub struct FilterOpts {
     pub expand_outlaw_subtypes: bool,
 }
 
+/// "Creatures that player controls", "a card in their graveyard": whose.
+fn that_player<S: ParserScope + ?Sized>(scope: &S) -> PlayerRef {
+    if let Some(player) = scope.last_player_ref() {
+        return player;
+    }
+    if scope.is_each_loop_player() {
+        return PlayerRef::EachLoopPlayer;
+    }
+    let first = scope.get_target(0);
+    if first.is_some_and(|t| t.kind == TargetKind::Player) && !scope.in_trigger_context() {
+        return PlayerRef::Target { index: 0 };
+    }
+    // "Destroy target creature an opponent controls. Each other creature that player controls ..."
+    let theirs = |t: &TargetSpec| {
+        t.kind == TargetKind::Object
+            && t.max == 1
+            && t.filter.controller == Some(RelativeControl::Opponent)
+    };
+    let latest = (0..scope.prior_targets_len() as u16).rev();
+    let mut latest = latest.filter(|&i| scope.get_target(i).is_some_and(theirs));
+    match latest.next() {
+        Some(index) if !scope.event_has_player() => PlayerRef::ControllerOf {
+            of: Box::new(Ref::Target { index }),
+        },
+        _ => PlayerRef::EventPlayer,
+    }
+}
+
 /// Abstract scope passed into `filter.rs` and `value.rs` so they work uniformly
 /// for costs, triggers, statics, keywords, and imperative effects.
 pub trait ParserScope {
     fn in_trigger_context(&self) -> bool {
         false
+    }
+    /// Whether what it waits for is about a player.
+    fn event_has_player(&self) -> bool {
+        self.in_trigger_context()
     }
     fn has_prior_step(&self) -> bool {
         false
@@ -1972,6 +2004,11 @@ pub fn parse_single_object_filter(
                     filter.types_none |= CardTypeMask::INSTANT | CardTypeMask::SORCERY;
                 }
             }
+            // A permanent spell becomes a permanent (CR 110.4b): no instant, no sorcery.
+            let spell = |n: &Token<'_>| n.eq_ci("spell") || n.eq_ci("spells");
+            if cur.peek().is_some_and(spell) && filter.types_any.is_empty() {
+                filter.types_none |= CardTypeMask::INSTANT | CardTypeMask::SORCERY;
+            }
             continue;
         }
         if tok.eq_ci("card") || tok.eq_ci("cards") {
@@ -2223,19 +2260,7 @@ fn parse_trailing_qualifiers(
             || cur.eat_words(&["in", "their", "graveyard"])
             || cur.eat_words(&["from", "their", "graveyard"])
         {
-            let pref = scope.last_player_ref().unwrap_or_else(|| {
-                if scope.is_each_loop_player() {
-                    PlayerRef::EachLoopPlayer
-                } else if !scope.in_trigger_context()
-                    && scope
-                        .get_target(0)
-                        .is_some_and(|t| t.kind == TargetKind::Player)
-                {
-                    PlayerRef::Target { index: 0 }
-                } else {
-                    PlayerRef::EventPlayer
-                }
-            });
+            let pref = that_player(scope);
             add_explicit_zone(filter, ZoneMask::GRAVEYARD);
             filter
                 .extra
@@ -2333,6 +2358,14 @@ fn parse_trailing_qualifiers(
             filter.zones = ZoneMask::EXILE;
             continue;
         }
+        if cur.eat_words(&[
+            "with", "the", "most", "votes", "or", "tied", "for", "most", "votes",
+        ]) {
+            // "Each card with the most votes" can be in a graveyard.
+            filter.zones = ZoneMask::BATTLEFIELD | ZoneMask::GRAVEYARD;
+            filter.extra.push(ObjectPredicate::MostVotes);
+            continue;
+        }
         if cur.eat_words(&["defending", "player", "controls"]) {
             filter.extra.push(ObjectPredicate::ControllerRef {
                 player: PlayerRef::DefendingPlayer,
@@ -2371,19 +2404,7 @@ fn parse_trailing_qualifiers(
             || cur.eat_words(&["that", "opponent", "controls"])
             || cur.eat_words(&["they", "control"])
         {
-            let pref = scope.last_player_ref().unwrap_or_else(|| {
-                if scope.is_each_loop_player() {
-                    PlayerRef::EachLoopPlayer
-                } else if !scope.in_trigger_context()
-                    && scope
-                        .get_target(0)
-                        .is_some_and(|t| t.kind == TargetKind::Player)
-                {
-                    PlayerRef::Target { index: 0 }
-                } else {
-                    PlayerRef::EventPlayer
-                }
-            });
+            let pref = that_player(scope);
             filter
                 .extra
                 .push(ObjectPredicate::ControllerRef { player: pref });
@@ -2394,18 +2415,7 @@ fn parse_trailing_qualifiers(
             || cur.eat_words(&["they", "own"])
             || cur.eat_words(&["owned", "by", "that", "player"])
         {
-            let pref = scope.last_player_ref().unwrap_or_else(|| {
-                if scope.is_each_loop_player() {
-                    PlayerRef::EachLoopPlayer
-                } else if scope
-                    .get_target(0)
-                    .is_some_and(|t| t.kind == TargetKind::Player)
-                {
-                    PlayerRef::Target { index: 0 }
-                } else {
-                    PlayerRef::EventPlayer
-                }
-            });
+            let pref = that_player(scope);
             filter
                 .extra
                 .push(ObjectPredicate::OwnerRef { player: pref });

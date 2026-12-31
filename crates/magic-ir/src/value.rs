@@ -279,6 +279,17 @@ pub enum Amount {
         zone: Zone,
         whose: ZoneScopeWhose,
     },
+    /// How many votes there were for the option at this place (CR 701.38).
+    Votes {
+        n: u8,
+    },
+    VotesFor {
+        player: PlayerRef,
+    },
+    /// "The number of opponents who voted for a choice you didn't vote for".
+    OpponentsVoted {
+        alike: bool,
+    },
     /// Of the dice or the coins of the last step that rolled or flipped any.
     Rolled {
         outcome: RollOutcome,
@@ -554,6 +565,11 @@ fn default_one_u16() -> u16 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Condition {
+    /// "If grace gets more votes", "or the vote is tied".
+    VoteWon {
+        n: u8,
+        or_tied: bool,
+    },
     Compare {
         left: Box<Amount>,
         op: CompareOp,

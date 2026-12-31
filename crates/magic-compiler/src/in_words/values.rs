@@ -146,6 +146,16 @@ impl Words<'_> {
                 RollOutcome::Won => "the number of flips won".into(),
                 RollOutcome::Lost => "the number of flips lost".into(),
             },
+            Amount::Votes { n } => format!("the number of votes for option {}", n + 1),
+            Amount::VotesFor { player } => {
+                format!("the number of votes for {}", self.player(player))
+            }
+            Amount::OpponentsVoted { alike: true } => {
+                "the number of opponents who voted as you did".into()
+            }
+            Amount::OpponentsVoted { alike: false } => {
+                "the number of opponents who voted for something else".into()
+            }
             Amount::OpponentCount => "the number of opponents you have".into(),
             Amount::Domain { player } => {
                 let who = self.player(player);
@@ -514,6 +524,10 @@ impl Words<'_> {
             (n, Some(f)) => format!("{n} or more {}", self.kind(f, true)),
         };
         match c {
+            C::VoteWon { n, or_tied } => {
+                let or_tied = if *or_tied { " or the vote is tied" } else { "" };
+                format!("option {} gets the most votes{or_tied}", n + 1)
+            }
             C::Compare { left, op: o, right } => {
                 let n = self.amount(right);
                 match (&**left, o, &**right) {

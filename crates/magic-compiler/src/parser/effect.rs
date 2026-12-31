@@ -4,6 +4,12 @@
 mod cast;
 mod copied;
 mod distribute;
+mod exchange;
+mod for_a_while;
+mod milled;
+mod own_cards;
+mod until;
+mod villainous;
 
 use std::collections::HashMap;
 
@@ -14,18 +20,18 @@ use magic_ir::{
     DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, DesignationKind,
     DigKeepTo, DigRestOrder, DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget, Duration,
     EachChooses, EachCreatureDealsDamage, EffectOp, EffectStep, EventDetail, EventFilter,
-    EventKind, ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, GamePhase,
-    GraveyardCastGrantSpec, KeywordId, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
-    ManaProduction, ManaRestrictionTag, ManaSpendingRestriction, ModalDef, ModalMode,
-    MoveCounterSpec, ObjectFilter, ObjectPredicate, OpponentChoosesModal, OptionalMode,
-    OptionalSpec, PerOpponentAttackMode, PileSide, PileSplitSpec, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation, PlayerRuleKind,
-    PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, ProtectionColor,
-    PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
-    ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
-    SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate,
-    SubtypeId, SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind,
-    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteSpec, Zone, ZoneMask,
+    EventKind, FilterFlags, GamePhase, GraveyardCastGrantSpec, KeywordId, LibraryPosition,
+    LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaRestrictionTag,
+    ManaSpendingRestriction, ModalDef, ModalMode, MoveCounterSpec, ObjectFilter, ObjectPredicate,
+    OpponentChoosesModal, OptionalMode, OptionalSpec, PerOpponentAttackMode, PileSide,
+    PileSplitSpec, PlayFromExileDuration, PlayFromExileSpec, PlayerCounterKind, PlayerFilter,
+    PlayerRef, PlayerRelation, PlayerRuleKind, PreventMode, PreventRedirectTo,
+    PreventReflectTarget, PreventScope, ProtectionColor, PunisherPlayersKind, PunisherSpec,
+    RedirectMode, RedirectTargetsSpec, Ref, ReflexiveEventFilter, ReflexiveTriggerSpec,
+    RelativeControl, RoleTokenKind, RoundMode, SearchDestination, SearchSpec, SelectionMod,
+    Selector, Span, SpellsCastWho, StatKind, StepGate, SubtypeId, SupertypeMask, TargetKind,
+    TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec, TokenSpec, TriggerDef,
+    TriggerSubject, VoteBetween, VoteSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -544,8 +550,41 @@ impl<'a> ParserState<'a> {
         self.prev_sentence_step_start = self.prev_sentence_step_start.min(self.steps.len());
     }
 
+    /// Whether that can be more than one.
+    fn several(&self, of: &Selector) -> bool {
+        match of {
+            Selector::All { .. } => true,
+            Selector::Target { index } => {
+                let target = self.targets.get(usize::from(*index));
+                target.is_some_and(|t| t.max > 1)
+            }
+            Selector::Binding { name } => {
+                let named = |s: &&EffectStep| s.bind_as.as_ref() == Some(name);
+                let step = self.steps.iter().rev().find(named);
+                step.is_some_and(|s| s.subject != *of && self.several(&s.subject))
+            }
+            _ => false,
+        }
+    }
+
+    /// "Each of those creatures deals damage equal to its power": to its own, not to all of theirs.
+    fn each_its_own(&self, step: &mut EffectStep) {
+        if let EffectOp::Damage {
+            source: Some(source),
+            ..
+        } = &step.op
+            && let Some(them) = selector_ref(source)
+            && self.several(source)
+            && let Some(amount) = &step.amount
+            && let Some(own) = instead_of(&**amount, &them, &Ref::Affected)
+        {
+            step.amount = Some(Box::new(own));
+        }
+    }
+
     fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
         self.look_again(&mut step);
+        self.each_its_own(&mut step);
         if matches!(
             step.op,
             EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
@@ -733,6 +772,10 @@ impl<'a> ParserState<'a> {
 impl ParserScope for ParserState<'_> {
     fn in_trigger_context(&self) -> bool {
         self.context == AbilityContext::Triggered || self.trigger.is_some()
+    }
+
+    fn event_has_player(&self) -> bool {
+        self.trigger.is_some_and(is_about_a_player)
     }
 
     fn has_prior_step(&self) -> bool {
@@ -1595,6 +1638,9 @@ fn parse_condition_str(
         return Some(c);
     }
     ctx.interner.rollback(cp);
+    if let Some(c) = super::votes::condition(body, &ctx.vote_words) {
+        return Some(c);
+    }
     if let Some(c) = super::rolls::condition(body, &mut |t| parse_amount_str(t, ctx, scope)) {
         return Some(c);
     }
@@ -2492,6 +2538,18 @@ fn parse_object_selector(
         || eq_ci(t, "enchanted artifact")
     {
         return Some(ParsedObj::AttachedTo);
+    }
+    // Whichever of the two the target was.
+    let either = [
+        "that permanent or player",
+        "that player or permanent",
+        "that player or planeswalker",
+        "that creature or player",
+    ];
+    if either.iter().any(|w| eq_ci(t, w)) {
+        let could = |s: &TargetSpec| s.kind == TargetKind::ObjectOrPlayer && s.max == 1;
+        let index = state.targets.iter().rposition(could)?;
+        return Some(ParsedObj::Target(index as u16));
     }
     if eq_ci(t, "it") || eq_ci(t, "them") || eq_ci(t, "they") || eq_ci(t, "each of them") {
         let word = if eq_ci(t, "it") { Word::It } else { Word::They };
@@ -3984,40 +4042,6 @@ fn split_where_x_is(t: &str) -> Option<(&str, &str)> {
         }
     }
     None
-}
-
-/// "if that spell's mana value is 8 or less", "if the spell's mana value is less than the number of
-/// Mountains you control".
-fn parse_if_the_spell_is_small(
-    text: &str,
-    ctx: &mut ParseCtx<'_>,
-    state: &mut ParserState<'_>,
-) -> Option<Condition> {
-    let starts = [
-        "if that spell's mana value is",
-        "if the spell's mana value is",
-        "if the resulting spell's mana value is",
-        "if it's a spell with mana value",
-    ];
-    let than = starts.iter().find_map(|s| strip_prefix_word_ci(text, s))?;
-    let (op, than) = if let Some(n) = strip_suffix_word_ci(than, "or less") {
-        (magic_ir::CompareOp::Le, n)
-    } else if let Some(n) = strip_prefix_word_ci(than, "less than or equal to") {
-        (magic_ir::CompareOp::Le, n)
-    } else {
-        let n = strip_prefix_word_ci(than, "less than")?;
-        (magic_ir::CompareOp::Lt, n)
-    };
-    let most = parse_amount_str(than.trim(), ctx, state)?;
-    Some(Condition::Compare {
-        left: Box::new(Amount::Stat {
-            of: Ref::SelfObj,
-            stat: StatKind::ManaValue,
-            lki: false,
-        }),
-        op,
-        right: Box::new(most),
-    })
 }
 
 /// "If you don't cast that card this way, put it into your hand."
@@ -5879,6 +5903,15 @@ fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition 
         Selector::AttachedTo => Ref::AttachedTo,
         _ => return cond,
     };
+    let named = Ref::Binding { name: name.into() };
+    instead_of(&cond, &named, &of).unwrap_or(cond)
+}
+
+/// The same with one thing in place of another everywhere.
+fn instead_of<T>(all: &T, old: &Ref, new: &Ref) -> Option<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
     fn put(v: &mut serde_json::Value, old: &serde_json::Value, new: &serde_json::Value) {
         match v {
             v if v == old => *v = new.clone(),
@@ -5887,17 +5920,10 @@ fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition 
             _ => {}
         }
     }
-    let named = Ref::Binding { name: name.into() };
-    let as_json = (
-        serde_json::to_value(&cond),
-        serde_json::to_value(named),
-        serde_json::to_value(of),
-    );
-    let (Ok(mut new), Ok(old), Ok(of)) = as_json else {
-        return cond;
-    };
-    put(&mut new, &old, &of);
-    serde_json::from_value(new).unwrap_or(cond)
+    let mut out = serde_json::to_value(all).ok()?;
+    let old = serde_json::to_value(old).ok()?;
+    put(&mut out, &old, &serde_json::to_value(new).ok()?);
+    serde_json::from_value(out).ok()
 }
 
 /// What a creature has while everybody has to block it.
@@ -6386,7 +6412,13 @@ fn parse_core_imperative_inner(
     if t.is_empty() {
         return false;
     }
-    if copied::copy(t, span, ctx, state) {
+    if exchange::resolves_anyway(t, span, state) {
+        return true;
+    }
+    if until::put(t, span, ctx, state) || milled::put_some(t, None, span, ctx, state) {
+        return true;
+    }
+    if copied::copy(t, span, ctx, state) || own_cards::of_yours(t, span, ctx, state) {
         return true;
     }
 
@@ -7139,10 +7171,11 @@ fn parse_core_imperative_inner(
             }
         }
         "exchange" => {
-            if parse_exchange_clause(t, span, ctx, state) {
+            if exchange::clause(t, span, ctx, state) {
                 return true;
             }
         }
+        "two" if exchange::clause(t, span, ctx, state) => return true,
         "switch" => {
             if parse_switch_pt_clause(t, span, ctx, state) {
                 return true;
@@ -7268,7 +7301,7 @@ fn parse_core_imperative_inner(
         }
         "you" | "each" | "target" | "that" | "they" | "defending" | "any" | "up" | "another"
         | "its" | "their" => {
-            if first_low == "you" && parse_exchange_clause(t, span, ctx, state) {
+            if first_low == "you" && exchange::clause(t, span, ctx, state) {
                 return true;
             }
             if parse_player_or_object_subject_clause(t, span, ctx, state) {
@@ -10942,16 +10975,6 @@ fn parse_put_clause(
         } else {
             (after_raw, None)
         };
-        let after_raw = if state
-            .steps
-            .iter()
-            .any(|s| matches!(s.op, EffectOp::Vote { .. }))
-            && let Some(r) = strip_suffix_word_ci(after_raw, "for each free vote")
-        {
-            r
-        } else {
-            after_raw
-        };
         let mark = state.mark(ctx);
         let (with_counters, after) = extract_with_counters(after_raw, ctx);
         if find_word_ci(after, "if ").is_some()
@@ -11590,12 +11613,11 @@ fn parse_put_clause(
                 if let Selector::Binding { name } = &sel {
                     if state.parent_exile_bindings.iter().any(|b| b == name)
                         || state.steps.iter().rev().any(|s| {
-                            (s.bind_as.as_deref() == Some(name.as_str())
+                            s.bind_as.as_deref() == Some(name.as_str())
                                 && matches!(
                                     s.op,
-                                    EffectOp::Exile { .. } | EffectOp::ExileUntil { .. }
-                                ))
-                                || (name == "exiled" && matches!(s.op, EffectOp::ExileUntil { .. }))
+                                    EffectOp::Exile { .. } | EffectOp::TurnOver { exile: true, .. }
+                                )
                         })
                     {
                         Some(Zone::Exile)
@@ -12770,193 +12792,6 @@ fn parse_double_or_triple_clause(
     false
 }
 
-fn parse_exchange_clause(
-    t: &str,
-    span: Span,
-    ctx: &mut ParseCtx<'_>,
-    state: &mut ParserState<'_>,
-) -> bool {
-    if eq_ci(
-        t,
-        "exchange your life total with target player's life total",
-    ) {
-        let mut sp = default_target_spec();
-        sp.kind = TargetKind::Player;
-        sp.player = Some(PlayerFilter {
-            relation: PlayerRelation::Any,
-        });
-        let idx = state.add_target(sp);
-        state.push_step(
-            make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::LifeTotals,
-                        second: Some(Box::new(Selector::Target { index: idx })),
-                        duration: None,
-                    },
-                },
-                you_sel(),
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if eq_ci(
-        t,
-        "exchange target opponent's life total with ~'s toughness",
-    ) || eq_ci(
-        t,
-        "exchange target opponent's life total with this creature's toughness",
-    ) || eq_ci(t, "exchange target player's life total with ~'s toughness")
-        || eq_ci(
-            t,
-            "exchange target player's life total with this creature's toughness",
-        )
-    {
-        let rel = if contains_word_ci(t, "opponent") {
-            PlayerRelation::Opponent
-        } else {
-            PlayerRelation::Any
-        };
-        let mut sp = default_target_spec();
-        sp.kind = TargetKind::Player;
-        sp.player = Some(PlayerFilter { relation: rel });
-        let idx = state.add_target(sp);
-        state.push_step(
-            make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::LifeAndToughness,
-                        second: Some(Box::new(Selector::SelfObj)),
-                        duration: None,
-                    },
-                },
-                Selector::Target { index: idx },
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    {
-        let (ex_body, dur) = parse_duration_suffix(t);
-        if let Some(after_you) = strip_prefix_word_ci(ex_body, "you and")
-            && let Some(pos) = find_word_ci(
-                after_you,
-                " each gain control of all creatures the other controls",
-            )
-            && after_you[pos + " each gain control of all creatures the other controls".len()..]
-                .trim()
-                .is_empty()
-            && let Some(opp_sel) = parse_player_selector(after_you[..pos].trim(), ctx, state)
-        {
-            let second_sel = match opp_sel {
-                Selector::PlayerRef {
-                    player: PlayerRef::Target { index },
-                } => Selector::Target { index },
-                other => other,
-            };
-            let bname = state.alloc_bind_name("b");
-            let idx = state.steps.len();
-            let mut st = make_step(
-                EffectOp::Exchange {
-                    spec: magic_ir::ExchangeSpec {
-                        kind: magic_ir::ExchangeKind::SwapAllControlledCreatures,
-                        second: Some(Box::new(second_sel)),
-                        duration: dur,
-                    },
-                },
-                you_sel(),
-                span,
-            );
-            st.bind_as = Some(bname.clone());
-            state.push_step(st, false);
-            state.set_last(Some((Ref::Binding { name: bname }, idx)));
-            return true;
-        }
-    }
-    if let Some(rest) = strip_prefix_word_ci(t, "exchange control of") {
-        if let Some((a_raw, b_raw)) = rest.split_once(" and ")
-            && let Some(a) = parse_object_selector(a_raw.trim(), ZoneMask::BATTLEFIELD, ctx, state)
-            && let Some(b) = parse_object_selector(b_raw.trim(), ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::Exchange {
-                        spec: magic_ir::ExchangeSpec {
-                            kind: magic_ir::ExchangeKind::Control,
-                            second: Some(Box::new(b.into_selector())),
-                            duration: None,
-                        },
-                    },
-                    a.into_selector(),
-                    span,
-                ),
-                true,
-            );
-            return true;
-        }
-        let (shares_type, obj_body) =
-            if let Some(b) = strip_suffix_word_ci(rest, "that share a card type") {
-                (true, b)
-            } else {
-                (false, rest)
-            };
-        if let Some(filt_s) = strip_prefix_word_ci(obj_body, "two target") {
-            let norm_f = filt_s.replace(',', " ");
-            let toks = tokenize(&norm_f, 0);
-            let cp = ctx.interner.checkpoint();
-            if !toks.is_empty()
-                && let Some((mut f, used)) = parse_object_filter(
-                    &toks,
-                    ctx,
-                    FilterOpts {
-                        default_zone: ZoneMask::BATTLEFIELD,
-                        allow_plural_and_disjunction: true,
-                        ..Default::default()
-                    },
-                    state,
-                )
-                && used == toks.len()
-            {
-                if f.zones.is_empty() {
-                    f.zones = ZoneMask::BATTLEFIELD;
-                }
-                let mut sp0 = default_target_spec();
-                sp0.kind = TargetKind::Object;
-                sp0.filter = f.clone();
-                let idx0 = state.add_target(sp0);
-                let mut sp1 = default_target_spec();
-                sp1.kind = TargetKind::Object;
-                sp1.filter = f;
-                if shares_type {
-                    sp1.other_target = true;
-                    sp1.shares_card_type_with_target = Some(idx0);
-                }
-                let idx1 = state.add_target(sp1);
-                state.push_step(
-                    make_step(
-                        EffectOp::Exchange {
-                            spec: magic_ir::ExchangeSpec {
-                                kind: magic_ir::ExchangeKind::Control,
-                                second: Some(Box::new(Selector::Target { index: idx1 })),
-                                duration: None,
-                            },
-                        },
-                        Selector::Target { index: idx0 },
-                        span,
-                    ),
-                    true,
-                );
-                return true;
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-    false
-}
-
 fn parse_switch_pt_clause(
     t: &str,
     span: Span,
@@ -13841,6 +13676,69 @@ fn more_of_those(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut Parser
     true
 }
 
+/// "Each player votes for grace or condemnation", "for a nonland permanent you don't control".
+fn parse_vote(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<'_>) -> bool {
+    let Some((what, secret)) = super::votes::votes_for(t) else {
+        return false;
+    };
+    let between = if eq_ci(what, "a player") || eq_ci(what, "another player") {
+        let another = eq_ci(what, "another player");
+        VoteBetween::Players { another }
+    } else if let Some(words) = super::votes::words(what) {
+        ctx.vote_words = words.clone();
+        VoteBetween::Words { words }
+    } else {
+        let one = strip_prefix_word_ci(what, "up to one");
+        let up_to = one.is_some();
+        let object = one
+            .or_else(|| strip_prefix_word_ci(what, "a"))
+            .or_else(|| strip_prefix_word_ci(what, "an"));
+        let toks = tokenize(object.unwrap_or_default(), 0);
+        let opts = FilterOpts {
+            default_zone: ZoneMask::BATTLEFIELD,
+            allow_plural_and_disjunction: true,
+            ..Default::default()
+        };
+        let Some((filter, used)) = parse_object_filter(&toks, ctx, opts, state) else {
+            return false;
+        };
+        if used != toks.len() {
+            return false;
+        }
+        let filter = Box::new(filter);
+        VoteBetween::Objects { filter, up_to }
+    };
+    let spec = VoteSpec { between, secret };
+    let step = make_step(EffectOp::Vote { spec }, Selector::None, span);
+    state.push_step(step, false);
+    true
+}
+
+/// "For each time vote, take an extra turn after this one", "you may put a card from your hand onto the
+/// battlefield for each free vote".
+fn parse_for_each_vote(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let of_votes = super::votes::for_each(t, &ctx.vote_words).or_else(|| {
+        strip_prefix_word_ci(t, "you may put a")?;
+        super::votes::for_each_after(t, &ctx.vote_words)
+    });
+    let Some((n, body)) = of_votes else {
+        return false;
+    };
+    let mark = state.mark(ctx);
+    let before = state.steps.len();
+    if parse_clauses_into(body.trim(), span.start, ctx, state) && state.steps.len() > before {
+        state.wrap_from(before, Some(Amount::Votes { n }));
+        return true;
+    }
+    state.rollback(mark, ctx);
+    false
+}
+
 /// "Roll a d20", "flip two coins".
 fn parse_roll_or_flip(
     t: &str,
@@ -13974,6 +13872,23 @@ fn parse_choose_clause(
         let step_idx = state.steps.len();
         state.set_last(Some((Ref::Target { index: idx }, step_idx)));
         return true;
+    }
+    if let Some(rest) = strip_prefix_word_ci(t, "choose")
+        && ["any target", "any other target"]
+            .iter()
+            .any(|w| eq_ci(rest, w))
+    {
+        let words = tokenize(rest, 0);
+        let mark = state.mark(ctx);
+        if let Some((target, used)) = parse_target_spec(&words, ctx, state)
+            && used == words.len()
+        {
+            let index = state.add_target(target);
+            let step = state.steps.len();
+            state.set_last(Some((Ref::Target { index }, step)));
+            return true;
+        }
+        state.rollback(mark, ctx);
     }
     if let Some(rest) = strip_prefix_word_ci(t, "choose")
         && contains_word_ci(rest, "target")
@@ -14296,6 +14211,33 @@ fn parse_damage_or_object_predicate(
     // 1. "<source> deals <amt> damage to <recipient>" (or "divided as you choose among ..."),
     //    "<source> deals damage equal to <amt> to <recipient>", or
     //    "<source> deals damage to <recipient> equal to <amt>"
+    // "~ deals 2 damage to you for each Treasure you control."
+    if let Some(each) = t.rfind(" for each ")
+        && find_word_ci(&t[..each], " damage to ").is_some()
+    {
+        let mark = state.mark(ctx);
+        let before = state.steps.len();
+        if let Some(per) = parse_amount_str(t[each..].trim(), ctx, state)
+            && parse_damage_or_object_predicate(&t[..each], span, ctx, state)
+            && let [step] = &mut state.steps[before..]
+            && matches!(step.op, EffectOp::Damage { .. })
+            && let Some(Amount::Const { n: factor }) = step.amount.as_deref()
+        {
+            let of = Box::new(per.clone());
+            let factor = *factor;
+            step.amount = Some(Box::new(match factor {
+                1 => per,
+                _ => Amount::Mul { factor, of },
+            }));
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
+    if let Some(what) = strip_prefix_word_ci(t, "they each deal") {
+        let what = what.replace("equal to their power", "equal to its power");
+        let each = format!("each of them deals {what}");
+        return parse_damage_or_object_predicate(&each, span, ctx, state);
+    }
     if let Some(deals_pos) = find_word_ci(t, " deals ") {
         let src_raw = t[..deals_pos].trim();
         let after_deals = t[deals_pos + " deals ".len()..].trim();
@@ -15044,8 +14986,16 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
     })
 }
 
-/// "Becomes a 4/4 Angel artifact creature | gains flying".
+/// "Becomes a 4/4 Angel artifact creature | gains flying", "loses all abilities | becomes a blue Frog".
 fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
+    for loses in ["loses all abilities", "lose all abilities"] {
+        if let Some(then) = strip_prefix_word_ci(says, loses)
+            && let Some(then) = strip_prefix_word_ci(then, "and")
+            && starts_with_word_ci(then, "become") | starts_with_word_ci(then, "becomes")
+        {
+            return Some((&says[..loses.len()], then));
+        }
+    }
     let quote = says.find(['"', '“']).unwrap_or(says.len());
     let first_word = says.split_whitespace().next()?;
     if !["becomes", "become"].iter().any(|w| eq_ci(first_word, w)) {
@@ -15625,12 +15575,29 @@ fn parse_object_predicate_tail(
         }
     }
 
+    // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
+    if let Some((first, then)) = becomes_and_then(body_no_dur) {
+        let how_long = &pred_body[body_no_dur.len()..];
+        let mark = state.mark(ctx);
+        let in_full = |part: &str| match parse_duration_suffix(part).1 {
+            Some(_) => part.to_string(),
+            None => format!("{part}{how_long}"),
+        };
+        let both = [first, then].iter().all(|part| {
+            parse_object_predicate_tail(subj.clone(), &in_full(part), span, ctx, state)
+        });
+        if !both {
+            state.rollback(mark, ctx);
+        }
+        return both;
+    }
+
     // "loses all abilities"
     if eq_ci(body_no_dur, "loses all abilities") || eq_ci(body_no_dur, "lose all abilities") {
         state.push_step(
             make_step(
                 EffectOp::Animate {
-                    duration: dur,
+                    duration: dur_opt.or(Some(Duration::Permanent)),
                     add_types: CardTypeMask::empty(),
                     set_types: None,
                     remove_types: CardTypeMask::empty(),
@@ -15984,6 +15951,7 @@ fn parse_object_predicate_tail(
                 keep_colors = true;
             } else if let Some(r) = strip_suffix_word_ci(cur, "that's still a land")
                 .or_else(|| strip_suffix_word_ci(cur, "and is still a land"))
+                .or_else(|| strip_suffix_word_ci(cur, "that's still a planeswalker"))
                 .or_else(|| strip_suffix_word_ci(cur, "it's still a land"))
                 .or_else(|| strip_suffix_word_ci(cur, "they're still lands"))
             {
@@ -15994,23 +15962,6 @@ fn parse_object_predicate_tail(
             }
         }
         (cur, keep_types, keep_colors)
-    }
-
-    // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
-    if let Some((first, then)) = becomes_and_then(body_no_dur) {
-        let how_long = &pred_body[body_no_dur.len()..];
-        let mark = state.mark(ctx);
-        let in_full = |part: &str| match parse_duration_suffix(part).1 {
-            Some(_) => part.to_string(),
-            None => format!("{part}{how_long}"),
-        };
-        let both = [first, then].iter().all(|part| {
-            parse_object_predicate_tail(subj.clone(), &in_full(part), span, ctx, state)
-        });
-        if !both {
-            state.rollback(mark, ctx);
-        }
-        return both;
     }
 
     // "becomes a <P/T> <desc> creature [with <kw/quoted>]" / "is a 1/1 Spirit in addition to its other types"
@@ -16336,10 +16287,12 @@ fn parse_object_predicate_tail(
             return false;
         };
         let subs: SmallVec<[SubtypeId; 2]> = subs.into();
-        if type_mask.is_empty() && set_power_opt.is_some() && !subs.is_empty() {
-            type_mask |= CardTypeMask::CREATURE;
-        }
-        if !type_mask.is_empty() || (in_addition && (!subs.is_empty() || !colors.is_empty())) {
+        // "A blue Frog with base power and toughness 1/1": it stays an artifact if it was one.
+        let only_what_kind = type_mask.is_empty() && set_power_opt.is_some() && !subs.is_empty();
+        if only_what_kind
+            || !type_mask.is_empty()
+            || (in_addition && (!subs.is_empty() || !colors.is_empty()))
+        {
             for q in &granted_ability_texts {
                 state.compile_quoted(q, "Artifact", ctx);
             }
@@ -16359,7 +16312,7 @@ fn parse_object_predicate_tail(
                         } else {
                             CardTypeMask::empty()
                         },
-                        set_types: if add_types_flag {
+                        set_types: if add_types_flag || only_what_kind {
                             None
                         } else {
                             Some(type_mask)
@@ -17611,6 +17564,11 @@ fn parse_player_predicate(
         },
         _ => None,
     };
+    if own_cards::of_a_player(&subj, pred, span, ctx, state)
+        || until::of_a_player(&subj, pred, span, ctx, state)
+    {
+        return true;
+    }
     let before = state.steps.len();
     if !parse_what_a_player_does(subj, actor, pred, span, ctx, state) {
         return false;
@@ -17854,74 +17812,6 @@ fn parse_what_a_player_does(
             false,
         );
         return true;
-    }
-    if let Some(after_rev) = strip_prefix_word_ci(
-        pred,
-        "reveals cards from the top of their library until they reveal",
-    )
-    .or_else(|| {
-        strip_prefix_word_ci(
-            pred,
-            "reveal cards from the top of their library until they reveal",
-        )
-    }) && let Some((until_raw, rest_tail)) = split_at_top_level_comma(after_rev)
-        && contains_word_ci(rest_tail, "into their graveyard")
-    {
-        let filt_s = strip_prefix_word_ci(until_raw.trim(), "a")
-            .or_else(|| strip_prefix_word_ci(until_raw.trim(), "an"))
-            .unwrap_or(until_raw.trim());
-        let cp = ctx.interner.checkpoint();
-        if let Some(f) = parse_object_phrase_in(
-            filt_s,
-            ctx,
-            FilterOpts {
-                default_zone: ZoneMask::empty(),
-                allow_plural_and_disjunction: true,
-                strip_trailing_card: true,
-                ..Default::default()
-            },
-            &*state,
-        ) {
-            let mut st = make_step(
-                EffectOp::Dig {
-                    spec: Box::new(DigSpec {
-                        keep: 0,
-                        keep_with_counters: None,
-                        up_to: false,
-                        keep_filter: None,
-                        keep_all_matching: false,
-                        keep_label: None,
-                        keep_to: DigKeepTo::Graveyard,
-                        keep_tapped: false,
-                        keep_face_down: false,
-                        keep_attacking: false,
-                        keep_attacking_player: None,
-                        reveal_all: true,
-                        reveal_kept: false,
-                        rest: DigRestTo::Graveyard,
-                        rest_random: false,
-                        rest_order: None,
-                        until_filter: Some(Box::new(f)),
-                        rest_to_hand: false,
-                        shuffle_rest: false,
-                        keep_max_mana_value: None,
-                        keep_max_mv_strict_lt: false,
-                        choose_one_of_exiled: false,
-                        play_from_exile: None,
-                        partitions: Vec::new(),
-                        destination_buckets: Vec::new(),
-                        one_of_each: Vec::new(),
-                    }),
-                    look_only: false,
-                },
-                subj.clone(),
-                span,
-            );
-            st.actor = None;
-            state.push_step(st, false);
-            return true;
-        }
-        ctx.interner.rollback(cp);
     }
     if let Some(after_ex) =
         strip_prefix_word_ci(pred, "exiles").or_else(|| strip_prefix_word_ci(pred, "exile"))
@@ -18542,6 +18432,9 @@ fn parse_prefixed_or_conditional_clause(
             state,
         );
     }
+    if let Some(done) = until::when_it_turned_up(t, span, ctx, state) {
+        return done;
+    }
     if (starts_with_word_ci(t, "when ") || starts_with_word_ci(t, "whenever "))
         && let Some((hdr, body)) = split_at_top_level_comma(t)
         && let Some(ev_filter) = detect_reflexive_event_filter(hdr)
@@ -18662,6 +18555,9 @@ fn parse_prefixed_or_conditional_clause(
                 false
             }
         };
+        // Cast now isn't cast later.
+        let now = |s: &EffectStep| matches!(s.op, EffectOp::CastFree { .. });
+        let parsed_dur_body = parsed_dur_body && !state.steps[before..].iter().any(now);
         if parsed_dur_body && state.steps.len() > before {
             for st in &mut state.steps[before..] {
                 match &mut st.op {
@@ -18749,7 +18645,23 @@ fn parse_prefixed_or_conditional_clause(
     // 4. "For each <opponent|player>, <clauses>" and TurnOrder / ChooseRandomOpponent loops
     {
         let any_num_opponents = starts_with_word_ci(t, "for any number of opponents,");
-        let loop_spec = if let Some(b) = strip_prefix_word_ci(t, "for each opponent,")
+        let of_votes = super::votes::for_each(t, &ctx.vote_words);
+        // Whoever cast that vote is "that player" from here on.
+        let the_voter = of_votes
+            .filter(|(_, b)| contains_word_ci(b, "the voter"))
+            .map(|(n, b)| {
+                let b = b.replace("owned by the voter", "that player owns");
+                let b = b.replace("the voter", "that player");
+                (LoopPlayersKind::Voters { n }, b)
+            });
+        let loop_spec = if let Some((kind, b)) = &the_voter {
+            let b = strip_prefix_word_ci(b, "that player").unwrap_or(b);
+            Some((*kind, b, false, false, false))
+        } else if let Some((kind, b)) = own_cards::who_did(t, &state.steps) {
+            Some((kind, b, false, false, false))
+        } else if let Some((kind, b)) = super::votes::voted_alike(t) {
+            Some((kind, b, false, false, false))
+        } else if let Some(b) = strip_prefix_word_ci(t, "for each opponent,")
             .or_else(|| strip_prefix_word_ci(t, "for each of your opponents,"))
             .or_else(|| strip_prefix_word_ci(t, "for any number of opponents,"))
         {
@@ -19166,6 +19078,10 @@ fn parse_prefixed_or_conditional_clause(
         ctx.interner.rollback(cp);
     }
 
+    if parse_for_each_vote(t, span, ctx, state) {
+        return true;
+    }
+
     // 4b. Leading "For each <count expr>, <effect(s)>" (*Eumidian Hatchery*, *Selvala, Explorer Returned*)
     if starts_with_word_ci(t, "for each")
         && let Some((hdr, body)) = split_at_top_level_comma(t)
@@ -19341,6 +19257,7 @@ fn parse_prefixed_or_conditional_clause(
             .or_else(|| strip_prefix_word_ci(t, "if you don't put it onto the battlefield,"))
             .or_else(|| strip_prefix_word_ci(t, "if you didn't put it onto the battlefield,"));
     if let Some((after, is_didnt_put_bf, is_cant)) = strip_prefix_word_ci(t, "if you don't,")
+        .or_else(|| strip_prefix_word_ci(t, "if you don't or can't make an exchange,"))
         .or_else(|| strip_prefix_word_ci(t, "if the player doesn't,"))
         .or_else(|| strip_prefix_word_ci(t, "if that player doesn't,"))
         .or_else(|| strip_prefix_word_ci(t, "if they don't,"))
@@ -19372,7 +19289,14 @@ fn parse_prefixed_or_conditional_clause(
                     None
                 }
             })
-            .or_else(|| is_cant.then(|| state.steps.len().checked_sub(1)).flatten())
+            .or_else(|| {
+                let exchanges = |s: &EffectStep| matches!(s.op, EffectOp::Exchange { .. });
+                let up_to =
+                    |s: &EffectStep| matches!(&s.op, EffectOp::Move { select, .. } if select.up_to);
+                let last = state.steps.last();
+                let can_fail = is_cant || last.is_some_and(|s| exchanges(s) || up_to(s));
+                can_fail.then(|| state.steps.len().checked_sub(1)).flatten()
+            })
     {
         let use_cond_gate = is_didnt_put_bf
             && matches!(
@@ -19927,7 +19851,13 @@ fn parse_delayed_trigger_sentence(
         );
         return_target_and_sacrificed_at_upkeep = true;
     } else {
-        let ok = parse_clauses_into(eff_text, eff_offset, ctx, &mut sub_state);
+        let all = split_sentences(eff_text, eff_offset);
+        let ok = if all.len() > 1 {
+            parse_sentences_into(&all, ctx, &mut sub_state);
+            sub_state.unparsed.is_empty()
+        } else {
+            parse_clauses_into(eff_text, eff_offset, ctx, &mut sub_state)
+        };
         state.clause_split_budget = sub_state.clause_split_budget;
         if !ok || sub_state.steps.is_empty() {
             return false;
@@ -20544,7 +20474,8 @@ fn try_complete_pending_dig(
                 "exile all other cards revealed this way",
                 "the rest into exile",
             )
-            .replace("all other cards revealed this way", "the rest");
+            .replace("all other cards revealed this way", "the rest")
+            .replace(", then shuffle the rest", " and shuffle the rest");
         let clean_dig = said_otherwise.as_str();
         let is_put_follow = (starts_with_word_ci(clean_dig, "put")
             || starts_with_word_ci(clean_dig, "you may put")
@@ -20643,7 +20574,17 @@ fn try_complete_pending_dig(
             *look_only = false;
             return true;
         }
-        if !is_put_follow {
+        // "Then shuffle the rest into your library" is the next one.
+        let found = state.steps.get(idx).is_some_and(
+            |s| matches!(&s.op, EffectOp::Dig { spec, .. } if spec.until_filter.is_some()),
+        );
+        let only_put = strip_prefix_word_ci(clean_dig, "put")
+            .and_then(|r| strip_suffix_word_ci(r, "onto the battlefield"))
+            .is_some_and(|r| {
+                let those = strip_prefix_word_ci(r, "those");
+                r == "that card" || those.is_some_and(|r| r.ends_with("cards") && !r.contains(','))
+            });
+        if !is_put_follow && !(found && only_put) {
             return false;
         }
         let spec = build_dig_spec(clean_dig, ctx, state);
@@ -20715,7 +20656,8 @@ fn try_complete_pending_dig(
     }
 
     // The rest of what was looked at stays in the library, so in no order.
-    if eq_ci(clean, "then shuffle") || eq_ci(clean, "shuffle") {
+    let shuffled = strip_prefix_word_ci(clean, "then").unwrap_or(clean);
+    if eq_ci(shuffled, "shuffle") || eq_ci(shuffled, "shuffle the rest into your library") {
         let dig = state.steps.iter_mut().rev().find_map(|s| match &mut s.op {
             EffectOp::Dig {
                 spec,
@@ -21491,6 +21433,11 @@ fn parse_wave10_11_sentence(
     if let Some(after) = strip_prefix_word_ci(t, "repeat this process")
         && !state.steps.is_empty()
     {
+        if eq_ci(after, "until no one puts a card onto the battlefield") {
+            let again =
+                "if one or more cards were put onto the battlefield this way, repeat this process";
+            return parse_clauses_into(again, span.start, ctx, state);
+        }
         let often =
             strip_suffix_word_ci(after, "more times").or(strip_suffix_word_ci(after, "times"));
         let times = match (after.trim(), often) {
@@ -21738,166 +21685,6 @@ fn parse_wave10_11_sentence(
         }
     }
 
-    // 7. ExileUntil / Cascade / Discover / Dig / PileSplit / CastFree / GrantPlayFromExile / GrantGraveyardCast
-    if let Some((lib_owner_s, until_part, rest_tail)) = if let Some(after_ex) =
-        strip_prefix_word_ci(t, "exile cards from the top of")
-        && let Some((until_pos, kw_len)) = find_word_ci(after_ex, " until you exile ")
-            .map(|p| (p, " until you exile ".len()))
-            .or_else(|| {
-                find_word_ci(after_ex, " until they exile ")
-                    .map(|p| (p, " until they exile ".len()))
-            }) {
-        let lib_s = after_ex[..until_pos].trim();
-        let after_u = after_ex[until_pos + kw_len..].trim();
-        let (up, rt) = {
-            let mut split_pair = None;
-            for (idx, ch) in after_u.char_indices() {
-                if ch == ',' {
-                    let r = after_u[idx + 1..].trim();
-                    if [
-                        "and ",
-                        "then ",
-                        "put ",
-                        "you may ",
-                        "that player ",
-                        "they ",
-                        "shuffle ",
-                        "if ",
-                        "until ",
-                    ]
-                    .iter()
-                    .any(|p| starts_with_word_ci(r, p.trim()))
-                    {
-                        split_pair = Some((after_u[..idx].trim(), Some(r)));
-                        break;
-                    }
-                }
-            }
-            split_pair.unwrap_or((after_u, None))
-        };
-        Some((lib_s, up, rt))
-    } else {
-        None
-    } {
-        let mut loop_kind_opt: Option<LoopPlayersKind> = None;
-        let mut lib_owner_pref: Option<Box<Selector>> = None;
-        let lib_low = lib_owner_s.to_ascii_lowercase();
-        let owner_valid = if lib_low == "your library" {
-            true
-        } else if lib_low == "their library" {
-            lib_owner_pref = state
-                .single_player_ref()
-                .map(|p| Box::new(Selector::PlayerRef { player: p }));
-            lib_owner_pref.is_some()
-        } else if lib_low == "each opponent's library" {
-            loop_kind_opt = Some(LoopPlayersKind::EachOpponent);
-            lib_owner_pref = Some(Box::new(Selector::PlayerRef {
-                player: PlayerRef::EachLoopPlayer,
-            }));
-            true
-        } else if let Some(pl_s) = strip_suffix_word_ci(lib_owner_s, "'s library")
-            && let Some(psel) = parse_player_selector(pl_s, ctx, state)
-        {
-            lib_owner_pref = Some(Box::new(psel));
-            true
-        } else {
-            false
-        };
-        let filter_s = strip_prefix_word_ci(until_part, "a")
-            .or_else(|| strip_prefix_word_ci(until_part, "an"))
-            .unwrap_or(until_part);
-        let until_opts = FilterOpts {
-            default_zone: ZoneMask::LIBRARY,
-            allow_plural_and_disjunction: true,
-            strip_trailing_card: true,
-            ..Default::default()
-        };
-        let parsed_until =
-            parse_object_phrase_in(filter_s, ctx, until_opts, &*state).or_else(|| {
-                if filter_s.contains(',') {
-                    let norm = filter_s
-                        .replace(", or ", " or ")
-                        .replace(", ", " or ")
-                        .replace(" or a ", " or ")
-                        .replace(" or an ", " or ");
-                    parse_object_phrase_in(&norm, ctx, until_opts, &*state)
-                } else {
-                    None
-                }
-            });
-        if owner_valid && let Some(mut f) = parsed_until {
-            f.zones = ZoneMask::empty();
-            let tail_low = rest_tail.unwrap_or("").to_ascii_lowercase();
-            let hit_action = if tail_low.contains("without paying its mana cost")
-                || tail_low.contains("without paying their mana cost")
-            {
-                ExileUntilHitAction::CastFree
-            } else if tail_low.contains("into your hand") {
-                ExileUntilHitAction::Hand
-            } else if tail_low.contains("onto the battlefield") {
-                ExileUntilHitAction::Battlefield
-            } else if tail_low.contains("play") || tail_low.contains("cast") {
-                ExileUntilHitAction::PlayThisTurn
-            } else {
-                ExileUntilHitAction::StayExiled
-            };
-            let rest_dest = if tail_low.contains("graveyard") {
-                ExileUntilRest::Graveyard
-            } else if rest_tail.is_none() {
-                ExileUntilRest::StayExiled
-            } else {
-                ExileUntilRest::LibraryBottomRandom
-            };
-            let mut st = make_step(
-                EffectOp::ExileUntil {
-                    spec: Box::new(ExileUntilSpec {
-                        filter: Box::new(f),
-                        library_owner: lib_owner_pref,
-                        actor: None,
-                        hit_action,
-                        cast_free_condition: None,
-                        fallback_to_hand: tail_low.contains("into your hand"),
-                        spend_mana_as_any_color: false,
-                        without_paying_mana_cost: tail_low.contains("without paying"),
-                        spells_only: tail_low.contains("cast"),
-                        pay_life_equal_mana_value: tail_low.contains("pay life equal to"),
-                        rest_destination: rest_dest,
-                    }),
-                },
-                Selector::None,
-                span,
-            );
-            if let Some(lk) = loop_kind_opt {
-                st.bind_as = Some("exiled".to_string());
-                state.push_step(
-                    make_step(
-                        EffectOp::ForEachPlayerLoop {
-                            players: lk,
-                            steps: vec![st],
-                            choose_random_opponent: false,
-                            exclude_attacked_last_combat: false,
-                            exclude_event_player: false,
-                            each_chooses: None,
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-            } else {
-                let idx = state.steps.len();
-                state.push_step(st, false);
-                state.set_last(Some((
-                    Ref::Binding {
-                        name: "exiled".to_string(),
-                    },
-                    idx,
-                )));
-            }
-            return true;
-        }
-    }
-
     // GrantPlayFromExile / CastFree: "You may play/cast ... [if <cond>]"
     if (contains_word_ci(t, "you may play")
         || contains_word_ci(t, "you may cast")
@@ -21924,7 +21711,8 @@ fn parse_wave10_11_sentence(
             )
         } else if let Some(if_pos) = find_word_ci(t, " if ")
             && !starts_with_ci(&t[if_pos + 4..], "it ")
-            && let Some(cond) = parse_condition_str(t[if_pos + 4..].trim(), ctx, state)
+            && let Some(cond) = until::if_that_spell(&t[if_pos + 4..], ctx, state)
+                .or_else(|| parse_condition_str(t[if_pos + 4..].trim(), ctx, state))
         {
             (t[..if_pos].trim_end_matches(',').trim(), Some(cond))
         } else {
@@ -21932,6 +21720,10 @@ fn parse_wave10_11_sentence(
         };
         let free = contains_ascii_ci(main_t.as_bytes(), b"without paying");
         let pay_life_mv = contains_ascii_ci(main_t.as_bytes(), b"pay life equal to its mana value")
+            || contains_ascii_ci(
+                main_t.as_bytes(),
+                b"by paying life equal to the spell's mana value rather than paying its mana cost",
+            )
             || contains_ascii_ci(main_t.as_bytes(), b"lose life equal to its mana value");
         let dur = if contains_ascii_ci(main_t.as_bytes(), b"for as long as it remains exiled")
             || contains_ascii_ci(
@@ -21955,6 +21747,21 @@ fn parse_wave10_11_sentence(
         {
             PlayFromExileDuration::UntilEndOfYourNextTurn
         } else {
+            // Anything else that's said before it would be another time.
+            let before = find_word_ci(main_t, "you may").map_or("", |at| main_t[..at].trim());
+            let a_time = starts_with_word_ci(before, "until") || before.ends_with("of turn,");
+            if a_time && !eq_ci(before, "until end of turn,") {
+                return false;
+            }
+            if a_time && contains_word_ci(main_t, "exiled with ~") {
+                let may = strip_prefix_word_ci(main_t, "until end of turn,").unwrap_or_default();
+                let turn = PlayFromExileDuration::ThisTurn;
+                let step = cast::for_a_while(may, turn, span, ctx, state);
+                return step.is_some_and(|step| {
+                    state.push_step(step, false);
+                    true
+                });
+            }
             PlayFromExileDuration::ThisTurn
         };
 
@@ -22494,133 +22301,6 @@ fn parse_wave10_11_sentence(
         return true;
     }
 
-    if let Some((rev_left, x_expr_opt)) = if let Some((l, x_expr)) = split_where_x_is(t) {
-        Some((l, Some(x_expr)))
-    } else {
-        Some((t, None))
-    } && let Some(after_rev) = strip_prefix_word_ci(
-        rev_left,
-        "reveal cards from the top of your library until you reveal",
-    )
-    .or_else(|| strip_prefix_word_ci(rev_left, "reveal cards from the top of it until you reveal"))
-    {
-        let (until_raw, rest_dig) = if let Some((l, r)) = split_at_top_level_comma(after_rev) {
-            (l.trim(), r.trim())
-        } else {
-            (after_rev.trim(), "")
-        };
-        let (has_wild_vote, until_raw) = if state
-            .steps
-            .iter()
-            .any(|s| matches!(s.op, EffectOp::Vote { .. }))
-            && let Some(r) = strip_suffix_word_ci(until_raw, "for each wild vote")
-        {
-            (true, r)
-        } else {
-            (false, until_raw)
-        };
-        let (is_x_until, filt_after_art) = if x_expr_opt.is_some()
-            && let Some(r) = strip_prefix_word_ci(until_raw, "x")
-        {
-            (true, r)
-        } else {
-            let s = strip_prefix_word_ci(until_raw, "a")
-                .or_else(|| strip_prefix_word_ci(until_raw, "an"))
-                .unwrap_or(until_raw);
-            (false, s)
-        };
-        let x_amt_opt = if is_x_until && let Some(xe) = x_expr_opt {
-            parse_amount_str(xe, ctx, state)
-        } else {
-            None
-        };
-        if !is_x_until || x_amt_opt.is_some() {
-            let cp = ctx.interner.checkpoint();
-            if let Some(f) = parse_object_phrase_in(
-                filt_after_art,
-                ctx,
-                FilterOpts {
-                    default_zone: ZoneMask::empty(),
-                    allow_plural_and_disjunction: true,
-                    strip_trailing_card: true,
-                    ..Default::default()
-                },
-                &*state,
-            ) {
-                let amt = if has_wild_vote {
-                    Amount::Const { n: 1 }
-                } else {
-                    x_amt_opt.unwrap_or(Amount::Const { n: 999 })
-                };
-                let keep_n = if is_x_until || has_wild_vote { 99 } else { 1 };
-                if rest_dig.is_empty() {
-                    let mut st = make_step(
-                        EffectOp::Dig {
-                            spec: Box::new(DigSpec {
-                                keep: keep_n,
-                                keep_with_counters: None,
-                                up_to: false,
-                                keep_filter: None,
-                                keep_all_matching: false,
-                                keep_label: None,
-                                keep_to: DigKeepTo::Hand,
-                                keep_tapped: false,
-                                keep_face_down: false,
-                                keep_attacking: false,
-                                keep_attacking_player: None,
-                                reveal_all: true,
-                                reveal_kept: false,
-                                rest: DigRestTo::LibraryBottom,
-                                rest_random: false,
-                                rest_order: None,
-                                until_filter: Some(Box::new(f)),
-                                rest_to_hand: false,
-                                shuffle_rest: false,
-                                keep_max_mana_value: None,
-                                keep_max_mv_strict_lt: false,
-                                choose_one_of_exiled: false,
-                                play_from_exile: None,
-                                partitions: Vec::new(),
-                                destination_buckets: Vec::new(),
-                                one_of_each: Vec::new(),
-                            }),
-                            look_only: true,
-                        },
-                        you_sel(),
-                        span,
-                    );
-                    st.amount = Some(Box::new(amt));
-                    st.bind_as = Some("revealed".to_string());
-                    let idx = state.steps.len();
-                    state.push_step(st, true);
-                    state.pending_dig = Some(idx);
-                    return true;
-                }
-                let rest_dig = strip_prefix_word_ci(rest_dig, "then").unwrap_or(rest_dig);
-                let mut spec = build_dig_spec(rest_dig, ctx, state);
-                all_revealed_go(rest_dig, &mut spec);
-                if is_x_until {
-                    spec.keep = keep_n;
-                }
-                spec.reveal_all = true;
-                spec.until_filter = Some(Box::new(f));
-                let mut st = make_step(
-                    EffectOp::Dig {
-                        spec: Box::new(spec),
-                        look_only: false,
-                    },
-                    you_sel(),
-                    span,
-                );
-                st.amount = Some(Box::new(amt));
-                st.bind_as = Some(state.alloc_bind_name("dig"));
-                state.push_step(st, true);
-                return true;
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-
     if (starts_with_word_ci(t, "choose a card at random exiled with")
         || starts_with_word_ci(t, "choose a creature card at random exiled with"))
         && find_word_ci(t, "put it onto the battlefield").is_some()
@@ -23005,27 +22685,7 @@ fn parse_wave10_11_sentence(
         return true;
     }
 
-    // 14. Vote / VillainousChoice / PileSplit
-    if let Some(after) = strip_prefix_word_ci(t, "starting with you, each player votes for")
-        .or_else(|| strip_prefix_word_ci(t, "each player votes for"))
-        && let Some((opt_a, opt_b)) = after.split_once(" or ")
-    {
-        state.push_step(
-            make_step(
-                EffectOp::Vote {
-                    spec: VoteSpec {
-                        options: vec![opt_a.trim().to_string(), opt_b.trim().to_string()],
-                        extra_votes_for_actor: 0,
-                        per_option_effect: Vec::new(),
-                        per_winning_effect: Vec::new(),
-                        tie_winner_index: None,
-                    },
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
+    if parse_vote(t, span, ctx, state) {
         return true;
     }
 
@@ -23988,40 +23648,6 @@ fn parse_extra_precon_ops(
             true,
         );
         return true;
-    }
-
-    // 5. VillainousChoice: "<player> faces a villainous choice — <optA>, or <optB>"
-    if let Some(vc_pos) = find_word_ci(t, " faces a villainous choice") {
-        let p_str = t[..vc_pos].trim();
-        let after = t[vc_pos + " faces a villainous choice".len()..]
-            .trim_start_matches([' ', '—', '-', ':'])
-            .trim();
-        if let Some((opt_a_s, opt_b_s)) = after
-            .split_once(", or ")
-            .or_else(|| after.split_once(" or "))
-        {
-            let mark = state.mark(ctx);
-            let subj = parse_player_selector(p_str, ctx, state).unwrap_or_else(you_sel);
-            let p_a =
-                state.parse_sub_effects(opt_a_s.trim(), span.start, AbilityContext::Triggered, ctx);
-            let p_b =
-                state.parse_sub_effects(opt_b_s.trim(), span.start, AbilityContext::Triggered, ctx);
-            if !p_a.steps.is_empty() && !p_b.steps.is_empty() {
-                state.push_step(
-                    make_step(
-                        EffectOp::VillainousChoice {
-                            options: [p_a.steps, p_b.steps],
-                            labels: [opt_a_s.trim().to_string(), opt_b_s.trim().to_string()],
-                        },
-                        subj,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-            state.rollback(mark, ctx);
-        }
     }
 
     if (eq_ci(
@@ -26223,6 +25849,16 @@ fn parse_clauses_into_depth(
         return false;
     }
     state.clause_split_budget -= 1;
+    let whole = Span {
+        start: base_offset,
+        end: base_offset + text.len() as u32,
+    };
+    if !starts_with_word_ci(text, "for each") && parse_for_each_vote(text, whole, ctx, state) {
+        return true;
+    }
+    if villainous::choice(text, whole, ctx, state) {
+        return true;
+    }
     if let Some(pos) = find_word_ci(text, ", and ") {
         let left = text[..pos].trim();
         let right = text[pos + ", and ".len()..].trim();
@@ -26361,6 +25997,32 @@ fn parse_effects_going_on(
     ctx: &mut ParseCtx<'_>,
     quoted_compiler: &dyn QuotedAbilityCompiler,
 ) -> EffectParse {
+    let read = |ctx: &mut ParseCtx<'_>| {
+        parse_effects_once(
+            text,
+            offset,
+            context,
+            trigger,
+            trigger_cond,
+            spoken_of,
+            ctx,
+            quoted_compiler,
+        )
+    };
+    until::either_way(text, ctx, read)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_effects_once(
+    text: &str,
+    offset: u32,
+    context: AbilityContext,
+    trigger: Option<&TriggerDef>,
+    trigger_cond: Option<&Condition>,
+    spoken_of: Option<&Mentions>,
+    ctx: &mut ParseCtx<'_>,
+    quoted_compiler: &dyn QuotedAbilityCompiler,
+) -> EffectParse {
     let mut state = ParserState::new(context, trigger, ctx.characteristics.types, quoted_compiler);
     if let Some(paid) = &ctx.paid_with {
         state.mentions.was_paid_with(paid.clone());
@@ -26443,6 +26105,8 @@ fn parse_sentences_into(
     let sentences = said.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
+    let together = for_a_while::kept_together(sentences);
+    let sentences = together.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {
@@ -27701,115 +27365,6 @@ fn parse_sentences_into(
                 continue;
             }
         }
-        if (eq_ci(
-            s_clean_choose,
-            "you may cast the exiled card without paying its mana cost",
-        ) || eq_ci(
-            s_clean_choose,
-            "you may cast that card without paying its mana cost",
-        )) && let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::Dig { spec, .. } = &mut last_step.op
-            && spec.keep_to == DigKeepTo::Exile
-            && let Some(uf) = spec.until_filter.take()
-        {
-            let rest_dest = match spec.rest {
-                DigRestTo::Graveyard => ExileUntilRest::Graveyard,
-                DigRestTo::Exile => ExileUntilRest::StayExiled,
-                _ if spec.rest_random => ExileUntilRest::LibraryBottomRandom,
-                _ => ExileUntilRest::LibraryBottomRandom,
-            };
-            last_step.op = EffectOp::ExileUntil {
-                spec: Box::new(ExileUntilSpec {
-                    filter: uf,
-                    library_owner: None,
-                    actor: None,
-                    hit_action: ExileUntilHitAction::CastFree,
-                    cast_free_condition: None,
-                    fallback_to_hand: false,
-                    spend_mana_as_any_color: false,
-                    without_paying_mana_cost: false,
-                    spells_only: true,
-                    pay_life_equal_mana_value: false,
-                    rest_destination: rest_dest,
-                }),
-            };
-            last_step.subject = Selector::None;
-            last_step.amount = None;
-            last_step.bind_as = None;
-            last_step.span.end = sent.span.end;
-            state.last_optional_step = Some(state.steps.len() - 1);
-            sent_idx += 1;
-            continue;
-        }
-        if !state.steps.is_empty()
-            && matches!(
-                &state.steps.last().map(|s| &s.op),
-                Some(EffectOp::ExileUntil { spec }) if spec.hit_action == ExileUntilHitAction::StayExiled
-            )
-        {
-            let cast_it = ["it", "that card", "the exiled card"]
-                .iter()
-                .find_map(|what| {
-                    let says = format!("you may cast {what} without paying its mana cost");
-                    strip_prefix_word_ci(s_clean_choose, &says)
-                });
-            if let Some(after_cast) = cast_it {
-                let rest_cond = after_cast.trim();
-                let parsed_cond: Option<Option<Box<Condition>>> = if rest_cond.is_empty() {
-                    Some(None)
-                } else {
-                    parse_if_the_spell_is_small(rest_cond, ctx, state)
-                        .map(|cond| Some(Box::new(cond)))
-                };
-                if let Some(cond_opt) = parsed_cond
-                    && let Some(last_step) = state.steps.last_mut()
-                    && let EffectOp::ExileUntil { spec } = &mut last_step.op
-                {
-                    if let Some(cond) = cond_opt {
-                        spec.cast_free_condition = Some(cond);
-                    }
-                    spec.hit_action = ExileUntilHitAction::CastFree;
-                    last_step.span.end = sent.span.end;
-                    state.last_optional_step = Some(state.steps.len() - 1);
-                    sent_idx += 1;
-                    continue;
-                }
-            } else if eq_ci(
-                s_clean_choose,
-                "until end of turn, you may cast that card without paying its mana cost",
-            ) || eq_ci(
-                s_clean_choose,
-                "until end of turn, you may cast it without paying its mana cost",
-            ) {
-                if let Some(last_step) = state.steps.last_mut()
-                    && let EffectOp::ExileUntil { spec } = &mut last_step.op
-                {
-                    spec.hit_action = ExileUntilHitAction::PlayThisTurn;
-                    spec.without_paying_mana_cost = true;
-                    spec.spells_only = true;
-                    last_step.span.end = sent.span.end;
-                    state.last_optional_step = Some(state.steps.len() - 1);
-                    sent_idx += 1;
-                    continue;
-                }
-            } else if (eq_ci(
-                s_clean_choose,
-                "you may cast that card by paying life equal to the spell's mana value rather than paying its mana cost",
-            ) || eq_ci(
-                s_clean_choose,
-                "you may cast it by paying life equal to the spell's mana value rather than paying its mana cost",
-            )) && let Some(last_step) = state.steps.last_mut()
-                && let EffectOp::ExileUntil { spec } = &mut last_step.op
-            {
-                spec.hit_action = ExileUntilHitAction::CastFree;
-                spec.pay_life_equal_mana_value = true;
-                spec.spells_only = true;
-                last_step.span.end = sent.span.end;
-                state.last_optional_step = Some(state.steps.len() - 1);
-                sent_idx += 1;
-                continue;
-            }
-        }
         if cast::says_any_mana(s_clean_choose) && cast::with_any_mana(&mut state.steps) {
             if let Some(step) = state.steps.last_mut() {
                 step.span.end = sent.span.end;
@@ -27817,25 +27372,11 @@ fn parse_sentences_into(
             sent_idx += 1;
             continue;
         }
-        if cast::the_rest(s_clean_choose, sent.span, state) {
+        if until::if_not_cast(s_clean_choose, sent.span, ctx, state)
+            || cast::the_rest(s_clean_choose, sent.span, state)
+        {
             sent_idx += 1;
             continue;
-        }
-        if let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::ExileUntil { spec } = &mut last_step.op
-            && spec.hit_action == ExileUntilHitAction::CastFree
-        {
-            let into_hand = says_into_hand_if_not_cast(s_clean_choose);
-            let bottom = says_the_rest_goes_to_the_bottom(s_clean_choose);
-            spec.fallback_to_hand |= into_hand;
-            if bottom {
-                spec.rest_destination = ExileUntilRest::LibraryBottomRandom;
-            }
-            if into_hand || bottom {
-                last_step.span.end = sent.span.end;
-                sent_idx += 1;
-                continue;
-            }
         }
         if let Some(last_step) = state.steps.last_mut()
             && let EffectOp::GiveCards { given } = &mut last_step.op
@@ -28897,6 +28438,17 @@ fn parse_spell_face_inner(
     ctx: &mut ParseCtx<'_>,
     quoted_compiler: &dyn QuotedAbilityCompiler,
 ) -> EffectParse {
+    let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    until::either_way(&text.join(" "), ctx, |ctx| {
+        parse_spell_face_once(lines, ctx, quoted_compiler)
+    })
+}
+
+fn parse_spell_face_once(
+    lines: &[NormalizedLine],
+    ctx: &mut ParseCtx<'_>,
+    quoted_compiler: &dyn QuotedAbilityCompiler,
+) -> EffectParse {
     if lines.is_empty() {
         return EffectParse::default();
     }
@@ -29013,6 +28565,7 @@ fn step_produces_decision(step: &EffectStep) -> bool {
         | EffectOp::Search { .. }
         | EffectOp::Draw { .. }
         | EffectOp::Proliferate
+        | EffectOp::Exchange { .. }
         | EffectOp::Reveal { .. } => true,
         EffectOp::Move {
             from, to, select, ..

@@ -276,6 +276,7 @@ impl Table {
         let mut all = self.drv.session.legal_actions(who);
         all.retain(|a| match a {
             Action::BeginCast { object, .. }
+            | Action::PlayLand { object, .. }
             | Action::BeginActivate { object, .. }
             | Action::TapMana { object, .. } => *object == of,
             _ => false,

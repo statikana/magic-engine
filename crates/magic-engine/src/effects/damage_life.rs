@@ -365,14 +365,11 @@ pub(crate) fn exec_damage(
     each_creature_deals: Option<&EachCreatureDealsDamage>,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
-    // "Each creature you control deals 1 damage": every one of them.
+    // "Each of those creatures deals 1 damage": every one of them.
     let sources: Vec<Option<ObjectId>> = match source_sel {
         Some(sel) => {
             let all = resolve_selector_objects(state, sel).into_iter();
-            let one = !matches!(sel, Selector::All { .. });
-            all.map(Some)
-                .take(if one { 1 } else { usize::MAX })
-                .collect()
+            all.map(Some).collect()
         }
         None => vec![vm_source(state)],
     };

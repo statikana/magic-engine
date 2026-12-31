@@ -1695,7 +1695,9 @@ fn finish_cleanup_effects_and_advance_turn(
         let this_turn = state.rare_turn_state_mut();
         this_turn.must_attack_player_this_turn.clear();
         this_turn.told_to_block.clear();
+        this_turn.last_vote.clear();
         this_turn.crewed_this_turn.clear();
+        this_turn.slots_used.clear();
         this_turn.became_crewed.clear();
         state.prune_rare_turn_state_if_empty();
     }

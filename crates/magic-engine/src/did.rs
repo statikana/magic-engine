@@ -43,12 +43,17 @@ pub enum What {
     DiscardedNothing,
     /// "If you don't put it onto the battlefield".
     LeftWhereItWas,
+    /// One of two permanents that changed hands, or a number that did.
+    Exchanged,
     /// Their library.
     Shuffled,
     /// One die, and its result.
     Rolled,
     /// One coin: 1 for a flip that's won, or heads.
     Flipped,
+    /// One vote: which option by its place, which player by their seat, or `which` card. Without
+    /// anybody it's only the beginning of the vote.
+    Voted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +108,7 @@ impl Did {
                 | What::LeftWhereItWas
                 | What::Shuffled
                 | What::Flipped
+                | What::Voted
         )
     }
 }
@@ -295,6 +301,45 @@ impl<'a> Done<'a> {
             RollOutcome::Won => how_many(&|n| n == 1),
             RollOutcome::Lost => how_many(&|n| n == 0),
         }
+    }
+
+    /// Whose cards the last step with any moved, tapped or so.
+    pub(crate) fn did_the_last(self) -> SmallVec<[PlayerId; 4]> {
+        let last = self.all.iter().filter(|d| d.counts()).map(|d| d.step).max();
+        let of_it = |d: &&Did| Some(d.step) == last && d.counts() && d.amount > 0;
+        self.all
+            .iter()
+            .filter(of_it)
+            .filter_map(|d| d.who)
+            .collect()
+    }
+
+    fn last_vote(self) -> impl Iterator<Item = &'a Did> {
+        let last = self.of(What::Voted).map(|d| d.step).max();
+        let of_it = move |d: &&Did| Some(d.step) == last && d.who.is_some();
+        self.of(What::Voted).filter(of_it)
+    }
+
+    pub(crate) fn votes(self, n: i32) -> i32 {
+        self.last_vote().filter(|d| d.amount == n).count() as i32
+    }
+
+    pub(crate) fn vote_won(self, n: i32, or_tied: bool) -> bool {
+        let others = self.last_vote().filter(|d| d.amount != n);
+        let most = others.map(|d| self.votes(d.amount)).max().unwrap_or(0);
+        self.votes(n) > most || or_tied && self.votes(n) == most
+    }
+
+    pub(crate) fn has_most_votes(self, id: ObjectId) -> bool {
+        let votes = |id| self.last_vote().filter(|d| d.which == Some(id)).count();
+        let most = self.last_vote().filter_map(|d| d.which).map(votes).max();
+        votes(id) > 0 && Some(votes(id)) == most
+    }
+
+    /// Who voted for this one, once for each vote.
+    pub(crate) fn voters(self, n: i32) -> impl Iterator<Item = PlayerId> {
+        let for_it = move |d: &&Did| d.amount == n;
+        self.last_vote().filter(for_it).filter_map(|d| d.who)
     }
 
     /// "Excess damage dealt this way", by the last step that dealt any.

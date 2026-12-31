@@ -470,6 +470,14 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
                 token: true,
             };
         }
+        EffectOp::TurnOver { until, exile, .. } => {
+            is = Is {
+                types: until.types_any,
+                zone: Some(if *exile { Zone::Exile } else { Zone::Library }),
+                many: more_than_one,
+                token: false,
+            };
+        }
         EffectOp::CopyPermanent { .. } => {
             is.token = true;
             is.many = more_than_one;

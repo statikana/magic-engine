@@ -597,6 +597,8 @@ fn test_costs_loyalty_delta_spending_and_validators() {
         prototype_spec: None,
         paid_with: None,
         exiles_to_pay: false,
+        turns_over: None,
+        vote_words: Vec::new(),
     };
 
     let toks = tokenize(text, 0);
@@ -763,6 +765,8 @@ fn test_filters_targets_values_and_conditions() {
         prototype_spec: None,
         paid_with: None,
         exiles_to_pay: false,
+        turns_over: None,
+        vote_words: Vec::new(),
     };
     let mut scope = NullScope;
 
@@ -1058,6 +1062,8 @@ fn make_ctx<'a>(
         prototype_spec: None,
         paid_with: None,
         exiles_to_pay: false,
+        turns_over: None,
+        vote_words: Vec::new(),
     }
 }
 

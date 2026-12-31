@@ -1788,8 +1788,11 @@ fn parse_this_way_metric(
     let mut cur = TokenCursor::new(tokens);
     for n in (2..=tokens.len().min(8)).rev() {
         let words: Vec<&str> = tokens[..n].iter().map(|t| t.raw).collect();
-        if let Some(rolled) = super::rolls::counted(&words.join(" ")) {
-            return Some((rolled, n));
+        let words = words.join(" ");
+        let counted = super::rolls::counted(&words);
+        let counted = counted.or_else(|| super::votes::counted(&words, &ctx.vote_words));
+        if let Some(counted) = counted {
+            return Some((counted, n));
         }
     }
     // "<counter> counter(s) removed this way" / "counters removed this way"

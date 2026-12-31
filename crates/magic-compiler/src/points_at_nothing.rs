@@ -150,12 +150,6 @@ impl Ability<'_> {
     fn as_a_whole(&self) -> Option<&'static str> {
         if let AbilityDef::Activated(a) = self.kind
             && a.is_mana
-            && a.activation_zones != ZoneMask::BATTLEFIELD
-        {
-            return Some("not yet: mana from somewhere else than the battlefield");
-        }
-        if let AbilityDef::Activated(a) = self.kind
-            && a.is_mana
             && uses(self.body[0], "countedThisWay")
         {
             return Some("not yet: as much mana as the ability itself has done something");
@@ -536,6 +530,7 @@ fn means_nobody(ability: &Value, has_event: bool) -> bool {
             Value::Object(m) if m.contains_key("trigger") && !has_event => walk(v, true, names),
             Value::Object(m) => {
                 let name = m.get("binding").and_then(|b| b["name"].as_str());
+                let name = name.map(|n| n.trim_end_matches(magic_ir::ALL_TURNED));
                 name.is_some_and(|n| n != magic_ir::DAMAGED && !names.iter().any(|k| k == n))
                     || (!has_event && m.keys().any(|k| OF_AN_EVENT.contains(&k.as_str())))
                     || m.iter().any(|(k, x)| {

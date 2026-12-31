@@ -796,6 +796,19 @@ impl Words<'_> {
                 };
                 format!("{it} {verb}")
             }
+            EffectOp::Vote { spec } => {
+                let secretly = if spec.secret { "secretly " } else { "" };
+                let what = match &spec.between {
+                    magic_ir::VoteBetween::Words { words } => words.join(" or "),
+                    magic_ir::VoteBetween::Objects { filter, up_to } => {
+                        let up_to = if *up_to { "up to " } else { "" };
+                        format!("{up_to}one {}", self.kind(filter, false))
+                    }
+                    magic_ir::VoteBetween::Players { another: true } => "another player".into(),
+                    magic_ir::VoteBetween::Players { another: false } => "a player".into(),
+                };
+                format!("each player {secretly}votes for {what}")
+            }
             EffectOp::FlipCoin { until_lose } => {
                 let coins = match &s.amount {
                     Some(n) => format!("flip {} coins", self.amount(n)),
@@ -847,6 +860,21 @@ impl Words<'_> {
                     }
                     LoopPlayersKind::ChooseOpponent => "an opponent of your choice",
                     LoopPlayersKind::ChooseRandomOpponent => "an opponent chosen at random",
+                    LoopPlayersKind::Voters { n: 0 } => "for each vote for the first, its voter",
+                    LoopPlayersKind::Voters { .. } => "for each vote for the other, its voter",
+                    LoopPlayersKind::WhoDid { did, opponents } => match (did, opponents) {
+                        (true, false) => "each player who did",
+                        (false, false) => "each player who didn't",
+                        (true, true) => "each opponent who did",
+                        (false, true) => "each opponent who didn't",
+                    },
+                    LoopPlayersKind::WithoutVotes => "each player without votes",
+                    LoopPlayersKind::OpponentsVoted { alike: true } => {
+                        "each opponent who voted as you did"
+                    }
+                    LoopPlayersKind::OpponentsVoted { alike: false } => {
+                        "each opponent who voted for something else"
+                    }
                 };
                 let each = match &s.op {
                     EffectOp::ForEachPlayerLoop {
@@ -875,6 +903,55 @@ impl Words<'_> {
                 out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
+            EffectOp::TurnOver { until, exile, .. } => {
+                let verb = if *exile { "exile" } else { "reveal" };
+                let whose = match &s.subject {
+                    Selector::PlayerRef { player } => self.whose(player),
+                    other => self.selector(other),
+                };
+                let many = n.map_or("1".into(), |n| self.amount(n));
+                let what = match many.as_str() {
+                    "1" => a(&self.kind_of(until, false, "card")),
+                    _ => format!("{many} {}", self.kind_of(until, true, "card")),
+                };
+                *it = "what it stopped at".into();
+                format!("{verb} cards from the top of {whose} library until {what} is there")
+            }
+            EffectOp::PutLeft { to } => {
+                let to = match to {
+                    magic_ir::LeftTo::LibraryBottom { random: true } => {
+                        "put on the bottom of the library in a random order"
+                    }
+                    magic_ir::LeftTo::LibraryBottom { random: false } => {
+                        "put on the bottom of the library in any order"
+                    }
+                    magic_ir::LeftTo::Shuffled => "shuffled into the library",
+                    magic_ir::LeftTo::Graveyard => "put into the graveyard",
+                    magic_ir::LeftTo::Hand => "put into the hand",
+                    magic_ir::LeftTo::Exile => "exiled",
+                };
+                format!("the cards still there are {to}")
+            }
+            EffectOp::ResolvesAnyway => "even without a legal target".into(),
+            EffectOp::Exchange { spec } => {
+                let one = self.selector(&s.subject);
+                let other = spec.second.as_ref().map(|o| self.selector(o));
+                let both = other.map_or(one.clone(), |other| format!("{one} and {other}"));
+                let what = match spec.kind {
+                    magic_ir::ExchangeKind::Control => "control",
+                    magic_ir::ExchangeKind::LifeTotals => "life totals",
+                    magic_ir::ExchangeKind::LifeAndPower => "life total and power",
+                    magic_ir::ExchangeKind::LifeAndToughness => "life total and toughness",
+                    magic_ir::ExchangeKind::SwapAllControlledCreatures => "all their creatures",
+                };
+                format!("exchange {what} of {both}")
+            }
+            EffectOp::VillainousChoice {
+                options, faced: 0, ..
+            } => {
+                let [one, other] = options.each_ref().map(|o| self.steps(o));
+                does(who, &format!("choose: {one}, or {other}"))
+            }
             EffectOp::RepeatSequence { steps, times } => {
                 let steps = self.steps(steps);
                 match times {

@@ -3833,6 +3833,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .unwrap_or(0)
         }
         Amount::Rolled { outcome } => child_ctx.done.rolled(*outcome),
+        Amount::Votes { n } => child_ctx.done.votes(i32::from(*n)),
+        Amount::VotesFor { player } => resolve_player_ref(state, player, &child_ctx)
+            .map_or(0, |p| child_ctx.done.votes(i32::from(p.0))),
+        Amount::OpponentsVoted { alike } => {
+            crate::effects::votes::opponents(state, child_ctx.controller, *alike).len() as i32
+        }
         Amount::RingTempted { player } | Amount::PlayerSpeed { player } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             let who = resolve_player_ref(state, player, &child_ctx);
@@ -5728,6 +5734,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     && p.spells_cast_this_turn > u32::from(p.noncreature_spells_cast_this_turn)
             })
         }
+        Condition::VoteWon { n, or_tied } => child_ctx.done.vote_won(i32::from(*n), *or_tied),
         Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
             let was = d.was.as_ref();
             d.to == Some(Zone::Graveyard) && was.is_some_and(|w| w.last_zone == Zone::Battlefield)

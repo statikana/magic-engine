@@ -673,6 +673,19 @@ pub enum ExileUntilHitAction {
     None,
 }
 
+/// After the name of a `TurnOver`: every card that was turned over, not only what it went on for.
+pub const ALL_TURNED: char = '*';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LeftTo {
+    LibraryBottom { random: bool },
+    Shuffled,
+    Graveyard,
+    Hand,
+    Exile,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExileUntilRest {
@@ -839,15 +852,27 @@ pub struct GraveyardCastGrantSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoteSpec {
-    pub options: Vec<String>,
+    pub between: VoteBetween,
+    /// Nobody sees what the others vote for until all have voted.
     #[serde(default)]
-    pub extra_votes_for_actor: u16,
-    #[serde(default)]
-    pub per_option_effect: Vec<Vec<EffectStep>>,
-    #[serde(default)]
-    pub per_winning_effect: Vec<Vec<EffectStep>>,
-    #[serde(default)]
-    pub tie_winner_index: Option<u16>,
+    pub secret: bool,
+}
+
+/// What can be voted for (CR 701.38b).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoteBetween {
+    Words {
+        words: Vec<String>,
+    },
+    Objects {
+        filter: Box<ObjectFilter>,
+        /// "Up to one": also for none of them.
+        up_to: bool,
+    },
+    Players {
+        another: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -953,6 +978,21 @@ pub enum LoopPlayersKind {
     TurnOrderStartingWithNextOpponent,
     ChooseOpponent,
     ChooseRandomOpponent,
+    /// "For each money vote": whoever voted for this one, once for each vote.
+    Voters {
+        n: u8,
+    },
+    /// "Each opponent who voted for a choice you voted for", or for one you didn't.
+    OpponentsVoted {
+        alike: bool,
+    },
+    /// "Each player who received no votes".
+    WithoutVotes,
+    /// "Each opponent who didn't": did, or didn't, what everybody was just told to do.
+    WhoDid {
+        did: bool,
+        opponents: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1718,9 +1758,30 @@ pub enum EffectOp {
     },
     TemptWithRing,
     Airbend,
+    /// "Reveal cards from the top of your library until you reveal a land card", `amount` of them. The
+    /// step's name is for what it went on for.
+    TurnOver {
+        until: Box<ObjectFilter>,
+        /// They're exiled, one after the other, instead of only revealed.
+        exile: bool,
+        /// Each player does it, and the name is for what all of them stopped at.
+        #[serde(default)]
+        together: bool,
+    },
+    /// "Put the rest on the bottom of your library": as many of them as are still where they were when
+    /// they were turned over.
+    PutLeft {
+        to: LeftTo,
+    },
+    /// "This ability still resolves if its target becomes illegal."
+    ResolvesAnyway,
+    /// CR 701.55. The step's actor chooses.
     VillainousChoice {
         options: [Vec<EffectStep>; 2],
         labels: [String; 2],
+        /// How often they have faced it already, when they face it more than once.
+        #[serde(default)]
+        faced: u8,
     },
     Vote {
         spec: VoteSpec,
