@@ -1,7 +1,7 @@
 //! What keywords do that no sentence on a card says.
 
 use magic_ir::{
-    Amount, CastFreeSpec, CostDef, CostObjectTarget, EffectOp, EffectStep, EventDetail,
+    Amount, CastFreeSpec, Condition, CostDef, CostObjectTarget, EffectOp, EffectStep, EventDetail,
     EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration, PlayFromExileSpec,
     PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope, Zone, ZoneMask,
 };
@@ -163,7 +163,7 @@ pub(crate) fn become_renowned(
 }
 
 /// "At the beginning of ...", on somebody's turn or on anybody's.
-fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) -> TriggerDef {
+pub(crate) fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) -> TriggerDef {
     TriggerDef {
         event: EventKind::PhaseBegin,
         filter: EventFilter {
@@ -190,7 +190,7 @@ fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) -> TriggerDef
     }
 }
 
-fn does(op: EffectOp, subject: Selector) -> EffectStep {
+pub(crate) fn does(op: EffectOp, subject: Selector) -> EffectStep {
     EffectStep {
         op,
         subject,
@@ -213,6 +213,18 @@ fn later(
     effect: Vec<EffectStep>,
     expiry: DelayedExpiry,
 ) {
+    later_if(state, source, controller, trigger, None, effect, expiry);
+}
+
+pub(crate) fn later_if(
+    state: &mut GameState,
+    source: ObjectId,
+    controller: PlayerId,
+    trigger: TriggerDef,
+    condition: Option<Condition>,
+    effect: Vec<EffectStep>,
+    expiry: DelayedExpiry,
+) {
     let Some(source_card) = state.object(source).map(|o| o.card_def) else {
         return;
     };
@@ -223,7 +235,7 @@ fn later(
         source_object: Some(source),
         source_lki: crate::picture::remembered(state, source),
         trigger,
-        condition: None,
+        condition,
         targets: Vec::new(),
         effect,
         expiry,

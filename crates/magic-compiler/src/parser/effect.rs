@@ -21612,6 +21612,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            cast_for: None,
                             copy_card_first: false,
                             without_paying_mana_cost: true,
                             filter: Some(Box::new(f)),
@@ -21693,6 +21694,7 @@ fn parse_wave10_11_sentence(
                     let mut st = make_step(
                         EffectOp::CastFree {
                             spec: Some(Box::new(CastFreeSpec {
+                                cast_for: None,
                                 copy_card_first: false,
                                 without_paying_mana_cost: true,
                                 filter: Some(Box::new(f)),
@@ -21886,6 +21888,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            cast_for: None,
                             copy_card_first: is_copy,
                             without_paying_mana_cost: free,
                             filter: None,
@@ -23964,6 +23967,7 @@ fn parse_extra_precon_ops(
             let mut st = make_step(
                 EffectOp::CastFree {
                     spec: Some(Box::new(CastFreeSpec {
+                        cast_for: None,
                         copy_card_first: false,
                         without_paying_mana_cost: gy_low.contains("without paying"),
                         filter: spec_filter,
@@ -25480,7 +25484,17 @@ fn parse_batch3_effect_ops(
         }
         state.rollback(mark, ctx);
     }
-    if eq_ci(t, "if it doesn't have suspend, it gains suspend") {
+    const GAINS_SUSPEND: [&str; 8] = [
+        "if it doesn't have suspend, it gains suspend",
+        "if the exiled card doesn't have suspend, it gains suspend",
+        "then if the exiled card doesn't have suspend, it gains suspend",
+        "it gains suspend",
+        "they gain suspend",
+        "they all gain suspend",
+        "each card exiled this way that doesn't have suspend gains suspend",
+        "cards exiled this way that don't have suspend gain suspend",
+    ];
+    if GAINS_SUSPEND.iter().any(|words| eq_ci(t, words)) {
         let subj = state
             .it()
             .map(|r| ref_to_selector(&r))
@@ -26855,6 +26869,7 @@ fn parse_sentences_into(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            cast_for: None,
                             copy_card_first: true,
                             without_paying_mana_cost: true,
                             filter: None,

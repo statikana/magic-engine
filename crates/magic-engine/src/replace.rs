@@ -3088,6 +3088,8 @@ fn matches_replacement_def(
                     &def.with,
                     ReplacementWith::ZoneChange { mod_spec }
                         if mod_spec.opponent_discard_to_battlefield.is_some()
+                            || (*to == Zone::Graveyard
+                                && mods.move_opts.as_ref().is_some_and(|o| o.is_discard))
                 )
             {
                 return false;

@@ -1565,6 +1565,7 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
             AltCastKind::Blitz => o.flags.insert(ObjectFlags::BLITZED),
             AltCastKind::Dash => o.flags.insert(ObjectFlags::DASHED),
             AltCastKind::ForetellCast => o.flags.insert(ObjectFlags::FORETOLD),
+            AltCastKind::Suspend => o.flags.insert(ObjectFlags::CAST_VIA_SUSPEND),
             _ => {}
         }
     }
@@ -5200,11 +5201,21 @@ pub fn apply_special_action(
                 After::Plot,
             )
         }
-        SpecialActionKind::Suspend { .. }
-        | SpecialActionKind::CompanionToHand
-        | SpecialActionKind::HandSpecialAction { .. } => Err(EngineError::NotImplemented(
-            "this special action is deferred to Phase 2",
-        )),
+        SpecialActionKind::Suspend { object, .. } => {
+            let price = crate::suspend::price(state, state.evaluate_board(), player, object);
+            let price = price
+                .ok_or_else(|| EngineError::IllegalAction("it can't be suspended now".into()))?;
+            let mut payment = Payment::new(player, object, price, None);
+            payment.special_action = true;
+            payment.least_x = crate::suspend::least_x(state, object);
+            match payment.go_on(state, After::Suspend)? {
+                Outcome::Asks { .. } => Ok(()),
+                Outcome::Ready(payment) => finish_special_action(state, &After::Suspend, payment),
+            }
+        }
+        SpecialActionKind::CompanionToHand | SpecialActionKind::HandSpecialAction { .. } => Err(
+            EngineError::NotImplemented("this special action is deferred to Phase 2"),
+        ),
     }
 }
 
@@ -5249,6 +5260,12 @@ pub(crate) fn finish_special_action(
     match after {
         After::TurnFaceUp => finish_turning_face_up(state, player, object, x),
         After::Plot => finish_plotting(state, player, object),
+        After::Suspend => {
+            crate::suspend::from_hand(state, player, object, x)?;
+            flush_triggers(state);
+            let _ = prepare_next_untargeted_stack_trigger(state)?;
+            Ok(())
+        }
         _ => Err(EngineError::IllegalAction(
             "that wasn't for a special action".into(),
         )),

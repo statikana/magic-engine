@@ -997,6 +997,15 @@ fn enumerate_cast_options_with_perms_cached(
         }
     }
 
+    // "You may cast it for its madness cost": that's one of the names a price goes by.
+    if let Some(kind) = now.and_then(|now| now.cast_for) {
+        for option in &mut out {
+            if option.alt_kind == AltCastKind::Normal {
+                option.alt_kind = kind;
+            }
+        }
+    }
+
     // 7. "You may ... rather than pay this spell's mana cost": on the card itself, and what a
     // permanent allows for others.
     let from_others = cache
@@ -1752,6 +1761,9 @@ fn can_cast_spell_option_with_bound(
     let face = card.faces.get(usize::from(opt.face_idx))?;
     let face: &FaceDef = if obj.is_face_down() { &NO_TEXT } else { face };
 
+    if crate::suspend::split_second(state, cache) {
+        return None;
+    }
     let ep = cache.player(player);
 
     // Player rule-mod cast restrictions
@@ -2450,6 +2462,10 @@ pub(crate) fn can_activate_ability_cached<'a>(
         magic_ir::ActivatorWho::Any => {}
     }
 
+    if !act.is_mana && act.timing != Timing::Mana && crate::suspend::split_second(state, cache) {
+        return None;
+    }
+
     if cache
         .player(player)
         .is_some_and(|ep| ep.activate_only_during_own_turn)
@@ -2913,6 +2929,19 @@ pub(crate) fn legal_special_actions_cached(
                         face_index: fi_u8,
                     });
                 }
+            }
+        }
+    }
+
+    for &card in &p.hand {
+        if let Some(price) = crate::suspend::price(state, cache, player, card) {
+            let x = crate::suspend::least_x(state, card);
+            let price = crate::suspend::with_least_x(price, x);
+            let mut payment = crate::payment::Payment::new(player, card, price, Some(x));
+            payment.special_action = true;
+            if payment.can_be_paid(state) {
+                let (object, x_value) = (card, 0);
+                out.push(SpecialActionKind::Suspend { object, x_value });
             }
         }
     }

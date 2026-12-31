@@ -44,6 +44,7 @@ pub mod sba;
 pub mod session;
 pub mod stack;
 pub mod state;
+mod suspend;
 pub mod targets;
 mod things;
 pub mod triggers;

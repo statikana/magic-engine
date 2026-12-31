@@ -390,6 +390,7 @@ pub enum AltCastKind {
     WebSlinging,
     Mayhem,
     Retrace,
+    Suspend,
 }
 
 /// What a keyword let a player pay on top for this spell (CR 702.157, 702.175 and others).
@@ -1802,6 +1803,14 @@ pub struct PendingCombatDamageState {
     pub chosen_super_trample: Vec<(ObjectId, bool)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoLongerAttacking {
+    pub attacker: ObjectId,
+    /// Who was defending then.
+    pub player: PlayerId,
+    pub target: AttackTarget,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatState {
     pub active: bool,
@@ -1812,8 +1821,8 @@ pub struct CombatState {
     pub bands: Vec<Vec<ObjectId>>,
     pub first_strike_dealt: bool,
     pub combat_damage_dealt: bool,
-    /// What stopped attacking in this combat, and which player it was attacking (CR 508.5).
-    pub no_longer_attacking: Vec<(ObjectId, PlayerId)>,
+    /// What stopped attacking in this combat, and what it was attacking (CR 508.5).
+    pub no_longer_attacking: Vec<NoLongerAttacking>,
     pub attackers_declared: bool,
     /// Which players creatures were declared to attack, themselves and not a planeswalker of theirs
     /// (CR 508.6): a bit for each seat.
@@ -2003,6 +2012,8 @@ pub struct CastNow {
     /// And life equal to its mana value.
     pub for_life: bool,
     pub transformed: bool,
+    /// The keyword that lets it be cast: madness, miracle, suspend.
+    pub cast_for: Option<AltCastKind>,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_afterwards: bool,
     /// Which of the ways to cast it.
@@ -5632,7 +5643,11 @@ mod tests {
             bands: Vec::new(),
             first_strike_dealt: true,
             combat_damage_dealt: false,
-            no_longer_attacking: vec![(obj_id, PlayerId(1))],
+            no_longer_attacking: vec![NoLongerAttacking {
+                attacker: obj_id,
+                player: PlayerId(1),
+                target: AttackTarget::Player { id: PlayerId(1) },
+            }],
             attackers_declared: true,
             attacked_players: 1 << 1,
             declared_blockers_players: vec![PlayerId(1)],

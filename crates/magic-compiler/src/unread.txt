@@ -128,7 +128,6 @@ EffectOp::grant.cant_be_blocked_by_opponents_creatures
 EffectOp::grant.cant_block_self_this_turn
 EffectOp::grant.exile_resolving_spell_to_linked
 EffectOp::grant.gambit_combat_directive
-EffectOp::grant.grant_suspend_if_missing
 EffectOp::grant.grant_trigger_spell_sunburst
 EffectOp::grant.must_block_self_this_turn
 EffectOp::grant.pay_up_to_life_gained_mana_to_draw
@@ -237,7 +236,6 @@ KeywordDef.emerge_filter
 KeywordDef.gift_kind
 KeywordDef.impending_n
 KeywordDef.splice_filter
-KeywordDef.suspend_x
 LibraryChoiceBy::controller
 LibraryChoiceBy::owner
 ManaSourceKind::treasure

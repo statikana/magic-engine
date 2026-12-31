@@ -405,6 +405,10 @@ pub enum AtomicEventKind {
         player: PlayerId,
         object: ObjectId,
     },
+    Suspend {
+        player: PlayerId,
+        object: ObjectId,
+    },
 }
 
 /// A spell that was cast: enough to say what it was when somebody asks (`picture::of_cast`).
@@ -788,7 +792,8 @@ pub fn dirty_mask_for_event(kind: &AtomicEventKind) -> DirtyMask {
         | AtomicEventKind::SagaChapterResolved { .. }
         | AtomicEventKind::GiftGiven { .. }
         | AtomicEventKind::Foretell { .. }
-        | AtomicEventKind::Plot { .. } => DirtyMask::empty(),
+        | AtomicEventKind::Plot { .. }
+        | AtomicEventKind::Suspend { .. } => DirtyMask::empty(),
     }
 }
 
@@ -1036,6 +1041,7 @@ pub(crate) fn event_count_tag(kind: &AtomicEventKind) -> (u16, PlayerId) {
         AtomicEventKind::GiftGiven { player, .. } => (80, *player),
         AtomicEventKind::Foretell { player, .. } => (81, *player),
         AtomicEventKind::Plot { player, .. } => (82, *player),
+        AtomicEventKind::Suspend { player, .. } => (83, *player),
     }
 }
 

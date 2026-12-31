@@ -10,6 +10,7 @@ use smallvec::SmallVec;
 
 use crate::action::{AttackTarget, TargetRef};
 use crate::ask::{self, About, Stop};
+use crate::combat;
 use crate::did::{self, What};
 use crate::eval::{evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event, tokens_entered};
@@ -196,9 +197,6 @@ fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &Move
     {
         let _ = zones::transfer_control_raw(state, id, ctrl);
     }
-    if *enters_tapped_and_attacking {
-        attacks_too(state, id, ctrl);
-    }
 }
 
 /// Whom "for each opponent, a token that's tapped and attacking that player" is about.
@@ -257,23 +255,44 @@ fn attack_each(
     Ok(())
 }
 
-/// It enters attacking.
-fn attacks_too(state: &mut GameState, attacker: ObjectId, controller: PlayerId) {
-    let combat = state.combat();
-    if !combat.active || combat.attackers.iter().any(|a| a.attacker == attacker) {
-        return;
+/// They enter attacking. Their controller chooses whom (CR 508.4), unless that comes with the price:
+/// what's put onto the battlefield with ninjutsu attacks what the returned creature did (702.49c).
+fn attack_too(state: &mut GameState, player: PlayerId, attackers: &[ObjectId]) -> Result<(), Stop> {
+    for &attacker in attackers {
+        let combat = state.combat();
+        let there = combat::on_the_table(state, attacker);
+        if !combat.active || !there || combat.attackers.iter().any(|a| a.attacker == attacker) {
+            continue;
+        }
+        let paid = state
+            .resolution_vms()
+            .last()
+            .map_or(&[][..], |vm| &vm.paid_with);
+        let same = combat.no_longer_attacking.iter().rev().find(|gone| {
+            let mut paid = paid.iter();
+            paid.any(|p| p.object_id == gone.attacker)
+        });
+        let same = same.map(|gone| gone.target);
+        let could = combat::could_be_attacked(state, player);
+        let target = match same.filter(|t| could.contains(t)) {
+            Some(target) => target,
+            None => {
+                let could = could.into_iter().map(combat::attack_target_to_ref);
+                let which = ask::one_of(state, player, About::Attacked(attacker), could.collect())?;
+                let all = combat::could_be_attacked(state, player);
+                let mut all = all.into_iter();
+                let picked = |t: &AttackTarget| Some(combat::attack_target_to_ref(*t)) == which;
+                let Some(target) = all.find(picked) else {
+                    return Ok(());
+                };
+                target
+            }
+        };
+        let attackers = &mut state.combat_mut().attackers;
+        attackers.push(crate::state::AttackerEntry { attacker, target });
+        state.mark_dirty(DirtyMask::COMBAT);
     }
-    let mut players = state.players().iter();
-    let Some(id) = players
-        .find(|p| !p.lost && p.id != controller)
-        .map(|p| p.id)
-    else {
-        return;
-    };
-    let target = AttackTarget::Player { id };
-    let attackers = &mut state.combat_mut().attackers;
-    attackers.push(crate::state::AttackerEntry { attacker, target });
-    state.mark_dirty(DirtyMask::COMBAT);
+    Ok(())
 }
 
 /// Moves one card and notes what became of it. What it is now, unless something kept it where it is
@@ -296,6 +315,14 @@ pub(crate) fn move_one(
             append_step_binding(state, step.bind_as.as_deref(), now, raw.lki.clone());
             note_moved(state, what, &raw);
             after_move(state, step, what, &raw);
+            if let EffectOp::Move {
+                enters_tapped_and_attacking: true,
+                ..
+            } = step.op
+            {
+                let player = vm_controller(state);
+                attack_too(state, player, &[now])?;
+            }
             Ok(Some(now))
         }
         MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
@@ -1014,24 +1041,8 @@ fn apply_resolved_create_token(
     created_ids.extend(tokens_besides(state, *controller, out)?);
 
     let created_ids = tokens_enter(state, *controller, created_ids)?;
-    if opts.attacking && state.combat().active {
-        let def = state
-            .players()
-            .iter()
-            .find(|p| !p.lost && p.id != *controller)
-            .map(|p| p.id);
-        if let Some(did) = def {
-            for &tid in &created_ids {
-                state
-                    .combat_mut()
-                    .attackers
-                    .push(crate::state::AttackerEntry {
-                        attacker: tid,
-                        target: AttackTarget::Player { id: did },
-                    });
-            }
-            state.mark_dirty(DirtyMask::COMBAT);
-        }
+    if opts.attacking {
+        attack_too(state, *controller, &created_ids)?;
     }
 
     let _ = source;
@@ -1343,14 +1354,13 @@ pub(crate) fn exec_copy_permanent(
             };
             crate::stack::attach_as_it_enters(state, token, Some(host));
         }
-        if *tapped_and_attacking && attacked.is_none() {
-            attacks_too(state, token, ctrl);
-        }
         made.push(token);
     }
     let made = tokens_enter(state, ctrl, made)?;
     if let Some(attacked) = &attacked {
         attack_each(state, ctrl, &made, attacked)?;
+    } else if *tapped_and_attacking {
+        attack_too(state, ctrl, &made)?;
     }
     let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &made);

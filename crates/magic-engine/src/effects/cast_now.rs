@@ -113,7 +113,7 @@ fn ways(state: &mut GameState, now: &CastNow) -> Vec<CastOption> {
             K::Fuse,
             K::Spree,
         ];
-        now.cost.is_none() || plain.contains(&o.alt_kind)
+        now.cost.is_none() || plain.contains(&o.alt_kind) || now.cast_for == Some(o.alt_kind)
     };
     let can = |o: CastOption| {
         crate::legality::can_cast_spell_option(state, now.who, now.card, o.option_id)
@@ -223,6 +223,7 @@ pub(crate) fn offer(
         },
         for_life: spec.pay_life_equal_mana_value,
         transformed: spec.transformed,
+        cast_for: spec.cast_for.map(crate::prices::named),
         exile_afterwards: spec.exile_if_put_into_graveyard,
         option: 0,
         how: CastHow::Asking,

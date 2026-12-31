@@ -2520,6 +2520,8 @@ fn parse_leaf_condition(
             Some(NamedAltCostKind::Freerunning)
         } else if c.eat_ci("mayhem") {
             Some(NamedAltCostKind::Mayhem)
+        } else if c.eat_ci("madness") {
+            Some(NamedAltCostKind::Madness)
         } else {
             None
         }?;

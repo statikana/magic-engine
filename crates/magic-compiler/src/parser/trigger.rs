@@ -12354,6 +12354,8 @@ fn named_price_paid(low: &str) -> Option<(bool, NamedAltCostKind)> {
             "freerunning" => NamedAltCostKind::Freerunning,
             "web-slinging" => NamedAltCostKind::WebSlinging,
             "mayhem" => NamedAltCostKind::Mayhem,
+            "madness" => NamedAltCostKind::Madness,
+            "miracle" => NamedAltCostKind::Miracle,
             _ => return None,
         })
     };

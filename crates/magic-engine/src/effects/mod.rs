@@ -669,6 +669,15 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         } => counters_mods::exec_pump(state, step, toughness.as_deref(), *duration, pump_choices),
         EffectOp::SwitchPt { duration } => counters_mods::exec_switch_pt(state, step, *duration),
         EffectOp::Grant {
+            grant_suspend_if_missing: true,
+            ..
+        } => {
+            for card in vm::resolve_selector_objects(state, &step.subject) {
+                crate::suspend::gains(state, card);
+            }
+            Ok(StepExecOutcome::Done)
+        }
+        EffectOp::Grant {
             keywords,
             remove_keywords,
             cant_have_or_gain,
@@ -686,7 +695,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             cant_block_self_this_turn: _,
             cant_be_blocked_by_opponents_creatures: _,
             assigns_no_combat_damage_this_turn: _,
-            grant_suspend_if_missing: _,
+            grant_suspend_if_missing: false,
             exile_resolving_spell_to_linked: _,
             grant_trigger_spell_sunburst: _,
             pay_any_mana_for_damage: _,
