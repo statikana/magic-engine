@@ -31,7 +31,6 @@ const NOT_PLAYED: &[&str] = &[
     "ninjutsu",
     "commander ninjutsu",
     "splice",
-    "myriad",
     "sneak",
     "saddle",
     "devour",

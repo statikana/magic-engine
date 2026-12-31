@@ -423,6 +423,58 @@ fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
     t.drv.step(ME, Action::ConfirmAttackers).unwrap();
 }
 
+/// CR 702.116a: a copy for each other opponent, if you like, attacking them and gone afterwards.
+#[test]
+fn myriad() {
+    let sword = card(
+        "t_sword",
+        "Test Sword",
+        "{0}",
+        "Artifact — Equipment",
+        "Equipped creature has myriad.\nEquip {0}",
+    );
+    for (itself, copies) in [(true, true), (true, false), (false, true)] {
+        let text = if itself { "Myriad" } else { "" };
+        let mine = being("t_mine", "2", text);
+        let hands: [&[&str]; 3] = [&["t_mine", "t_sword"], &["t_bear"], &["t_bear"]];
+        let mut t = Table::new(&[mine, bear(), sword.clone()], &hands);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        let mine = t.on_table(ME, "t_mine").unwrap();
+        t.main(4);
+        if !itself {
+            t.play(ME, "t_sword", vec![]);
+            let sword = t.on_table(ME, "t_sword").unwrap();
+            t.activate(ME, sword, &[object(mine)]);
+            t.settle();
+        }
+        attack_both(&mut t, &[(mine, THEM)]);
+        t.settle();
+        t.say(match copies {
+            true => ChoiceAnswer::PickMode { index: 0 },
+            false => ChoiceAnswer::DonePicking,
+        });
+        assert_eq!(t.tokens(ME), usize::from(copies));
+        unblocked(&mut t);
+        let third = if copies { 18 } else { 20 };
+        assert_eq!([THEM, THIRD].map(|p| t.life(p)), [18, third]);
+        assert_eq!(t.tokens(ME), 0);
+    }
+}
+
+/// With one opponent there's nobody else to attack, and it stays.
+#[test]
+fn myriad_with_two_players() {
+    let mine = being("t_mine", "2", "Myriad");
+    let mut t = Table::new(&[mine, bear()], &[&["t_mine"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_mine", vec![]);
+    let mine = t.on_table(ME, "t_mine").unwrap();
+    hits(&mut t, 3, &[mine]);
+    unblocked(&mut t);
+    assert_eq!((t.count(ME, "t_mine"), t.tokens(ME)), (1, 0));
+}
+
 /// CR 707.10f: a copy of a creature spell becomes a token.
 #[test]
 fn a_creature_with_storm() {
