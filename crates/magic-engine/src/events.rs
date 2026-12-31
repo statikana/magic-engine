@@ -418,6 +418,8 @@ pub struct SpellCast {
     pub face_down: bool,
     pub commander: bool,
     pub from_hand: bool,
+    #[serde(default)]
+    pub warped: bool,
 }
 
 impl SpellCast {
@@ -434,6 +436,9 @@ impl SpellCast {
             face_down: spell.is_face_down(),
             commander: spell.is_commander(),
             from_hand: state.rare(id).and_then(|r| r.cast_from_zone) == Some(Zone::Hand),
+            warped: state
+                .rare(id)
+                .is_some_and(|r| r.alt_cast_kind == crate::state::AltCastKind::Warp),
         })
     }
 }

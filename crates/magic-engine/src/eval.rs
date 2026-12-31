@@ -4563,7 +4563,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::VoidThisTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            state.turn_history().nonland_left_this_turn
+            let turn = state.turn_history();
+            turn.nonland_left_this_turn || turn.spells_this_turn.iter().any(|s| s.warped)
         }
         Condition::HasCitysBlessing => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);

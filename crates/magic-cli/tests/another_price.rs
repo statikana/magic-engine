@@ -231,3 +231,43 @@ fn a_copy_of_a_dashed_spell() {
     assert_eq!(t.tokens(ME), 0);
     assert!(t.on_table(ME, "t_it").is_none());
 }
+
+/// CR 702.26b: at the end step there's nothing to exile, and it isn't tried again.
+#[test]
+fn warped_and_phased_out() {
+    let it = dear("t_it", "Creature — Orc", "Warp {0}");
+    let away = free("t_away", "Instant", "Target creature phases out.");
+    let mut t = Table::new(&[it, away, bear()], &[&["t_it", "t_away"], &["t_bear"]]);
+    t.main(1);
+    let card = t.in_hand(ME, "t_it");
+    cast_last_way(&mut t, card);
+    let orc = t.on_table(ME, "t_it").unwrap();
+    t.play(ME, "t_away", vec![object(orc)]);
+    end_step(&mut t, 1);
+    assert!(exiled(&t).is_empty());
+    end_step(&mut t, 3);
+    assert!(exiled(&t).is_empty());
+    assert!(t.on_table(ME, "t_it").is_some());
+}
+
+#[test]
+fn void_knows_what_was_warped() {
+    let it = dear("t_it", "Creature — Orc", "Warp {0}");
+    let void = free(
+        "t_void",
+        "Artifact",
+        "Void — When this artifact enters, if a nonland permanent left the battlefield this turn or a spell was warped this turn, you gain 2 life.",
+    );
+    let mut t = Table::new(
+        &[it, void, bear()],
+        &[&["t_it", "t_void", "t_void"], &["t_bear"]],
+    );
+    t.main(1);
+    let life = t.life(ME);
+    t.play(ME, "t_void", vec![]);
+    assert_eq!(t.life(ME), life);
+    let card = t.in_hand(ME, "t_it");
+    cast_last_way(&mut t, card);
+    t.play(ME, "t_void", vec![]);
+    assert_eq!(t.life(ME), life + 2);
+}
