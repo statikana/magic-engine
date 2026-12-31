@@ -411,6 +411,107 @@ fn backup() {
 
 // ---- What's done as it enters ----
 
+/// CR 702.82: the counters, and what it devoured.
+#[test]
+fn devour() {
+    let text =
+        "Devour 2\nWhen this creature enters, you gain 3 life for each creature it devoured.";
+    let it = being("t_it", "1", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    while t.hand(ME) > 0 && t.count(ME, "t_bear") < 2 {
+        t.main(t.drv.session.state().turn_number() + 2);
+        let bear = t.def("t_bear");
+        if t.drv.find_hand_object(ME, bear).is_some() {
+            t.play(ME, "t_bear", vec![]);
+        }
+    }
+    let bears = t.all(ME, "t_bear");
+    t.play(ME, "t_it", vec![]);
+    t.say(picks(bears[0]));
+    if asked(&t) {
+        t.say(picks(bears[1]));
+    }
+    if asked(&t) {
+        t.say(ChoiceAnswer::DonePicking);
+    }
+    t.settle();
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!((t.size(it), t.life(ME)), ((5, 5), 26));
+    assert_eq!(t.count(ME, "t_bear"), 0);
+}
+
+/// None is fine too, and then it devoured nothing.
+#[test]
+fn devour_nothing() {
+    let text = "Devour 1\nThis creature has flying if it devoured a creature.";
+    for eats in [false, true] {
+        let it = being("t_it", "1", text);
+        let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_it", vec![]);
+        t.say(match eats {
+            true => picks(bear),
+            false => ChoiceAnswer::DonePicking,
+        });
+        let it = t.on_table(ME, "t_it").unwrap();
+        assert_eq!(has(&t, it, "flying"), eats);
+        assert_eq!(t.size(it).0, 1 + i32::from(eats));
+    }
+}
+
+/// CR 702.104: an opponent decides, and it's only for the one who says no.
+#[test]
+fn tribute() {
+    let text = "Tribute 3\nWhen this creature enters, if tribute wasn't paid, you gain 4 life.";
+    for (paid, size, life) in [(true, 5, 20), (false, 2, 24)] {
+        let it = being("t_it", "2", text);
+        let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_it", vec![]);
+        assert_eq!(t.drv.session.current_actor(), Some(THEM));
+        t.say(yes(paid));
+        t.settle();
+        let it = t.on_table(ME, "t_it").unwrap();
+        assert_eq!((t.size(it), t.life(ME)), ((size, size), life));
+    }
+}
+
+/// CR 702.38a: cards that share a creature type with it, from the hand.
+#[test]
+fn amplify() {
+    let it = being("t_it", "1", "Amplify 2");
+    let mut elf = being("t_elf", "1", "");
+    elf.type_line = "Creature — Elf".into();
+    let mut t = Table::new(
+        &[it, bear(), elf],
+        &[&["t_it", "t_bear", "t_elf"], &["t_bear"]],
+    );
+    t.main(1);
+    let had = t.hand(ME);
+    t.play(ME, "t_it", vec![]);
+    let legal = t.drv.session.legal_actions(ME);
+    let elf = t.in_hand(ME, "t_elf");
+    let offers = |id| {
+        legal
+            .iter()
+            .any(|a| matches!(a, Action::Answer { answer, .. } if *answer == picks(id)))
+    };
+    assert!(!offers(elf));
+    let bear = t.in_hand(ME, "t_bear");
+    t.say(picks(bear));
+    if asked(&t) {
+        t.say(ChoiceAnswer::DonePicking);
+    }
+    let it = t.on_table(ME, "t_it").unwrap();
+    assert_eq!((t.size(it), t.hand(ME)), ((3, 3), had - 1));
+}
+
+// ---- In combat ----
+
 fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
     while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
         t.drv.pass_priority();
