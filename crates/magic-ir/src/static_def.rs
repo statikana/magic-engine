@@ -698,7 +698,13 @@ pub enum StaticBody {
         #[serde(default)]
         by_effects_only: bool,
     },
-    PregameBeginOnBattlefield,
+    PregameBeginOnBattlefield {
+        #[serde(default)]
+        with_counter: Option<CounterId>,
+        /// "If you do, exile a card from your hand."
+        #[serde(default)]
+        exile_a_card: bool,
+    },
     CombatRule {
         affected: Affected,
         rule: CombatRuleSpec,

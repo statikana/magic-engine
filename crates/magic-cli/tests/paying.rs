@@ -547,3 +547,30 @@ fn a_land_that_wakes_up_isnt_tapped_for_it() {
     assert_eq!(t.size(it), (1, 1));
     assert!(!t.tapped(it));
 }
+
+/// "Exile the top card of your graveyard": the last one that was put there, and nobody has to choose.
+#[test]
+fn the_top_card_of_a_graveyard() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Artifact",
+        "Exile the top card of your graveyard: You gain 1 life.",
+    );
+    let junk = |id: &str, name: &str| card(id, name, "{0}", "Instant", "You gain 0 life.");
+    let mut t = Table::new(
+        &[it, junk("t_a", "Test A"), junk("t_b", "Test B")],
+        &[&["t_it", "t_a", "t_b"], &["t_a"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_a", vec![]);
+    t.play(ME, "t_b", vec![]);
+    let life = t.life(ME);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.activate(ME, it, &[]);
+    t.finish();
+    assert_eq!(t.life(ME), life + 1);
+    assert!(t.in_graveyard(ME, "t_b").is_none() && t.in_graveyard(ME, "t_a").is_some());
+}

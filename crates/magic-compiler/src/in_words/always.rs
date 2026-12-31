@@ -83,7 +83,12 @@ impl Words<'_> {
                         }
                     }
                     SpellOrAbilityFilter::Ability {
-                        keyword, filter, ..
+                        keyword,
+                        filter,
+                        targets_self,
+                        targets_attached,
+                        targets_filter,
+                        ..
                     } => {
                         let k = keyword
                             .map(|k| self.keyword_name(k) + " ")
@@ -92,8 +97,19 @@ impl Words<'_> {
                             .as_ref()
                             .map(|f| format!(" of {}", self.kind(f, true)));
                         let who = self.players(who);
-                        format!("{k}abilities{} ⟨{who} activate⟩", of.unwrap_or_default())
-                            + &rest_of(affects, "keyword filter")
+                        let at = match targets_filter {
+                            Some(f) => format!(" that target {}", self.kind(f, false)),
+                            None if *targets_self => " that target ~".into(),
+                            None if *targets_attached => {
+                                " that target what it's attached to".into()
+                            }
+                            None => String::new(),
+                        };
+                        let read = "keyword filter targets_self targets_attached targets_filter";
+                        format!(
+                            "{k}abilities{} ⟨{who} activate⟩{at}",
+                            of.unwrap_or_default()
+                        ) + &rest_of(affects, read)
                     }
                 };
                 let free = delta.mode == magic_ir::CostDeltaMode::SetZero;
@@ -183,9 +199,20 @@ impl Words<'_> {
                 format!("{}{many} {kind}{what}{on}", by.unwrap_or_default())
                     + &extra("what factor delta filter counter on_players who_places")
             }
-            StaticBody::PregameBeginOnBattlefield => {
-                "if ~ is in your opening hand, you may begin the game with it on the battlefield"
-                    .into()
+            StaticBody::PregameBeginOnBattlefield {
+                with_counter,
+                exile_a_card,
+            } => {
+                let with = with_counter.map_or(String::new(), |c| {
+                    format!(" with a {} counter on it", self.counter_name(c))
+                });
+                let then = match exile_a_card {
+                    true => ", and exile a card from your hand if you do",
+                    false => "",
+                };
+                format!(
+                    "if ~ is in your opening hand, you may begin the game with it on the battlefield{with}{then}"
+                )
             }
             StaticBody::CombatRule { affected, rule } => {
                 self.combat(&self.affected(affected), rule)
@@ -938,6 +965,21 @@ impl Words<'_> {
                 "you may reveal {what} from your hand. if you don't, it enters tapped"
             ));
         }
+        if let Some(price) = &z.only_for {
+            let may = if price.optional { "you may " } else { "" };
+            let does = if price.discard {
+                "discard"
+            } else {
+                "sacrifice"
+            };
+            let what = match price.count {
+                1 => a(&self.kind(&price.filter, false)),
+                n => format!("{n} {}", self.kind(&price.filter, true)),
+            };
+            out.push(format!(
+                "{may}{does} {what}. if you don't, it's put into its owner's graveyard instead"
+            ));
+        }
         if let Some(f) = &z.reveal_unless_controls {
             out.push(format!(
                 "⟨not needed if you control {}⟩",
@@ -949,7 +991,7 @@ impl Words<'_> {
                 z,
                 "to shuffle_into_library tapped counters additional_counters \
             conditional_counters copy etb_choices pay_life_or_enter_tapped \
-            reveal_from_hand_or_enter_tapped reveal_unless_controls",
+            reveal_from_hand_or_enter_tapped reveal_unless_controls only_for",
             )
     }
 }

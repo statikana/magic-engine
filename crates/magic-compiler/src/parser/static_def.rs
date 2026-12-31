@@ -282,6 +282,54 @@ fn normalize_quotes(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// "If ~ is in your opening hand (and you're not the starting player), you may begin the game with it on
+/// the battlefield (with a luck counter on it). (If you do, exile a card from your hand.)"
+fn begins_there(text: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticItem> {
+    let rest = strip_prefix_ci(text, "if ~ is in your opening hand")?;
+    let second = strip_prefix_ci(rest, " and you're not the starting player");
+    let rest = strip_prefix_ci(second.unwrap_or(rest), ", you may begin the game with ")?;
+    let (_, rest) = rest
+        .split_once(" on the battlefield")
+        .filter(|(it, _)| ["~", "it", "him", "her", "them"].contains(it))?;
+    let rest = rest.trim_end_matches('.');
+    let kept = strip_suffix_ci(rest, ". if you do, exile a card from your hand");
+    let with = kept.unwrap_or(rest);
+    let with_counter = match with {
+        "" => None,
+        _ => {
+            let kind = strip_suffix_ci(strip_prefix_ci(with, " with a ")?, " counter on it")?;
+            Some(lookup_counter_id(kind, ctx.interner)?)
+        }
+    };
+    let body = StaticBody::PregameBeginOnBattlefield {
+        with_counter,
+        exile_a_card: kept.is_some(),
+    };
+    let condition = second.map(|_| Condition::NotStartingPlayer);
+    Some(StaticItem::Static(make_static(body, condition)))
+}
+
+/// "If ~ would enter, sacrifice two untapped lands instead. If you do, put ~ onto the battlefield. If
+/// you don't, put it into its owner's graveyard."
+fn only_for(text: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::OnlyFor> {
+    let price = strip_prefix_ci(text, "if ~ would enter, ")?;
+    let end = " instead. if you do, put ~ onto the battlefield. if you don't, put it into its owner's graveyard";
+    let price = strip_suffix_ci(price, end)?;
+    let may = strip_prefix_ci(price, "you may ");
+    let price = may.unwrap_or(price);
+    let discarded = strip_prefix_ci(price, "discard ");
+    let what = discarded.or_else(|| strip_prefix_ci(price, "sacrifice "))?;
+    let (many, kind) = what.split_once(' ')?;
+    let count = parse_num_word_or_int(many)?;
+    let filter = parse_object_with_qualifiers(kind, ctx, FilterOpts::default())?;
+    Some(magic_ir::OnlyFor {
+        count: u16::try_from(count).ok()?,
+        filter: Box::new(filter),
+        discard: discarded.is_some(),
+        optional: may.is_some(),
+    })
+}
+
 fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = true;
@@ -4118,6 +4166,21 @@ fn parse_replacement_sentence(
         )]);
     }
 
+    if let Some(price) = only_for(t, ctx) {
+        return Some(vec![make_replacement(
+            self_etb_pattern(),
+            ReplacementWith::ZoneChange {
+                mod_spec: Box::new(ZoneChangeMod {
+                    only_for: Some(price),
+                    ..Default::default()
+                }),
+            },
+            true,
+            None,
+            condition,
+        )]);
+    }
+
     if eq_ci(
         t,
         "if it's neither day nor night, it becomes day as ~ enters",
@@ -6618,16 +6681,6 @@ fn parse_rule_modifier_sentence(
                 condition,
             ));
         }
-    }
-
-    if contains_ci(
-        t,
-        "in your opening hand, you may begin the game with it on the battlefield",
-    ) {
-        return Some(make_static(
-            StaticBody::PregameBeginOnBattlefield,
-            condition,
-        ));
     }
 
     if eq_ci(t, "your opponents play with their hands revealed")
@@ -10763,6 +10816,16 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
         return result;
     }
 
+    if let Some(start) = begins_there(trimmed, ctx) {
+        result.items = vec![start];
+        return result;
+    }
+    if starts_with_ci(trimmed, "if ~ would enter, ")
+        && let Some(reps) = parse_replacement_sentence(trimmed.trim_end_matches('.'), None, ctx)
+    {
+        result.items = reps.into_iter().map(StaticItem::Replacement).collect();
+        return result;
+    }
     if starts_with_ci(trimmed, "as ")
         && (contains_ci(trimmed, "if you don't") || contains_ci(trimmed, "enters tapped unless"))
     {

@@ -1234,6 +1234,11 @@ pub enum EtbInteractiveStep {
         candidates: Vec<ObjectId>,
         picked: Vec<ObjectId>,
     },
+    /// What's given up for it to enter at all.
+    OnlyFor {
+        candidates: Vec<ObjectId>,
+        picked: Vec<ObjectId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1758,6 +1763,11 @@ pub enum TurnPromptKind {
     },
     /// CR 103.6: "you may begin the game with this on the battlefield", asked card by card.
     BeginOnBattlefield {
+        candidates: Vec<ObjectId>,
+        next_idx: usize,
+    },
+    /// "If you do, exile a card from your hand", before the next of them is asked about.
+    BeginAndExile {
         candidates: Vec<ObjectId>,
         next_idx: usize,
     },
@@ -4418,7 +4428,8 @@ impl GameState {
                         }
                     }
                     TurnPromptKind::UntapOptional { candidates, .. }
-                    | TurnPromptKind::BeginOnBattlefield { candidates, .. } => {
+                    | TurnPromptKind::BeginOnBattlefield { candidates, .. }
+                    | TurnPromptKind::BeginAndExile { candidates, .. } => {
                         for &id in candidates {
                             push_oid(&mut keep, id);
                         }
@@ -4518,7 +4529,8 @@ impl GameState {
                         }
                         | EtbInteractiveStep::CountersFor {
                             candidates, picked, ..
-                        } => {
+                        }
+                        | EtbInteractiveStep::OnlyFor { candidates, picked } => {
                             for &id in candidates.iter().chain(picked.iter()) {
                                 push_oid(&mut keep, id);
                             }

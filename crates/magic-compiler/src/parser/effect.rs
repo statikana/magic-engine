@@ -1,6 +1,7 @@
 //! Effect step, modal, reflexive/delayed trigger, and interpretability compilation
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
+mod both;
 mod cast;
 mod copied;
 mod distribute;
@@ -1456,7 +1457,7 @@ fn should_split_on_and(left: &str, right: &str) -> bool {
     if starts_with_word_ci(l, "put") && starts_with_word_ci(r, "draw") {
         // e.g. "put it into your hand" vs "You draw cards and lose life" -> OK
     }
-    if ends_with_list_separator(l) {
+    if ends_with_list_separator(l) || both::both(&format!("{l} and {r}")).is_some() {
         return false;
     }
     // "4 damage to each creature and each player".
@@ -16653,7 +16654,13 @@ fn parse_player_or_object_subject_clause(
             return true;
         }
     }
-    if let Some(after_you) = strip_prefix_word_ci(t, "your life total becomes")
+    // "If your life total is less than your starting life total, it becomes equal to ..."
+    let my_life = strip_prefix_word_ci(t, "your life total becomes").or_else(|| {
+        let rest = strip_prefix_word_ci(t, "it becomes equal to")?;
+        eq_ci(rest, "your starting life total").then_some(rest)
+    });
+    if let Some(after_you) = my_life
+        && let after_you = strip_prefix_word_ci(after_you, "equal to").unwrap_or(after_you)
         && let Some(amt) = parse_amount_str(after_you, ctx, state)
     {
         let mut st = make_step(
@@ -26100,6 +26107,14 @@ fn parse_clauses_into_depth(
                 break;
             }
             state.rollback(smark, ctx);
+        }
+        if !split_ok && let Some((first, second)) = both::both(clause) {
+            let mark = state.mark(ctx);
+            split_ok = parse_core_imperative(&first, cspan, ctx, state)
+                && parse_core_imperative(&second, cspan, ctx, state);
+            if !split_ok {
+                state.rollback(mark, ctx);
+            }
         }
         if !split_ok {
             return false;

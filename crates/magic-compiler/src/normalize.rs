@@ -2002,6 +2002,9 @@ fn normalize_face_with(
         let text = replace_self_references_with_names(&stripped, name, &sorted_names, own);
         // The comma belongs to the sentence around it: with "This token can't block," where X is ...
         let text = text.replace(",\" ", "\", ");
+        // What it gets comes on top of the rest anyway.
+        let text = text.replace(" gets an additional +", " gets +");
+        let text = text.replace(" gets an additional -", " gets -");
         if text.is_empty() {
             continue;
         }

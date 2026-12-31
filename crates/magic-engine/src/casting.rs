@@ -376,6 +376,85 @@ fn casting_breakdown_cached(
     x_value: Option<u32>,
     cache: &LayerCache,
 ) -> Option<crate::costs::EffectiveCostBreakdown> {
+    let targets = targets_it_will_have(state, cs, x_value, cache);
+    breakdown_with_targets(state, cs, x_value, &targets, cache)
+}
+
+/// What it targets, and before that's chosen what would make it cheapest (aimed.rs).
+fn targets_it_will_have(
+    state: &GameState,
+    cs: &CastingState,
+    x_value: Option<u32>,
+    cache: &LayerCache,
+) -> Vec<TargetRef> {
+    let settled = matches!(
+        cs.step,
+        CastStep::ChooseDivisions | CastStep::PayCosts | CastStep::Complete
+    );
+    let has_no_cost = matches!(cs.kind, CastKind::TriggeredAbility { .. });
+    if settled || has_no_cost || !crate::aimed::asked_about(state, cs.object, cache) {
+        return cs.targets.clone();
+    }
+    let from = match cs.step {
+        CastStep::ChooseTargets => cs.target_spec_cursor,
+        _ => 0,
+    };
+    let (specs, _) = active_target_specs_with_modal_cached(state, cs, cache);
+    let info = build_casting_target_info_cached(state, cs, from, cache);
+    let price = |targets: &[TargetRef]| {
+        let cost = breakdown_with_targets(state, cs, x_value, targets, cache)?;
+        Some(crate::aimed::price(&cost))
+    };
+    let chosen = &cs.targets_by_spec;
+    crate::aimed::cheapest(state, &specs, &info, chosen, from, cache, &price)
+}
+
+/// Whether what's chosen so far, and this one as well, leaves a cost that can be paid.
+fn can_pay_with_targets(
+    state: &GameState,
+    cs: &CastingState,
+    also: Option<TargetRef>,
+    cache: &LayerCache,
+) -> bool {
+    let mut then = cs.clone();
+    let here = cs.target_spec_cursor;
+    if then.targets_by_spec.len() <= here {
+        then.targets_by_spec.resize(here + 1, Vec::new());
+    }
+    match also {
+        Some(target) => then.targets_by_spec[here].push(target),
+        None => then.target_spec_cursor += 1,
+    }
+    let Some(cost) = casting_breakdown_cached(state, &then, cs.x_value, cache) else {
+        return true;
+    };
+    let spend = build_casting_spend_ctx_cached(state, cs, cache);
+    let spend = sync_spend_ctx_with_breakdown(spend, &cost);
+    match cs.kind {
+        CastKind::Spell => {
+            spell_can_be_paid_with_x_cached(state, cs.caster, &cost, &spend, cs.x_value, cache)
+        }
+        _ => crate::costs::can_pay_costs_and_mana_cached(
+            state,
+            cs.caster,
+            cs.object,
+            &cost.locked_mana,
+            &cost.non_mana_costs,
+            &spend,
+            crate::costs::CostAidCaps::from_breakdown(&cost),
+            cs.x_value,
+            cache,
+        ),
+    }
+}
+
+fn breakdown_with_targets(
+    state: &GameState,
+    cs: &CastingState,
+    x_value: Option<u32>,
+    targets: &[TargetRef],
+    cache: &LayerCache,
+) -> Option<crate::costs::EffectiveCostBreakdown> {
     match cs.kind {
         CastKind::Spell => {
             let opt = reconstruct_cast_option_cached(state, cs, cache);
@@ -387,7 +466,7 @@ fn casting_breakdown_cached(
                 &cs.chosen_modes,
                 x_value,
                 &cs.optional_costs,
-                &cs.targets,
+                targets,
                 cache,
             )
             .ok()
@@ -398,7 +477,7 @@ fn casting_breakdown_cached(
             cs.object,
             ability_index,
             x_value,
-            &cs.targets,
+            targets,
             cache,
         )
         .ok(),
@@ -1099,6 +1178,7 @@ fn can_pay_optional_cost_times(
     let mut test_optional = cs.optional_costs.clone();
     test_optional.extend((0..times).map(|_| cost_index));
     let opt = reconstruct_cast_option_cached(state, cs, cache);
+    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
     let Ok(breakdown) = compute_effective_spell_cost_with_modes_cached(
         state,
         cs.caster,
@@ -1107,7 +1187,7 @@ fn can_pay_optional_cost_times(
         &cs.chosen_modes,
         cs.x_value,
         &test_optional,
-        &cs.targets,
+        &targets,
         cache,
     ) else {
         return false;
@@ -1137,6 +1217,7 @@ fn most_kicks(state: &GameState, cs: &CastingState, cache: &LayerCache) -> u16 {
     if !option.is_kicked || !multi {
         return 1;
     }
+    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
     let affordable = |times: &u16| {
         let option = CastOption {
             kicker_indices: kicks(*times),
@@ -1150,7 +1231,7 @@ fn most_kicks(state: &GameState, cs: &CastingState, cache: &LayerCache) -> u16 {
             &cs.chosen_modes,
             cs.x_value,
             &cs.optional_costs,
-            &cs.targets,
+            &targets,
             cache,
         );
         breakdown.is_ok_and(|breakdown| {
@@ -3584,6 +3665,19 @@ pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action>
                     spec_mode_positions.as_deref(),
                     cache,
                 );
+                let mut cands = cands;
+                let mut can_done = can_done;
+                // Not one that makes it cost more than there is.
+                if !matches!(cs.kind, CastKind::TriggeredAbility { .. })
+                    && crate::aimed::asked_about(state, cs.object, cache)
+                {
+                    let can = |t: &TargetRef| can_pay_with_targets(state, cs, Some(*t), cache);
+                    let paid: Vec<_> = cands.iter().copied().filter(can).collect();
+                    let done = can_done && can_pay_with_targets(state, cs, None, cache);
+                    if done || !paid.is_empty() {
+                        (cands, can_done) = (paid, done);
+                    }
+                }
                 for t in cands {
                     actions.push(Action::SelectTarget { target: t });
                 }

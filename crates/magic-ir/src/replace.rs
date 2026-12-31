@@ -220,6 +220,22 @@ pub struct ZoneChangeMod {
     pub etb_remove_counters_for_plus_counters: Option<(u16, Option<Box<ObjectFilter>>)>,
     #[serde(default)]
     pub counters_for: Option<(CounterId, CountersFor)>,
+    #[serde(default)]
+    pub only_for: Option<OnlyFor>,
+}
+
+/// "If this land would enter, sacrifice two untapped lands instead. If you do, put this land onto the
+/// battlefield. If you don't, put it into its owner's graveyard."
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnlyFor {
+    pub count: u16,
+    pub filter: Box<ObjectFilter>,
+    /// A card from hand, and not a permanent that's sacrificed.
+    #[serde(default)]
+    pub discard: bool,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 /// Strongly-typed replacement outcome (CR 614–616), eliminating TS's 55-field `modify` bag.

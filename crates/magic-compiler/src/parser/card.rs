@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -133,8 +134,9 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
     ) -> Vec<AbilityDef> {
         // Whoever gets it can't point back. `giver::settle` sees to that.
         let ability_text = giver::plain(ability_text);
+        let ability_text = quotes_in_it(&ability_text);
         let trimmed = ability_text.trim();
-        if trimmed.is_empty() || self.depth.get() >= 2 {
+        if trimmed.is_empty() || self.depth.get() >= 3 {
             return Vec::new();
         }
         let key = (trimmed.to_string(), card_name.to_string());
@@ -166,6 +168,19 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
         let abilities = compiled.map(|f| f.abilities).unwrap_or_default();
         self.cache.borrow_mut().insert(key, abilities.clone());
         abilities
+    }
+}
+
+/// "… token with 'This token gets +1/+1.'": the quotes inside quotes, once the outer ones are gone.
+pub(crate) fn quotes_in_it(text: &str) -> Cow<'_, str> {
+    let plain = text.replace(['‘', '’'], "'");
+    let quoted = plain.find(" '").zip(plain.rfind(".'"));
+    match quoted {
+        Some((from, to)) if from < to && !plain.contains('"') => {
+            let (before, inside, after) = (&plain[..from], &plain[from + 2..to], &plain[to + 2..]);
+            format!("{before} \"{inside}.\"{after}").into()
+        }
+        _ => text.into(),
     }
 }
 

@@ -1607,7 +1607,13 @@ fn remap_static_body_ids(
                 remap_token_spec_ids(tok, remapper)?;
             }
         }
-        StaticBody::PregameBeginOnBattlefield
+        StaticBody::PregameBeginOnBattlefield {
+            with_counter: Some(counter),
+            ..
+        } => {
+            *counter = remapper.remap_counter(*counter)?;
+        }
+        StaticBody::PregameBeginOnBattlefield { .. }
         | StaticBody::TopOfLibraryVisibility { .. }
         | StaticBody::CommanderDesignation
         | StaticBody::DeckCopyLimit { .. }
@@ -1925,6 +1931,9 @@ fn remap_zone_change_mod_ids(
         if let magic_ir::CountersFor::Devour { filter, .. } = what {
             remap_object_filter_ids(filter, remapper)?;
         }
+    }
+    if let Some(price) = &mut zm.only_for {
+        remap_object_filter_ids(&mut price.filter, remapper)?;
     }
     if let Some((_, opt_f)) = &mut zm.etb_remove_counters_for_plus_counters
         && let Some(f) = opt_f

@@ -220,9 +220,6 @@ SpecialRevealTag::spaceSectorLock
 SpecialRevealTag::spellweaverVolute
 SpecialRevealTag::timetwister
 SpellOrAbilityFilter::ability.first_matching_this_turn
-SpellOrAbilityFilter::ability.targets_attached
-SpellOrAbilityFilter::ability.targets_filter
-SpellOrAbilityFilter::ability.targets_self
 StaticBody::altCastPermission.additional_per_metric
 StaticBody::altCastPermission.dynamic_mana_cost_from_mv
 StaticBody::altCastPermission.enters_with_counters

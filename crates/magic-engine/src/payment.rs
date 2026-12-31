@@ -189,6 +189,7 @@ impl Payment {
     /// What the mana is spent on, for mana that isn't for everything.
     fn spending(&self, state: &GameState) -> ManaSpendContext {
         let mut ctx = ManaSpendContext::for_generic_cost(self.payer);
+        ctx.has_x_in_cost = self.x.is_some() || self.costs.iter().any(crate::costs::cost_uses_x);
         if self.special_action
             && let Some(o) = state.object(self.source)
         {

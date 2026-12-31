@@ -665,6 +665,59 @@ pub fn resume_pending_replacement(
                         ));
                     }
                 },
+                EtbInteractiveStep::OnlyFor { candidates, picked } => {
+                    let Some(price) = &mod_spec.only_for else {
+                        return Err(EngineError::IllegalAction("nothing to pay".into()));
+                    };
+                    let mut picked = picked.clone();
+                    match answer {
+                        ChoiceAnswer::PickObject { id }
+                            if candidates.contains(&id) && !picked.contains(&id) =>
+                        {
+                            picked.push(id);
+                        }
+                        ChoiceAnswer::DonePicking if price.optional && picked.is_empty() => {}
+                        _ => {
+                            return Err(EngineError::IllegalAction(
+                                "that can't be given up for it".into(),
+                            ));
+                        }
+                    }
+                    let enough = picked.len() >= usize::from(price.count);
+                    state.take_pending_replacement();
+                    state.set_decision(pending.resume_decision.clone());
+                    state.set_priority_player(pending.resume_priority_player);
+                    if !picked.is_empty() && !enough {
+                        return pause_etb_choice(
+                            state,
+                            pending.chooser,
+                            event,
+                            applied,
+                            mods,
+                            pending.continuation.clone(),
+                            pending.resume_decision,
+                            pending.resume_priority_player,
+                            *source_id,
+                            *source_controller,
+                            mod_spec.clone(),
+                            EtbInteractiveStep::OnlyFor {
+                                candidates: candidates.clone(),
+                                picked,
+                            },
+                            *step_idx,
+                        );
+                    }
+                    if !enough {
+                        if let ReplaceableEventKind::ZoneChange { to, .. } = &mut event {
+                            *to = Zone::Graveyard;
+                        }
+                    } else if price.discard {
+                        discard_these(state, pending.chooser, &picked)?;
+                    } else {
+                        sacrifice_these(state, &picked)?;
+                    }
+                    mods.etb_answered_steps.push(*step_idx);
+                }
                 EtbInteractiveStep::CountersFor {
                     counter,
                     what,
@@ -1015,7 +1068,17 @@ pub fn legal_replacement_actions(state: &GameState, player: PlayerId) -> Vec<Act
                 });
             }
         }
-        PendingReplacementPrompt::EtbChoice { step, .. } => match step {
+        PendingReplacementPrompt::EtbChoice { step, mod_spec, .. } => match step {
+            EtbInteractiveStep::OnlyFor { candidates, picked } => {
+                let left = candidates.iter().filter(|id| !picked.contains(id));
+                let left = left.map(|&id| ChoiceAnswer::PickObject { id });
+                let may_not = mod_spec.only_for.as_ref().is_some_and(|p| p.optional);
+                let no = (may_not && picked.is_empty()).then_some(ChoiceAnswer::DonePicking);
+                actions.extend(left.chain(no).map(|answer| Action::Answer {
+                    prompt_id: pid,
+                    answer,
+                }));
+            }
             EtbInteractiveStep::PayLifeOrEnterTapped { .. } => {
                 actions.push(Action::Answer {
                     prompt_id: pid,
@@ -3262,6 +3325,7 @@ fn matches_replacement_def(
                     && mod_spec.etb_discard_for_keyword_counters.is_empty()
                     && mod_spec.etb_remove_counters_for_plus_counters.is_none()
                     && mod_spec.counters_for.is_none()
+                    && mod_spec.only_for.is_none()
                 {
                     return false;
                 }
@@ -4501,6 +4565,34 @@ fn apply_zone_change_mod(
         mods.etb_copy_done = true;
     }
 
+    if let Some(price) = &mod_spec.only_for
+        && !mods.etb_answered_steps.contains(&505)
+    {
+        let candidates = to_give_up(state, moving_id, *controller, price);
+        if candidates.len() >= usize::from(price.count) {
+            return pause_etb_choice_step(
+                state,
+                *controller,
+                event.clone(),
+                applied.clone(),
+                mods.clone(),
+                continuation.clone(),
+                resume_decision,
+                resume_priority_player,
+                sid,
+                source_controller,
+                Box::new(mod_spec.clone()),
+                EtbInteractiveStep::OnlyFor {
+                    candidates,
+                    picked: Vec::new(),
+                },
+                505,
+            );
+        }
+        *to = Zone::Graveyard;
+        mods.etb_answered_steps.push(505);
+    }
+
     // Interactive ETB choices (`etb_choices`, discard-for-keyword-counters, remove-counters-for-+1/+1,
     // `pay_life_or_enter_tapped`, `reveal_from_hand_or_enter_tapped`).
     for (idx, choice_spec) in mod_spec.etb_choices.iter().enumerate() {
@@ -4985,6 +5077,15 @@ fn choice_request_for_etb_step(prompt_id: u32, step: &EtbInteractiveStep) -> Cho
                 candidates: rem,
                 min: 0,
                 max,
+            }
+        }
+        EtbInteractiveStep::OnlyFor { candidates, picked } => {
+            let left = candidates.iter().copied();
+            ChoiceRequest::ChooseObjects {
+                prompt_id,
+                candidates: left.filter(|id| !picked.contains(id)).collect(),
+                min: 0,
+                max: 1,
             }
         }
         EtbInteractiveStep::ChooseNumber { min, max } => ChoiceRequest::ChooseNumber {
@@ -5510,7 +5611,8 @@ fn apply_etb_interactive_answer(
         },
         EtbInteractiveStep::DiscardForKeywordCounters { .. }
         | EtbInteractiveStep::RemoveCountersForPlusCounters { .. }
-        | EtbInteractiveStep::CountersFor { .. } => {}
+        | EtbInteractiveStep::CountersFor { .. }
+        | EtbInteractiveStep::OnlyFor { .. } => {}
     }
     state.mark_dirty(DirtyMask::DESIGNATIONS);
     Ok(())
@@ -5529,16 +5631,7 @@ fn counters_for_these(
     let cache = state.evaluate_board();
     let ctx = etb_eval_context(state, player, it, cache);
     match what {
-        CountersFor::Devour { filter, .. } => {
-            let mine = p.battlefield.iter().copied();
-            mine.filter(|&id| {
-                id != it
-                    && state.object(id).is_some_and(|o| !o.is_phased_out())
-                    && matches_object_filter(state, id, filter, &ctx)
-                    && crate::effects::zones_tokens::can_be_sacrificed(state, id, false)
-            })
-            .collect()
-        }
+        CountersFor::Devour { filter, .. } => to_sacrifice(state, it, player, filter),
         CountersFor::Amplify { .. } => {
             let filter = ObjectFilter {
                 extra: vec![magic_ir::ObjectPredicate::SharesWith {
@@ -5555,6 +5648,77 @@ fn counters_for_these(
     }
 }
 
+/// What can be sacrificed while `it` enters: nothing that enters with it.
+fn to_sacrifice(
+    state: &GameState,
+    it: ObjectId,
+    player: PlayerId,
+    filter: &ObjectFilter,
+) -> Vec<ObjectId> {
+    let ctx = etb_eval_context(state, player, it, state.evaluate_board());
+    let mine = state
+        .player(player)
+        .into_iter()
+        .flat_map(|p| &p.battlefield);
+    let fits = |&id: &ObjectId| {
+        id != it
+            && state.object(id).is_some_and(|o| !o.is_phased_out())
+            && matches_object_filter(state, id, filter, &ctx)
+            && crate::effects::zones_tokens::can_be_sacrificed(state, id, false)
+    };
+    mine.copied().filter(fits).collect()
+}
+
+fn to_give_up(
+    state: &GameState,
+    it: ObjectId,
+    player: PlayerId,
+    price: &magic_ir::OnlyFor,
+) -> Vec<ObjectId> {
+    if !price.discard {
+        return to_sacrifice(state, it, player, &price.filter);
+    }
+    let ctx = etb_eval_context(state, player, it, state.evaluate_board());
+    let hand = state.player(player).into_iter().flat_map(|p| &p.hand);
+    let fits = |&id: &ObjectId| id != it && matches_object_filter(state, id, &price.filter, &ctx);
+    hand.copied().filter(fits).collect()
+}
+
+fn sacrifice_these(
+    state: &mut GameState,
+    picked: &[ObjectId],
+) -> Result<Vec<Arc<crate::LkiSnapshot>>, EngineError> {
+    let mut gone = Vec::new();
+    crate::events::begin_simultaneous_batch(state, picked);
+    for &id in picked {
+        let opts = crate::zones::MoveRawOptions::default();
+        let raw = crate::zones::move_object_raw(state, id, Zone::Graveyard, opts, None)?;
+        let player = raw.lki.as_ref().map(|l| l.controller);
+        crate::events::emit_zone_change(
+            state,
+            raw.old_id,
+            raw.new_id,
+            raw.from_zone,
+            raw.to_zone,
+            player,
+            player,
+            raw.lki.as_ref(),
+            raw.ceased_to_exist,
+        );
+        if let (Some(lki), Some(player)) = (raw.lki, player) {
+            gone.push(Arc::clone(&lki));
+            let event = crate::events::AtomicEventKind::Sacrificed {
+                player,
+                object: raw.old_id,
+                lki,
+            };
+            crate::events::emit_event(state, event);
+        }
+    }
+    crate::events::end_batch_of_a_step(state);
+    Ok(gone)
+}
+
 /// How many counters it gets for these.
 fn give_up_for_counters(
     state: &mut GameState,
@@ -5566,34 +5730,7 @@ fn give_up_for_counters(
     let many = picked.len() as u32;
     match what {
         CountersFor::Devour { each, .. } => {
-            let mut devoured = Vec::new();
-            crate::events::begin_simultaneous_batch(state, picked);
-            for &id in picked {
-                let opts = crate::zones::MoveRawOptions::default();
-                let raw = crate::zones::move_object_raw(state, id, Zone::Graveyard, opts, None)?;
-                let player = raw.lki.as_ref().map(|l| l.controller);
-                crate::events::emit_zone_change(
-                    state,
-                    raw.old_id,
-                    raw.new_id,
-                    raw.from_zone,
-                    raw.to_zone,
-                    player,
-                    player,
-                    raw.lki.as_ref(),
-                    raw.ceased_to_exist,
-                );
-                if let (Some(lki), Some(player)) = (raw.lki, player) {
-                    devoured.push(Arc::clone(&lki));
-                    let gone = crate::events::AtomicEventKind::Sacrificed {
-                        player,
-                        object: raw.old_id,
-                        lki,
-                    };
-                    crate::events::emit_event(state, gone);
-                }
-            }
-            crate::events::end_batch_of_a_step(state);
+            let devoured = sacrifice_these(state, picked)?;
             if let Some(rare) = it.and_then(|id| state.rare_or_default(id)) {
                 rare.devoured.extend(devoured);
             }
@@ -5612,6 +5749,50 @@ fn give_up_for_counters(
             Ok(if agreed { u32::from(*n) } else { 0 })
         }
     }
+}
+
+fn discard_these(
+    state: &mut GameState,
+    chooser: PlayerId,
+    picked: &[ObjectId],
+) -> Result<(), EngineError> {
+    for &cid in picked {
+        // CR 702.35a
+        let card = state.object(cid).and_then(|o| state.db().get(o.card_def));
+        let face = card.and_then(|c| c.faces.first());
+        let mad = |f| crate::legality::find_keyword(f, state.db(), "madness").is_some();
+        let to = match face.is_some_and(mad) {
+            true => Zone::Exile,
+            false => Zone::Graveyard,
+        };
+        let opts = crate::zones::MoveRawOptions {
+            is_discard: true,
+            ..Default::default()
+        };
+        let raw = crate::zones::move_object_raw(state, cid, to, opts, None)?;
+        crate::events::emit_zone_change(
+            state,
+            raw.old_id,
+            raw.new_id,
+            raw.from_zone,
+            raw.to_zone,
+            Some(chooser),
+            Some(chooser),
+            raw.lki.as_ref(),
+            raw.ceased_to_exist,
+        );
+        crate::events::emit_event(
+            state,
+            crate::events::AtomicEventKind::Discard {
+                player: chooser,
+                object: raw.new_id.unwrap_or(cid),
+                dest_zone: raw.to_zone,
+                cycled: None,
+                cause_controller: Some(chooser),
+            },
+        );
+    }
+    Ok(())
 }
 
 fn finalize_etb_discard_for_keywords(
@@ -5650,42 +5831,7 @@ fn finalize_etb_discard_for_keywords(
         }
     }
 
-    for &cid in picked {
-        // CR 702.35a
-        let card = state.object(cid).and_then(|o| state.db().get(o.card_def));
-        let face = card.and_then(|c| c.faces.first());
-        let mad = |f| crate::legality::find_keyword(f, state.db(), "madness").is_some();
-        let to = match face.is_some_and(mad) {
-            true => Zone::Exile,
-            false => Zone::Graveyard,
-        };
-        let opts = crate::zones::MoveRawOptions {
-            is_discard: true,
-            ..Default::default()
-        };
-        let raw = crate::zones::move_object_raw(state, cid, to, opts, None)?;
-        crate::events::emit_zone_change(
-            state,
-            raw.old_id,
-            raw.new_id,
-            raw.from_zone,
-            raw.to_zone,
-            Some(chooser),
-            Some(chooser),
-            raw.lki.as_ref(),
-            raw.ceased_to_exist,
-        );
-        crate::events::emit_event(
-            state,
-            crate::events::AtomicEventKind::Discard {
-                player: chooser,
-                object: raw.new_id.unwrap_or(cid),
-                dest_zone: raw.to_zone,
-                cycled: None,
-                cause_controller: Some(chooser),
-            },
-        );
-    }
+    discard_these(state, chooser, picked)?;
 
     for &kw_id in tracked_keywords {
         if granted.contains(&kw_id)

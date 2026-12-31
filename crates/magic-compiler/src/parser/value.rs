@@ -602,6 +602,10 @@ fn parse_amount_term(
         return Some((amt, total_used));
     }
 
+    if starting_life(&mut cur) {
+        return Some((Amount::StartingLife, cur.pos()));
+    }
+
     // "any number"
     if cur.eat_words(&["any", "number"]) {
         return Some((Amount::AnyNumber, cur.pos()));
@@ -2274,12 +2278,75 @@ fn parse_object_state_word_cond(of: Ref, word: &str) -> Option<Condition> {
     }
 }
 
+/// "Your starting life total".
+fn starting_life(cur: &mut TokenCursor<'_>) -> bool {
+    let whose = ["your", "their"];
+    whose
+        .iter()
+        .any(|w| cur.eat_words(&[w, "starting", "life", "total"]))
+}
+
+/// "You have at least 7 life more than your starting life total", "your life total is less than or equal
+/// to half your starting life total".
+fn about_starting_life(tokens: &[Token<'_>]) -> Option<(Condition, usize)> {
+    let mut cur = TokenCursor::new(tokens);
+    let you = cur.eat_words(&["your", "life", "total", "is"]);
+    let at_least = match you {
+        true => cur.eat_words(&["at", "least"]),
+        false => cur.eat_words(&["you", "have", "at", "least"]),
+    };
+    if at_least {
+        let TokenKind::Number(delta) = cur.bump()?.kind else {
+            return None;
+        };
+        let above = match you {
+            true => cur.eat_words(&["greater", "than"]),
+            false => cur.eat_words(&["life", "more", "than"]),
+        };
+        let delta = i32::try_from(delta).ok()?;
+        return (above && starting_life(&mut cur))
+            .then_some((Condition::LifeAtLeastAboveStarting { delta }, cur.pos()));
+    }
+    let who = match you {
+        true => LifeCompareWho::You,
+        false if cur.eat_words(&["an", "opponent's", "life", "total", "is"]) => {
+            LifeCompareWho::AnyOpponent
+        }
+        false => return None,
+    };
+    let ways: [(&[&str], CompareOp); 4] = [
+        (&["less", "than", "or", "equal", "to"], CompareOp::Le),
+        (&["less", "than"], CompareOp::Lt),
+        (&["greater", "than", "or", "equal", "to"], CompareOp::Ge),
+        (&["greater", "than"], CompareOp::Gt),
+    ];
+    let (_, op) = ways.into_iter().find(|(words, _)| cur.eat_words(words))?;
+    let half = cur.eat_ci("half");
+    if !starting_life(&mut cur) {
+        return None;
+    }
+    let condition = match who {
+        _ if half => Condition::LifeCompareHalfStarting { who, op },
+        LifeCompareWho::AnyOpponent => return None,
+        LifeCompareWho::You => Condition::Compare {
+            left: Box::new(Amount::Life { of: PlayerRef::You }),
+            op,
+            right: Box::new(Amount::StartingLife),
+        },
+    };
+    Some((condition, cur.pos()))
+}
+
 fn parse_leaf_condition(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
 ) -> Option<(Condition, usize)> {
     let mut cur = TokenCursor::new(tokens);
+
+    if let Some((condition, used)) = about_starting_life(tokens) {
+        return Some((condition, used));
+    }
 
     // 1. Turn / Phase / Global State
     if cur.eat_words(&["it's", "your", "turn"]) || cur.eat_words(&["during", "your", "turn"]) {

@@ -867,6 +867,7 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            ObjectPredicate::ManaCostIs { .. } => return false,
             ObjectPredicate::ManaValueParity { parity } => {
                 let mv = lki.mana_value;
                 let ok = match parity {
@@ -1349,11 +1350,16 @@ impl FilterChars<'_> {
     }
 
     #[inline]
-    fn has_x_in_mana_cost(&self) -> bool {
+    fn mana_cost(&self) -> &magic_ir::ManaCost {
         match &self.backing {
-            FilterCharsBacking::Eval(ev) => ev.mana_cost.x_count > 0,
-            FilterCharsBacking::OffBf(off) => off.mana_cost.x_count > 0,
+            FilterCharsBacking::Eval(ev) => &ev.mana_cost,
+            FilterCharsBacking::OffBf(off) => &off.mana_cost,
         }
+    }
+
+    #[inline]
+    fn has_x_in_mana_cost(&self) -> bool {
+        self.mana_cost().x_count > 0
     }
 
     #[inline]
@@ -2169,6 +2175,14 @@ fn matches_object_predicate(
             .rare(id)
             .and_then(|r| r.cast_from_zone)
             .is_some_and(|z| zones.contains(ZoneMask::from_zone(z))),
+        ObjectPredicate::ManaCostIs { costs } => {
+            // What's face down has none, and a land has none either, which isn't {0} (CR 202.1b).
+            let own = chars.mana_cost();
+            let same = |c: &magic_ir::ManaCost| {
+                (c.generic, c.x_count, &c.pips) == (own.generic, own.x_count, &own.pips)
+            };
+            !obj.is_face_down() && !own.raw.is_empty() && costs.iter().any(same)
+        }
         ObjectPredicate::ManaValueParity { parity } => {
             let mv = chars.mana_value(state, id, ctx);
             match parity {
@@ -2382,7 +2396,7 @@ fn matches_stack_target_predicate(
     }
 }
 
-fn target_ref_matches_filter(
+pub(crate) fn target_ref_matches_filter(
     state: &GameState,
     t: TargetRef,
     filter: &ObjectFilter,

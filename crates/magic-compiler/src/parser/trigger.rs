@@ -891,6 +891,14 @@ impl EventFilterBuilder {
     }
 }
 
+/// What's played as a card, and not a copy that's cast (CR 707.12).
+fn a_card() -> ObjectFilter {
+    ObjectFilter {
+        flags: FilterFlags::NONTOKEN,
+        ..Default::default()
+    }
+}
+
 fn make_trigger(event: EventKind, filter: EventFilterBuilder) -> TriggerDef {
     TriggerDef {
         event,
@@ -5285,7 +5293,7 @@ fn player_event(
             EventKind::Cast,
             EventFilterBuilder {
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 player: Some(player),
                 cast_from_zone: Some(Zone::Exile),
@@ -5313,7 +5321,7 @@ fn player_event(
             EventKind::Cast,
             EventFilterBuilder {
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 player: Some(player),
                 cast_from_not_hand: true,
@@ -6196,7 +6204,7 @@ fn player_event(
             EventFilterBuilder {
                 player: Some(player),
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 ..Default::default()
             },
@@ -6206,7 +6214,7 @@ fn player_event(
             EventFilterBuilder {
                 player: Some(player),
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 ..Default::default()
             },

@@ -262,6 +262,10 @@ pub enum ObjectPredicate {
     ManaValueParity {
         parity: ParityFilter,
     },
+    /// "With mana cost {0} or {1}": one of these, and not just worth as much.
+    ManaCostIs {
+        costs: Vec<crate::ManaCost>,
+    },
     ManaValueEqualsChosenNumber,
     ManaValueLteEventAmount,
     ManaValueLteTotalCounters,

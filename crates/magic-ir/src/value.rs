@@ -405,6 +405,7 @@ pub enum Amount {
     DistinctPowersControlled,
     LifeGainedThisTurn,
     StartingLifeDifference,
+    StartingLife,
     CreaturesAttackedWithThisTurn,
     CreaturesAttackedTotalThisTurn,
     OpponentsDealtDamageThisTurn,

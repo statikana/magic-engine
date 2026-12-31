@@ -654,6 +654,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::WithSingleTarget
         | ObjectPredicate::CastFromZones { .. }
         | ObjectPredicate::ManaValueParity { .. }
+        | ObjectPredicate::ManaCostIs { .. }
         | ObjectPredicate::ManaValueEqualsChosenNumber
         | ObjectPredicate::ManaValueLteEventAmount
         | ObjectPredicate::ManaValueLteTotalCounters
@@ -1046,6 +1047,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::ExtraPaid { .. }
         | Amount::LifeGainedThisTurn
         | Amount::StartingLifeDifference
+        | Amount::StartingLife
         | Amount::CreaturesAttackedWithThisTurn
         | Amount::CreaturesAttackedTotalThisTurn
         | Amount::OpponentsDealtDamageThisTurn

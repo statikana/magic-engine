@@ -281,7 +281,7 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
         candidates.extend(
             hand_ids
                 .into_iter()
-                .filter(|&oid| object_has_pregame_begin_on_battlefield(state, oid)),
+                .filter(|&oid| begins_on_battlefield(state, oid, pid).is_some()),
         );
     }
     prompt_or_start_turn_one(state, candidates, 0)
@@ -573,10 +573,16 @@ pub fn apply_concede(
                 PromptOwner::Turn(TurnPromptKind::UntapOptional { .. }) => {
                     return finish_untap_to_upkeep(state);
                 }
-                PromptOwner::Turn(TurnPromptKind::BeginOnBattlefield {
-                    candidates,
-                    next_idx,
-                }) => {
+                PromptOwner::Turn(
+                    TurnPromptKind::BeginOnBattlefield {
+                        candidates,
+                        next_idx,
+                    }
+                    | TurnPromptKind::BeginAndExile {
+                        candidates,
+                        next_idx,
+                    },
+                ) => {
                     // Still before turn 1, so nothing triggers; go on with the others.
                     state.set_decision(DecisionState::Mulligan);
                     prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
@@ -754,6 +760,12 @@ pub fn resume_turn_prompt(
                 ));
             }
         }
+        TurnPromptKind::BeginAndExile { .. } => {
+            let mine = |id| state.player(actor).is_some_and(|p| p.hand.contains(&id));
+            if !matches!(answer, ChoiceAnswer::PickObject { id } if mine(id)) {
+                return Err(EngineError::IllegalAction("not a card in that hand".into()));
+            }
+        }
         TurnPromptKind::BeginOnBattlefield { .. } => {
             if !matches!(answer, ChoiceAnswer::YesNo { .. }) {
                 return Err(EngineError::IllegalAction(
@@ -874,6 +886,8 @@ pub fn resume_turn_prompt(
             state.set_decision(DecisionState::Mulligan);
             if value && let Some(&oid) = candidates.get(next_idx) {
                 let owner = state.object(oid).map_or(actor, |o| o.owner);
+                let (counter, exiles) =
+                    begins_on_battlefield(state, oid, owner).unwrap_or_default();
                 let _ = move_object(
                     state,
                     oid,
@@ -884,6 +898,48 @@ pub fn resume_turn_prompt(
                     },
                     None,
                 )?;
+                if let Some(counter) = counter
+                    && let Some(&there) = state.player(owner).and_then(|p| p.battlefield.last())
+                {
+                    state.add_counter(there, counter, 1);
+                }
+                let hand = state.player(owner).map_or(Vec::new(), |p| p.hand.clone());
+                if exiles && !hand.is_empty() {
+                    let prompt_id = state.allocate_prompt_id();
+                    let request = ChoiceRequest::ChooseObjects {
+                        prompt_id,
+                        candidates: hand,
+                        min: 1,
+                        max: 1,
+                    };
+                    state.set_decision(DecisionState::Prompt {
+                        request: request.clone(),
+                    });
+                    state.set_pending_prompt(Some(PendingPromptContext {
+                        prompt_id,
+                        chooser: owner,
+                        request,
+                        owner: PromptOwner::Turn(TurnPromptKind::BeginAndExile {
+                            candidates,
+                            next_idx,
+                        }),
+                    }));
+                    return Ok(TurnAdvanceOutcome::Paused {
+                        prompt_id,
+                        chooser: owner,
+                    });
+                }
+            }
+            prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
+            Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
+        }
+        TurnPromptKind::BeginAndExile {
+            candidates,
+            next_idx,
+        } => {
+            state.set_decision(DecisionState::Mulligan);
+            if let ChoiceAnswer::PickObject { id } = answer {
+                let _ = move_object(state, id, Zone::Exile, MoveRawOptions::default(), None)?;
             }
             prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
             Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
@@ -2174,21 +2230,29 @@ fn next_alive_after(state: &GameState, after: PlayerId) -> Option<PlayerId> {
     None
 }
 
-fn object_has_pregame_begin_on_battlefield(state: &GameState, oid: ObjectId) -> bool {
-    let Some(obj) = state.object(oid) else {
-        return false;
-    };
-    let Some(card) = state.db().get(obj.card_def) else {
-        return false;
-    };
-    let Some(face) = card.faces.get(usize::from(obj.active_face_index)) else {
-        return false;
-    };
-    face.abilities.iter().any(|ab| {
-        matches!(
-            ab,
-            AbilityDef::Static(st) if matches!(st.static_def.body, StaticBody::PregameBeginOnBattlefield)
-        )
+/// "If this card is in your opening hand, you may begin the game with it on the battlefield": with which
+/// counter on it, and whether another card is exiled for it.
+fn begins_on_battlefield(
+    state: &GameState,
+    card: ObjectId,
+    player: PlayerId,
+) -> Option<(Option<magic_ir::CounterId>, bool)> {
+    let obj = state.object(card)?;
+    let def = state.db().get(obj.card_def)?;
+    let face = def.faces.get(usize::from(obj.active_face_index))?;
+    let ctx = EvalContext::for_source(player, card);
+    let holds = |c: &magic_ir::Condition| crate::eval::evaluate_condition(state, c, &ctx);
+    face.abilities.iter().find_map(|ab| match ab {
+        AbilityDef::Static(st) if st.static_def.condition.as_deref().is_none_or(holds) => {
+            match &st.static_def.body {
+                StaticBody::PregameBeginOnBattlefield {
+                    with_counter,
+                    exile_a_card,
+                } => Some((*with_counter, *exile_a_card)),
+                _ => None,
+            }
+        }
+        _ => None,
     })
 }
 

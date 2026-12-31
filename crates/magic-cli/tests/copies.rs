@@ -4,7 +4,9 @@
 mod table;
 
 use magic_compiler::{RawCardInput, RawFaceInput};
-use magic_engine::{Action, ObjectFlags, ObjectId, SpecialActionKind, StackEntryKind};
+use magic_engine::{
+    Action, ChoiceAnswer, ObjectFlags, ObjectId, SpecialActionKind, StackEntryKind,
+};
 use table::*;
 
 fn free(id: &str, type_line: &str, text: &str) -> RawCardInput {
@@ -282,4 +284,39 @@ fn a_copied_spell_wasnt_cast_from_your_hand() {
     let spell = *t.drv.session.state().stack().last().unwrap();
     t.play(ME, "t_copy", vec![table::object(spell)]);
     assert_eq!(t.life(ME), before + 3);
+}
+
+/// A copy that's cast out of exile is no card that's played (CR 707.12).
+#[test]
+fn a_copy_isnt_a_card_thats_played() {
+    let text = "Exile target instant card from your graveyard. Copy it. You may cast the copy without paying its mana cost.";
+    let copier = free("t_copier", "Sorcery", text);
+    let heal = free("t_heal", "Instant", "You gain 5 life.");
+    let sees = "Whenever you play a card from exile, create a Treasure token.";
+    let seer = creature("t_seer", "Test Seer", "3", sees);
+    let mut t = Table::new(
+        &[copier, heal, seer],
+        &[&["t_copier", "t_heal", "t_seer"], &["t_heal"]],
+    );
+    t.main(1);
+    t.play(ME, "t_seer", vec![]);
+    t.play(ME, "t_heal", vec![]);
+    let life = t.life(ME);
+    let card = table::object(t.in_graveyard(ME, "t_heal").unwrap());
+    t.cast(ME, "t_copier", vec![card]);
+    t.settle();
+    let offered = t.drv.session.legal_actions(ME);
+    let take = offered.into_iter().find(|a| {
+        matches!(
+            a,
+            Action::Answer {
+                answer: ChoiceAnswer::PickObject { .. } | ChoiceAnswer::YesNo { value: true },
+                ..
+            }
+        )
+    });
+    t.drv.step(ME, take.unwrap()).unwrap();
+    t.finish();
+    assert_eq!(t.life(ME), life + 5);
+    assert_eq!(t.tokens(ME), 0);
 }

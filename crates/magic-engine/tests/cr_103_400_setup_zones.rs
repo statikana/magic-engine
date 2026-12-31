@@ -73,7 +73,10 @@ fn synth_cr103_london_mulligan_and_pregame_battlefield() {
         c.mana_cost("{2}{W}{W}")
             .types(CardTypeMask::ENCHANTMENT)
             .static_ability(StaticDef {
-                body: StaticBody::PregameBeginOnBattlefield,
+                body: StaticBody::PregameBeginOnBattlefield {
+                    with_counter: None,
+                    exile_a_card: false,
+                },
                 condition: None,
             });
     });
