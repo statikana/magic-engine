@@ -228,7 +228,7 @@ fn only_your_own_graveyard() {
     );
 }
 
-fn adventurer() -> RawCardInput {
+fn adventurer(half: &str) -> RawCardInput {
     let face = |name: &str, cost: &str, line: &str, text: &str| RawFaceInput {
         name: name.into(),
         mana_cost: cost.into(),
@@ -249,7 +249,7 @@ fn adventurer() -> RawCardInput {
             face(
                 "Test Trip",
                 "{2}",
-                "Sorcery — Adventure",
+                &format!("Sorcery — {half}"),
                 "Target opponent loses 5 life.",
             ),
         ],
@@ -257,13 +257,22 @@ fn adventurer() -> RawCardInput {
     }
 }
 
-/// CR 715.3a, 118.9: another price can be paid for either half, and it still goes on an adventure.
+/// CR 715.3a, 118.9: another price can be paid for either half, and it still goes on an adventure, or
+/// back into the library (CR 720.3d).
 #[test]
 fn another_price_for_a_half() {
     let text = "You may cast spells from your hand without paying their mana costs.";
     let only = "You may cast sorcery spells from your hand without paying their mana costs.";
-    for (text, all) in [(text, 2), (only, 1)] {
-        let cards = [free("t_book", "Enchantment", text), adventurer(), bear()];
+    for (text, all, half) in [
+        (text, 2, "Adventure"),
+        (only, 1, "Adventure"),
+        (text, 2, "Omen"),
+    ] {
+        let cards = [
+            free("t_book", "Enchantment", text),
+            adventurer(half),
+            bear(),
+        ];
         let hands: [&[&str]; 2] = [&["t_book", "t_trip"], &["t_bear"]];
         let mut t = Table::new(&cards, &hands);
         t.main(1);
@@ -276,9 +285,8 @@ fn another_price_for_a_half() {
         t.drv.step(ME, Action::SelectTarget { target }).unwrap();
         t.finish();
         let me = t.drv.session.state().player(ME).unwrap();
-        assert_eq!(
-            (t.life(THEM), me.exile.len(), me.graveyard.len()),
-            (15, 1, 0)
-        );
+        let exiled = usize::from(half == "Adventure");
+        assert_eq!((me.exile.len(), me.graveyard.len()), (exiled, 0));
+        assert_eq!(t.life(THEM), 15);
     }
 }
