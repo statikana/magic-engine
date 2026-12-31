@@ -2,8 +2,8 @@
 
 use magic_ir::{
     Amount, CastFreeSpec, CostDef, CostObjectTarget, EffectOp, EffectStep, EventDetail,
-    EventFilter, EventKind, GamePhase, ManaCost, SelectionMod, Selector, Span, TriggerDef,
-    TriggerScope, Zone, ZoneMask,
+    EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration, PlayFromExileSpec,
+    PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -13,7 +13,7 @@ use crate::effects::{vm, zones_tokens};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::id::{ObjectId, PlayerId};
 use crate::payment::Payment;
-use crate::state::{ControlFlowFrame, DirtyMask, GameState, ObjectFlags};
+use crate::state::{AltCastKind, ControlFlowFrame, DirtyMask, GameState, ObjectFlags};
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
 /// CR 702.24a. It has the new age counter by now, and `step.amount` says how many it has.
@@ -162,17 +162,13 @@ pub(crate) fn become_renowned(
     Ok(StepExecOutcome::Done)
 }
 
-/// CR 702.88a: "At the beginning of your next upkeep, you may cast this card from exile without paying
-/// its mana cost."
-pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
-    let Some(source_card) = state.object(card).map(|o| o.card_def) else {
-        return;
-    };
-    let at_upkeep = TriggerDef {
+/// "At the beginning of ...", on somebody's turn or on anybody's.
+fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) -> TriggerDef {
+    TriggerDef {
         event: EventKind::PhaseBegin,
         filter: EventFilter {
             detail: Some(EventDetail::Phase {
-                phase: Some(GamePhase::Upkeep),
+                phase: Some(phase),
                 any_main_phase: false,
                 enchanted_controller_upkeep: false,
                 enchanted_player_upkeep: false,
@@ -182,7 +178,7 @@ pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
             }),
             ..Default::default()
         },
-        scope: Some(TriggerScope::ControllerTurn),
+        scope,
         from_zones: Some(ZoneMask::ALL),
         only_once_per_turn: false,
         do_this_once_per_turn: false,
@@ -191,19 +187,13 @@ pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
         chapter_numbers: SmallVec::new(),
         is_chapter_ability: false,
         spell_delayed: None,
-    };
-    let cast = CastFreeSpec {
-        without_paying_mana_cost: true,
-        up_to_count: Some(1),
-        ..Default::default()
-    };
-    let cast = EffectStep {
-        op: EffectOp::CastFree {
-            spec: Some(Box::new(cast)),
-            at_random: false,
-            cast_any_number_from_exiled: false,
-        },
-        subject: Selector::SelfObj,
+    }
+}
+
+fn does(op: EffectOp, subject: Selector) -> EffectStep {
+    EffectStep {
+        op,
+        subject,
         actor: None,
         amount: None,
         optional: None,
@@ -212,25 +202,115 @@ pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
         do_this_once_per_turn: false,
         reflexive_trigger: None,
         span: Span::default(),
+    }
+}
+
+fn later(
+    state: &mut GameState,
+    source: ObjectId,
+    controller: PlayerId,
+    trigger: TriggerDef,
+    effect: Vec<EffectStep>,
+    expiry: DelayedExpiry,
+) {
+    let Some(source_card) = state.object(source).map(|o| o.card_def) else {
+        return;
     };
     let entry = DelayedTriggerEntry {
         id: 0,
-        controller: player,
+        controller,
         source_card,
-        source_object: Some(card),
-        source_lki: crate::picture::remembered(state, card),
-        trigger: at_upkeep,
+        source_object: Some(source),
+        source_lki: crate::picture::remembered(state, source),
+        trigger,
         condition: None,
         targets: Vec::new(),
-        effect: vec![cast],
-        expiry: DelayedExpiry::NextUpkeep {
-            target_player: player,
-            min_turn: state.turn_number() + 1,
-        },
+        effect,
+        expiry,
         watched_objects: SmallVec::new(),
         first_event: FirstEvent::default(),
         x_value: 0,
         bindings: Vec::new(),
     };
     triggers::register_delayed_trigger(state, entry);
+}
+
+/// CR 702.88a: "At the beginning of your next upkeep, you may cast this card from exile without paying
+/// its mana cost."
+pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
+    let spec = CastFreeSpec {
+        without_paying_mana_cost: true,
+        up_to_count: Some(1),
+        ..Default::default()
+    };
+    let cast = EffectOp::CastFree {
+        spec: Some(Box::new(spec)),
+        at_random: false,
+        cast_any_number_from_exiled: false,
+    };
+    let trigger = at_the_beginning(GamePhase::Upkeep, Some(TriggerScope::ControllerTurn));
+    let expiry = DelayedExpiry::NextUpkeep {
+        target_player: player,
+        min_turn: state.turn_number() + 1,
+    };
+    let effect = vec![does(cast, Selector::SelfObj)];
+    later(state, card, player, trigger, effect, expiry);
+}
+
+/// What a spell became that was cast for its dash or warp cost: at the beginning of the next end step
+/// it's returned to its owner's hand (CR 702.109a), or exiled, and its owner may cast it on a later
+/// turn (CR 702.185a).
+pub(crate) fn goes_at_the_end(state: &mut GameState, permanent: ObjectId) {
+    let effect = match state.rare(permanent).map(|r| r.alt_cast_kind) {
+        Some(AltCastKind::Dash) => {
+            let back = EffectOp::Bounce {
+                select: SelectionMod::default(),
+            };
+            vec![does(back, Selector::SelfObj)]
+        }
+        Some(AltCastKind::Warp) => {
+            let exile = EffectOp::Exile {
+                select: SelectionMod::default(),
+                duration: None,
+                until_source_leaves: false,
+                until_opponent_becomes_monarch: false,
+                exile_all_except_bottom: false,
+                face_down: false,
+                look_only: false,
+                exile_with_counters: None,
+            };
+            let mut exile = does(exile, Selector::SelfObj);
+            let name = "exiled".to_string();
+            exile.bind_as = Some(name.clone());
+            let spec = PlayFromExileSpec {
+                duration: PlayFromExileDuration::AfterThisTurn,
+                spend_mana_as_any_color: false,
+                spells_only: true,
+                without_paying_mana_cost: false,
+                alternative_mana_cost: None,
+                pay_life_equal_mana_value: false,
+                cost_reduction_generic: None,
+                plotted: false,
+                one_of_them: false,
+                total_max_mv: None,
+            };
+            let may_cast = EffectOp::GrantPlayFromExile {
+                spec,
+                select: SelectionMod::default(),
+                cast_spell_cost_tax_for_opponents: None,
+            };
+            let mut may_cast = does(may_cast, Selector::Binding { name: name.clone() });
+            may_cast.actor = Some(PlayerRef::OwnerOf {
+                of: Box::new(Ref::Binding { name }),
+            });
+            vec![exile, may_cast]
+        }
+        _ => return,
+    };
+    let Some(controller) = state.object(permanent).map(|o| o.controller) else {
+        return;
+    };
+    let trigger = at_the_beginning(GamePhase::EndStep, None);
+    let expiry = DelayedExpiry::OneShot;
+    later(state, permanent, controller, trigger, effect, expiry);
 }

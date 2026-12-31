@@ -1730,6 +1730,7 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.face_down = None;
     rare.entered_with_x = None;
     rare.cast_from_zone = None;
+    rare.alt_cast_kind = crate::state::AltCastKind::Normal;
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
@@ -1774,6 +1775,7 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.face_down = None;
     rare.entered_with_x = None;
     rare.cast_from_zone = None;
+    rare.alt_cast_kind = crate::state::AltCastKind::Normal;
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];

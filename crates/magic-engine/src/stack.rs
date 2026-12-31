@@ -595,8 +595,12 @@ fn finalize_resolved_stack_entry(
                         // It's face up, but still looks like what it copied (CR 707.2).
                         token.flags |= how - ObjectFlags::FACE_DOWN;
                     }
+                    if let Some(rare) = state.rare_or_default(token_id) {
+                        rare.alt_cast_kind = entry.choices.alt_cast_kind;
+                    }
                     attach_as_it_enters(state, token_id, attach_target);
                     enters_as_a_token(state, token_id, entry.controller)?;
+                    crate::effects::keywords_do::goes_at_the_end(state, token_id);
                 }
                 let _ = state.remove_object(object);
             } else if is_permanent {
@@ -757,6 +761,7 @@ pub(crate) fn complete_stack_resolution_after_replacement(
             && let Some(new_id) = raw.new_id
         {
             attach_as_it_enters(state, new_id, attach_target);
+            crate::effects::keywords_do::goes_at_the_end(state, new_id);
         }
         if is_adventure
             && raw.to_zone == Zone::Exile

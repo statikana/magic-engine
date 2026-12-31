@@ -1878,6 +1878,9 @@ impl Words<'_> {
             PlayFromExileDuration::UntilYourNextEndStep => " until your next end step",
             PlayFromExileDuration::UntilYourNextTurn => " until your next turn",
             PlayFromExileDuration::AsLongAsExiled => " for as long as it remains exiled",
+            PlayFromExileDuration::AfterThisTurn => {
+                " after this turn for as long as it remains exiled"
+            }
         };
         let one = if p.one_of_them { "one of " } else { "" };
         let mut out = format!("{who} may {play} {one}{it}{when}");

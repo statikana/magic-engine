@@ -5289,21 +5289,15 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx
                 .board
                 .record_read(DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY);
-            let alt = child_ctx
-                .stack_item
-                .map(|s| s.choices.alt_cast_kind)
-                .or_else(|| {
-                    child_ctx
-                        .source
-                        .and_then(|id| state.rare(id).map(|r| r.alt_cast_kind))
-                })
-                .unwrap_or(AltCastKind::Normal);
-            let _ = kind;
-            match kind {
-                NamedAltCostKind::Surge
-                | NamedAltCostKind::Prowl
-                | NamedAltCostKind::Spectacle => matches!(alt, AltCastKind::ExternalPermission(_)),
-            }
+            let paid = match kind {
+                NamedAltCostKind::Surge => AltCastKind::Surge,
+                // Nobody can cast them for that yet.
+                NamedAltCostKind::Prowl | NamedAltCostKind::Spectacle => return false,
+            };
+            // The item on the stack is the spell, or an ability of what it became.
+            let spell = child_ctx.stack_item.map(|s| s.choices.alt_cast_kind);
+            let source = child_ctx.source.and_then(|id| state.rare(id));
+            spell == Some(paid) || source.is_some_and(|r| r.alt_cast_kind == paid)
         }
         Condition::AnchorWordChosen { word } => {
             child_ctx

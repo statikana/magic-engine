@@ -665,6 +665,7 @@ fn may_play(
             cast_with_mana_cost: cost,
             spells_only: false,
             for_life: false,
+            after_turn: None,
         });
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);

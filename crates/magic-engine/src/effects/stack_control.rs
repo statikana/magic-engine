@@ -838,6 +838,7 @@ pub(crate) fn exec_grant_play_from_exile(
                 cast_with_mana_cost: alt_cost.clone(),
                 spells_only: spec.spells_only,
                 for_life: spec.pay_life_equal_mana_value,
+                after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn).then_some(turn),
             });
         }
     }
@@ -876,6 +877,7 @@ pub(crate) fn exec_grant_graveyard_cast(
                 cast_with_mana_cost: alt.clone(),
                 spells_only: false,
                 for_life: false,
+                after_turn: None,
             });
         }
     }
