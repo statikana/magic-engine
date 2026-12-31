@@ -320,11 +320,14 @@ pub fn move_object_raw(
         if let Some(rare) = state.rare_or_default(id) {
             rare.discarded_in = Some(turn);
         }
-    } else if (from_zone, dest) != (Zone::Exile, Zone::Graveyard)
-        && let Some(rare) = state.rare_mut(id)
-    {
-        // Madness puts it into the graveyard by way of exile, and it's still discarded (CR 702.35a).
-        rare.discarded_in = None;
+    } else {
+        // Its own madness puts it into the graveyard by way of exile, and it's still discarded
+        // (CR 702.35a).
+        let by_itself = crate::vm::vm_source(state) == Some(id);
+        let madness = by_itself && (from_zone, dest) == (Zone::Exile, Zone::Graveyard);
+        if let Some(rare) = state.rare_mut(id).filter(|_| !madness) {
+            rare.discarded_in = None;
+        }
     }
 
     state.remove_rare_if_default(id);
