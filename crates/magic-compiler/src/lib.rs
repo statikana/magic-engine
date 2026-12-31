@@ -90,6 +90,59 @@ pub fn points_at_nothing(
     Ok(out)
 }
 
+/// What keeps these cards from being automatic: which card, and one thing about it. All of them if no
+/// names are given.
+pub fn why_not(
+    cards: &[RawCardInput],
+    names: &[String],
+) -> Result<Vec<(String, String)>, CompileError> {
+    let mut interner = Interner::for_cards(cards);
+    let asked = |c: &&RawCardInput| names.is_empty() || names.contains(&c.name);
+    let cards: Vec<RawCardInput> = cards.iter().filter(asked).cloned().collect();
+    let mut out = Vec::new();
+    let mut compiled = Vec::new();
+    for card in &cards {
+        let mut said = Vec::new();
+        parser::card::compile_faces_and_say(card, "", &mut interner, &mut said)?;
+        let def = compile_card(card, &mut interner)?;
+        let mut why: Vec<String> = Vec::new();
+        for ability in def.faces.iter().flat_map(|f| &f.abilities) {
+            why.extend(quoted::stops(ability));
+            for text in quoted::given(ability) {
+                let given = parser::card::compile_quoted_and_say(&text, &mut interner, &mut said);
+                why.extend(given.iter().flat_map(quoted::stops));
+            }
+        }
+        for face in &def.faces {
+            let other_ways = [
+                &face.cleaved_spell_spec,
+                &face.gift_promised_spell_spec,
+                &face.fused_spell_spec,
+            ];
+            why.extend(other_ways.into_iter().flatten().flat_map(quoted::unread));
+        }
+        why.extend(said.into_iter().map(|(why, _)| format!("points at: {why}")));
+        why.sort();
+        why.dedup();
+        out.push(why);
+        compiled.push(def);
+    }
+    quoted::compile_all(&mut compiled, &mut interner);
+    let words = unread_words::find(&cards, &compiled, &interner);
+    for (why, def) in out.iter_mut().zip(&compiled) {
+        // It's put in its place only now.
+        why.retain(|w| !(def.fully_supported && w.ends_with(".keep_this_ability")));
+    }
+    for (why, words) in out.iter_mut().zip(words) {
+        let words = words.iter().filter(|w| !w.is_harmless());
+        why.extend(words.map(|w| format!("nobody reads: {} [{}] {}", w.before, w.words, w.after)));
+    }
+    let all = cards.into_iter().zip(out);
+    Ok(all
+        .flat_map(|(c, why)| why.into_iter().map(move |w| (c.name.clone(), w)))
+        .collect())
+}
+
 /// Compiles a slice of cards into a deterministic [`IrV2Bundle`] with lexicographically sorted
 /// `InternTables` and `(oracle_id, name)`-sorted `CardDef`s.
 pub fn compile_bundle(

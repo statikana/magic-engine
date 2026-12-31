@@ -227,8 +227,28 @@ fn compile_with_itself(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
 
 /// Whether it uses a part of the card language that no code in the engine reads.
 fn says_something_unread<T: serde::Serialize>(what: &T) -> bool {
-    let parts = parts::used_by(what);
-    parts.iter().any(|p| UNREAD.contains(p.as_str()))
+    !unread(what).is_empty()
+}
+
+pub(crate) fn unread<T: serde::Serialize>(what: &T) -> Vec<String> {
+    let mut parts: Vec<String> = parts::used_by(what).into_iter().collect();
+    parts.retain(|p| UNREAD.contains(p.as_str()));
+    parts
+}
+
+/// Why this ability isn't automatic, if it isn't.
+pub(crate) fn stops(ability: &AbilityDef) -> Vec<String> {
+    match ability {
+        AbilityDef::Unsupported(u) => {
+            vec![format!("not compiled: {}", u.text.replace('\n', " / "))]
+        }
+        _ => {
+            let parts = unread(ability).into_iter();
+            parts
+                .map(|p| format!("the engine doesn't do: {p}"))
+                .collect()
+        }
+    }
 }
 
 fn emblem_card(text: &str, interner: &mut Interner) -> CardDef {

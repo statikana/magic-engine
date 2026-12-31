@@ -65,6 +65,13 @@ enum Command {
         /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
         input: PathBuf,
     },
+    /// Say what keeps cards from being automatic, a line for each reason: the card, a tab, and why.
+    Why {
+        /// Path to Scryfall `.jsonl`/`.jsonl.gz` dump.
+        input: PathBuf,
+        /// Only these cards.
+        names: Vec<String>,
+    },
     /// Write compiled cards back in English, from what the engine will do with them, under their own
     /// text. ⟨⟩ says what "it" is, and ⟦⟧ is a part without words yet.
     InWords {
@@ -181,6 +188,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for (card, text) in cards {
                     println!("  {card}: {}", text.replace('\n', " / "));
                 }
+            }
+        }
+        Command::Why { input, names } => {
+            let cards = load_scryfall_cards(&input, None)?;
+            for (card, why) in magic_compiler::why_not(&cards, &names)? {
+                println!("{card}\t{why}");
             }
         }
         Command::InWords {
