@@ -198,3 +198,24 @@ fn what_it_pays_for_cant_be_countered() {
         assert_eq!(t.count(ME, id), stays, "{id}");
     }
 }
+
+/// CR 106.5: no color, no mana. And it isn't offered as a way to pay either.
+#[test]
+fn without_a_color_there_is_no_mana() {
+    let nothing = [
+        "{T}: Add one mana of any color among legendary creatures and planeswalkers you control.",
+        "{T}: Add one mana of any color that a land an opponent controls could produce.",
+        "{T}: Add one mana of any color in your commander's color identity.",
+    ];
+    for text in nothing {
+        let one = priced("t_one", "Test One", "{1}", "Creature — Elf");
+        let mut t = Table::new(&[rock(text), one], &[&["t_rock", "t_one"], &["t_one"]]);
+        t.main(1);
+        t.play(ME, "t_rock", vec![]);
+        let it = t.on_table(ME, "t_rock").unwrap();
+        let card = t.in_hand(ME, "t_one");
+        assert!(t.offered(ME, card).is_empty(), "{text}");
+        tap(&mut t, it);
+        assert_eq!(floating(&t), [0; 6], "{text}");
+    }
+}

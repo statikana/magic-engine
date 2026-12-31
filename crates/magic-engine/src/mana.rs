@@ -949,12 +949,8 @@ fn choice_colors_for_kind_cached(
             let ci = state
                 .player(player)
                 .map_or(ColorMask::empty(), |p| p.commander_color_identity);
-            let cs = colors_from_mask(ci & ColorMask::ALL_COLORS);
-            if cs.is_empty() {
-                SmallVec::from_slice(&[ManaColor::C])
-            } else {
-                cs
-            }
+            // CR 106.5: with no color to choose, there's no mana.
+            colors_from_mask(ci & ColorMask::ALL_COLORS)
         }
         ManaChoiceKind::OpponentLandColors => {
             if depth >= MAX_MANA_PRODUCED_DEPTH {
@@ -1633,10 +1629,13 @@ pub(crate) fn enumerate_mana_abilities_cached(
                             let choices = choice_colors_for_kind_cached(
                                 state, player, id, *kind, *colors, 0, cache,
                             );
+                            if !choices.is_empty() {
+                                max_any_color_amount =
+                                    max_any_color_amount.saturating_add(step_mult);
+                            }
                             for c in choices {
                                 produces_colors |= ColorMask::from_mana_color(c);
                             }
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
                         }
                         ManaProduction::Bundles { options } => {
                             for b in options {
@@ -1683,12 +1682,17 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                 }
                             }
                         }
-                        ManaProduction::FromExiledColors | ManaProduction::AnyColorAmong { .. } => {
+                        ManaProduction::FromExiledColors
+                        | ManaProduction::AnyColorAmong { .. }
+                        | ManaProduction::LandProducedTypes => {
                             let m = production_color_mask_cached(
                                 state, player, id, production, 0, cache,
                             );
                             produces_colors |= m;
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
+                            if !m.is_empty() {
+                                max_any_color_amount =
+                                    max_any_color_amount.saturating_add(step_mult);
+                            }
                         }
                         ManaProduction::PerColorControlled => {
                             let m = production_color_mask_cached(
@@ -1700,13 +1704,6 @@ pub(crate) fn enumerate_mana_abilities_cached(
                                 produces_amounts[idx] =
                                     produces_amounts[idx].saturating_add(step_mult);
                             }
-                        }
-                        ManaProduction::LandProducedTypes => {
-                            let m = production_color_mask_cached(
-                                state, player, id, production, 0, cache,
-                            );
-                            produces_colors |= m;
-                            max_any_color_amount = max_any_color_amount.saturating_add(step_mult);
                         }
                         ManaProduction::ChosenColorAmount { amount } => {
                             if let Some(cm) = state.rare(id).and_then(|r| r.chosen_color) {
@@ -2894,12 +2891,12 @@ pub fn add_mana_from_production(
                 } else {
                     colors_from_mask(*colors)
                 };
+                // CR 106.5: no color, no mana.
                 let picked = chosen_color
-                    .filter(|c| options.is_empty() || options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .filter(|c| options.contains(c) || source.is_none() && options.is_empty())
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::Bundles { options } => {
@@ -3006,10 +3003,9 @@ pub fn add_mana_from_production(
                 };
                 let picked = chosen_color
                     .filter(|c| options.contains(c))
-                    .or_else(|| options.first().copied())
-                    .unwrap_or(ManaColor::C);
-                for _ in 0..mult {
-                    colors_to_add.push(picked);
+                    .or_else(|| options.first().copied());
+                if let Some(picked) = picked {
+                    colors_to_add.extend((0..mult).map(|_| picked));
                 }
             }
             ManaProduction::ChosenColorAmount { amount } => {
