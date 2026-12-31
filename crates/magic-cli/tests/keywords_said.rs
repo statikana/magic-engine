@@ -224,6 +224,92 @@ fn gravestorm() {
     assert_eq!(t.life(ME), 22);
 }
 
+/// CR 702.24a: for each age counter, all of it or nothing.
+#[test]
+fn cumulative_upkeep() {
+    let it = being("t_it", "2", "Cumulative upkeep—Pay 2 life.");
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    upkeep(&mut t, 3);
+    t.say(yes(true));
+    assert_eq!(t.life(ME), 18);
+    upkeep(&mut t, 5);
+    t.say(yes(true));
+    assert_eq!(t.life(ME), 14);
+    upkeep(&mut t, 7);
+    t.say(yes(false));
+    assert_eq!((t.life(ME), t.count(ME, "t_it")), (14, 0));
+}
+
+/// What it asks for can also be something to do.
+#[test]
+fn cumulative_upkeep_with_something_to_do() {
+    let gift = being("t_it", "2", "Cumulative upkeep—An opponent gains 1 life.");
+    let mut t = Table::new(&[gift, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    for (turn, life) in [(3, 21), (5, 23)] {
+        upkeep(&mut t, turn);
+        t.say(yes(true));
+        t.settle();
+        assert_eq!((t.life(THEM), t.count(ME, "t_it")), (life, 1));
+    }
+
+    let fire = being("t_it", "2", "Cumulative upkeep—Add {R}.");
+    let mut t = Table::new(&[fire, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    upkeep(&mut t, 3);
+    t.say(yes(true));
+    let pool = |t: &Table| t.drv.session.state().player(ME).unwrap().mana_pool;
+    assert_eq!(pool(&t).iter().sum::<u32>(), 1);
+}
+
+/// A counter on a creature of theirs, the same one twice: it can't be paid without one.
+#[test]
+fn cumulative_upkeep_for_a_creature_of_theirs() {
+    let text = "Cumulative upkeep—Put a +1/+1 counter on a creature an opponent controls.";
+    let it = being("t_it", "2", text);
+    let mut t = Table::new(&[it, bear(), kill()], &[&["t_it"], &["t_bear", "t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    let theirs = t.on_table(THEM, "t_bear").unwrap();
+    upkeep(&mut t, 3);
+    t.say(yes(true));
+    upkeep(&mut t, 5);
+    t.say(yes(true));
+    assert_eq!(t.size(theirs), (5, 5));
+    t.main(6);
+    t.play(THEM, "t_kill", vec![object(theirs)]);
+    upkeep(&mut t, 7);
+    assert_eq!(t.count(ME, "t_it"), 0, "nobody to put it on");
+}
+
+/// Given in quotes, and for whoever controls what has it.
+#[test]
+fn cumulative_upkeep_from_an_aura() {
+    let aura = card(
+        "t_aura",
+        "Test Aura",
+        "{0}",
+        "Enchantment — Aura",
+        "Enchant creature\nEnchanted creature has \"Cumulative upkeep {1}.\"",
+    );
+    let mut t = Table::new(&[aura, bear()], &[&["t_aura"], &["t_bear"]]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    let it = t.on_table(THEM, "t_bear").unwrap();
+    t.main(3);
+    t.play(ME, "t_aura", vec![object(it)]);
+    upkeep(&mut t, 4);
+    assert_eq!(t.count(THEM, "t_bear"), 0, "no mana");
+}
+
+// ---- Exploit, renown, backup ----
+
 fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
     while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
         t.drv.pass_priority();

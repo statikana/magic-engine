@@ -22,7 +22,6 @@ use crate::normalize::{NormalizedLine, normalize_face};
 /// When you add one to the engine or below, play it in `magic-cli/tests/cards_as_written.rs`.
 const NOT_PLAYED: &[&str] = &[
     "suspend",
-    "cumulative upkeep",
     "buyback",
     "start your engines!",
     "rebound",
