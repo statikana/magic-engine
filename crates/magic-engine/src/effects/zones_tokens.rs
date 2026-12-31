@@ -19,8 +19,9 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
-    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags, RareObjectState,
-    TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
+    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
+    PlayableFromExileState, RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup,
+    UntilSourceLeavesReturn,
 };
 use crate::triggers::apnap_player_order;
 use crate::zones::{
@@ -108,6 +109,9 @@ fn after_move(state: &mut GameState, step: &EffectStep, what: What, raw: &MoveRa
                 }
             }
             state.mark_dirty(DirtyMask::EXILE);
+            if matches!(op, EffectOp::Airbend) {
+                cast_for_two(state, id);
+            }
             if let EffectOp::Exile {
                 exile_with_counters: Some((counter, n)),
                 ..
@@ -604,6 +608,29 @@ fn how_many<'a>(step: &EffectStep, select: &'a SelectionMod) -> Cow<'a, Selectio
         }
     }
     select
+}
+
+/// CR 701.65a: for as long as it's exiled, its owner may cast it for {2}.
+fn cast_for_two(state: &mut GameState, id: ObjectId) {
+    let turn = state.turn_number();
+    let Some(player) = state.object(id).map(|o| o.owner) else {
+        return;
+    };
+    if let Some(r) = state.rare_or_default(id) {
+        let may = PlayableFromExileState {
+            player,
+            expires_turn: None,
+            until: None,
+            one_of: None,
+            cast_with_mana_cost: Some(magic_ir::ManaCost::parse("{2}")),
+            spells_only: true,
+            for_life: false,
+            after_turn: None,
+            any_mana: false,
+            exile_after: false,
+        };
+        r.let_play(may, turn);
+    }
 }
 
 /// What to exile. Everyone chooses their own, before any of it goes.

@@ -2719,7 +2719,6 @@ fn remap_effect_op_ids(
         | EffectOp::Forage
         | EffectOp::Endure
         | EffectOp::TimeTravel
-        | EffectOp::Blight
         | EffectOp::Fateseal
         | EffectOp::CreateEmblem { .. }
         | EffectOp::CreateRoleToken { .. }
@@ -2727,9 +2726,7 @@ fn remap_effect_op_ids(
         | EffectOp::VentureIntoDungeon { .. }
         | EffectOp::TakeInitiative
         | EffectOp::TemptWithRing
-        | EffectOp::Earthbend
         | EffectOp::Airbend
-        | EffectOp::Learn
         | EffectOp::Prepare
         | EffectOp::Unprepare
         | EffectOp::IncreaseSpeed
@@ -2739,7 +2736,6 @@ fn remap_effect_op_ids(
         | EffectOp::ReselectAttackTarget
         | EffectOp::EmpowerJace
         | EffectOp::Assimilate
-        | EffectOp::Recruit
         | EffectOp::Heal
         | EffectOp::SetClassLevel { .. }
         | EffectOp::SolveCase => Ok(()),

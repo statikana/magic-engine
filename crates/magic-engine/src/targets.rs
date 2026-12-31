@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use magic_ir::{
     AbilityDef, Affected, CardTypeMask, ColorMask, ManaCost, ModalDef, ObjectFilter,
     ObjectPredicate, PlayerRelation, RelativeControl, RuleMod, StackTargetKind, StaticBody,
@@ -348,6 +350,22 @@ fn effective_zone_mask(spec: &TargetSpec) -> ZoneMask {
         zm |= ZoneMask::STACK;
     }
     zm
+}
+
+/// "Target spell or creature": what's said of permanents alone doesn't hold for the spell, only what
+/// comes after ("an opponent controls").
+fn of_the_spell(spec: &TargetSpec) -> Cow<'_, ObjectFilter> {
+    if !spec.also_spells {
+        return Cow::Borrowed(&spec.filter);
+    }
+    Cow::Owned(ObjectFilter {
+        zones: ZoneMask::STACK,
+        stack_kind: Some(StackTargetKind::Spell),
+        types_any: CardTypeMask::empty(),
+        types_all: CardTypeMask::empty(),
+        types_none: CardTypeMask::empty(),
+        ..spec.filter.clone()
+    })
 }
 
 fn keyword_name_matches(
@@ -827,7 +845,7 @@ fn candidate_satisfies_base_spec_with_ctx(
                     .position(|&s| s == id)
                     .and_then(|idx| state.stack_entries().get(idx))
                 {
-                    if !matches_stack_entry(state, se, &spec.filter, ctx) {
+                    if !matches_stack_entry(state, se, &of_the_spell(spec), ctx) {
                         return false;
                     }
                     if spec.with_single_target && se.targets.len() != 1 {
@@ -858,7 +876,7 @@ fn candidate_satisfies_base_spec_with_ctx(
             let Some(se) = state.stack_entries().iter().find(|e| e.id == stack_id) else {
                 return false;
             };
-            if !matches_stack_entry(state, se, &spec.filter, ctx) {
+            if !matches_stack_entry(state, se, &of_the_spell(spec), ctx) {
                 return false;
             }
             if spec.with_single_target && se.targets.len() != 1 {

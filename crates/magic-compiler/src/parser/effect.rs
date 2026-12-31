@@ -6251,6 +6251,28 @@ fn parse_imperative(
     false
 }
 
+/// "2", "X", "two".
+fn is_a_count(n: &str) -> bool {
+    let n = n.trim();
+    eq_ci(n, "x") || parse_count_word(n).is_some()
+}
+
+/// What a keyword action means, in the words of its rule.
+fn in_full(text: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<'_>) -> bool {
+    let mark = state.mark(ctx);
+    let (before, unread) = (state.steps.len(), state.unparsed.len());
+    let sentences: Vec<_> = split_sentences(text, 0)
+        .into_iter()
+        .map(|s| NormalizedSentence { span, ..s })
+        .collect();
+    parse_sentences_into(&sentences, ctx, state);
+    let read = state.unparsed.len() == unread && state.steps.len() > before;
+    if !read {
+        state.rollback(mark, ctx);
+    }
+    read
+}
+
 fn parse_core_imperative_inner(
     raw: &str,
     span: Span,
@@ -6644,9 +6666,10 @@ fn parse_core_imperative_inner(
             }
         }
         "learn" => {
+            // There's nothing outside the game to take a Lesson from (CR 701.48a).
             if eq_ci(t, "learn") {
-                state.push_step(make_step(EffectOp::Learn, you_sel(), span), false);
-                return true;
+                let text = "you may discard a card. if you do, draw a card.";
+                return in_full(text, span, ctx, state);
             }
         }
         "amass" => return parse_amass_clause(t, span, ctx, state),
@@ -6757,32 +6780,25 @@ fn parse_core_imperative_inner(
             }
         }
         "blight" => {
-            if let Some(arg) = strip_prefix_word_ci(t, "blight")
-                && let Some(amt) = parse_amount_str(arg, ctx, state)
+            // CR 701.68a
+            if let Some(n) = strip_prefix_word_ci(t, "blight")
+                && is_a_count(n)
             {
-                let mut st = make_step(EffectOp::Blight, you_sel(), span);
-                st.amount = Some(Box::new(amt));
-                state.push_step(st, false);
-                return true;
+                let text = format!("put {n} -1/-1 counters on a creature you control.");
+                return in_full(&text, span, ctx, state);
             }
         }
         "earthbend" => {
-            if let Some(arg) = strip_prefix_word_ci(t, "earthbend")
-                && let Some(amt) = parse_amount_str(arg, ctx, state)
+            // CR 701.66a
+            if let Some(n) = strip_prefix_word_ci(t, "earthbend")
+                && is_a_count(n)
             {
-                let f = ObjectFilter {
-                    zones: ZoneMask::BATTLEFIELD,
-                    types_any: CardTypeMask::LAND,
-                    controller: Some(RelativeControl::You),
-                    ..Default::default()
-                };
-                let mut sp = default_target_spec();
-                sp.filter = f;
-                let idx = state.add_target(sp);
-                let mut st = make_step(EffectOp::Earthbend, Selector::Target { index: idx }, span);
-                st.amount = Some(Box::new(amt));
-                state.push_step(st, true);
-                return true;
+                let text = format!(
+                    "target land you control becomes a 0/0 creature with haste in addition to its other types. \
+                     put {n} +1/+1 counters on it. \
+                     when that creature dies or is put into exile, return it to the battlefield tapped under your control."
+                );
+                return in_full(&text, span, ctx, state);
             }
         }
         "support" => {
@@ -8839,7 +8855,6 @@ fn parse_return_clause(
                                     may_shuffle: false,
                                     position: None,
                                     from_top: None,
-                                    library_choice_by: None,
                                     random_order: false,
                                     entered_transformed: false,
                                     entered_flipped: false,
@@ -8949,7 +8964,6 @@ fn parse_return_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -9025,7 +9039,6 @@ fn parse_return_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -9296,7 +9309,6 @@ fn parse_return_clause(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed,
                     entered_flipped: false,
@@ -9337,7 +9349,6 @@ fn parse_return_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -10864,7 +10875,6 @@ fn parse_put_clause(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -10954,7 +10964,6 @@ fn parse_put_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -11091,7 +11100,6 @@ fn parse_put_clause(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -11302,7 +11310,6 @@ fn parse_put_clause(
                         LibraryPosition::Top
                     }),
                     from_top: from_top_val,
-                    library_choice_by: None,
                     random_order,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -11404,7 +11411,6 @@ fn parse_put_clause(
                             may_shuffle: false,
                             position: None,
                             from_top: None,
-                            library_choice_by: None,
                             random_order: false,
                             entered_transformed: false,
                             entered_flipped: false,
@@ -11476,7 +11482,6 @@ fn parse_put_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -11574,7 +11579,6 @@ fn parse_put_clause(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -12309,7 +12313,6 @@ fn parse_shuffle_clause(
                     may_shuffle: true,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -12360,7 +12363,6 @@ fn parse_shuffle_clause(
                     may_shuffle: true,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: true,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -12409,7 +12411,6 @@ fn parse_shuffle_clause(
                         may_shuffle: true,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -17269,7 +17270,6 @@ fn parse_player_or_object_subject_clause(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -18157,7 +18157,6 @@ fn parse_what_a_player_does(
                     may_shuffle: true,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: true,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -18192,7 +18191,6 @@ fn parse_what_a_player_does(
                     may_shuffle: true,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -19807,7 +19805,6 @@ fn parse_delayed_trigger_sentence(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -22502,7 +22499,6 @@ fn parse_wave10_11_sentence(
                     may_shuffle: false,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -23556,28 +23552,18 @@ fn parse_extra_precon_ops(
         state.push_step(st, true);
         return true;
     }
-    if eq_ci(t, "recruit") || eq_ci(t, "you recruit") || eq_ci(t, "recruit once") {
-        let mut st = make_step(EffectOp::Recruit, you_sel(), span);
-        st.amount = Some(Box::new(Amount::Const { n: 1 }));
-        state.push_step(st, true);
-        return true;
+    // "Draw a card, then discard a card. If you discarded a nonland card, create a 1/1 white Human
+    // Soldier creature token."
+    if eq_ci(t, "recruit") || eq_ci(t, "you recruit") {
+        let text = "draw a card, then discard a card. if a nonland card was discarded this way, create a 1/1 white Human Soldier creature token.";
+        return in_full(text, span, ctx, state);
     }
-    if eq_ci(t, "recruit twice") || eq_ci(t, "you recruit twice") {
-        let mut st = make_step(EffectOp::Recruit, you_sel(), span);
-        st.amount = Some(Box::new(Amount::Const { n: 2 }));
-        state.push_step(st, true);
-        return true;
-    }
-    if let Some(rest) =
-        strip_prefix_word_ci(t, "recruit").or_else(|| strip_prefix_word_ci(t, "you recruit"))
-        && let Some(num_s) = strip_suffix_word_ci(rest.trim(), "times")
-            .or_else(|| strip_suffix_word_ci(rest.trim(), "time"))
-        && let Some(amt) = parse_amount_str(num_s.trim(), ctx, state)
+    if let Some(at) = find_word_ci(t, " blights ")
+        && let (who, n) = (t[..at].trim(), t[at + " blights ".len()..].trim())
+        && is_a_count(n)
     {
-        let mut st = make_step(EffectOp::Recruit, you_sel(), span);
-        st.amount = Some(Box::new(amt));
-        state.push_step(st, true);
-        return true;
+        let text = format!("{who} puts {n} -1/-1 counters on a creature they control.");
+        return in_full(&text, span, ctx, state);
     }
     if let Some(rest) = strip_prefix_word_ci(t, "assimilate") {
         let mark = state.mark(ctx);
@@ -24846,7 +24832,6 @@ fn parse_extra_precon_ops(
                         may_shuffle: false,
                         position: Some(magic_ir::LibraryPosition::TopOrBottom),
                         from_top: None,
-                        library_choice_by: Some(magic_ir::LibraryChoiceBy::Owner),
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -24895,7 +24880,6 @@ fn parse_extra_precon_ops(
                     may_shuffle: true,
                     position: None,
                     from_top: None,
-                    library_choice_by: None,
                     random_order: false,
                     entered_transformed: false,
                     entered_flipped: false,
@@ -24959,7 +24943,6 @@ fn parse_extra_precon_ops(
                 may_shuffle: false,
                 position: None,
                 from_top: None,
-                library_choice_by: None,
                 random_order: false,
                 entered_transformed: false,
                 entered_flipped: false,
@@ -25302,7 +25285,6 @@ fn make_simple_move(from: Option<Zone>, to: Zone) -> EffectOp {
         may_shuffle: false,
         position: None,
         from_top: None,
-        library_choice_by: None,
         random_order: false,
         entered_transformed: false,
         entered_flipped: false,
@@ -25679,14 +25661,8 @@ fn parse_batch3_effect_ops(
             && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
         {
             let mut op = make_simple_move(Some(Zone::Battlefield), Zone::Library);
-            if let EffectOp::Move {
-                position,
-                library_choice_by,
-                ..
-            } = &mut op
-            {
+            if let EffectOp::Move { position, .. } = &mut op {
                 *position = Some(magic_ir::LibraryPosition::TopOrBottom);
-                *library_choice_by = Some(magic_ir::LibraryChoiceBy::Owner);
             }
             state.push_step(make_step(op, obj.into_selector(), span), false);
             return true;
@@ -26920,7 +26896,6 @@ fn parse_sentences_into(
                             may_shuffle: false,
                             position: None,
                             from_top: None,
-                            library_choice_by: None,
                             random_order: false,
                             entered_transformed: false,
                             entered_flipped: false,
@@ -27328,7 +27303,6 @@ fn parse_sentences_into(
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,
@@ -28901,7 +28875,6 @@ fn step_produces_decision(step: &EffectStep) -> bool {
         | EffectOp::FlipCoin { .. }
         | EffectOp::CollectEvidence
         | EffectOp::Forage
-        | EffectOp::Blight
         | EffectOp::Discover
         | EffectOp::CastFree { .. }
         | EffectOp::Sacrifice { .. }

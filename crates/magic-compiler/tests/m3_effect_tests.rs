@@ -254,14 +254,6 @@ fn test_tail_precon_effect_ops_coverage() {
         EffectOp::RetainMana { colors } if colors.contains(ColorMask::R)
     ));
     assert!(matches!(
-        parse_ok("Blight 2.").steps[0].op,
-        EffectOp::Blight
-    ));
-    assert!(matches!(
-        parse_ok("Earthbend 3.").steps[0].op,
-        EffectOp::Earthbend
-    ));
-    assert!(matches!(
         parse_ok("Airbend target creature.").steps[0].op,
         EffectOp::Airbend
     ));
@@ -333,7 +325,6 @@ fn test_tail_precon_effect_ops_coverage() {
         parse_ok("End the combat phase.").steps[0].op,
         EffectOp::EndCombatPhase
     ));
-    assert!(matches!(parse_ok("Learn.").steps[0].op, EffectOp::Learn));
     assert!(matches!(
         parse_ok("Each opponent faces a villainous choice — They lose 3 life, or you draw a card.")
             .steps[0]

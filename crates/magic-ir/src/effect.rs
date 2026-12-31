@@ -443,13 +443,6 @@ pub enum LibraryPosition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LibraryChoiceBy {
-    Controller,
-    Owner,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum PlayFromExileDuration {
     ThisTurn,
     UntilEndOfYourNextTurn,
@@ -1108,8 +1101,6 @@ pub enum EffectOp {
         #[serde(default)]
         from_top: Option<u16>,
         #[serde(default)]
-        library_choice_by: Option<LibraryChoiceBy>,
-        #[serde(default)]
         random_order: bool,
         #[serde(default)]
         entered_transformed: bool,
@@ -1666,7 +1657,6 @@ pub enum EffectOp {
     Forage,
     Endure,
     TimeTravel,
-    Blight,
     Fateseal,
     FlipCoin {
         #[serde(default)]
@@ -1703,9 +1693,7 @@ pub enum EffectOp {
     },
     TakeInitiative,
     TemptWithRing,
-    Earthbend,
     Airbend,
-    Learn,
     VillainousChoice {
         options: [Vec<EffectStep>; 2],
         labels: [String; 2],
@@ -1729,7 +1717,6 @@ pub enum EffectOp {
     ReselectAttackTarget,
     EmpowerJace,
     Assimilate,
-    Recruit,
     Heal,
     SolveCase,
     /// "This Class's level becomes N" (CR 717.2a).

@@ -3774,14 +3774,37 @@ pub fn parse_target_spec(
     };
     let mut spec_zones = ZoneMask::empty();
 
-    if cur.eat_words(&["spell", "or", "permanent"])
-        || cur.eat_words(&["spell", "or", "nonland", "permanent"])
+    let on_the_table = FilterOpts {
+        default_zone: ZoneMask::BATTLEFIELD,
+        allow_plural_and_disjunction: true,
+        allow_spell_noun: false,
+        strip_trailing_card: false,
+        expand_outlaw_subtypes: false,
+    };
+    // "Creature or spell" is any spell.
+    let or_spell = (1..=2).find(|&n| cur.peek_n_ci(n, "or") && cur.peek_n_ci(n + 1, "spell"));
+    let or_spell = or_spell.filter(|_| !cur.peek_ci("spell"));
+    if cur.peek_ci("spell")
+        && cur.peek_n_ci(1, "or")
+        && let mark = cur.pos() + 2
+        && let Some((of, used)) = parse_object_filter(&tokens[mark..], ctx, on_the_table, scope)
+        && of.zones == ZoneMask::BATTLEFIELD
     {
-        let nonland = tokens[..cur.pos()].iter().any(|t| t.eq_ci("nonland"));
         also_spells = true;
-        filter.zones = ZoneMask::BATTLEFIELD;
-        if nonland {
-            filter.types_none |= CardTypeMask::LAND;
+        filter = of;
+        for _ in 0..used + 2 {
+            cur.bump();
+        }
+    } else if let Some(n) = or_spell
+        && let Some((of, used)) =
+            parse_object_filter(&tokens[cur.pos()..cur.pos() + n], ctx, on_the_table, scope)
+        && used == n
+        && of.zones == ZoneMask::BATTLEFIELD
+    {
+        also_spells = true;
+        filter = of;
+        for _ in 0..n + 2 {
+            cur.bump();
         }
     } else if cur.eat_words(&[
         "spell",
@@ -3916,14 +3939,8 @@ pub fn parse_target_spec(
             relation: PlayerRelation::Opponent,
         });
     } else {
-        let obj_opts = FilterOpts {
-            default_zone: ZoneMask::BATTLEFIELD,
-            allow_plural_and_disjunction: true,
-            allow_spell_noun: false,
-            strip_trailing_card: false,
-            expand_outlaw_subtypes: false,
-        };
-        let (mut parsed_f, used) = parse_object_filter(&tokens[cur.pos()..], ctx, obj_opts, scope)?;
+        let (mut parsed_f, used) =
+            parse_object_filter(&tokens[cur.pos()..], ctx, on_the_table, scope)?;
         for _ in 0..used {
             cur.bump();
         }

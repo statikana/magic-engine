@@ -84,13 +84,11 @@ DigSpec.keep_attacking_player
 DigSpec.keep_label
 DigSpec.keep_max_mana_value
 DigSpec.keep_max_mv_strict_lt
-EffectOp::airbend
 EffectOp::animate.choose_basic_land_type
 EffectOp::animate.choose_color
 EffectOp::animate.choose_creature_type
 EffectOp::assimilate
 EffectOp::attach.attach_equipment_from_self_lki
-EffectOp::blight
 EffectOp::castFree.at_random
 EffectOp::castNameLock.name_ref
 EffectOp::clash
@@ -106,9 +104,7 @@ EffectOp::createToken.benthic_anomaly_clone
 EffectOp::damage.soulfire_exile_damage_per_target
 EffectOp::delayedTrigger.return_target_and_sacrificed_at_upkeep
 EffectOp::detain
-EffectOp::earthbend
 EffectOp::empowerJace
-EffectOp::endure
 EffectOp::exchange
 EffectOp::exile.duration
 EffectOp::exile.until_opponent_becomes_monarch
@@ -140,11 +136,9 @@ EffectOp::grantPlayer.steal_opponent_entering_creatures_until_eot
 EffectOp::harness
 EffectOp::heal
 EffectOp::increaseSpeed
-EffectOp::learn
 EffectOp::meld
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
-EffectOp::move.library_choice_by
 EffectOp::move.split_exiled_cost_cards_to_bottom_and_battlefield
 EffectOp::partitionKeepByTypes.all_types
 EffectOp::partitionKeepByTypes.chooser_you
@@ -155,7 +149,6 @@ EffectOp::putCounters.allow_exile_counters
 EffectOp::putCounters.cast_bolas_bonus_loyalty
 EffectOp::putCounters.choose_counter_on_subject_and_add_one
 EffectOp::putCounters.conditional_counter_on_type
-EffectOp::recruit
 EffectOp::reselectAttackTarget
 EffectOp::reveal.special_tag
 EffectOp::revealAndDiscard.discard_all_matching_sacrificed_colors
@@ -221,8 +214,6 @@ KeywordDef.emerge_filter
 KeywordDef.gift_kind
 KeywordDef.impending_n
 KeywordDef.splice_filter
-LibraryChoiceBy::controller
-LibraryChoiceBy::owner
 ManaSourceKind::treasure
 ManaSpendScope::selfAbility
 MoveCounterSpec.any_number

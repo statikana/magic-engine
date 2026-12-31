@@ -999,15 +999,15 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
 
         EffectOp::Exploit => keywords_do::exploit(state, step),
         EffectOp::BecomeRenowned => keywords_do::become_renowned(state, step),
+        EffectOp::Endure => library_hand::exec_endure(state, step),
+        EffectOp::Airbend => zones_tokens::exec_exile(state, step, &Default::default()),
 
         // Nobody wrote these yet.
         EffectOp::SuspendTick
         | EffectOp::SuspendCast
         | EffectOp::Clash
         | EffectOp::Detain
-        | EffectOp::Endure
         | EffectOp::TimeTravel
-        | EffectOp::Blight
         | EffectOp::Fateseal
         | EffectOp::FlipCoin { .. }
         | EffectOp::RollDie { .. }
@@ -1016,9 +1016,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::VentureIntoDungeon { .. }
         | EffectOp::TakeInitiative
         | EffectOp::TemptWithRing
-        | EffectOp::Earthbend
-        | EffectOp::Airbend
-        | EffectOp::Learn
         | EffectOp::VillainousChoice { .. }
         | EffectOp::Vote { .. }
         | EffectOp::IncreaseSpeed
@@ -1027,7 +1024,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::ReselectAttackTarget
         | EffectOp::EmpowerJace
         | EffectOp::Assimilate
-        | EffectOp::Recruit
         | EffectOp::Heal => not_written_yet(state, &step.op),
         EffectOp::SetClassLevel { level } => {
             counters_mods::exec_set_class_level(state, step, *level)
@@ -2045,7 +2041,6 @@ mod tests {
             may_shuffle: false,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -3141,7 +3136,6 @@ mod tests {
             may_shuffle: false,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -3351,7 +3345,6 @@ mod tests {
             may_shuffle: false,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -5975,7 +5968,6 @@ mod tests {
             may_shuffle: false,
             position: Some(magic_ir::LibraryPosition::Top),
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -6112,7 +6104,6 @@ mod tests {
             may_shuffle: false,
             position: Some(magic_ir::LibraryPosition::Top),
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -6221,7 +6212,6 @@ mod tests {
             may_shuffle: false,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -6772,7 +6762,6 @@ mod tests {
             may_shuffle: true,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -6830,7 +6819,6 @@ mod tests {
             may_shuffle: true,
             position: None,
             from_top: None,
-            library_choice_by: None,
             random_order: false,
             entered_transformed: false,
             entered_flipped: false,
@@ -8685,7 +8673,6 @@ mod tests {
                 may_shuffle: false,
                 position: None,
                 from_top: None,
-                library_choice_by: None,
                 random_order: false,
                 entered_transformed: false,
                 entered_flipped: false,

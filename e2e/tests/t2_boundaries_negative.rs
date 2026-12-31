@@ -662,7 +662,6 @@ fn t2_f05_05_repeated_zone_transitions_never_alias_stale_ids() {
                             may_shuffle: false,
                             position: None,
                             from_top: None,
-                            library_choice_by: None,
                             random_order: false,
                             entered_transformed: false,
                             entered_flipped: false,

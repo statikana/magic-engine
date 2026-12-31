@@ -310,7 +310,6 @@ pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) 
         may_shuffle: false,
         position: Some(LibraryPosition::Bottom),
         from_top: None,
-        library_choice_by: None,
         random_order: true,
         entered_transformed: false,
         entered_flipped: false,

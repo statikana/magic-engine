@@ -447,8 +447,9 @@ pub(crate) fn exec_put_counters(
     let all = resolve_selector_objects(state, &step.subject);
     let who = (ctrl, About::CountersOn);
     let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
+    // "If you do" (CR 701.68b).
     if ids.is_empty() {
-        return Ok(StepExecOutcome::Done);
+        return Ok(StepExecOutcome::Declined);
     }
     // Several kinds: from another permanent, or because the text names them.
     let donor = copy_counters_from.and_then(one_object);

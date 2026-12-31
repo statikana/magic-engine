@@ -49,6 +49,8 @@ pub enum About {
     Shuffle,
     /// A card that is explored: into the graveyard, or not.
     Explored(ObjectId),
+    /// This many +1/+1 counters on it, instead of a Spirit of that size.
+    Endure(ObjectId, i32),
     Search,
     /// Of the cards looked at or revealed from the library.
     Take(Zone),
@@ -233,6 +235,9 @@ impl About {
             Self::OnTop => "Put them on top, the first one on top.",
             Self::Shuffle => "Shuffle your library?",
             Self::Explored(_) => "Put it into your graveyard?",
+            Self::Endure(..) => {
+                "Put the counters on it? If you don't, you create a Spirit of that size."
+            }
             Self::RemoveCounter => "Remove a counter from what?",
             Self::CountersFrom(_) => "Move counters onto what, and how many?",
             Self::Enchant(_) => "Choose what it goes on.",

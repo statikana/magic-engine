@@ -1402,6 +1402,44 @@ pub(crate) fn exec_explore(
     Ok(StepExecOutcome::Done)
 }
 
+/// CR 701.63a
+pub(crate) fn exec_endure(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let actor = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0);
+    if n == 0 {
+        return Ok(StepExecOutcome::Done);
+    }
+    for object in resolve_selector_objects(state, &step.subject) {
+        let player = controller_of(state, object).unwrap_or(actor);
+        let there = state.object(object);
+        let there = there.is_some_and(|o| o.zone == Zone::Battlefield);
+        if there && ask::yes(state, player, About::Endure(object, n))? {
+            plus_one_counters(state, object, n as u32, player)?;
+            continue;
+        }
+        let spirit = TokenSpec {
+            type_line: "Creature — Spirit".into(),
+            name: "Spirit".into(),
+            power: n,
+            toughness: n,
+            colors: ColorMask::W,
+            types: CardTypeMask::CREATURE,
+            supertypes: Default::default(),
+            subtypes: state.db().subtype_id("Spirit").into_iter().collect(),
+            keywords: SmallVec::new(),
+            tapped: false,
+            quoted_abilities: Vec::new(),
+            legendary: false,
+            other_side: None,
+        };
+        make_tokens(state, step, player, spirit, 1)?;
+    }
+    Ok(StepExecOutcome::Done)
+}
+
 /// CR 701.50a
 pub(crate) fn exec_connive(
     state: &mut GameState,
