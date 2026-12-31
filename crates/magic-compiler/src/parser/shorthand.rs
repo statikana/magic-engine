@@ -591,7 +591,6 @@ const NOT_GIVEN: &[&str] = &[
     "freerunning",
     "web-slinging",
     "mayhem",
-    "retrace",
 ];
 
 /// Whether [`handed`] wrote this instead of a sentence.

@@ -922,15 +922,20 @@ fn enumerate_cast_options_with_perms_cached(
             if kind == AltCastKind::Mayhem && !crate::prices::discarded_now(state, object) {
                 continue;
             }
-            if let Some(kw) = find_keyword(f0, db, kw_name) {
+            let kw = find_keyword(f0, db, kw_name);
+            let given = || {
+                kind == AltCastKind::Retrace
+                    && crate::keywords::given_in_graveyard(state, cache, object, kw_name)
+            };
+            if kw.is_some() || given() {
                 // What these cost is on top of the mana cost (CR 702.81a, 702.133a).
                 let on_top = matches!(kind, AltCastKind::JumpStart | AltCastKind::Retrace);
                 let cost_override = if on_top {
                     Some(f0.characteristics.mana_cost.clone())
                 } else {
-                    kw.mana_price()
+                    kw.and_then(KeywordDef::mana_price)
                 };
-                let mut extra_costs = kw.cost_defs.clone();
+                let mut extra_costs = kw.map(|k| k.cost_defs.clone()).unwrap_or_default();
                 if on_top {
                     let land = || magic_ir::CostObjectTarget::Filter {
                         filter: Box::new(magic_ir::ObjectFilter {
@@ -4041,7 +4046,7 @@ mod tests {
                         name: name.into(),
                         characteristics: Characteristics {
                             mana_cost: ManaCost::default(),
-                            types_any: CardTypeMask::LAND,
+                            types: CardTypeMask::LAND,
                             subtypes: SmallVec::new(),
                             supertypes: SupertypeMask::empty(),
                             colors: ColorMask::empty(),
@@ -5247,7 +5252,7 @@ mod tests {
                 name: "Synth Plains".into(),
                 characteristics: Characteristics {
                     mana_cost: ManaCost::default(),
-                    types_any: CardTypeMask::LAND,
+                    types: CardTypeMask::LAND,
                     subtypes: SmallVec::new(),
                     supertypes: SupertypeMask::BASIC,
                     colors: ColorMask::empty(),
@@ -5770,7 +5775,7 @@ mod tests {
                 name: "Synth Plains".into(),
                 characteristics: Characteristics {
                     mana_cost: ManaCost::default(),
-                    types_any: CardTypeMask::LAND,
+                    types: CardTypeMask::LAND,
                     subtypes: SmallVec::new(),
                     supertypes: SupertypeMask::BASIC,
                     colors: ColorMask::empty(),

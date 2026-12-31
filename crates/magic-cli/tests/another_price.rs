@@ -449,3 +449,43 @@ fn retrace_for_a_land_card() {
         .count();
     assert_eq!(left, 0, "as long as there are land cards");
 }
+
+/// Six, Deeproot Historian and the emblem of Wrenn and Six.
+#[test]
+fn retrace_that_is_given() {
+    let it = free("t_it", "Sorcery", "You gain 1 life.");
+    let six = "During your turn, nonland permanent cards in your graveyard have retrace.";
+    let six = free("t_six", "Enchantment", six);
+    let wrenn = "Instant and sorcery cards in your graveyard have retrace.";
+    let emblem = free(
+        "t_wrenn",
+        "Sorcery",
+        &format!("You get an emblem with \"{wrenn}\""),
+    );
+    let land = card("t_land", "Test Land", "", "Land", "{T}: Add {G}.");
+    let hand: &[&str] = &[
+        "t_it", "t_six", "t_wrenn", "t_bear", "t_kill", "t_land", "t_land",
+    ];
+    let mut t = Table::new(
+        &[it, six, emblem, land, kill(), bear()],
+        &[hand, &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    let (spell, creature) = (
+        t.in_graveyard(ME, "t_it").unwrap(),
+        t.in_graveyard(ME, "t_bear").unwrap(),
+    );
+    assert!(ways(&t, spell).is_empty() && ways(&t, creature).is_empty());
+    t.play(ME, "t_wrenn", vec![]);
+    assert!(!ways(&t, spell).is_empty() && ways(&t, creature).is_empty());
+    let life = t.life(ME);
+    cast_last_way(&mut t, spell);
+    assert_eq!(t.life(ME), life + 1);
+    t.play(ME, "t_six", vec![]);
+    cast_last_way(&mut t, creature);
+    assert!(t.on_table(ME, "t_bear").is_some());
+}
