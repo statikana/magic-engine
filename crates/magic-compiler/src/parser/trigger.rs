@@ -11884,6 +11884,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::CombatDamageBatchPlayer
                 | EventKind::Blocks
                 | EventKind::CounterPlaced
+                | EventKind::CounterRemoved
                 | EventKind::BecomesTarget
                 | EventKind::Discard
                 | EventKind::AttackedAndUnblocked
