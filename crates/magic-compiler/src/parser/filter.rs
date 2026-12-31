@@ -998,6 +998,17 @@ fn try_parse_top_level_disjunction(
             break;
         }
 
+        // "Card that's an instant or sorcery": that "or" is about what it is.
+        if tok.eq_ci("that's") || tok.eq_ci("that") {
+            let mark = ctx.interner.checkpoint();
+            let mut said = TokenCursor::new(&tokens[i..]);
+            let known = described(&mut said).is_some();
+            ctx.interner.rollback(mark);
+            if known {
+                i += said.pos();
+                continue;
+            }
+        }
         if tok.eq_ci("or") && !is_disjunction_excluded_pair(tokens, i) {
             // Do not split "or more" / "or less" / "or greater" / "or fewer"
             if tokens.get(i + 1).is_some_and(|n| {

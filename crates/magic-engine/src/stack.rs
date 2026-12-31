@@ -369,8 +369,9 @@ pub(crate) fn copy_gone_spell(
 
 fn copy_spell(state: &mut GameState, id: StackItemId, of: LeftStack, controller: PlayerId) {
     let mut rare = of.rare;
-    // It wasn't cast, so no mana was spent on it: converge finds none.
+    // It wasn't cast, from anywhere, so no mana was spent on it: converge finds none.
     if let Some(r) = &mut rare {
+        r.cast_from_zone = None;
         r.paid_mana_colors = magic_ir::ColorMask::empty();
         r.mana_spent_count = 0;
         r.mana_spent_counts = [0; 6];

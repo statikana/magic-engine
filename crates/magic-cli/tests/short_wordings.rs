@@ -307,3 +307,20 @@ fn a_smaller_hand() {
     t.main(3);
     assert_eq!(t.hand(THEM), keeps);
 }
+
+/// Either of the two, not both of what's on either side of the "or".
+#[test]
+fn a_card_thats_one_or_the_other() {
+    let text = "Exile target card that's an instant or sorcery from your graveyard.";
+    let cards = [
+        card("t_exile", "Test Exile", "{0}", "Sorcery", text),
+        card("t_fast", "Test Fast", "{0}", "Instant", "You gain 1 life."),
+        bear(),
+    ];
+    let mut t = Table::new(&cards, &[&["t_exile", "t_fast", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_fast", vec![]);
+    let fast = t.in_graveyard(ME, "t_fast").unwrap();
+    t.play(ME, "t_exile", vec![object(fast)]);
+    assert!(t.in_graveyard(ME, "t_fast").is_none());
+}

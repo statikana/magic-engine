@@ -265,3 +265,21 @@ fn a_copy_of_a_bestowed_spell() {
     assert_eq!(t.size(bear), (8, 8));
     assert_eq!(t.attached_to(the_token(&t)), Some(bear));
 }
+
+/// CR 707.10: a copy of a spell wasn't cast, so not from anywhere either.
+#[test]
+fn a_copied_spell_wasnt_cast_from_your_hand() {
+    let hand = "If this spell was cast from your hand, you gain 3 life.";
+    let copy = "Copy target instant or sorcery spell.";
+    let cards = [
+        free("t_hand", "Sorcery", hand),
+        free("t_copy", "Instant", copy),
+    ];
+    let mut t = Table::new(&cards, &[&["t_hand", "t_copy"], &["t_hand"]]);
+    t.main(1);
+    let before = t.life(ME);
+    t.cast(ME, "t_hand", vec![]);
+    let spell = *t.drv.session.state().stack().last().unwrap();
+    t.play(ME, "t_copy", vec![table::object(spell)]);
+    assert_eq!(t.life(ME), before + 3);
+}

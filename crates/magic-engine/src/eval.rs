@@ -3942,10 +3942,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::NotSpellControllerTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            let spell_ctrl = child_ctx
-                .stack_item
-                .map_or(child_ctx.controller, |s| s.controller);
-            state.active_player() != spell_ctrl
+            // While its cost is worked out, it's whoever casts it.
+            let spell_ctrl = child_ctx.stack_item.map(|s| s.controller);
+            let spell_ctrl = spell_ctrl.or(child_ctx.event_player);
+            state.active_player() != spell_ctrl.unwrap_or(child_ctx.controller)
         }
         Condition::NotEventPlayerTurn => {
             child_ctx.board.record_read(DirtyMask::TURN_HISTORY);

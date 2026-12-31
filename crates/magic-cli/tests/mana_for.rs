@@ -219,3 +219,25 @@ fn without_a_color_there_is_no_mana() {
         assert_eq!(floating(&t), [0; 6], "{text}");
     }
 }
+
+/// What can only be spent on something is kept like other mana, also into the next turn.
+#[test]
+fn restricted_mana_is_kept_too() {
+    let rock = rock("{T}: Add {G}. Spend this mana only to cast artifact spells.");
+    let keep = "Players don't lose unspent mana as steps and phases end.";
+    let keep = card("t_keep", "Test Keep", "{0}", "Enchantment", keep);
+    let hand = ["t_rock", "t_keep"];
+    let cards = [rock, keep];
+    for kept in [true, false] {
+        let mut t = Table::new(&cards, &[&hand, &["t_rock"]]);
+        t.main(1);
+        t.play(ME, "t_rock", vec![]);
+        if kept {
+            t.play(ME, "t_keep", vec![]);
+        }
+        let it = t.on_table(ME, "t_rock").unwrap();
+        assert!(tap(&mut t, it));
+        t.main(2);
+        assert_eq!(floating(&t), [0, 0, 0, 0, u32::from(kept), 0]);
+    }
+}

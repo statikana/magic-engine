@@ -933,8 +933,12 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                             if !zone_ok {
                                 continue;
                             }
+                            let by_caster = EvalContext {
+                                event_player: Some(caster),
+                                ..src_ctx
+                            };
                             if let Some(cond) = st.static_def.condition.as_deref()
-                                && !evaluate_condition(state, cond, &src_ctx)
+                                && !evaluate_condition(state, cond, &by_caster)
                             {
                                 continue;
                             }

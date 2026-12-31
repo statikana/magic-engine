@@ -4880,28 +4880,40 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
         }
 
         if let Some(ext_ro) = p.mana_ext() {
-            let has_expired_buckets = ext_ro
-                .restricted_mana
-                .iter()
-                .any(|b| !(b.retain_until_eot && b.colors.iter().any(|&v| v > 0)));
+            let goes = |b: &RestrictedManaBucket, i: usize| {
+                let color = ColorMask::from_mana_color(ALL_MANA_COLORS[i]);
+                !b.retain_until_eot && b.colors[i] > 0 && !combined_retain.contains(color)
+            };
+            let some_go = |b: &RestrictedManaBucket| {
+                b.colors.iter().all(|&n| n == 0) || (0..6).any(|i| goes(b, i))
+            };
+            let some_go = ext_ro.restricted_mana.iter().any(some_go);
             let ext_needs_clamp = need_ext_sync
                 && (0..6).any(|i| {
                     ext_ro.retained_mana_counts[i] > p.mana_pool[i]
                         || ext_ro.snow_mana_pool[i] > p.mana_pool[i]
                 });
-            if has_expired_buckets || ext_needs_clamp {
+            if some_go || ext_needs_clamp {
                 let pool_after = p.mana_pool;
                 let ext = p.mana_ext_mut();
                 for i in 0..6 {
                     ext.retained_mana_counts[i] = ext.retained_mana_counts[i].min(pool_after[i]);
                     ext.snow_mana_pool[i] = ext.snow_mana_pool[i].min(pool_after[i]);
                 }
-                let before_buckets = ext.restricted_mana.len();
-                ext.restricted_mana
-                    .retain(|b| b.retain_until_eot && b.colors.iter().any(|&v| v > 0));
-                if ext.restricted_mana.len() != before_buckets {
-                    changed = true;
+                // CR 106.6: what it can be spent on stays with it, also when it becomes colorless.
+                for b in &mut ext.restricted_mana {
+                    for i in 0..6 {
+                        if goes(b, i) {
+                            let n = std::mem::take(&mut b.colors[i]);
+                            if let Some(to) = convert_to {
+                                b.colors[color_to_index(to)] += n;
+                            }
+                        }
+                    }
                 }
+                ext.restricted_mana
+                    .retain(|b| b.colors.iter().any(|&v| v > 0));
+                changed |= some_go;
                 p.prune_mana_ext_if_default();
             }
         }
@@ -4912,34 +4924,23 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
     }
 }
 
+/// The turn ends: so does "until end of turn, you don't lose this mana". What a permanent keeps is
+/// still there in the next turn.
 pub fn clear_mana_pools_at_cleanup(state: &mut GameState) {
-    let player_count = state.players().len();
-    let mut changed = false;
-    for seat in 0..player_count {
-        if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
-            if p.mana_pool != [0; 6] {
-                p.mana_pool = [0; 6];
-                changed = true;
+    for seat in 0..state.players().len() {
+        if let Some(p) = state.player_mut(PlayerId(seat as u8))
+            && p.mana_ext().is_some()
+        {
+            let m = p.mana_ext_mut();
+            m.retained_mana_counts = [0; 6];
+            m.unemptied_mana_colors_this_turn = ColorMask::empty();
+            for b in &mut m.restricted_mana {
+                b.retain_until_eot = false;
             }
-            if let Some(ext) = p.mana_ext()
-                && (ext.snow_mana_pool != [0; 6]
-                    || ext.retained_mana_counts != [0; 6]
-                    || !ext.restricted_mana.is_empty()
-                    || !ext.unemptied_mana_colors_this_turn.is_empty())
-            {
-                let m = p.mana_ext_mut();
-                m.snow_mana_pool = [0; 6];
-                m.retained_mana_counts = [0; 6];
-                m.restricted_mana.clear();
-                m.unemptied_mana_colors_this_turn = ColorMask::empty();
-                p.prune_mana_ext_if_default();
-                changed = true;
-            }
+            p.prune_mana_ext_if_default();
         }
     }
-    if changed {
-        state.mark_dirty(DirtyMask::PLAYER_STATE);
-    }
+    empty_mana_pools_for_step(state);
 }
 
 #[allow(dead_code)]
