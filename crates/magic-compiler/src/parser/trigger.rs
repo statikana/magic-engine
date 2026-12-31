@@ -10387,83 +10387,7 @@ fn parse_trigger_condition_core(
     if low == "if you chose a creature other than ~ as your ring-bearer" {
         return Some(Condition::ChoseOtherRingBearer);
     }
-    if let Some((paid, kind)) = [
-        (
-            "if its surge cost was paid",
-            (true, NamedAltCostKind::Surge),
-        ),
-        (
-            "if the surge cost was paid",
-            (true, NamedAltCostKind::Surge),
-        ),
-        (
-            "if its prowl cost was paid",
-            (true, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if the prowl cost was paid",
-            (true, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if its spectacle cost was paid",
-            (true, NamedAltCostKind::Spectacle),
-        ),
-        (
-            "if the spectacle cost was paid",
-            (true, NamedAltCostKind::Spectacle),
-        ),
-        (
-            "if its surge cost wasn't paid",
-            (false, NamedAltCostKind::Surge),
-        ),
-        (
-            "if its surge cost was not paid",
-            (false, NamedAltCostKind::Surge),
-        ),
-        (
-            "if the surge cost wasn't paid",
-            (false, NamedAltCostKind::Surge),
-        ),
-        (
-            "if the surge cost was not paid",
-            (false, NamedAltCostKind::Surge),
-        ),
-        (
-            "if its prowl cost wasn't paid",
-            (false, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if its prowl cost was not paid",
-            (false, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if the prowl cost wasn't paid",
-            (false, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if the prowl cost was not paid",
-            (false, NamedAltCostKind::Prowl),
-        ),
-        (
-            "if its spectacle cost wasn't paid",
-            (false, NamedAltCostKind::Spectacle),
-        ),
-        (
-            "if its spectacle cost was not paid",
-            (false, NamedAltCostKind::Spectacle),
-        ),
-        (
-            "if the spectacle cost wasn't paid",
-            (false, NamedAltCostKind::Spectacle),
-        ),
-        (
-            "if the spectacle cost was not paid",
-            (false, NamedAltCostKind::Spectacle),
-        ),
-    ]
-    .iter()
-    .find_map(|(pat, res)| (low == *pat).then_some(*res))
-    {
+    if let Some((paid, kind)) = named_price_paid(&low) {
         let base = Condition::PaidNamedAltCost { kind };
         return Some(if paid {
             base
@@ -12418,4 +12342,34 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
     }
 
     None
+}
+
+/// "If its prowl cost was paid", "if they were cast using web-slinging".
+fn named_price_paid(low: &str) -> Option<(bool, NamedAltCostKind)> {
+    let kind = |name: &str| {
+        Some(match name {
+            "surge" => NamedAltCostKind::Surge,
+            "prowl" => NamedAltCostKind::Prowl,
+            "spectacle" => NamedAltCostKind::Spectacle,
+            "freerunning" => NamedAltCostKind::Freerunning,
+            "web-slinging" => NamedAltCostKind::WebSlinging,
+            "mayhem" => NamedAltCostKind::Mayhem,
+            _ => return None,
+        })
+    };
+    let low = low.strip_prefix("if ")?;
+    let using = ["it was ", "they were ", "~ was "];
+    if let Some(rest) = using.iter().find_map(|w| low.strip_prefix(w)) {
+        return Some((true, kind(rest.strip_prefix("cast using ")?)?));
+    }
+    let low = ["its ", "the ", "~'s "]
+        .iter()
+        .find_map(|w| low.strip_prefix(w))?;
+    let (name, rest) = low.split_once(" cost ")?;
+    let paid = match rest {
+        "was paid" => true,
+        "wasn't paid" | "was not paid" => false,
+        _ => return None,
+    };
+    Some((paid, kind(name)?))
 }

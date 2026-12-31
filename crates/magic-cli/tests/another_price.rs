@@ -1,4 +1,5 @@
-//! Keywords that are another price for the spell: dash, warp and surge.
+//! Keywords that are another price for the spell: dash, warp, surge, spectacle, prowl, freerunning,
+//! web-slinging, mayhem and retrace.
 
 #[path = "table/mod.rs"]
 mod table;
@@ -270,4 +271,181 @@ fn void_knows_what_was_warped() {
     cast_last_way(&mut t, card);
     t.play(ME, "t_void", vec![]);
     assert_eq!(t.life(ME), life + 2);
+}
+
+/// CR 702.137a: "if an opponent lost life this turn".
+#[test]
+fn spectacle_after_they_lost_life() {
+    let it = dear(
+        "t_it",
+        "Creature — Orc",
+        "Spectacle {0}\nWhen this creature enters, if its spectacle cost was paid, you gain 3 life.",
+    );
+    let me = free("t_me", "Sorcery", "You lose 1 life.");
+    let them = free("t_them", "Sorcery", "Each opponent loses 1 life.");
+    let hand: &[&str] = &["t_it", "t_me", "t_them"];
+    let mut t = Table::new(&[it, me, them, bear()], &[hand, &["t_bear"]]);
+    t.main(1);
+    let card = t.in_hand(ME, "t_it");
+    t.play(ME, "t_me", vec![]);
+    let life = t.life(ME);
+    assert!(ways(&t, card).is_empty(), "nobody else lost any");
+    t.play(ME, "t_them", vec![]);
+    cast_last_way(&mut t, card);
+    assert_eq!(t.life(ME), life + 3);
+}
+
+/// Attacks with it in turn 3, and gets to the second main phase.
+fn hits(t: &mut Table, id: &str) {
+    t.main(1);
+    t.play(ME, id, vec![]);
+    t.main(3);
+    let it = t.on_table(ME, id).unwrap();
+    t.attack(&[it]);
+    t.drv.advance_to(3, GamePhase::Main2, 64);
+}
+
+fn small(id: &str, type_line: &str) -> RawCardInput {
+    let mut it = free(id, type_line, "");
+    it.power = Some("1".into());
+    it.toughness = Some("1".into());
+    it
+}
+
+/// CR 702.76a: the creature shares a type with the spell, also when it's gone by now.
+#[test]
+fn prowl_after_a_rogue_hit() {
+    let it = dear(
+        "t_it",
+        "Kindred Sorcery — Rogue",
+        "Prowl {0}\nYou gain 1 life. If this spell's prowl cost was paid, you gain 5 life.",
+    );
+    let cards = [
+        it,
+        small("t_rogue", "Creature — Human Rogue"),
+        small("t_orc", "Creature — Orc"),
+        kill(),
+        bear(),
+    ];
+    for (who, may) in [("t_rogue", true), ("t_orc", false)] {
+        let mut t = Table::new(&cards, &[&["t_it", who, "t_kill"], &["t_bear"]]);
+        hits(&mut t, who);
+        let creature = t.on_table(ME, who).unwrap();
+        t.play(ME, "t_kill", vec![object(creature)]);
+        let card = t.in_hand(ME, "t_it");
+        assert_eq!(!ways(&t, card).is_empty(), may, "{who}");
+        if may {
+            let life = t.life(ME);
+            cast_last_way(&mut t, card);
+            assert_eq!(t.life(ME), life + 6);
+        }
+        t.main(5);
+        if !may {
+            assert!(ways(&t, card).is_empty());
+        }
+    }
+}
+
+/// CR 702.173a
+#[test]
+fn freerunning_after_an_assassin_hit() {
+    let it = dear("t_it", "Sorcery", "Freerunning {0}\nYou gain 1 life.");
+    let cards = [
+        it,
+        small("t_assassin", "Creature — Human Assassin"),
+        small("t_orc", "Creature — Orc"),
+        bear(),
+    ];
+    for (who, may) in [("t_assassin", true), ("t_orc", false)] {
+        let mut t = Table::new(&cards, &[&["t_it", who], &["t_bear"]]);
+        hits(&mut t, who);
+        let card = t.in_hand(ME, "t_it");
+        assert_eq!(!ways(&t, card).is_empty(), may, "{who}");
+    }
+}
+
+/// CR 702.188a: a tapped creature goes back as part of the price.
+#[test]
+fn web_slinging_returns_a_tapped_creature() {
+    let it = dear(
+        "t_it",
+        "Creature — Orc",
+        "Web-slinging {0}\nWhen this creature enters, if it was cast using web-slinging, you gain 3 life.",
+    );
+    let tap = free("t_tap", "Instant", "Tap target creature.");
+    let hand: &[&str] = &["t_it", "t_tap", "t_bear"];
+    let mut t = Table::new(&[it, tap, bear()], &[hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    let card = t.in_hand(ME, "t_it");
+    assert!(ways(&t, card).is_empty(), "it isn't tapped");
+    t.play(ME, "t_tap", vec![object(bear)]);
+    let life = t.life(ME);
+    cast_last_way(&mut t, card);
+    assert_eq!(t.life(ME), life + 3);
+    assert!(t.on_table(ME, "t_bear").is_none());
+    t.in_hand(ME, "t_bear");
+}
+
+/// CR 702.187a: from the graveyard, in the turn it was discarded.
+#[test]
+fn mayhem_in_the_turn_it_was_discarded() {
+    let it = dear(
+        "t_it",
+        "Sorcery",
+        "Mayhem {0}\nYou gain 1 life. If this spell's mayhem cost was paid, you gain 5 life.",
+    );
+    let out = free("t_out", "Sorcery", "Discard your hand.");
+    let hand: &[&str] = &["t_it", "t_it", "t_out"];
+    let mut t = Table::new(&[it, out, bear()], &[hand, &["t_bear"]]);
+    t.main(1);
+    let card = t.in_hand(ME, "t_it");
+    assert!(ways(&t, card).is_empty(), "not from hand");
+    t.play(ME, "t_out", vec![]);
+    let there = t.in_graveyard(ME, "t_it").expect("discarded");
+    let life = t.life(ME);
+    cast_last_way(&mut t, there);
+    assert_eq!(t.life(ME), life + 6);
+    let other = t.in_graveyard(ME, "t_it").unwrap();
+    t.main(3);
+    assert!(ways(&t, other).is_empty(), "that turn is over");
+}
+
+/// CR 702.81a: again and again, for a land card each time.
+#[test]
+fn retrace_for_a_land_card() {
+    let it = free("t_it", "Sorcery", "You gain 1 life.\nRetrace");
+    let land = card("t_land", "Test Land", "", "Land", "{T}: Add {G}.");
+    let hand: &[&str] = &["t_it", "t_land", "t_land"];
+    let mut t = Table::new(&[it, land, bear()], &[hand, &["t_bear"]]);
+    t.main(1);
+    let life = t.life(ME);
+    t.play(ME, "t_it", vec![]);
+    let hand = t.hand(ME);
+    let mut times = 0;
+    while let Some(there) = t
+        .in_graveyard(ME, "t_it")
+        .filter(|&c| !ways(&t, c).is_empty())
+    {
+        cast_last_way(&mut t, there);
+        times += 1;
+        assert_eq!(t.life(ME), life + 1 + times);
+        assert_eq!(t.hand(ME), hand - times as usize, "a card each time");
+    }
+    assert!(times >= 2);
+    let state = t.drv.session.state();
+    let land = |id: &ObjectId| {
+        let def = t.db.get(state.object(*id).unwrap().card_def).unwrap();
+        let types = def.faces[0].characteristics.types;
+        types.contains(magic_ir::CardTypeMask::LAND)
+    };
+    let left = state
+        .player(ME)
+        .unwrap()
+        .hand
+        .iter()
+        .filter(|id| land(id))
+        .count();
+    assert_eq!(left, 0, "as long as there are land cards");
 }

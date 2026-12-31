@@ -5292,8 +5292,11 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .record_read(DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY);
             let paid = match kind {
                 NamedAltCostKind::Surge => AltCastKind::Surge,
-                // Nobody can cast them for that yet.
-                NamedAltCostKind::Prowl | NamedAltCostKind::Spectacle => return false,
+                NamedAltCostKind::Spectacle => AltCastKind::Spectacle,
+                NamedAltCostKind::Prowl => AltCastKind::Prowl,
+                NamedAltCostKind::Freerunning => AltCastKind::Freerunning,
+                NamedAltCostKind::WebSlinging => AltCastKind::WebSlinging,
+                NamedAltCostKind::Mayhem => AltCastKind::Mayhem,
             };
             // The item on the stack is the spell, or an ability of what it became.
             let spell = child_ctx.stack_item.map(|s| s.choices.alt_cast_kind);

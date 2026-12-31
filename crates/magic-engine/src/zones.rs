@@ -321,6 +321,14 @@ pub fn move_object_raw(
     {
         rare.commander_sba_declined_gen = None;
     }
+    if opts.is_discard {
+        let turn = state.turn_number();
+        if let Some(rare) = state.rare_or_default(id) {
+            rare.discarded_in = Some(turn);
+        }
+    } else if let Some(rare) = state.rare_mut(id) {
+        rare.discarded_in = None;
+    }
 
     state.remove_rare_if_default(id);
 

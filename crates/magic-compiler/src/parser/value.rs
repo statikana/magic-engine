@@ -2516,6 +2516,10 @@ fn parse_leaf_condition(
             Some(NamedAltCostKind::Surge)
         } else if c.eat_ci("spectacle") {
             Some(NamedAltCostKind::Spectacle)
+        } else if c.eat_ci("freerunning") {
+            Some(NamedAltCostKind::Freerunning)
+        } else if c.eat_ci("mayhem") {
+            Some(NamedAltCostKind::Mayhem)
         } else {
             None
         }?;

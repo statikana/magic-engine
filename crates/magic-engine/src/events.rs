@@ -422,6 +422,28 @@ pub struct SpellCast {
     pub warped: bool,
 }
 
+/// What dealt combat damage to a player, as it was then: prowl and freerunning ask (CR 702.76a,
+/// 702.173a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HitPlayer {
+    pub by: PlayerId,
+    pub commander: bool,
+    pub subtypes: SmallVec<[magic_ir::SubtypeId; 4]>,
+    pub all_creature_types: bool,
+}
+
+impl HitPlayer {
+    fn of(state: &GameState, source: ObjectId, by: PlayerId) -> Option<Self> {
+        let was = crate::picture::remembered(state, source)?;
+        Some(Self {
+            by,
+            commander: was.is_commander,
+            subtypes: was.subtypes.clone(),
+            all_creature_types: was.has_all_creature_types,
+        })
+    }
+}
+
 impl SpellCast {
     fn of(state: &GameState, who: PlayerId, id: ObjectId) -> Option<Self> {
         let spell = state.object(id)?;
@@ -469,6 +491,8 @@ pub struct TurnEventHistory {
     /// What entered the battlefield, and under whose control.
     pub entered_this_turn: Vec<Entered>,
     pub nonland_left_this_turn: bool,
+    #[serde(default)]
+    pub hit_players_in_combat: Vec<HitPlayer>,
     pub spells_cast_last_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub cards_discarded_this_turn: SmallVec<[(PlayerId, u16); 4]>,
     pub tokens_created_this_turn: SmallVec<[(PlayerId, u16); 4]>,
@@ -590,6 +614,7 @@ impl TurnEventHistory {
         self.spells_this_turn.clear();
         self.entered_this_turn.clear();
         self.nonland_left_this_turn = false;
+        self.hit_players_in_combat.clear();
         self.cards_discarded_this_turn.clear();
         self.tokens_created_this_turn.clear();
         self.sacrificed_this_turn.clear();
@@ -1229,10 +1254,10 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
         }
         AtomicEventKind::DamageDealt {
             source,
+            source_controller,
             target,
             amount,
             is_combat,
-            ..
         } => {
             if let Some(dealt) = source.and_then(|s| state.rare_or_default(s)) {
                 dealt.has_dealt_damage = true;
@@ -1249,7 +1274,12 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                     rare.dealt_damage_exile_sources.push(src);
                 }
             }
+            let hit = matches!(target, TargetRef::Player { .. }) && *is_combat && *amount > 0;
+            let hit = source
+                .filter(|_| hit)
+                .and_then(|s| HitPlayer::of(state, s, *source_controller));
             let th = state.turn_history_mut();
+            th.hit_players_in_combat.extend(hit);
             match *target {
                 TargetRef::Object { id: victim } => {
                     if let Some(src) = *source

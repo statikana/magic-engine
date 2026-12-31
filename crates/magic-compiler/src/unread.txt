@@ -251,8 +251,6 @@ MoveCounterSpec.from_any_permanents
 MoveCounterSpec.one_or_more
 MoveCounterSpec.put_or_remove_kind
 MoveCounterSpec.up_to
-NamedAltCostKind::prowl
-NamedAltCostKind::spectacle
 ObjectPredicate::assimilatedWithSelf
 ObjectPredicate::controllerDealtCombatDamageBySelfThisTurn
 ObjectPredicate::dealtDamageByAttachedThisTurn
