@@ -1,0 +1,304 @@
+//! Keywords that are played from the sentence they stand for, with what the sentence can't say.
+
+#[path = "table/mod.rs"]
+mod table;
+
+use magic_compiler::RawCardInput;
+use magic_engine::{
+    Action, AttackTarget, ChoiceAnswer, DecisionState, ObjectId, PlayerId, TargetRef,
+};
+use magic_ir::{GamePhase, Zone};
+use table::*;
+
+fn spell(id: &str, text: &str) -> RawCardInput {
+    let name = format!("Test {}", &id[2..]);
+    card(id, &name, "{0}", "Sorcery", text)
+}
+
+fn instant(id: &str, text: &str) -> RawCardInput {
+    RawCardInput {
+        type_line: "Instant".into(),
+        ..spell(id, text)
+    }
+}
+
+fn being(id: &str, size: &str, text: &str) -> RawCardInput {
+    creature(id, &format!("Test {}", &id[2..]), size, text)
+}
+
+fn yes(value: bool) -> ChoiceAnswer {
+    ChoiceAnswer::YesNo { value }
+}
+
+fn times(value: i32) -> ChoiceAnswer {
+    ChoiceAnswer::PickNumber { value }
+}
+
+fn picks(id: ObjectId) -> ChoiceAnswer {
+    ChoiceAnswer::PickObject { id }
+}
+
+fn at(id: PlayerId) -> TargetRef {
+    TargetRef::Player { id }
+}
+
+/// Casts it with these answers to what's asked, and these targets, and leaves it on the stack.
+fn cast(t: &mut Table, who: PlayerId, id: &str, says: &[ChoiceAnswer], aims: &[TargetRef]) {
+    let begin = Action::BeginCast {
+        object: t.in_hand(who, id),
+        option_id: 0,
+        from_zone: Zone::Hand,
+    };
+    t.drv.step(who, begin).unwrap();
+    let (mut says, mut aims) = (says.iter(), aims.iter());
+    for _ in 0..40 {
+        let legal = t.drv.session.legal_actions(who);
+        let action = match t.drv.decision() {
+            DecisionState::Priority => {
+                assert!(says.next().is_none(), "something wasn't asked");
+                return;
+            }
+            // What it's paid with is whatever comes first.
+            DecisionState::Prompt { .. } => {
+                match says.next() {
+                    Some(answer) => t.say(answer.clone()),
+                    None => {
+                        t.pick();
+                    }
+                }
+                continue;
+            }
+            _ if legal
+                .iter()
+                .any(|a| matches!(a, Action::SelectTarget { .. })) =>
+            {
+                let target = *aims.next().expect("another target");
+                Action::SelectTarget { target }
+            }
+            _ => {
+                let skip = |a: &&Action| !matches!(a, Action::CancelCast | Action::Concede);
+                legal.iter().find(skip).unwrap().clone()
+            }
+        };
+        t.drv.step(who, action).unwrap();
+    }
+    panic!("it's never cast: {:?}", t.drv.decision());
+}
+
+/// To the upkeep of this turn, with what triggers there resolving until something is asked.
+fn upkeep(t: &mut Table, turn: u32) {
+    t.drv.advance_to(turn, GamePhase::Upkeep, 64);
+    t.settle();
+}
+
+fn has(t: &Table, id: ObjectId, keyword: &str) -> bool {
+    let board = t.drv.session.state().evaluate_board();
+    let keyword = t.db.keyword_id(keyword).unwrap();
+    board.get(id).unwrap().keywords.contains(&keyword)
+}
+
+fn asked(t: &Table) -> bool {
+    matches!(t.drv.decision(), DecisionState::Prompt { .. })
+}
+
+fn hits(t: &mut Table, turn: u32, with: &[ObjectId]) {
+    t.main(turn);
+    t.attack(with);
+}
+
+/// Everybody blocks nothing, and combat damage is dealt.
+fn unblocked(t: &mut Table) {
+    let phase = |t: &Table| t.drv.session.state().phase();
+    while phase(t) != GamePhase::Main2 {
+        match t.drv.decision() {
+            DecisionState::DeclareBlockers => {
+                let who = t.drv.session.current_actor().unwrap();
+                t.drv.step(who, Action::ConfirmBlockers).unwrap();
+            }
+            DecisionState::Priority => {
+                t.drv.pass_priority();
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+// ---- Storm, gravestorm, demonstrate ----
+
+/// CR 702.40a: a copy for each spell cast before it, whoever cast it, and none for one cast in response.
+#[test]
+fn storm_counts_what_was_cast_before_it() {
+    let storm = spell("t_storm", "You gain 1 life.\nStorm");
+    let reply = instant("t_reply", "You gain 1 life.");
+    let hand = ["t_storm", "t_reply"];
+    let mut t = Table::new(&[storm, reply], &[&hand, &["t_reply"]]);
+    t.main(1);
+    t.play(ME, "t_reply", vec![]);
+    t.cast(ME, "t_reply", vec![]);
+    t.drv.pass_priority();
+    t.cast(THEM, "t_reply", vec![]);
+    t.settle();
+    t.cast(ME, "t_storm", vec![]);
+    t.drv.pass_priority();
+    t.cast(THEM, "t_reply", vec![]);
+    t.settle();
+    // Two replies, the storm and three copies.
+    assert_eq!((t.life(ME), t.life(THEM)), (26, 22));
+}
+
+/// CR 707.10c: each copy can go somewhere else, or where the first one goes.
+#[test]
+fn a_copy_gets_its_own_target() {
+    let storm = spell("t_storm", "Test storm deals 1 damage to any target.\nStorm");
+    let other = spell("t_other", "You gain 1 life.");
+    let hand = ["t_storm", "t_other"];
+    let mut t = Table::new(&[storm, other], &[&hand, &["t_other"], &["t_other"]]);
+    t.main(1);
+    t.play(ME, "t_other", vec![]);
+    t.play(ME, "t_other", vec![]);
+    t.cast(ME, "t_storm", vec![at(THEM)]);
+    t.settle();
+    let DecisionState::Prompt { .. } = t.drv.decision() else {
+        panic!("a target for the first copy")
+    };
+    // Two copies: one at the third player, the other stays.
+    let there_are = t.drv.session.legal_actions(ME).len();
+    assert!(there_are >= 3, "three players: {there_are}");
+    let players = [THEM, ME, THIRD];
+    let third = players.iter().position(|p| *p == THIRD).unwrap() as u16;
+    t.say(ChoiceAnswer::PickMode { index: third });
+    t.say(ChoiceAnswer::PickMode { index: 0 });
+    t.settle();
+    assert_eq!([ME, THEM, THIRD].map(|p| t.life(p)), [22, 18, 19]);
+}
+
+/// The copies come even when the spell itself was countered (CR 608.2h).
+#[test]
+fn a_countered_spell_still_storms() {
+    let storm = spell("t_storm", "You gain 1 life.\nStorm");
+    let other = spell("t_other", "You gain 1 life.");
+    let no = instant("t_no", "Counter target sorcery spell.");
+    let hand = ["t_storm", "t_other"];
+    let mut t = Table::new(&[storm, other, no], &[&hand, &["t_no"]]);
+    t.main(1);
+    t.play(ME, "t_other", vec![]);
+    t.cast(ME, "t_storm", vec![]);
+    let it = t.drv.session.state().stack()[0];
+    t.drv.pass_priority();
+    t.cast(THEM, "t_no", vec![object(it)]);
+    t.settle();
+    assert_eq!(t.life(ME), 22);
+}
+
+/// The last one cast counts the other too.
+#[test]
+fn storm_from_something_else() {
+    let gives = card(
+        "t_gives",
+        "Test Giver",
+        "{0}",
+        "Enchantment",
+        "Instant and sorcery spells you cast have storm.",
+    );
+    let other = spell("t_other", "You gain 1 life.");
+    let hand = ["t_gives", "t_other"];
+    let mut t = Table::new(&[gives, other], &[&hand, &["t_other"]]);
+    t.main(1);
+    t.play(ME, "t_gives", vec![]);
+    t.play(ME, "t_other", vec![]);
+    assert_eq!(t.life(ME), 22);
+}
+
+/// CR 702.69a: tokens and other permanents count, a card discarded doesn't.
+#[test]
+fn gravestorm() {
+    let storm = spell("t_storm", "You gain 1 life.\nGravestorm");
+    let toss = spell("t_toss", "Discard a card.");
+    let hand = ["t_storm", "t_bear", "t_kill", "t_toss"];
+    let mut t = Table::new(&[storm, toss, bear(), kill()], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.play(ME, "t_storm", vec![]);
+    assert_eq!(t.life(ME), 22);
+}
+
+fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
+    while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+        t.drv.pass_priority();
+    }
+    for &(attacker, id) in who {
+        let target = AttackTarget::Player { id };
+        let assign = Action::AssignAttacker { attacker, target };
+        t.drv.step(ME, assign).unwrap();
+    }
+    t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+}
+
+/// CR 707.10f: a copy of a creature spell becomes a token.
+#[test]
+fn a_creature_with_storm() {
+    let it = being("t_it", "2", "Storm");
+    let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!((t.count(ME, "t_it"), t.tokens(ME)), (2, 1));
+}
+
+/// Each of two copies that are made one after the other.
+#[test]
+fn new_targets_for_both_copies() {
+    let text = "When you cast this spell, copy it if you control a creature, then copy it if you control \
+                an artifact. You may choose new targets for the copies.\nTest it deals 1 damage to any \
+                target.";
+    let it = spell("t_it", text);
+    let hand = ["t_it", "t_bear", "t_mana"];
+    let mut t = Table::new(&[it, bear(), mana()], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_mana", vec![]);
+    t.cast(ME, "t_it", vec![at(THEM)]);
+    t.settle();
+    for _ in 0..2 {
+        t.say(ChoiceAnswer::PickMode { index: 0 });
+        t.settle();
+    }
+    assert_eq!(t.life(THEM), 17);
+}
+
+/// A copied ability goes somewhere else as well.
+#[test]
+fn a_copied_ability() {
+    let shoots = card(
+        "t_shoots",
+        "Test Gun",
+        "{0}",
+        "Artifact",
+        "{0}: This artifact deals 1 damage to any target.",
+    );
+    let copies = card(
+        "t_copies",
+        "Test Copier",
+        "{0}",
+        "Artifact",
+        "{0}: Copy target activated ability you control. You may choose new targets for the copy.",
+    );
+    let hand = ["t_shoots", "t_copies"];
+    let hands: [&[&str]; 3] = [&hand, &["t_shoots"], &["t_shoots"]];
+    let mut t = Table::new(&[shoots, copies], &hands);
+    t.main(1);
+    t.play(ME, "t_shoots", vec![]);
+    t.play(ME, "t_copies", vec![]);
+    let shoots = t.on_table(ME, "t_shoots").unwrap();
+    let copies = t.on_table(ME, "t_copies").unwrap();
+    t.activate(ME, shoots, &[at(THEM)]);
+    let ability = t.drv.session.state().stack_entries()[0].id;
+    t.activate(ME, copies, &[TargetRef::Stack { id: ability }]);
+    t.settle();
+    let index = 2;
+    t.say(ChoiceAnswer::PickMode { index });
+    t.settle();
+    assert_eq!([ME, THEM, THIRD].map(|p| t.life(p)), [20, 19, 19]);
+}
