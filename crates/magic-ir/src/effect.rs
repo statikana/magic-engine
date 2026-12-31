@@ -925,20 +925,8 @@ pub enum PlayerRuleKind {
     ExtraLandPlay,
     CannotLoseGame,
     Hexproof,
-    OpponentsCantCastThisTurn,
-    CantCastSpellsThisTurn,
-    SpellsCantBeCounteredThisTurn,
     CastAsThoughFlashThisTurn,
-    NextSpellFlash,
-    NextSpellCantBeCountered,
     NoMaxHandSizeRestOfGame,
-    CantCastNoncreatureSpellsThisTurn,
-    CantCastInstantsOrSorceriesThisTurn,
-    CantActivateNonManaAbilitiesThisTurn,
-    CantCastAdditionalSpellsThisTurn,
-    CreatureSpellsCantBeCounteredThisTurn,
-    NextArtifactSpellGainsSunburst,
-    AllPlayersCantCastSpellsThisTurn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1463,16 +1451,10 @@ pub enum EffectOp {
         mana: SmallVec<[ManaColor; 2]>,
         to_tapping_player: bool,
     },
-    DelayedNextSpellCopy {
-        #[serde(default)]
-        types: CardTypeMask,
-        #[serde(default)]
-        not_types: CardTypeMask,
-        #[serde(default)]
-        colors: ColorMask,
-        copy_count: u16,
-        #[serde(default)]
-        may_choose_new_targets: bool,
+    /// These players have this rule for a while.
+    GiveRule {
+        rule: Box<crate::RuleMod>,
+        duration: Duration,
     },
     GrantPlayer {
         #[serde(default)]
@@ -1482,8 +1464,6 @@ pub enum EffectOp {
         #[serde(default)]
         extra_land_plays: Option<u16>,
         #[serde(default)]
-        next_spell_types: Option<(CardTypeMask, CardTypeMask)>,
-        #[serde(default)]
         spend_mana_as_any_color_top_of_library: bool,
         #[serde(default)]
         steal_opponent_entering_creatures_until_eot: bool,
@@ -1492,15 +1472,9 @@ pub enum EffectOp {
         #[serde(default)]
         attack_tax_until_your_next_turn: Option<u16>,
         #[serde(default)]
-        next_spell_cost_reduction_generic: Option<Box<Amount>>,
-        #[serde(default)]
-        next_creature_enters_with_plus_counters: Option<Box<Amount>>,
-        #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]
         flash_cast_condition: Option<Box<Condition>>,
-        #[serde(default)]
-        next_spell_cascade: Option<u8>,
         #[serde(default)]
         extra_loyalty_activations_this_turn: Option<u8>,
         #[serde(default)]

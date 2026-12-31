@@ -7898,6 +7898,7 @@ mod tests {
             chosen_card_name: None,
             chosen_card_type: None,
             linked_exile_names: SmallVec::new(),
+            spell: None,
         });
         assert!(has_all_off_battlefield_and_spells_colorless(
             &state, &work_ctx

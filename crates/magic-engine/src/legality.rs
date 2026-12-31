@@ -1365,6 +1365,14 @@ fn spell_has_flash_cached(
     }
     if let Some(ep) = cache.player(player) {
         let p_ctx = EvalContext::new(player).with_board(BoardView::Cached(cache));
+        let flash = |gets: &magic_ir::StaticBody| {
+            matches!(gets, magic_ir::StaticBody::RuleModifier { rule, .. }
+                if matches!(rule, RuleMod::CastAsThoughFlash { .. }))
+        };
+        let mut gets = ep.next_spell_gets(state, cache, object, player);
+        if gets.any(|(gets, _)| flash(gets)) {
+            return true;
+        }
         for rm in &ep.active_rule_mods {
             if let RuleMod::CastAsThoughFlash {
                 spells,
@@ -1855,33 +1863,23 @@ fn can_cast_spell_option_with_bound(
                         return None;
                     }
                 }
-                RuleMod::CantCastMatchingSpells { filter, from_zones }
-                    if (from_zones.is_empty()
-                        || from_zones.contains(ZoneMask::from_zone(opt.from_zone)))
-                        && filter
-                            .as_deref()
-                            .is_none_or(|f| matches_object_filter(state, object, f, &p_ctx)) =>
-                {
-                    return None;
+                RuleMod::CantCastMatchingSpells { filter, from_zones } => {
+                    let from = ZoneMask::from_zone(opt.from_zone);
+                    // "Spells of the chosen type": what that is, its source knows.
+                    let ctx = EvalContext {
+                        source: rm.source,
+                        ..p_ctx
+                    };
+                    let is =
+                        |f: &magic_ir::ObjectFilter| matches_object_filter(state, object, f, &ctx);
+                    if (from_zones.is_empty() || from_zones.contains(from))
+                        && filter.as_deref().is_none_or(is)
+                    {
+                        return None;
+                    }
                 }
                 _ => {}
             }
-        }
-    }
-
-    // Opponents' OpponentsCantCastDuringYourTurn locks
-    for other in state.players() {
-        if other.id == player || other.lost {
-            continue;
-        }
-        if state.active_player() == other.id
-            && let Some(o_ep) = cache.player(other.id)
-            && o_ep
-                .active_rule_mods
-                .iter()
-                .any(|rm| matches!(rm.rule, RuleMod::OpponentsCantCastDuringYourTurn { .. }))
-        {
-            return None;
         }
     }
 
@@ -2512,6 +2510,14 @@ pub(crate) fn can_activate_ability_cached<'a>(
     }
 
     if !act.is_mana && act.timing != Timing::Mana && crate::suspend::split_second(state, cache) {
+        return None;
+    }
+
+    let only_mana = |ep: &crate::layers::predicates::EvaluatedPlayerState| {
+        let mut rules = ep.active_rule_mods.iter();
+        rules.any(|rm| rm.rule == RuleMod::OnlyManaAbilities)
+    };
+    if !act.is_mana && act.timing != Timing::Mana && cache.player(player).is_some_and(only_mana) {
         return None;
     }
 

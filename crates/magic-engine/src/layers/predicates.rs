@@ -58,6 +58,9 @@ pub struct PlayerContinuousEffect {
     pub chosen_card_name: Option<String>,
     pub chosen_card_type: Option<CardTypeMask>,
     pub linked_exile_names: SmallVec<[String; 2]>,
+    /// [`RuleMod::NextSpell`]: which one that was.
+    #[serde(default)]
+    pub spell: Option<ObjectId>,
 }
 
 /// Origin category for a static effect in layer evaluation.
@@ -172,6 +175,7 @@ pub struct ActiveRuleModEntry {
     pub chosen_card_name: Option<String>,
     pub chosen_card_type: Option<CardTypeMask>,
     pub linked_exile_names: SmallVec<[String; 2]>,
+    pub spell: Option<ObjectId>,
 }
 
 /// Layer 613.11 evaluated player continuous rule state (`CR 613.10–613.11`).
@@ -1483,5 +1487,35 @@ fn zone_dirty_mask(zone: Zone) -> DirtyMask {
         Zone::Graveyard => DirtyMask::GRAVEYARDS,
         Zone::Exile => DirtyMask::EXILE,
         Zone::Hand | Zone::Library | Zone::Command => DirtyMask::PLAYER_STATE,
+    }
+}
+
+impl EvaluatedPlayerState {
+    /// What this player's next spell gets, if that's this one: "The next spell you cast this turn has
+    /// convoke". With whose rule it is.
+    pub(crate) fn next_spell_gets<'a>(
+        &'a self,
+        state: &'a crate::state::GameState,
+        cache: &'a crate::layers::LayerCache,
+        spell: ObjectId,
+        caster: PlayerId,
+    ) -> impl Iterator<Item = (&'a magic_ir::StaticBody, crate::eval::EvalContext<'a>)> + 'a {
+        self.active_rule_mods.iter().filter_map(move |rm| {
+            let RuleMod::NextSpell { spells, gets } = &rm.rule else {
+                return None;
+            };
+            let ctx = crate::eval::EvalContext {
+                source: rm.source,
+                zone_override: Some(magic_ir::Zone::Stack),
+                ..crate::eval::EvalContext::new(caster)
+                    .with_board(crate::eval::BoardView::Cached(cache))
+            };
+            let is = |f: &ObjectFilter| crate::matches_object_filter(state, spell, f, &ctx);
+            let it = match rm.spell {
+                Some(that) => that == spell,
+                None => spells.as_deref().is_none_or(is),
+            };
+            it.then_some((gets.as_ref(), ctx))
+        })
     }
 }

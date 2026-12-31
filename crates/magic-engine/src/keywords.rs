@@ -1248,6 +1248,20 @@ pub(crate) fn given_to_spells(
     let Some(p) = state.player(caster) else {
         return false;
     };
+    let named = |k: &KeywordId| {
+        let n = state.db().keyword_name(*k);
+        n.is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let next = cache.player(caster).is_some_and(|p| {
+        let mut gets = p.next_spell_gets(state, cache, spell, caster);
+        gets.any(|(gets, _)| match gets {
+            StaticBody::SpellGrantKeyword { keywords, .. } => keywords.iter().any(named),
+            _ => false,
+        })
+    });
+    if next {
+        return true;
+    }
     let there = |id: &&ObjectId| {
         let here = state.object(**id).is_some_and(|o| !o.is_phased_out());
         here && cache.get(**id).is_some_and(|e| !e.lost_all_abilities)
@@ -1267,10 +1281,6 @@ pub(crate) fn given_to_spells(
                 StaticBody::SpellGrantKeyword {
                     filter, keywords, ..
                 } => {
-                    let named = |k: &KeywordId| {
-                        let n = state.db().keyword_name(*k);
-                        n.is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    };
                     let when = st.static_def.condition.as_deref();
                     keywords.iter().any(named)
                         && when.is_none_or(|c| evaluate_condition(state, c, &own))

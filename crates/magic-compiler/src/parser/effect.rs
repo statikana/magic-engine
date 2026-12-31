@@ -1550,6 +1550,185 @@ fn parse_condition_str(
     None
 }
 
+/// "The next instant or sorcery spell you cast this turn has storm", "... costs {2} less to cast",
+/// "copy the next spell you cast this turn when you cast it".
+fn next_spell(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<'_>) -> bool {
+    let (copied, t) = match strip_prefix_ci(t, "copy the next ") {
+        Some(rest) => (true, rest),
+        None => match strip_prefix_ci(t, "the next ") {
+            Some(rest) => (false, rest),
+            None => return false,
+        },
+    };
+    let Some((kind, gets)) = super::static_def::split_once_ci(t, "spell you cast this turn ")
+    else {
+        return false;
+    };
+    let kind = kind.trim();
+    let when = {
+        let vowel = kind.starts_with(['a', 'e', 'i', 'o', 'u']);
+        let article = if vowel { "an" } else { "a" };
+        let spell = format!("{article} {kind} spell").replace("  ", " ");
+        format!("when you next cast {spell} this turn, ")
+    };
+    if copied {
+        return eq_ci(gets, "when you cast it")
+            && parse_delayed_trigger_sentence(&format!("{when}copy it"), span, ctx, state);
+    }
+    if let Some(name) = strip_prefix_ci(gets, "has ")
+        && let Some((says, finish)) = super::shorthand::once_cast(&name.to_ascii_lowercase())
+    {
+        let steps = state.steps.len();
+        if !parse_delayed_trigger_sentence(&format!("{when}{says}"), span, ctx, state) {
+            return false;
+        }
+        if let Some(EffectStep {
+            op:
+                EffectOp::DelayedTrigger {
+                    delayed: Some(later),
+                    ..
+                },
+            ..
+        }) = state.steps.get_mut(steps)
+        {
+            finish(&mut later.effect);
+        }
+        return true;
+    }
+    let spells = match kind {
+        "" => None,
+        _ => match super::locks::spells(&format!("{kind} spells"), ctx) {
+            Some(f) => Some(Box::new(f)),
+            None => return false,
+        },
+    };
+    let gets = if let Some(cost) = strip_prefix_ci(gets, "costs ") {
+        let Some((unit, per)) = super::static_def::split_once_ci(cost, " less to cast") else {
+            return false;
+        };
+        let unit = unit.trim().trim_start_matches('{').trim_end_matches('}');
+        let per = per.trim_start_matches(',').trim();
+        let (generic, per) = match (unit.parse::<u16>(), strip_prefix_ci(per, "where x is ")) {
+            (Ok(n), None) if per.is_empty() => (n, None),
+            (Ok(n), None) if starts_with_ci(per, "for each ") => (n, Some(per)),
+            (Err(_), Some(x)) if eq_ci(unit, "x") => (1, Some(x)),
+            _ => return false,
+        };
+        let per = match per {
+            None => None,
+            Some(what) => {
+                let what = strip_suffix_ci(what, " as this ability resolves").unwrap_or(what);
+                let amount = match what {
+                    "for each counter removed this way" => Some(Amount::CountersRemovedThisWay),
+                    _ => parse_amount_str(what, ctx, state),
+                };
+                match amount {
+                    Some(n) => Some(Box::new(n)),
+                    None => return false,
+                }
+            }
+        };
+        magic_ir::StaticBody::CostModifier {
+            affects: magic_ir::SpellOrAbilityFilter::Spell {
+                filter: Box::default(),
+                alt_cost_keyword: None,
+            },
+            delta: magic_ir::CostDelta {
+                mode: magic_ir::CostDeltaMode::Reduce,
+                generic,
+                per,
+                additional_costs: Vec::new(),
+                colored: SmallVec::new(),
+                hybrid_colored: SmallVec::new(),
+                colored_only: false,
+                min_total_mana: None,
+                max_reduction: None,
+                per_target_life: None,
+            },
+            who: PlayerFilter {
+                relation: PlayerRelation::You,
+            },
+            who_enchanted_player: false,
+            active_zones: ZoneMask::empty(),
+        }
+    } else {
+        let said = match gets {
+            "can't be countered" => "spells you control can't be countered".into(),
+            "can be cast as though it had flash" => {
+                "you may cast spells as though they had flash".into()
+            }
+            _ => match strip_prefix_ci(gets, "has ") {
+                Some(keyword) => format!("spells you cast have {keyword}"),
+                None => return false,
+            },
+        };
+        let all = super::static_def::parse_statics(&said, span.start, ctx);
+        match all.items.as_slice() {
+            [super::static_def::StaticItem::Static(def)]
+                if all.unparsed.is_empty() && def.condition.is_none() =>
+            {
+                def.body.clone()
+            }
+            _ => return false,
+        }
+    };
+    let gets = Box::new(gets);
+    let rule = magic_ir::RuleMod::NextSpell { spells, gets };
+    push_rule(rule, you_sel(), Duration::EndOfTurn, span, state);
+    true
+}
+
+/// "Until your next turn, you may cast sorcery spells as though they had flash".
+fn flash_for_a_while(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    if find_word_ci(t, "as though they had flash").is_none() {
+        return false;
+    }
+    let (first, rest) = parse_duration_prefix(t);
+    let (what, last) = parse_duration_suffix(t);
+    let said = t.replacen(" this turn as though", " as though", 1);
+    let (duration, what) = match (first, last) {
+        (Some(duration), _) => (duration, rest),
+        (_, Some(duration)) => (duration, what),
+        _ if said != t => (Duration::EndOfTurn, said.as_str()),
+        _ => return false,
+    };
+    if !starts_with_ci(what, "you may cast ") {
+        return false;
+    }
+    let all = super::static_def::parse_statics(what, span.start, ctx);
+    let [super::static_def::StaticItem::Static(def)] = all.items.as_slice() else {
+        return false;
+    };
+    let magic_ir::StaticBody::RuleModifier { rule, .. } = &def.body else {
+        return false;
+    };
+    if def.condition.is_some() {
+        return false;
+    }
+    push_rule(rule.clone(), you_sel(), duration, span, state);
+    true
+}
+
+/// These players have this rule for a while.
+fn push_rule(
+    rule: magic_ir::RuleMod,
+    who: Selector,
+    duration: Duration,
+    span: Span,
+    state: &mut ParserState<'_>,
+) {
+    let rule = Box::new(rule);
+    state.push_step(
+        make_step(EffectOp::GiveRule { rule, duration }, who, span),
+        false,
+    );
+}
+
 fn parse_duration_suffix(s: &str) -> (&str, Option<Duration>) {
     let t = trim_trailing_period(s);
     let suffixes: &[(&str, Duration)] = &[
@@ -1559,6 +1738,10 @@ fn parse_duration_suffix(s: &str) -> (&str, Option<Duration>) {
         ("until end of combat", Duration::UntilEndOfCombat),
         (
             "until end of your next turn",
+            Duration::UntilEndOfYourNextTurn,
+        ),
+        (
+            "until the end of your next turn",
             Duration::UntilEndOfYourNextTurn,
         ),
         (
@@ -5098,7 +5281,15 @@ fn parse_wave_condition_str(
     } else if body.eq_ignore_ascii_case("the gift was promised") {
         Some(Condition::GiftPromised)
     } else if body.eq_ignore_ascii_case("you haven't cast a spell this turn") {
-        Some(Condition::NoSpellCastThisTurn)
+        Some(Condition::Compare {
+            left: Box::new(Amount::SpellsCastThisTurnCount {
+                filter: None,
+                who: Some(SpellsCastWho::You),
+                before_it: false,
+            }),
+            op: magic_ir::CompareOp::Eq,
+            right: Box::new(Amount::Const { n: 0 }),
+        })
     } else if body.eq_ignore_ascii_case("you played a land this turn") {
         Some(Condition::PlayedLandThisTurn)
     } else if body.eq_ignore_ascii_case("you didn't draw cards this way") {
@@ -5751,6 +5942,9 @@ fn parse_core_imperative(
         };
         if !starts_with_word_ci(after, "you may cast") {
             continue;
+        }
+        if flash_for_a_while(trim_trailing_period(clause), span, ctx, state) {
+            return true;
         }
         let mark = state.mark(ctx);
         let until = match when {
@@ -6899,7 +7093,7 @@ fn parse_core_imperative_inner(
             }
         }
         "copy" => {
-            if parse_copy_imperative(t, span, ctx, state) {
+            if parse_copy_imperative(t, span, ctx, state) || next_spell(t, span, ctx, state) {
                 return true;
             }
         }
@@ -6918,6 +7112,9 @@ fn parse_core_imperative_inner(
             }
         }
         "the" => {
+            if next_spell(t, span, ctx, state) {
+                return true;
+            }
             if eq_ci(t, "the ring tempts you") {
                 state.push_step(make_step(EffectOp::TemptWithRing, you_sel(), span), false);
                 return true;
@@ -13861,7 +14058,16 @@ fn parse_copy_imperative(
             };
             (subj_raw[..pos].trim(), times)
         }
-        None => (subj_raw, Amount::Const { n: 1 }),
+        None => {
+            let times = |(suffix, n): &(&str, i32)| {
+                let what = strip_suffix_word_ci(subj_raw, suffix)?;
+                Some((what.trim(), Amount::Const { n: *n }))
+            };
+            let known = [("twice", 2), ("three times", 3), ("an additional time", 1)];
+            let x = strip_suffix_word_ci(subj_raw, "x times").map(|what| (what.trim(), Amount::X));
+            let said = known.iter().find_map(times).or(x);
+            said.unwrap_or((subj_raw, Amount::Const { n: 1 }))
+        }
     };
     if eq_ci(subj_raw, "that ability") || eq_ci(subj_raw, "that triggered ability") {
         state.push_step(
@@ -17417,37 +17623,18 @@ fn parse_what_a_player_does(
         );
         return true;
     }
-    if eq_ci(pred, "can't cast spells this turn") {
-        let gp_subj = match subj {
+    if starts_with_ci(pred, "can't cast ")
+        && !contains_word_ci(pred, "same name")
+        && let (what, Some(duration)) = parse_duration_suffix(pred)
+        && let Some(rule) = super::locks::cant_cast(what, ctx)
+    {
+        let who = match subj {
             Selector::Target { index } => Selector::PlayerRef {
                 player: PlayerRef::Target { index },
             },
             other => other,
         };
-        state.push_step(
-            make_step(
-                EffectOp::GrantPlayer {
-                    rules: vec![PlayerRuleKind::CantCastSpellsThisTurn],
-                    duration: Some(Duration::EndOfTurn),
-                    extra_land_plays: None,
-                    next_spell_types: None,
-                    spend_mana_as_any_color_top_of_library: false,
-                    steal_opponent_entering_creatures_until_eot: false,
-                    opponents_spells_cost_more_until_next_turn: None,
-                    attack_tax_until_your_next_turn: None,
-                    next_spell_cost_reduction_generic: None,
-                    next_creature_enters_with_plus_counters: None,
-                    double_tokens_this_turn: false,
-                    flash_cast_condition: None,
-                    next_spell_cascade: None,
-                    extra_loyalty_activations_this_turn: None,
-                    planar_action: None,
-                },
-                gp_subj,
-                span,
-            ),
-            false,
-        );
+        push_rule(rule, who, duration, span, state);
         return true;
     }
     if let Some(after_same) = strip_prefix_word_ci(pred, "can't cast spells with the same name as")
@@ -18291,19 +18478,7 @@ fn parse_prefixed_or_conditional_clause(
     // 2. Delayed trigger: "At the beginning of [the next|your next] [end step|upkeep], <effect>"
     //    or "<effect> at the beginning of [the|your] next [end step|upkeep]"
     //    or "Until end of turn, whenever ..." or "When that creature dies this turn, ..."
-    if !eq_ci(
-        t,
-        "when you next cast an instant or sorcery spell this turn, copy that spell",
-    ) && !eq_ci(
-        t,
-        "when you cast your next instant or sorcery spell this turn, copy it",
-    ) && !eq_ci(
-        t,
-        "when you next cast an artifact spell this turn, that spell gains sunburst",
-    ) && !eq_ci(
-        t,
-        "when you cast your next artifact spell this turn, that spell gains sunburst",
-    ) && (starts_with_word_ci(t, "at the beginning of")
+    if (starts_with_word_ci(t, "at the beginning of")
         || starts_with_word_ci(t, "whenever ")
         || starts_with_word_ci(t, "when ")
         || starts_with_word_ci(t, "until end of turn, whenever ")
@@ -18314,6 +18489,10 @@ fn parse_prefixed_or_conditional_clause(
         || strip_suffix_word_ci(t, "at the end of that combat").is_some())
         && parse_delayed_trigger_sentence(t, span, ctx, state)
     {
+        return true;
+    }
+
+    if flash_for_a_while(t, span, ctx, state) {
         return true;
     }
 
@@ -19669,7 +19848,7 @@ fn parse_delayed_trigger_sentence(
         // Without "this turn" it waits as long as it takes (CR 603.7b).
         let when = split_at_top_level_comma(trig_text).map_or(trig_text, |(hdr, _)| hdr);
         if dur_inline.is_none() && !contains_word_ci(when, "this turn") {
-            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::NextThisTurn);
+            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::Next);
         }
         if trig.filter.object == Some(TriggerSubject::SelfObj) {
             trig.filter.object = None;
@@ -22645,31 +22824,6 @@ fn parse_wave10_11_sentence(
         }
     }
 
-    // 12. DelayedNextSpellCopy (*Double Vision*, *Swarm Intelligence*, *Teach by Example*)
-    if eq_ci(
-        t,
-        "when you next cast an instant or sorcery spell this turn, copy that spell",
-    ) || eq_ci(
-        t,
-        "when you cast your next instant or sorcery spell this turn, copy it",
-    ) {
-        state.push_step(
-            make_step(
-                EffectOp::DelayedNextSpellCopy {
-                    types: CardTypeMask::INSTANT | CardTypeMask::SORCERY,
-                    not_types: CardTypeMask::empty(),
-                    colors: ColorMask::empty(),
-                    copy_count: 1,
-                    may_choose_new_targets: true,
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
     // 13. DelayedTapManaTrigger (*Bubbling Muck*, *High Tide*, *Heartbeat of Spring*)
     if eq_ci(
         t,
@@ -23010,19 +23164,24 @@ fn parse_wave10_11_sentence(
         || eq_ci(t, "you may choose new targets for it")
     {
         for prev in state.steps.iter_mut().rev().take(2) {
-            match prev.op {
-                EffectOp::CopySpell {
-                    ref mut may_choose_new_targets,
+            // "When you next cast a spell this turn, copy it. You may choose new targets for the copy."
+            let prev = match &mut prev.op {
+                EffectOp::DelayedTrigger {
+                    delayed: Some(later),
                     ..
-                }
-                | EffectOp::DelayedNextSpellCopy {
-                    ref mut may_choose_new_targets,
-                    ..
-                } => {
-                    *may_choose_new_targets = true;
-                    return true;
-                }
-                _ => {}
+                } if later.trigger.event == EventKind::Cast => later.effect.last_mut(),
+                _ => Some(prev),
+            };
+            let Some(prev) = prev else {
+                continue;
+            };
+            if let EffectOp::CopySpell {
+                may_choose_new_targets,
+                ..
+            } = &mut prev.op
+            {
+                *may_choose_new_targets = true;
+                return true;
             }
         }
     }
@@ -24104,6 +24263,38 @@ fn parse_extra_precon_ops(
             return true;
         }
 
+        if flash_for_a_while(t, span, ctx, state) {
+            return true;
+        }
+        let (first, rest) = parse_duration_prefix(t);
+        let (rest, last) = match first {
+            Some(_) => (rest, None),
+            None => parse_duration_suffix(t),
+        };
+        if let Some(duration) = first.or(last)
+            && let Some((who, what)) = super::locks::who(rest)
+            && let Some(rule) = super::locks::cant_cast(what, ctx)
+        {
+            push_rule(
+                rule,
+                Selector::Player { filter: who },
+                duration,
+                span,
+                state,
+            );
+            return true;
+        }
+        // "Spells you cast this turn can't be countered", "spells you control can't be countered this turn".
+        let said = t.replacen(" this turn can't be", " can't be", 1);
+        let duration = last.or((said != t).then_some(Duration::EndOfTurn));
+        let what = if last.is_some() { rest } else { said.as_str() };
+        if let Some(duration) = duration
+            && let Some(rule) = super::locks::cant_be_countered(what, ctx)
+        {
+            push_rule(rule, you_sel(), duration, span, state);
+            return true;
+        }
+
         // 8. GrantPlayer common spell/turn rules
         let gp_rule = if eq_ci(t, "you may play an additional land this turn") {
             Some((vec![PlayerRuleKind::ExtraLandPlay], None, Some(1u16)))
@@ -24158,69 +24349,10 @@ fn parse_extra_precon_ops(
                 Some(Duration::UntilYourNextTurn),
                 None,
             ))
-        } else if eq_ci(t, "spells you cast this turn can't be countered") {
-            Some((
-                vec![PlayerRuleKind::SpellsCantBeCounteredThisTurn],
-                Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(t, "your opponents can't cast spells this turn") {
-            Some((
-                vec![PlayerRuleKind::OpponentsCantCastThisTurn],
-                Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(t, "players can't cast spells this turn")
-            || eq_ci(t, "each player can't cast spells this turn")
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::AllPlayersCantCastSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Player {
-                        filter: PlayerFilter {
-                            relation: PlayerRelation::EachPlayer,
-                        },
-                    },
-                    span,
-                ),
-                false,
-            );
-            return true;
         } else if eq_ci(t, "damage can't be prevented this turn") {
             Some((
                 vec![PlayerRuleKind::DamageCantBePrevented],
                 Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(
-            t,
-            "the next artifact spell you cast this turn gains sunburst",
-        ) || eq_ci(
-            t,
-            "when you next cast an artifact spell this turn, that spell gains sunburst",
-        ) || eq_ci(
-            t,
-            "when you cast your next artifact spell this turn, that spell gains sunburst",
-        ) {
-            Some((
-                vec![PlayerRuleKind::NextArtifactSpellGainsSunburst],
-                None,
                 None,
             ))
         } else if eq_ci(
@@ -24243,57 +24375,16 @@ fn parse_extra_precon_ops(
                         rules,
                         duration,
                         extra_land_plays,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
                     you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
-        if eq_ci(t, "your opponents can't cast noncreature spells this turn")
-            || eq_ci(t, "players can't cast noncreature spells this turn")
-        {
-            let rel = if starts_with_ci(t, "players") {
-                PlayerRelation::EachPlayer
-            } else {
-                PlayerRelation::EachOpponent
-            };
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CantCastNoncreatureSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Player {
-                        filter: PlayerFilter { relation: rel },
-                    },
                     span,
                 ),
                 false,
@@ -24315,32 +24406,22 @@ fn parse_extra_precon_ops(
                 max: 1,
                 ..default_target_spec()
             });
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![
-                            PlayerRuleKind::CantCastInstantsOrSorceriesThisTurn,
-                            PlayerRuleKind::CantActivateNonManaAbilitiesThisTurn,
-                        ],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Target { index: tidx },
-                    span,
-                ),
-                false,
+            let who = Selector::PlayerRef {
+                player: PlayerRef::Target { index: tidx },
+            };
+            let filter = Some(Box::new(ObjectFilter {
+                types_any: CardTypeMask::INSTANT | CardTypeMask::SORCERY,
+                ..Default::default()
+            }));
+            let from_zones = ZoneMask::empty();
+            let spells = magic_ir::RuleMod::CantCastMatchingSpells { filter, from_zones };
+            push_rule(spells, who.clone(), Duration::EndOfTurn, span, state);
+            push_rule(
+                magic_ir::RuleMod::OnlyManaAbilities,
+                who,
+                Duration::EndOfTurn,
+                span,
+                state,
             );
             return true;
         }
@@ -24358,16 +24439,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: true,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24398,56 +24475,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: Some((noncreature_only, n)),
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
-        if let Some(after_with) = strip_prefix_ci(
-            t,
-            "when you next cast a creature spell this turn, that creature enters with ",
-        ) && let Some(cnt_s) = strip_suffix_ci(after_with, " additional +1/+1 counters on it")
-            .or_else(|| strip_suffix_ci(after_with, " additional +1/+1 counter on it"))
-            && let Some(n) = if eq_ci(cnt_s.trim(), "an") || eq_ci(cnt_s.trim(), "a") {
-                Some(1)
-            } else {
-                parse_small_number(cnt_s.trim())
-            }
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: Vec::new(),
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: Some(Box::new(Amount::Const {
-                            n,
-                        })),
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24500,34 +24533,6 @@ fn parse_extra_precon_ops(
             return true;
         }
 
-        if eq_ci(t, "creature spells you cast this turn can't be countered") {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CreatureSpellsCantBeCounteredThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
         if eq_ci(
             t,
             "until end of turn, if one or more tokens would be created under your control, twice that many of those tokens are created instead",
@@ -24541,16 +24546,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: true,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24578,16 +24579,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: Some(n),
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24637,16 +24634,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: Some(Box::new(cond)),
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24656,57 +24649,6 @@ fn parse_extra_precon_ops(
                 false,
             );
             return true;
-        }
-
-        if let Some(after_cost) = strip_prefix_word_ci(t, "the next spell you cast this turn costs")
-            && let Some(fe_pos) = find_word_ci(after_cost, " less to cast for each ")
-        {
-            let pip_s = after_cost[..fe_pos].trim();
-            let fe_raw = after_cost[fe_pos + " less to cast for each ".len()..].trim();
-            let unit = pip_s
-                .strip_prefix('{')
-                .and_then(|r| r.strip_suffix('}'))
-                .and_then(|r| r.parse::<i32>().ok());
-            let cnt_amt = if eq_ci(fe_raw, "counter removed this way") {
-                Some(Amount::CountersRemovedThisWay)
-            } else {
-                parse_amount_str(&format!("for each {fe_raw}"), ctx, state)
-            };
-            if let (Some(u), Some(a)) = (unit, cnt_amt) {
-                let final_amt = if u == 1 {
-                    a
-                } else {
-                    Amount::Mul {
-                        factor: u,
-                        of: Box::new(a),
-                    }
-                };
-                state.push_step(
-                    make_step(
-                        EffectOp::GrantPlayer {
-                            rules: Vec::new(),
-                            duration: None,
-                            extra_land_plays: None,
-                            next_spell_types: None,
-                            spend_mana_as_any_color_top_of_library: false,
-                            steal_opponent_entering_creatures_until_eot: false,
-                            opponents_spells_cost_more_until_next_turn: None,
-                            attack_tax_until_your_next_turn: None,
-                            next_spell_cost_reduction_generic: Some(Box::new(final_amt)),
-                            next_creature_enters_with_plus_counters: None,
-                            double_tokens_this_turn: false,
-                            flash_cast_condition: None,
-                            next_spell_cascade: None,
-                            extra_loyalty_activations_this_turn: None,
-                            planar_action: None,
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
         }
     }
 
@@ -24725,16 +24667,12 @@ fn parse_extra_precon_ops(
                         rules: vec![PlayerRuleKind::Hexproof],
                         duration: eff_dur,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -27156,30 +27094,19 @@ fn parse_sentences_into(
             "if you do, you can't cast additional spells this turn",
         ) || eq_ci(s_clean_choose, "you can't cast additional spells this turn")
         {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CantCastAdditionalSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    sent.span,
-                ),
-                false,
-            );
+            let rule = magic_ir::RuleMod::CantCastMatchingSpells {
+                filter: None,
+                from_zones: ZoneMask::empty(),
+            };
+            let cast = starts_with_ci(s_clean_choose, "if you do")
+                .then(|| state.steps.len().checked_sub(1))
+                .flatten();
+            push_rule(rule, you_sel(), Duration::EndOfTurn, sent.span, state);
+            if let (Some(at), Some(step)) = (cast, state.steps.last_mut()) {
+                step.gate = Some(StepGate::IfPrecedingAccepted {
+                    step_index: at as u16,
+                });
+            }
             sent_idx += 1;
             continue;
         }

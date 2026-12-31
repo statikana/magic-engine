@@ -7,6 +7,7 @@ mod fuse;
 mod giver;
 pub mod it;
 pub mod keyword;
+mod locks;
 mod put_right;
 pub(crate) mod shorthand;
 pub mod static_def;

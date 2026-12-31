@@ -262,6 +262,7 @@ pub struct PendingTrigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DelayedExpiry {
     OneShot,
+    OnceThisTurn,
     ThisTurn,
     UntilYourNextTurn {
         creator: PlayerId,
@@ -4493,8 +4494,14 @@ fn record_pending_trigger(
         };
     }
     // "At the beginning of your next upkeep" is over once it has been, like any other one-shot.
-    if let (Some(did), Some(DelayedExpiry::OneShot | DelayedExpiry::NextUpkeep { .. })) =
-        (cand.delayed_id, cand.delayed_expiry)
+    let once = matches!(
+        cand.delayed_expiry,
+        Some(
+            DelayedExpiry::OneShot | DelayedExpiry::OnceThisTurn | DelayedExpiry::NextUpkeep { .. }
+        )
+    );
+    if once
+        && let Some(did) = cand.delayed_id
         && let Some(pos) = state.delayed_triggers().iter().position(|d| d.id == did)
     {
         state.delayed_triggers_mut().remove(pos);
@@ -5655,7 +5662,7 @@ pub fn clear_turn_trigger_flags_only(state: &mut GameState) {
     state.batch_triggered_keys_mut().clear();
 
     state.delayed_triggers_mut().retain(|dt| match dt.expiry {
-        DelayedExpiry::ThisTurn => false,
+        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn => false,
         DelayedExpiry::UntilYourNextTurn {
             creator,
             created_turn,

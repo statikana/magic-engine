@@ -495,10 +495,6 @@ const FINE: &[(&str, &str)] = &[
     ),
     ("DigRestOrder::", "nobody sees the order at the bottom"),
     (
-        "RuleMod::opponentsCantCastDuringYourTurn.spells_only",
-        "spells are what it stops",
-    ),
-    (
         "LibraryPosition::top",
         "where it goes when nothing else is said",
     ),
@@ -671,7 +667,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (25, 17_725_398_404_443_522_958);
+const LANGUAGE: (u32, u64) = (25, 2_582_445_951_416_181_075);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

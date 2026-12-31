@@ -85,6 +85,8 @@ pub enum PhaseTurnFilter {
 #[serde(rename_all = "camelCase")]
 pub enum SpellDelayedDuration {
     NextThisTurn,
+    /// The next time, whenever that is.
+    Next,
     ThisTurn,
     NextUpkeep,
     UntilYourNextTurn,

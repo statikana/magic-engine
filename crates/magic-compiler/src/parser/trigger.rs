@@ -4800,8 +4800,15 @@ fn player_event(
     }
 
     if rel == PlayerRelation::You
-        && let Some(spell_raw) =
-            strip_prefix_word_ci(rest, "next cast").and_then(|r| strip_suffix_ws_ci(r, "this turn"))
+        && let Some(spell) = strip_prefix_word_ci(rest, "next cast")
+            .map(str::to_string)
+            .or_else(|| {
+                Some(format!(
+                    "a {}",
+                    strip_prefix_word_ci(rest, "cast your next")?
+                ))
+            })
+        && let Some(spell_raw) = strip_suffix_ws_ci(&spell, "this turn")
         && let Some(obj) = spell_filter(spell_raw, ctx)
         && matches!(obj, TriggerSubject::Filter { .. })
     {

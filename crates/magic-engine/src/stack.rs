@@ -1452,6 +1452,34 @@ fn is_stack_item_uncounterable(state: &GameState, entry: &StackEntry) -> bool {
     }
     let ctx =
         EvalContext::for_source(entry.controller, object).with_board(BoardView::Cached(cache));
+    let owner = cache.player(entry.controller);
+    let next = owner.is_some_and(|p| {
+        let mut gets = p.next_spell_gets(state, cache, object, entry.controller);
+        let safe = |gets: &magic_ir::StaticBody| {
+            matches!(gets, magic_ir::StaticBody::RuleModifier { rule, .. }
+                if matches!(rule, magic_ir::RuleMod::SpellsCantBeCountered { .. }))
+        };
+        gets.any(|(gets, _)| safe(gets))
+    });
+    if next {
+        return true;
+    }
+    let rules = owner.map(|p| &p.active_rule_mods);
+    let safe = |rm: &crate::layers::predicates::ActiveRuleModEntry| match &rm.rule {
+        magic_ir::RuleMod::SpellsCantBeCountered { filter } => {
+            let ctx = EvalContext {
+                source: rm.source,
+                ..ctx
+            };
+            let is =
+                |f: &magic_ir::ObjectFilter| crate::matches_object_filter(state, object, f, &ctx);
+            filter.as_deref().is_none_or(is)
+        }
+        _ => false,
+    };
+    if rules.into_iter().flatten().any(safe) {
+        return true;
+    }
     active_abilities_for_object(state, object, &ctx)
         .iter()
         .any(|ab| {

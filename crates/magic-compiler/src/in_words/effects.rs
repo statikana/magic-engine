@@ -562,6 +562,9 @@ impl Words<'_> {
                 format!("{who}: {}{when}", what.join(" and "))
                     + &extra("rules duration extra_land_plays")
             }
+            EffectOp::GiveRule { rule, duration } => {
+                format!("{who}: {}{}", self.rule(rule), until(Some(*duration)))
+            }
             EffectOp::Fight { with, .. } => {
                 format!("{it} fights {}", self.selector(with)) + &extra("with")
             }

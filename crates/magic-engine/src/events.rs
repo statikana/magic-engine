@@ -1212,6 +1212,7 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             ..
         } => {
             if !*is_copy {
+                state.next_spell_is(*player, *object);
                 let spell = SpellCast::of(state, *player, *object);
                 let th = state.turn_history_mut();
                 th.spells_this_turn.extend(spell);

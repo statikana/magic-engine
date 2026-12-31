@@ -1009,6 +1009,27 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         }
     }
 
+    if let Some(p) = cache.player(caster) {
+        for (gets, ctx) in p.next_spell_gets(state, cache, object, caster) {
+            match gets {
+                StaticBody::CostModifier { delta, .. } => {
+                    acc.push_delta(state, delta, &ctx, chosen_targets);
+                }
+                StaticBody::SpellGrantKeyword { keywords, .. } => {
+                    for name in keywords.iter().filter_map(|k| state.db().keyword_name(*k)) {
+                        match name.to_ascii_lowercase().as_str() {
+                            "convoke" => allows_convoke = true,
+                            "improvise" => allows_improvise = true,
+                            "delve" => allows_delve = true,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     if let Some(xv) = x_value
         && additional_mana.x_count > 0
     {

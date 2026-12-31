@@ -359,7 +359,7 @@ fn test_precon_static_restrictions_and_modifiers() {
     assert!(says(|b| matches!(
         b,
         StaticBody::RuleModifier {
-            rule: RuleMod::OpponentsCantCastDuringYourTurn { .. },
+            rule: RuleMod::CantCastMatchingSpells { .. },
             ..
         }
     )));
@@ -1424,10 +1424,7 @@ fn test_m3_wave2b_batch1_and_2() {
     assert_eq!(c_trig.targets[0].kind, magic_ir::TargetKind::ObjectOrPlayer);
     assert!(matches!(
         &c_trig.effect[1].op,
-        EffectOp::GrantPlayer {
-            next_spell_cost_reduction_generic: Some(_),
-            ..
-        }
+        EffectOp::GiveRule { rule, .. } if matches!(**rule, magic_ir::RuleMod::NextSpell { .. })
     ));
 
     // 4. Eventide's Shadow: "draw cards and lose life equal to the number of counters removed this way"

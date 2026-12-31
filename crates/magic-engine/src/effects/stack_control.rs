@@ -17,8 +17,8 @@ use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::Payment;
 use crate::stack::NewTargets;
 use crate::state::{
-    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, GameState, NONE_OBJECT_ID,
-    PlayableFromExileState, StackEntryKind, TOKEN_CARD_DEF_ID,
+    ControlFlowFrame, DirtyMask, GameState, NONE_OBJECT_ID, PlayableFromExileState, StackEntryKind,
+    TOKEN_CARD_DEF_ID,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
@@ -207,6 +207,7 @@ pub(crate) fn exec_cast_name_lock(
         chosen_card_name: chosen_name,
         chosen_card_type: None,
         linked_exile_names: SmallVec::new(),
+        spell: None,
     });
     Ok(StepExecOutcome::Done)
 }
@@ -507,7 +508,8 @@ pub(crate) fn exec_delayed_trigger(
                 {
                     DelayedExpiry::OneShot
                 }
-                Some(magic_ir::SpellDelayedDuration::NextThisTurn) => DelayedExpiry::OneShot,
+                Some(magic_ir::SpellDelayedDuration::Next) => DelayedExpiry::OneShot,
+                Some(magic_ir::SpellDelayedDuration::NextThisTurn) => DelayedExpiry::OnceThisTurn,
                 Some(magic_ir::SpellDelayedDuration::ThisTurn) => DelayedExpiry::ThisTurn,
                 Some(magic_ir::SpellDelayedDuration::NextUpkeep) => DelayedExpiry::NextUpkeep {
                     target_player: ctrl,
@@ -690,33 +692,61 @@ pub(crate) fn exec_delayed_tap_mana_trigger(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_delayed_next_spell_copy(
+/// "Your opponents can't cast spells this turn."
+pub(crate) fn exec_give_rule(
     state: &mut GameState,
     step: &EffectStep,
-    types: CardTypeMask,
-    not_types: CardTypeMask,
-    colors: ColorMask,
-    copy_count: u16,
-) -> Result<StepExecOutcome, Stop> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let filter = ObjectFilter {
-        types_any: types,
-        types_none: not_types,
-        colors_any: colors,
-        ..Default::default()
-    };
-    let expires_turn = state.turn_number();
-    rare_turn_state_mut(state)
-        .pending_delayed_next_spell_copies
-        .push(DelayedSpellCopyGrant {
-            controller: ctrl,
-            source: src,
-            count: copy_count,
-            filter: Some(filter),
+    rule: &RuleMod,
+    duration: Duration,
+) -> StepExecOutcome {
+    let players = resolve_target_players(state, step);
+    let source = vm_source(state);
+    let mut rule = rule.clone();
+    // "Costs {X} less, where X is the number of Wizards you control": as this resolves.
+    if let RuleMod::NextSpell { gets, .. } = &mut rule
+        && let magic_ir::StaticBody::CostModifier { delta, .. } = gets.as_mut()
+        && let Some(per) = &mut delta.per
+    {
+        let n = super::vm::amount_about(state, per, None);
+        **per = magic_ir::Amount::Const { n };
+    }
+    give_rule(state, source, &players, &rule, duration);
+    StepExecOutcome::Done
+}
+
+/// "Until your next turn" is about whoever gives the rule, not about those who have it.
+fn give_rule(
+    state: &mut GameState,
+    source: Option<ObjectId>,
+    players: &[PlayerId],
+    rule: &RuleMod,
+    duration: Duration,
+) {
+    let giver = vm_controller(state);
+    let (expires_turn, expires_on_player) =
+        crate::state::compute_timed_expiry(state, duration, giver);
+    let chosen = source.and_then(|s| state.rare(s)?.chosen_card_name.clone());
+    for &controller in players {
+        let id = allocate_continuous_effect_id(state);
+        let timestamp = state.allocate_timestamp();
+        state.add_player_continuous_effect(PlayerContinuousEffect {
+            id,
+            source,
+            controller,
+            who: PlayerFilter {
+                relation: PlayerRelation::You,
+            },
+            rule: rule.clone(),
+            duration,
+            timestamp,
             expires_turn,
+            expires_on_player,
+            chosen_card_name: chosen.clone(),
+            chosen_card_type: None,
+            linked_exile_names: SmallVec::new(),
+            spell: None,
         });
-    Ok(StepExecOutcome::Done)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,9 +807,6 @@ pub(crate) fn exec_grant_player(
                     PlayerRuleKind::LifeTotalCantChange => Some(RuleMod::LifeTotalCantChange),
                     PlayerRuleKind::CannotLoseGame => Some(RuleMod::CantLose),
                     PlayerRuleKind::Hexproof => Some(RuleMod::PlayerHexproof),
-                    PlayerRuleKind::OpponentsCantCastThisTurn => {
-                        Some(RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true })
-                    }
                     PlayerRuleKind::CastAsThoughFlashThisTurn => Some(RuleMod::CastAsThoughFlash {
                         spells: None,
                         self_only: false,
@@ -788,29 +815,8 @@ pub(crate) fn exec_grant_player(
                     }),
                     _ => None,
                 };
-                if let Some(rule_mod) = rm {
-                    for &pid in &players {
-                        let id = allocate_continuous_effect_id(state);
-                        let ts = state.allocate_timestamp();
-                        let (expires_turn, expires_on_player) =
-                            crate::state::compute_timed_expiry(state, dur, pid);
-                        state.add_player_continuous_effect(PlayerContinuousEffect {
-                            id,
-                            source: src,
-                            controller: pid,
-                            who: PlayerFilter {
-                                relation: PlayerRelation::You,
-                            },
-                            rule: rule_mod.clone(),
-                            duration: dur,
-                            timestamp: ts,
-                            expires_turn,
-                            expires_on_player,
-                            chosen_card_name: None,
-                            chosen_card_type: None,
-                            linked_exile_names: SmallVec::new(),
-                        });
-                    }
+                if let Some(rule) = rm {
+                    give_rule(state, src, &players, &rule, dur);
                 }
             }
         }

@@ -147,8 +147,10 @@ graveyard [from anywhere] exile it instead
 graveyard [from anywhere instead] exile it with
 into [an] opponent's graveyard
 double that [damage instead]
+triple that [damage instead]
 twice that much [damage instead]
 double that [damage to that permanent or player instead]
+triple that [damage to that permanent or player instead]
 double that [damage to that player or permanent instead]
 plus N [to that permanent or player instead]
 twice that [much life instead]

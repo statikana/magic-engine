@@ -322,6 +322,7 @@ fn accumulate_rule_mod_dirty_reads(rule: &RuleMod, acc: &mut DirtyMask) {
     match rule {
         RuleMod::FilteredSpellCapPerTurn { filter, .. }
         | RuleMod::CantCastMatchingSpells { filter, .. }
+        | RuleMod::SpellsCantBeCountered { filter }
         | RuleMod::LegendRuleExempt { filter }
         | RuleMod::UntapStepCap { filter, .. } => {
             if let Some(f) = filter {
@@ -358,6 +359,9 @@ fn accumulate_rule_mod_dirty_reads(rule: &RuleMod, acc: &mut DirtyMask) {
                 *acc |= dirty_mask_for_filter(filter);
             }
         }
+        RuleMod::NextSpell {
+            spells: Some(f), ..
+        } => *acc |= dirty_mask_for_filter(f),
         RuleMod::CantCastChosenName | RuleMod::PlayerProtectionFromChosenCardType => {
             *acc |= DirtyMask::DESIGNATIONS;
         }
@@ -692,6 +696,7 @@ struct RuleEffectEntry<'a> {
     chosen_card_name: Option<String>,
     chosen_card_type: Option<CardTypeMask>,
     linked_exile_names: SmallVec<[String; 2]>,
+    spell: Option<ObjectId>,
 }
 
 fn apply_rule_mod(
@@ -771,7 +776,9 @@ fn apply_rule_mod(
         | RuleMod::BlockTax { .. }
         | RuleMod::SearchControl { .. }
         | RuleMod::SpendManaAsAnyColor { .. }
-        | RuleMod::OpponentsCantCastDuringYourTurn { .. }
+        | RuleMod::SpellsCantBeCountered { .. }
+        | RuleMod::OnlyManaAbilities
+        | RuleMod::NextSpell { .. }
         | RuleMod::CantCastChosenName
         | RuleMod::CantCastSameNameAsLinkedExile
         | RuleMod::CantCastMatchingSpells { .. }
@@ -789,6 +796,7 @@ fn apply_rule_mod(
             chosen_card_name: entry.chosen_card_name.clone(),
             chosen_card_type: entry.chosen_card_type,
             linked_exile_names: entry.linked_exile_names.clone(),
+            spell: entry.spell,
         });
     }
 }
@@ -2025,6 +2033,7 @@ pub(crate) fn compute_layer_cache_inner(
                     chosen_card_name: rare.and_then(|r| r.chosen_card_name.clone()),
                     chosen_card_type: rare.and_then(|r| r.chosen_card_type),
                     linked_exile_names: linked_names,
+                    spell: None,
                 });
                 r_order += 1;
             }
@@ -2050,6 +2059,7 @@ pub(crate) fn compute_layer_cache_inner(
                 chosen_card_name: None,
                 chosen_card_type: None,
                 linked_exile_names: SmallVec::new(),
+                spell: None,
             });
             r_order += 1;
         }
@@ -2068,6 +2078,7 @@ pub(crate) fn compute_layer_cache_inner(
                 chosen_card_name: pe.chosen_card_name.clone(),
                 chosen_card_type: pe.chosen_card_type,
                 linked_exile_names: pe.linked_exile_names.clone(),
+                spell: pe.spell,
             });
             r_order += 1;
         }

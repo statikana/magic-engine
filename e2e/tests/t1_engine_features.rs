@@ -3137,7 +3137,6 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     spec: DrawScaleSpec {
                         factor: Some(2),
                         delta: None,
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: false,
@@ -3172,7 +3171,6 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     spec: DrawScaleSpec {
                         factor: None,
                         delta: Some(2),
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: true,

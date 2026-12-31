@@ -1311,12 +1311,15 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
             .types(CardTypeMask::ENCHANTMENT)
             .static_ability(StaticDef {
                 body: StaticBody::RuleModifier {
-                    rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
+                    rule: RuleMod::CantCastMatchingSpells {
+                        filter: None,
+                        from_zones: ZoneMask::empty(),
+                    },
                     who: PlayerFilter {
-                        relation: PlayerRelation::You,
+                        relation: PlayerRelation::EachOpponent,
                     },
                 },
-                condition: None,
+                condition: Some(Box::new(magic_ir::Condition::IsYourTurn)),
             });
     });
     let sorc_draw = b.add_synth_draw_sorcery("synth_sorc_1012", "Synth DrawOne", "{0}", 1);
@@ -1383,7 +1386,7 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
         drv.resolve_all_stack(8);
     }
 
-    // Now P1 casts OpponentsCantCastDuringYourTurn & OneSpellPerTurn -> CR 101.2 "can't" overrides Flash!
+    // Now P1 casts the lock & OneSpellPerTurn -> CR 101.2 "can't" overrides Flash!
     if let Some(sil_h) = drv.find_hand_object(PlayerId(1), opp_silence) {
         drv.macro_step(
             PlayerId(1),
@@ -1413,7 +1416,7 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
             );
             assert!(
                 matches!(err, Err(EngineError::IllegalAction(_))),
-                "CR 101.2: OpponentsCantCastDuringYourTurn must beat CastAsThoughFlash"
+                "CR 101.2: \"can't\" beats CastAsThoughFlash"
             );
         }
     }

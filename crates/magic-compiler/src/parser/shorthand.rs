@@ -98,6 +98,19 @@ fn when_cast(name: &str) -> Option<&'static str> {
     })
 }
 
+/// "The next spell you cast this turn has cascade": what happens when it's cast, and the rest of it.
+#[allow(clippy::type_complexity)]
+pub(super) fn once_cast(name: &str) -> Option<(&'static str, Box<dyn Fn(&mut Vec<EffectStep>)>)> {
+    let says = when_cast(name).filter(|_| name != "demonstrate")?;
+    let cascades = name == "cascade";
+    let finish = move |steps: &mut Vec<EffectStep>| {
+        if cascades {
+            *steps = vec![cascade(Ref::EventObject)];
+        }
+    };
+    Some((says, Box::new(finish)))
+}
+
 /// The rest of [`when_cast`], where a sentence can't say it.
 fn finish_cast(name: &str, spell: Ref, t: &mut TriggeredAbility) {
     match name {

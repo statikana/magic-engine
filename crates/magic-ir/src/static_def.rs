@@ -280,9 +280,18 @@ pub enum RuleMod {
         #[serde(default)]
         source_filter: Option<Box<ObjectFilter>>,
     },
-    OpponentsCantCastDuringYourTurn {
+    /// This player's spells can't be countered: those that match, or all of them.
+    SpellsCantBeCountered {
         #[serde(default)]
-        spells_only: bool,
+        filter: Option<Box<ObjectFilter>>,
+    },
+    OnlyManaAbilities,
+    /// "The next creature spell you cast this turn has convoke": this is so for the first one that
+    /// matches, and then over.
+    NextSpell {
+        #[serde(default)]
+        spells: Option<Box<ObjectFilter>>,
+        gets: Box<StaticBody>,
     },
     LifeTotalCantChange,
     ExtraLandPlays {

@@ -730,7 +730,7 @@ impl Words<'_> {
         }
     }
 
-    fn rule(&self, r: &RuleMod) -> String {
+    pub(super) fn rule(&self, r: &RuleMod) -> String {
         let spells = |f: &Option<Box<magic_ir::ObjectFilter>>| {
             f.as_ref().map_or("spells".into(), |f| self.kind(f, true))
         };
@@ -760,13 +760,24 @@ impl Words<'_> {
             }
             RuleMod::PlayerHexproof => "has hexproof".into(),
             RuleMod::PlayerShroud => "has shroud".into(),
-            RuleMod::OpponentsCantCastDuringYourTurn { spells_only } => {
-                let more = if *spells_only {
-                    ""
-                } else {
-                    " or activate abilities"
-                };
-                format!("your opponents can't cast spells{more} during your turn")
+            RuleMod::SpellsCantBeCountered { filter } => {
+                format!("{} they control can't be countered", spells(filter))
+            }
+            RuleMod::NextSpell { spells: f, gets } => {
+                let kind = f.as_ref().map_or("spell".into(), |f| self.kind(f, false));
+                format!("the next {kind} they cast: {}", self.body(gets))
+            }
+            RuleMod::CastOnlySorcerySpeed => {
+                "can cast spells only any time they could cast a sorcery".into()
+            }
+            RuleMod::CastOnlyDuringOwnTurn => "can cast spells only during their own turns".into(),
+            RuleMod::OnlyManaAbilities => {
+                "can't activate abilities that aren't mana abilities".into()
+            }
+            RuleMod::CantCastDuringCombat => "can't cast spells during combat".into(),
+            RuleMod::CantCastChosenName => "can't cast spells with the chosen name".into(),
+            RuleMod::CastOnlyFromHand => {
+                "can't cast spells from anywhere other than their hands".into()
             }
             RuleMod::ExtraLandPlays { count } => {
                 format!("may play {count} additional lands on each of your turns")

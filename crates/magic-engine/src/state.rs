@@ -1877,15 +1877,6 @@ pub struct PendingSbaBatchState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DelayedSpellCopyGrant {
-    pub controller: PlayerId,
-    pub source: Option<ObjectId>,
-    pub count: u16,
-    pub filter: Option<magic_ir::ObjectFilter>,
-    pub expires_turn: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimedCopiableBackup {
     pub object: ObjectId,
     pub source: Option<ObjectId>,
@@ -1905,7 +1896,6 @@ pub struct RareTurnState {
     pub skip_next_turns: Vec<(PlayerId, u8)>,
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
     pub regeneration_shields: Vec<(ObjectId, u16)>,
-    pub pending_delayed_next_spell_copies: Vec<DelayedSpellCopyGrant>,
     pub must_attack_next_combat: Vec<ObjectId>,
     pub must_attack_player_this_turn: Vec<(ObjectId, PlayerId)>,
     pub timed_copiable_backups: Vec<TimedCopiableBackup>,
@@ -1922,7 +1912,6 @@ impl RareTurnState {
             && self.skip_next_turns.is_empty()
             && self.cant_be_regenerated_this_turn.is_empty()
             && self.regeneration_shields.is_empty()
-            && self.pending_delayed_next_spell_copies.is_empty()
             && self.must_attack_next_combat.is_empty()
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
@@ -3964,6 +3953,41 @@ impl GameState {
         if self.continuous_effects.len() != before {
             self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS);
         }
+    }
+
+    /// "The next creature spell you cast this turn ..." is this one, if it is one.
+    pub(crate) fn next_spell_is(&mut self, player: PlayerId, spell: ObjectId) {
+        let waits = |e: &crate::layers::predicates::PlayerContinuousEffect| {
+            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { .. });
+            next && e.controller == player && e.spell.is_none()
+        };
+        if !self.player_continuous_effects.iter().any(waits) {
+            return;
+        }
+        let cache = self.evaluate_board();
+        let is = |e: &crate::layers::predicates::PlayerContinuousEffect| {
+            let magic_ir::RuleMod::NextSpell { spells, .. } = &e.rule else {
+                return false;
+            };
+            let ctx = crate::eval::EvalContext {
+                source: e.source,
+                zone_override: Some(Zone::Stack),
+                ..crate::eval::EvalContext::new(player)
+                    .with_board(crate::eval::BoardView::Cached(cache))
+            };
+            let mut spells = spells.iter();
+            waits(e) && spells.all(|f| crate::matches_object_filter(self, spell, f, &ctx))
+        };
+        let it: Vec<bool> = self.player_continuous_effects.iter().map(is).collect();
+        for (e, _) in self
+            .player_continuous_effects
+            .iter_mut()
+            .zip(it)
+            .filter(|(_, it)| *it)
+        {
+            e.spell = Some(spell);
+        }
+        self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }
 
     #[allow(dead_code)]

@@ -1353,7 +1353,14 @@ fn remap_static_def_ids(
     if let Some(cond) = &mut st.condition {
         remap_condition_ids(cond, remapper)?;
     }
-    match &mut st.body {
+    remap_static_body_ids(&mut st.body, remapper)
+}
+
+fn remap_static_body_ids(
+    body: &mut StaticBody,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    match body {
         StaticBody::Continuous {
             affected, modifier, ..
         } => {
@@ -1678,12 +1685,19 @@ fn remap_rule_mod_ids(
     match rule {
         RuleMod::FilteredSpellCapPerTurn { filter, .. }
         | RuleMod::CantCastMatchingSpells { filter, .. }
+        | RuleMod::SpellsCantBeCountered { filter }
         | RuleMod::LegendRuleExempt { filter }
         | RuleMod::UntapStepCap { filter, .. } => {
             if let Some(f) = filter {
                 remap_object_filter_ids(f, remapper)?;
             }
             Ok(())
+        }
+        RuleMod::NextSpell { spells, gets } => {
+            if let Some(f) = spells {
+                remap_object_filter_ids(f, remapper)?;
+            }
+            remap_static_body_ids(gets, remapper)
         }
         RuleMod::CastAsThoughFlash { spells, .. } => {
             if let Some(f) = spells {
@@ -2326,22 +2340,15 @@ fn remap_effect_op_ids(
             Ok(())
         }
         EffectOp::GrantPlayer {
-            next_spell_cost_reduction_generic,
-            next_creature_enters_with_plus_counters,
             flash_cast_condition,
             ..
         } => {
-            if let Some(amt) = next_spell_cost_reduction_generic {
-                remap_amount_ids(amt, remapper)?;
-            }
-            if let Some(amt) = next_creature_enters_with_plus_counters {
-                remap_amount_ids(amt, remapper)?;
-            }
             if let Some(cond) = flash_cast_condition {
                 remap_condition_ids(cond, remapper)?;
             }
             Ok(())
         }
+        EffectOp::GiveRule { rule, .. } => remap_rule_mod_ids(rule, remapper),
         EffectOp::Fight { with, .. } => remap_selector_ids(with, remapper),
         EffectOp::DiscardHand { draw_after, .. } => {
             if let Some(amt) = draw_after {
@@ -2672,7 +2679,6 @@ fn remap_effect_op_ids(
         | EffectOp::EndCombatPhase
         | EffectOp::SuspendTick
         | EffectOp::SuspendCast
-        | EffectOp::DelayedNextSpellCopy { .. }
         | EffectOp::TapOrUntap
         | EffectOp::FreezeUntap { .. }
         | EffectOp::Transform

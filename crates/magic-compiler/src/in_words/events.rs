@@ -78,6 +78,7 @@ impl Words<'_> {
         if let Some(d) = t.spell_delayed {
             out += match d {
                 SpellDelayedDuration::NextThisTurn => " ⟨the next time this turn⟩",
+                SpellDelayedDuration::Next => " ⟨the next time⟩",
                 SpellDelayedDuration::ThisTurn if t.event == EventKind::PhaseBegin => "",
                 SpellDelayedDuration::ThisTurn => " this turn",
                 SpellDelayedDuration::NextUpkeep => " ⟨the next upkeep⟩",

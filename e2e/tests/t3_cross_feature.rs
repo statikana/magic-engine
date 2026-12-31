@@ -1183,7 +1183,6 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                     spec: DrawScaleSpec {
                         factor: None,
                         delta: Some(2),
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: true,

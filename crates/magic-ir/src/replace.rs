@@ -65,8 +65,6 @@ pub struct DrawScaleSpec {
     pub factor: Option<u16>,
     #[serde(default)]
     pub delta: Option<i16>,
-    #[serde(default)]
-    pub skip_first_in_your_draw_step: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
