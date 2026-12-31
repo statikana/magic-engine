@@ -464,6 +464,19 @@ pub(crate) fn enumerate_cast_options_cached(
     enumerate_cast_options_with_perms_cached(state, player, object, cache).0
 }
 
+/// The ways to pay for its kicker, or for what's paid like one: one of the prices, or all (CR 702.33b).
+fn kicks(face: &magic_ir::FaceDef, db: &magic_ir::CardDatabase) -> Vec<SmallVec<[u16; 2]>> {
+    let names = ["kicker", "multikicker", "bargain", "buyback", "entwine"];
+    let mut names = names.iter();
+    let Some(keyword) = names.find_map(|name| find_keyword(face, db, name)) else {
+        return Vec::new();
+    };
+    let all: SmallVec<[u16; 2]> = (0..keyword.kicker_costs.len() as u16).collect();
+    let each = all.iter().map(|&one| SmallVec::from_slice(&[one]));
+    let together = (all.len() > 1).then(|| all.clone());
+    each.chain(together).collect()
+}
+
 fn enumerate_cast_options_with_perms_cached(
     state: &GameState,
     player: PlayerId,
@@ -714,15 +727,8 @@ fn enumerate_cast_options_with_perms_cached(
             let Some(face) = card.faces.get(usize::from(fopt.face_index)) else {
                 continue;
             };
-            if let Some(kk) = ["kicker", "multikicker", "bargain", "buyback", "entwine"]
-                .iter()
-                .find_map(|name| find_keyword(face, db, name))
             {
-                // CR 702.33b: "Kicker A and/or B" is either of them, or both.
-                let all: SmallVec<[u16; 2]> = (0..kk.kicker_costs.len() as u16).collect();
-                let each = all.iter().map(|&one| SmallVec::from_slice(&[one]));
-                let together = (all.len() > 1).then(|| all.clone());
-                for kick_idx in each.chain(together) {
+                for kick_idx in kicks(face, db) {
                     push_opt(
                         &mut out,
                         CastOption {
@@ -1085,6 +1091,43 @@ fn enumerate_cast_options_with_perms_cached(
                     }
                 }
             }
+        }
+    }
+
+    // What's paid on top is paid with any other price too (CR 118.9d).
+    let another_price = |o: &&CastOption| {
+        !o.is_kicked
+            && matches!(
+                o.alt_kind,
+                AltCastKind::ExternalPermission(_)
+                    | AltCastKind::Flashback
+                    | AltCastKind::Escape
+                    | AltCastKind::Harmonize
+                    | AltCastKind::JumpStart
+                    | AltCastKind::ForetellCast
+                    | AltCastKind::PlotCast
+                    | AltCastKind::Overload
+                    | AltCastKind::Cleave
+                    | AltCastKind::Bestow
+                    | AltCastKind::Evoke
+                    | AltCastKind::Emerge
+                    | AltCastKind::Dash
+                    | AltCastKind::Blitz
+                    | AltCastKind::Warp
+            )
+    };
+    let with_a_price: Vec<CastOption> = out.iter().filter(another_price).cloned().collect();
+    for option in with_a_price {
+        let Some(face) = card.faces.get(usize::from(option.face_idx)) else {
+            continue;
+        };
+        for kicker_indices in kicks(face, db) {
+            let kicked = CastOption {
+                kicker_indices,
+                is_kicked: true,
+                ..option.clone()
+            };
+            push_opt(&mut out, kicked);
         }
     }
 

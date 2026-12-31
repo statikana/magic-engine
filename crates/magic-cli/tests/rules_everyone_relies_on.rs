@@ -751,3 +751,33 @@ fn it_becomes_x_x() {
     t.mana(ME);
     assert_eq!(t.size(staff), (n, n), "one card fewer by now");
 }
+
+/// "Whenever another card is put into a graveyard" (Planar Void): not for itself.
+#[test]
+fn another_card_is_not_this_one() {
+    let v = card(
+        "t_void",
+        "Test Void",
+        "{0}",
+        "Enchantment",
+        "Whenever another card is put into a graveyard from anywhere, exile that card.",
+    );
+    let k = card(
+        "t_kill",
+        "Test Kill",
+        "{0}",
+        "Instant",
+        "Destroy target enchantment.",
+    );
+    let mut t = Table::new(&[v, k, bear()], &[&["t_void", "t_kill"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_void", vec![]);
+    let v = t.on_table(ME, "t_void").unwrap();
+    t.play(
+        ME,
+        "t_kill",
+        vec![magic_engine::TargetRef::Object { id: v }],
+    );
+    t.finish();
+    assert!(t.in_graveyard(ME, "t_void").is_some());
+}
