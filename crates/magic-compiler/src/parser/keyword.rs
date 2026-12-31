@@ -2188,7 +2188,7 @@ fn kicker_tags_for_entry(raw_entry: &str, defs: &[CostDef]) -> Vec<String> {
                     | magic_ir::ManaPip::HybridPhyrexian { a, b } => {
                         colors |= ColorMask::from_mana_color(a) | ColorMask::from_mana_color(b);
                     }
-                    magic_ir::ManaPip::Snow => {}
+                    magic_ir::ManaPip::Snow | magic_ir::ManaPip::Unpayable => {}
                 }
             }
         }
@@ -3821,6 +3821,7 @@ pub fn parse_keyword_line(
         // That's in what it stands for.
         kd.devour_filter = None;
         kd.devour_x = false;
+        kd.gift_kind = None;
         out.push(AbilityDef::Keyword(KeywordAbility {
             keyword: kd.with_mana_apart(),
             id,

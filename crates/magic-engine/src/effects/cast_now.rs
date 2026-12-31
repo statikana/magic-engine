@@ -225,6 +225,7 @@ pub(crate) fn offer(
         transformed: spec.transformed,
         cast_for: spec.cast_for.map(crate::prices::named),
         exile_afterwards: spec.exile_if_put_into_graveyard,
+        any_mana: spec.spend_mana_as_any_color,
         option: 0,
         how: CastHow::Asking,
     };

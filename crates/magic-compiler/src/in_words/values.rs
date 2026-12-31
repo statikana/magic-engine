@@ -241,14 +241,26 @@ impl Words<'_> {
                 CostPaidCountKind::RemovedCounters => "the number of counters removed",
             }
             .into(),
-            Amount::CountedThisWay { kind, whose, of } => {
+            Amount::CountedThisWay {
+                kind,
+                whose,
+                of,
+                sharing,
+            } => {
                 let of = of
                     .as_ref()
                     .map_or(String::new(), |f| format!(" {}", among(f)));
                 let whose = whose
                     .as_ref()
                     .map_or(String::new(), |p| format!(" ⟨of {}⟩", self.player(p)));
-                format!("the number{of} {}{whose}", this_way(*kind))
+                let shared = match sharing {
+                    None => "",
+                    Some(magic_ir::Alike::Color) => " that share a color",
+                    Some(magic_ir::Alike::CardType) => " that share a card type",
+                    Some(magic_ir::Alike::AllCardTypes) => " that share all their card types",
+                    Some(magic_ir::Alike::Name) => " with the same name",
+                };
+                format!("the number{of}{shared} {}{whose}", this_way(*kind))
             }
             Amount::CreaturesDiedThisTurn { controller } => died("creatures", *controller),
             Amount::NontokenCreaturesDiedThisTurn { controller } => {
@@ -392,6 +404,7 @@ impl Words<'_> {
             Amount::CountedThisWay {
                 whose: None,
                 of: None,
+                sharing: None,
                 kind,
             } => {
                 format!("one {}", this_way(*kind))
@@ -537,6 +550,16 @@ impl Words<'_> {
                 let times = min_count.map_or(String::new(), |n| format!(" {n} or more times"));
                 format!("~ was kicked{with}{times}")
             }
+            C::AbilityResolvedThisTurn { times } => {
+                let n = match times {
+                    1 => "first".into(),
+                    2 => "second".into(),
+                    3 => "third".into(),
+                    n => format!("{n}th"),
+                };
+                format!("this is the {n} time this has resolved this turn")
+            }
+            C::GiftPromised => "the gift was promised".into(),
             C::Evoked => "~'s evoke cost was paid".into(),
             C::Escaped => "~ escaped".into(),
             C::Foretold => "~ was foretold".into(),
@@ -868,18 +891,8 @@ impl Words<'_> {
             C::DistinctCardTypesAmongSacrificedAtLeast { min } => {
                 format!("there are {min} or more card types among what was sacrificed")
             }
-            C::CreatureCardMilledThisWay => "a creature card was milled this way".into(),
-            C::LandCardMilledThisWay => "a land card was milled this way".into(),
-            C::ReturnedFilterToHandThisWay { filter } => {
-                format!("{} was returned to hand this way", one(filter))
-            }
-            C::DiscardedNonlandThisWay => "a nonland card was discarded this way".into(),
-            C::DiscardedCreatureThisWay => "a creature card was discarded this way".into(),
-            C::DiscardedNoncreatureThisWay => "a noncreature card was discarded this way".into(),
             C::SpellCastFromZone { zone: z } => format!("~ was cast from a {}", zone(*z)),
-            C::NotDrawnCardsThisWay => "no card was drawn this way".into(),
             C::DidRevealThisWay => "a card was revealed this way".into(),
-            C::SacrificedNonlandThisWay => "a nonland permanent was sacrificed this way".into(),
             C::DidLastOptionalStep => "they did".into(),
             C::SourceExiledThisWay => "~ was exiled this way".into(),
             other => format!("⟦{}⟧{}", name_of(other), rest_of(other, "")),
@@ -952,6 +965,11 @@ fn this_way(kind: CountedThisWayKind) -> String {
         K::ExiledThisWay | K::ExiledCardsThisWay => "exiled this way",
         K::MilledThisWay => "of cards milled this way",
         K::RevealedThisWay => "of cards revealed this way",
+        K::PutOntoBattlefieldThisWay => "put onto the battlefield this way",
+        K::PutIntoGraveyardThisWay => "put into a graveyard this way",
+        K::DealtDamageThisWay => "dealt damage this way",
+        K::PlayersDealtDamageThisWay => "of players dealt damage this way",
+        K::ExcessDamageThisWay => "dealt excess damage this way",
     }
     .into()
 }

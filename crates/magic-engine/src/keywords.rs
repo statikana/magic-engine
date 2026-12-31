@@ -1,9 +1,9 @@
 use magic_ir::{
     AbilityDef, ActivatedAbility, ActivatorWho, Affected, CREATURE_TYPES, CardDatabase,
     CardTypeMask, ColorMask, CombatRuleSpec, EffectOp, EffectStep, KeywordAbility, KeywordDef,
-    KeywordId, LayerMod, ObjectFilter, ProtectionAttachmentExemption, RelativeControl,
-    RestrictionKind, SelectionMod, Selector, StaticBody, SupertypeMask, TargetKind, TargetSpec,
-    Timing, Zone, ZoneMask,
+    KeywordId, ObjectFilter, ProtectionAttachmentExemption, RelativeControl, RestrictionKind,
+    SelectionMod, Selector, StaticBody, SupertypeMask, TargetKind, TargetSpec, Timing, Zone,
+    ZoneMask,
 };
 
 use crate::action::TargetRef;
@@ -12,7 +12,7 @@ use crate::faces::{for_each_active_ability_with_card_on_faces, resolve_object_fa
 use crate::filter::{matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::layers::predicates::GrantedAbilityEntry;
-use crate::state::{GameState, LayerCache, LkiSnapshot, ObjectFlags, StaticPresenceFlags};
+use crate::state::{GameState, LayerCache, LkiSnapshot, ObjectFlags};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeywordCategory {
@@ -1179,64 +1179,6 @@ fn has_itself(state: &GameState, cache: &LayerCache, id: ObjectId, name: &str) -
     })
 }
 
-/// "Merfolk and Druid cards in your graveyard have retrace": which cards, and what they have.
-pub(crate) fn for_the_graveyard(body: &StaticBody) -> Option<(&ObjectFilter, &[KeywordId])> {
-    match body {
-        StaticBody::Continuous {
-            affected: Affected::Filter { filter },
-            modifier: LayerMod::AddKeywords { keywords, .. },
-            ..
-        } if filter.zones == ZoneMask::GRAVEYARD => Some((filter, keywords)),
-        _ => None,
-    }
-}
-
-/// Whether something gives this card the keyword while it's in a graveyard.
-pub(crate) fn given_in_graveyard(
-    state: &GameState,
-    cache: &LayerCache,
-    card: ObjectId,
-    name: &str,
-) -> bool {
-    let any = StaticPresenceFlags::KEYWORDS_IN_GRAVEYARD;
-    if !cache.static_presence.contains(any) {
-        return false;
-    }
-    let there = |id: &&ObjectId| {
-        let here = state.object(**id).is_some_and(|o| !o.is_phased_out());
-        here && cache.get(**id).is_none_or(|e| !e.lost_all_abilities)
-    };
-    let mut givers = state
-        .players()
-        .iter()
-        .flat_map(|p| p.battlefield.iter().chain(&p.command))
-        .filter(there);
-    givers.any(|&source| {
-        let controller = cache.get(source).map(|e| e.controller);
-        let Some(controller) = controller.or(state.object(source).map(|o| o.controller)) else {
-            return false;
-        };
-        let ctx = EvalContext::for_source(controller, source).with_board(BoardView::Cached(cache));
-        let abilities = crate::faces::active_abilities_for_object(state, source, &ctx);
-        abilities.iter().any(|a| {
-            let AbilityDef::Static(st) = a.ability else {
-                return false;
-            };
-            let Some((filter, keywords)) = for_the_graveyard(&st.static_def.body) else {
-                return false;
-            };
-            let named = |k: &KeywordId| {
-                let n = state.db().keyword_name(*k);
-                n.is_some_and(|n| n.eq_ignore_ascii_case(name))
-            };
-            let when = st.static_def.condition.as_deref();
-            keywords.iter().any(named)
-                && when.is_none_or(|c| evaluate_condition(state, c, &ctx))
-                && matches_object_filter(state, card, filter, &ctx)
-        })
-    })
-}
-
 /// "Instant and sorcery spells you control have lifelink".
 pub(crate) fn given_to_spells(
     state: &GameState,
@@ -1248,6 +1190,20 @@ pub(crate) fn given_to_spells(
     let Some(p) = state.player(caster) else {
         return false;
     };
+    let named = |k: &KeywordId| {
+        let n = state.db().keyword_name(*k);
+        n.is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let next = cache.player(caster).is_some_and(|p| {
+        let mut gets = p.next_spell_gets(state, cache, spell, caster);
+        gets.any(|(gets, _)| match gets {
+            StaticBody::SpellGrantKeyword { keywords, .. } => keywords.iter().any(named),
+            _ => false,
+        })
+    });
+    if next {
+        return true;
+    }
     let there = |id: &&ObjectId| {
         let here = state.object(**id).is_some_and(|o| !o.is_phased_out());
         here && cache.get(**id).is_some_and(|e| !e.lost_all_abilities)
@@ -1267,10 +1223,6 @@ pub(crate) fn given_to_spells(
                 StaticBody::SpellGrantKeyword {
                     filter, keywords, ..
                 } => {
-                    let named = |k: &KeywordId| {
-                        let n = state.db().keyword_name(*k);
-                        n.is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    };
                     let when = st.static_def.condition.as_deref();
                     keywords.iter().any(named)
                         && when.is_none_or(|c| evaluate_condition(state, c, &own))

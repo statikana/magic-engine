@@ -397,7 +397,7 @@ fn test_tail_precon_effect_ops_coverage() {
     ));
     assert!(matches!(
         parse_ok("When you cast your next instant or sorcery spell this turn, copy it. You may choose new targets for the copy.").steps[0].op,
-        EffectOp::DelayedNextSpellCopy { .. }
+        EffectOp::DelayedTrigger { .. }
     ));
     assert!(matches!(
         parse_ok("Target opponent sacrifices a creature unless that player pays 3 life.").steps[0]

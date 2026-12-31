@@ -1,7 +1,7 @@
 //! Both halves of a split card with fuse, cast as one spell (CR 702.102): first what the left one
 //! says, then the right one. Each half has its own targets.
 
-use magic_ir::{CardLayout, FaceDef, SpellAbility, StepGate};
+use magic_ir::{CardLayout, EffectStep, FaceDef, SpellAbility, StepGate};
 use serde_json::Value;
 
 use crate::names;
@@ -30,25 +30,7 @@ fn both(left: &SpellAbility, right: &SpellAbility) -> Option<SpellAbility> {
     further_targets(&mut second, left.targets.len());
     names::apart(&mut second, "f");
     let mut second: SpellAbility = serde_json::from_value(second).ok()?;
-    let after = left.effect.len() as u16;
-    for step in &mut second.effect {
-        match &mut step.gate {
-            Some(
-                StepGate::IfPrecedingAccepted { step_index }
-                | StepGate::IfPrecedingDeclined { step_index },
-            ) => *step_index += after,
-            Some(StepGate::Combined {
-                if_preceding_accepted: yes,
-                if_preceding_declined: no,
-                ..
-            }) => {
-                for i in yes.iter_mut().chain(no) {
-                    *i += after;
-                }
-            }
-            _ => {}
-        }
-    }
+    moved_down(&mut second.effect, left.effect.len() as u16);
     let mut all = left.clone();
     all.additional_costs.extend(second.additional_costs);
     all.targets.extend(second.targets);
@@ -61,6 +43,28 @@ fn both(left: &SpellAbility, right: &SpellAbility) -> Option<SpellAbility> {
     all.cast_condition = all.cast_condition.or(second.cast_condition);
     names::tidy(&mut all.effect);
     Some(all)
+}
+
+/// These steps come after `by` others now, and some say which step they're about.
+pub(super) fn moved_down(steps: &mut [EffectStep], by: u16) {
+    for step in steps {
+        match &mut step.gate {
+            Some(
+                StepGate::IfPrecedingAccepted { step_index }
+                | StepGate::IfPrecedingDeclined { step_index },
+            ) => *step_index += by,
+            Some(StepGate::Combined {
+                if_preceding_accepted: yes,
+                if_preceding_declined: no,
+                ..
+            }) => {
+                for i in yes.iter_mut().chain(no) {
+                    *i += by;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The second half's first target comes after all of the first half's.

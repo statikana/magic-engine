@@ -2178,6 +2178,8 @@ pub(crate) struct EffectiveModalBounds {
     pub min: u16,
     pub max: u16,
     pub option_count: u16,
+    /// "That hasn't been chosen": those that were, a bit for each.
+    pub taken: u32,
 }
 
 pub(crate) fn effective_modal_bounds_cached(
@@ -2194,6 +2196,7 @@ pub(crate) fn effective_modal_bounds_cached(
             min: option_count,
             max: option_count,
             option_count,
+            taken: 0,
         };
     }
     let (mut min_m, mut max_m) = (modal.min, modal.max);
@@ -2218,6 +2221,7 @@ pub(crate) fn effective_modal_bounds_cached(
         min: min_m,
         max: max_m,
         option_count,
+        taken: 0,
     }
 }
 
@@ -2396,7 +2400,8 @@ where
         SmallVec::with_capacity(usize::from(bounds.option_count));
     for idx in 0..bounds.option_count {
         let single = [idx];
-        let ok = pawprint_budget_ok(modal, &single) && {
+        let open = bounds.taken & 1u32.checked_shl(u32::from(idx)).unwrap_or(0) == 0;
+        let ok = open && pawprint_budget_ok(modal, &single) && {
             let (specs, pos) = build_modal_target_specs(base_targets, modal, &single);
             has_legal_target_assignment_with_modal_cached(
                 state,
@@ -2444,6 +2449,7 @@ pub(crate) fn has_legal_modal_target_assignment_cached<F>(
     modal: Option<&ModalDef>,
     info: &TargetSourceInfo<'_>,
     eval_ctx: &EvalContext<'_>,
+    taken: u32,
     mut cost_ok: F,
     cache: &LayerCache,
 ) -> bool
@@ -2454,7 +2460,10 @@ where
         return has_legal_target_assignment_cached(state, base_targets, info, cache)
             && cost_ok(&[]);
     };
-    let bounds = effective_modal_bounds_cached(state, m, eval_ctx);
+    let bounds = EffectiveModalBounds {
+        taken,
+        ..effective_modal_bounds_cached(state, m, eval_ctx)
+    };
     if bounds.choose_all {
         let all_modes: SmallVec<[u16; 8]> = (0..bounds.option_count).collect();
         let (specs, pos) = build_modal_target_specs(base_targets, m, &all_modes);
@@ -4660,7 +4669,7 @@ mod tests {
             min: 2,
             max: 2,
             allow_repeat: false,
-            once_per_turn_unique: false,
+            not_again: None,
             up_to: false,
             conditional_choose_all: None,
             modes: vec![
@@ -4681,7 +4690,6 @@ mod tests {
                 },
             ],
             per_mode_costs: vec![],
-            unchosen_permanent: false,
             opponent_chooses: None,
             pawprint_budget: Some(3),
             pawprint_costs: vec![2, 2, 1],

@@ -407,7 +407,7 @@ fn needed_color_mask(cost: &ManaCost, ctx: &ManaSpendContext) -> ColorMask {
             ManaPip::ColorlessHybrid { color } => {
                 mask |= ColorMask::C | ColorMask::from_mana_color(color);
             }
-            ManaPip::Snow => {}
+            ManaPip::Snow | ManaPip::Unpayable => {}
         }
     }
     if cost.generic > 0 {
@@ -708,6 +708,7 @@ fn estimate_remaining_deficit(pool: &SimulatedManaPool, cost: &ManaCost) -> u32 
                     deficit += 2;
                 }
             }
+            ManaPip::Unpayable => deficit += 1000,
             ManaPip::Snow => {
                 if snow_avail > 0 {
                     snow_avail -= 1;
@@ -966,6 +967,7 @@ pub(crate) fn plan_auto_tap_with_constraints_cached(
     let mut non_phy_pips_count: u32 = 0;
     for &pip in &cost.pips {
         match pip {
+            ManaPip::Unpayable => return AutoTapPlan::unpayable(),
             ManaPip::Snow => {
                 snow_pips_count = snow_pips_count.saturating_add(1);
                 non_phy_pips_count = non_phy_pips_count.saturating_add(1);

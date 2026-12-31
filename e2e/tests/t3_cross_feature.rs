@@ -1183,7 +1183,6 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                     spec: DrawScaleSpec {
                         factor: None,
                         delta: Some(2),
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: true,
@@ -1529,7 +1528,6 @@ fn t3_11_prototype_mv_filter_stack_battlefield_vs_graveyard() {
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -1847,7 +1845,6 @@ fn t3_15_reflexive_and_delayed_triggers_with_bind_as() {
                                         entered_transformed: false,
                                         entered_flipped: false,
                                         enters_tapped_and_attacking: false,
-                                        as_enchantment_only: false,
                                         unearth: false,
                                         with_counters: None,
                                         attached_to: None,

@@ -1161,7 +1161,6 @@ fn synth_cr603_7_delayed_trigger_preserves_bind_as_bindings() {
                                         entered_transformed: false,
                                         entered_flipped: false,
                                         enters_tapped_and_attacking: false,
-                                        as_enchantment_only: false,
                                         unearth: false,
                                         with_counters: None,
                                         attached_to: None,

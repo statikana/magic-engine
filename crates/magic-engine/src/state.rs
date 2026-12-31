@@ -337,6 +337,12 @@ pub struct PlayableFromExileState {
     /// Only once this turn is over (CR 702.185a).
     #[serde(default)]
     pub after_turn: Option<u32>,
+    /// "You may spend mana as though it were mana of any color to cast it."
+    #[serde(default)]
+    pub any_mana: bool,
+    /// "If that spell would be put into your graveyard, exile it instead."
+    #[serde(default)]
+    pub exile_after: bool,
 }
 
 impl PlayableFromExileState {
@@ -428,6 +434,7 @@ pub struct RareObjectState {
     pub mana_spent_count: u32,
     pub mana_spent_counts: [u32; 6],
     pub kicked_count: u16,
+    pub gift_to: Option<PlayerId>,
     pub chosen_color: Option<ColorMask>,
     pub chosen_subtype: Option<SubtypeId>,
     pub chosen_card_name: Option<String>,
@@ -445,7 +452,11 @@ pub struct RareObjectState {
     pub counter_timestamps: SmallVec<[(CounterId, u64); 2]>,
     pub came_under_control_at: Option<u64>,
     pub goaded_by: SmallVec<[PlayerId; 2]>,
-    pub playable_from_exile_by: Option<PlayableFromExileState>,
+    /// Who may play it from exile or a graveyard, and how: also two ways at once, for mana for as long
+    /// as it's exiled and for nothing this turn.
+    pub playable: Vec<PlayableFromExileState>,
+    /// What it was given in this turn (`given.rs`).
+    pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     /// The turn it was discarded in, for the card it became.
     #[serde(default)]
     pub discarded_in: Option<u32>,
@@ -483,6 +494,13 @@ pub struct RareObjectState {
 }
 
 impl RareObjectState {
+    /// `turn` is this one: what's over by then goes.
+    pub(crate) fn let_play(&mut self, may: PlayableFromExileState, turn: u32) {
+        self.playable
+            .retain(|p| p.expires_turn.is_none_or(|t| t >= turn) && *p != may);
+        self.playable.push(may);
+    }
+
     #[inline]
     pub fn is_default(&self) -> bool {
         self.unlocked_faces.is_empty()
@@ -500,6 +518,7 @@ impl RareObjectState {
             && self.paid_mana_colors.is_empty()
             && self.mana_spent_count == 0
             && self.kicked_count == 0
+            && self.gift_to.is_none()
             && self.chosen_color.is_none()
             && self.chosen_subtype.is_none()
             && self.chosen_card_name.is_none()
@@ -517,7 +536,8 @@ impl RareObjectState {
             && self.counter_timestamps.is_empty()
             && self.came_under_control_at.is_none()
             && self.goaded_by.is_empty()
-            && self.playable_from_exile_by.is_none()
+            && self.playable.is_empty()
+            && self.given.is_empty()
             && self.discarded_in.is_none()
             && !self.used_loyalty_this_turn
             && !self.doesnt_untap_next_untap
@@ -662,12 +682,10 @@ bitflags! {
         const TOP_OF_LIBRARY_VISIBILITY    = 1 << 1;
         const ZONE_PLAY_PERMISSION         = 1 << 2;
         const ALT_CAST_PERMISSION          = 1 << 3;
-        const GRANT_HAND_FORETELL          = 1 << 4;
+        const CARDS_HAVE                   = 1 << 4;
         const CANT_ACTIVATE_ABILITIES      = 1 << 5;
         const ACTIVATE_AS_THOUGH_HASTE     = 1 << 6;
         const MAY_LOOK_AT_EXILED_WITH_SELF = 1 << 7;
-        const KEYWORDS_IN_GRAVEYARD        = 1 << 8;
-        const KEYWORDS_IN_HAND             = 1 << 9;
     }
 }
 
@@ -682,8 +700,7 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
             StaticPresenceFlags::ZONE_PLAY_PERMISSION
         }
         magic_ir::StaticBody::AltCastPermission { .. } => StaticPresenceFlags::ALT_CAST_PERMISSION,
-        magic_ir::StaticBody::GrantHandForetell { .. } => StaticPresenceFlags::GRANT_HAND_FORETELL,
-        magic_ir::StaticBody::GrantHandKeyword { .. } => StaticPresenceFlags::KEYWORDS_IN_HAND,
+        magic_ir::StaticBody::CardsHave { .. } => StaticPresenceFlags::CARDS_HAVE,
         magic_ir::StaticBody::CantActivateAbilities { .. } => {
             StaticPresenceFlags::CANT_ACTIVATE_ABILITIES
         }
@@ -692,9 +709,6 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
         }
         magic_ir::StaticBody::MayLookAtExiledWithSelf => {
             StaticPresenceFlags::MAY_LOOK_AT_EXILED_WITH_SELF
-        }
-        body if crate::keywords::for_the_graveyard(body).is_some() => {
-            StaticPresenceFlags::KEYWORDS_IN_GRAVEYARD
         }
         _ => StaticPresenceFlags::empty(),
     }
@@ -799,7 +813,8 @@ pub struct StackChoices {
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     pub fused: bool,
     pub cleaved: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub kicked_count: u16,
     pub alt_cast_kind: AltCastKind,
     pub additional_cost_paid: bool,
@@ -841,7 +856,7 @@ impl Default for StackChoices {
             divisions: SmallVec::new(),
             fused: false,
             cleaved: false,
-            gift_promised: false,
+            gift_to: None,
             kicked_count: 0,
             alt_cast_kind: AltCastKind::Normal,
             additional_cost_paid: false,
@@ -1417,7 +1432,8 @@ pub struct CastOption {
     pub alt_kind: AltCastKind,
     pub kicker_indices: SmallVec<[u16; 2]>,
     pub is_kicked: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub fused: bool,
     pub cleaved: bool,
     pub spree_required: bool,
@@ -1425,6 +1441,13 @@ pub struct CastOption {
     pub mana_cost_override: Option<ManaCost>,
     pub extra_costs: Vec<CostDef>,
     pub permission_source: Option<ObjectId>,
+    /// Whoever casts it may spend mana as though it were mana of any color.
+    pub any_mana: bool,
+    /// "If that spell would be put into a graveyard, exile it instead."
+    pub exile_after: bool,
+    /// "You may cast one of them": the number they share.
+    #[serde(default)]
+    pub one_of: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1503,7 +1526,8 @@ pub struct PreCastExileState {
     pub face_down: Option<Arc<FaceDownSpec>>,
     pub known_to_players: SmallVec<[PlayerId; 4]>,
     pub exiled_by: Option<ObjectId>,
-    pub playable_from_exile_by: Option<PlayableFromExileState>,
+    pub playable: Vec<PlayableFromExileState>,
+    pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
 }
@@ -1534,7 +1558,8 @@ pub struct CastingState {
     pub kicked_tags: SmallVec<[String; 2]>,
     pub fused: bool,
     pub cleaved: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub additional_cost_paid: bool,
     pub bargained: bool,
     pub target_spec_cursor: usize,
@@ -1872,15 +1897,6 @@ pub struct PendingSbaBatchState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DelayedSpellCopyGrant {
-    pub controller: PlayerId,
-    pub source: Option<ObjectId>,
-    pub count: u16,
-    pub filter: Option<magic_ir::ObjectFilter>,
-    pub expires_turn: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimedCopiableBackup {
     pub object: ObjectId,
     pub source: Option<ObjectId>,
@@ -1900,7 +1916,6 @@ pub struct RareTurnState {
     pub skip_next_turns: Vec<(PlayerId, u8)>,
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
     pub regeneration_shields: Vec<(ObjectId, u16)>,
-    pub pending_delayed_next_spell_copies: Vec<DelayedSpellCopyGrant>,
     pub must_attack_next_combat: Vec<ObjectId>,
     pub must_attack_player_this_turn: Vec<(ObjectId, PlayerId)>,
     pub timed_copiable_backups: Vec<TimedCopiableBackup>,
@@ -1917,7 +1932,6 @@ impl RareTurnState {
             && self.skip_next_turns.is_empty()
             && self.cant_be_regenerated_this_turn.is_empty()
             && self.regeneration_shields.is_empty()
-            && self.pending_delayed_next_spell_copies.is_empty()
             && self.must_attack_next_combat.is_empty()
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
@@ -1943,9 +1957,13 @@ pub enum ControlFlowFrame {
     RepeatLoop {
         steps: Vec<EffectStep>,
         step_pc: usize,
-        iterations: u16,
-        max_iterations: u16,
-        condition: magic_ir::Condition,
+        /// How often it has come to its end, and how often it has to.
+        iterations: u32,
+        times: u32,
+        /// It said "repeat this process".
+        again: bool,
+        /// How much was done before this time around. "This way" is about this time.
+        did_before: usize,
     },
     SubSteps {
         steps: Vec<EffectStep>,
@@ -2020,6 +2038,7 @@ pub struct CastNow {
     pub cast_for: Option<AltCastKind>,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_afterwards: bool,
+    pub any_mana: bool,
     /// Which of the ways to cast it.
     pub option: u16,
     pub how: CastHow,
@@ -2379,6 +2398,8 @@ pub struct GameStateSnapshot {
     pub pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     pub triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
     pub do_this_once_taken_this_turn: Vec<crate::triggers::OncePerTurnKey>,
+    #[serde(default)]
+    pub ability_past: Vec<crate::remembers::AbilityPast>,
     pub next_trigger_order: u64,
     pub next_delayed_id: u32,
     pub inline_mana_depth: u8,
@@ -2462,6 +2483,7 @@ pub struct GameState {
     pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
     do_this_once_taken_this_turn: Vec<crate::triggers::OncePerTurnKey>,
+    ability_past: Arc<Vec<crate::remembers::AbilityPast>>,
     next_trigger_order: u64,
     next_delayed_id: u32,
     inline_mana_depth: u8,
@@ -2542,6 +2564,7 @@ impl Clone for GameState {
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
             do_this_once_taken_this_turn: self.do_this_once_taken_this_turn.clone(),
+            ability_past: self.ability_past.clone(),
             next_trigger_order: self.next_trigger_order,
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
@@ -2711,6 +2734,7 @@ impl GameState {
             pending_trigger_order: None,
             triggered_once_this_turn: Vec::new(),
             do_this_once_taken_this_turn: Vec::new(),
+            ability_past: Arc::default(),
             next_trigger_order: 1,
             next_delayed_id: 1,
             inline_mana_depth: 0,
@@ -3592,6 +3616,14 @@ impl GameState {
         &mut self.triggered_once_this_turn
     }
 
+    pub(crate) fn ability_past(&self) -> &[crate::remembers::AbilityPast] {
+        &self.ability_past
+    }
+
+    pub(crate) fn ability_past_mut(&mut self) -> &mut Vec<crate::remembers::AbilityPast> {
+        Arc::make_mut(&mut self.ability_past)
+    }
+
     #[inline]
     pub fn do_this_once_taken_this_turn(&self) -> &[crate::triggers::OncePerTurnKey] {
         &self.do_this_once_taken_this_turn
@@ -3959,6 +3991,41 @@ impl GameState {
         if self.continuous_effects.len() != before {
             self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS);
         }
+    }
+
+    /// "The next creature spell you cast this turn ..." is this one, if it is one.
+    pub(crate) fn next_spell_is(&mut self, player: PlayerId, spell: ObjectId) {
+        let waits = |e: &crate::layers::predicates::PlayerContinuousEffect| {
+            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { .. });
+            next && e.controller == player && e.spell.is_none()
+        };
+        if !self.player_continuous_effects.iter().any(waits) {
+            return;
+        }
+        let cache = self.evaluate_board();
+        let is = |e: &crate::layers::predicates::PlayerContinuousEffect| {
+            let magic_ir::RuleMod::NextSpell { spells, .. } = &e.rule else {
+                return false;
+            };
+            let ctx = crate::eval::EvalContext {
+                source: e.source,
+                zone_override: Some(Zone::Stack),
+                ..crate::eval::EvalContext::new(player)
+                    .with_board(crate::eval::BoardView::Cached(cache))
+            };
+            let mut spells = spells.iter();
+            waits(e) && spells.all(|f| crate::matches_object_filter(self, spell, f, &ctx))
+        };
+        let it: Vec<bool> = self.player_continuous_effects.iter().map(is).collect();
+        for (e, _) in self
+            .player_continuous_effects
+            .iter_mut()
+            .zip(it)
+            .filter(|(_, it)| *it)
+        {
+            e.spell = Some(spell);
+        }
+        self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }
 
     #[allow(dead_code)]
@@ -4744,6 +4811,7 @@ impl GameState {
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
             do_this_once_taken_this_turn: self.do_this_once_taken_this_turn.clone(),
+            ability_past: self.ability_past.to_vec(),
             next_trigger_order: self.next_trigger_order,
             next_delayed_id: self.next_delayed_id,
             inline_mana_depth: self.inline_mana_depth,
@@ -4821,6 +4889,7 @@ impl GameState {
             pending_trigger_order: snap.pending_trigger_order,
             triggered_once_this_turn: snap.triggered_once_this_turn,
             do_this_once_taken_this_turn: snap.do_this_once_taken_this_turn,
+            ability_past: Arc::new(snap.ability_past),
             next_trigger_order: snap.next_trigger_order,
             next_delayed_id: snap.next_delayed_id,
             inline_mana_depth: snap.inline_mana_depth,
@@ -5485,7 +5554,7 @@ mod tests {
             kicked_tags: SmallVec::new(),
             fused: false,
             cleaved: false,
-            gift_promised: false,
+            gift_to: None,
             additional_cost_paid: false,
             bargained: false,
             target_spec_cursor: 0,

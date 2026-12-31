@@ -103,71 +103,6 @@ fn about_spells(def: &mut StaticDef) {
     };
 }
 
-/// "Each instant and sorcery card in your hand has miracle {2}."
-fn keyword_in_hand(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
-    // One that has it keeps its own.
-    let t = &t.replacen(" without foretell has foretell", " has foretell", 1);
-    let (what, has) = split_once_ci(t, " in your hand has ")
-        .or_else(|| split_once_ci(t, " in your hand have "))?;
-    let what = strip_prefix_ci(what, "each ").unwrap_or(what);
-    let has = has.trim().trim_end_matches('.');
-    if eq_ci(has, "foretell") {
-        return Some(StaticBody::GrantHandForetell {
-            filter: Box::new(in_your_hand(what, ctx)?),
-            reduce_generic: 0,
-        });
-    }
-    let cost = strip_prefix_ci(has, "miracle")?.trim();
-    let filter = Box::new(in_your_hand(what, ctx)?);
-    let cost = match cost {
-        "" => None,
-        cost => match parse_cost_list(cost, 0, ctx).defs.as_slice() {
-            [CostDef::Mana { cost, .. }] => Some(cost.clone()),
-            _ => return None,
-        },
-    };
-    Some(StaticBody::GrantHandKeyword {
-        keyword: ctx.interner.intern_keyword("miracle"),
-        filter,
-        cost,
-        reduce_generic: 0,
-    })
-}
-
-fn in_your_hand(what: &str, ctx: &mut ParseCtx<'_>) -> Option<ObjectFilter> {
-    let what = what.replace(" and ", " or ");
-    let what = strip_suffix_ci(&what, "cards").map_or(what.clone(), |w| format!("{w}card"));
-    let mut filter = parse_object_with_qualifiers(&what, ctx, FilterOpts::default())?;
-    filter.zones = ZoneMask::HAND;
-    Some(filter)
-}
-
-/// "Its miracle cost is equal to its mana cost reduced by {4}." Whether that's about this.
-fn in_hand_for(t: &str, st: &mut StaticDef) -> bool {
-    let (name, reduce) = match &mut st.body {
-        StaticBody::GrantHandForetell { reduce_generic, .. } => ("foretell", reduce_generic),
-        StaticBody::GrantHandKeyword {
-            cost: None,
-            reduce_generic,
-            ..
-        } => ("miracle", reduce_generic),
-        _ => return false,
-    };
-    let less = strip_prefix_ci(t, &format!("its {name} cost is equal to its mana cost"));
-    let less = less.map(|t| t.trim().trim_end_matches('.'));
-    let n = match less {
-        Some("") => Some(0),
-        Some(t) => strip_prefix_ci(t, "reduced by {")
-            .or_else(|| strip_prefix_ci(t, "minus {"))
-            .and_then(|n| n.strip_suffix('}')?.parse().ok()),
-        None => None,
-    };
-    if let Some(n) = n {
-        *reduce = n;
-    }
-    n.is_some()
-}
-
 /// Alias entry point for `parse_statics` matching `PROJECT.md` / cross-module naming.
 pub fn parse_static_or_replacement(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> StaticParse {
     parse_statics(text, offset, ctx)
@@ -220,7 +155,7 @@ pub fn parse_spell_alt_cast_or_flash_sentence(
 // ============================================================================
 
 #[inline]
-fn eq_ci(a: &str, b: &str) -> bool {
+pub(super) fn eq_ci(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
@@ -239,7 +174,7 @@ fn ends_with_ci(s: &str, suffix: &str) -> bool {
 }
 
 #[inline]
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if starts_with_ci(s, prefix) {
         Some(&s[prefix.len()..])
     } else {
@@ -248,7 +183,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 #[inline]
-fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     if ends_with_ci(s, suffix) {
         Some(&s[..s.len() - suffix.len()])
     } else {
@@ -281,13 +216,13 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
-fn split_once_ci<'a>(haystack: &'a str, sep: &str) -> Option<(&'a str, &'a str)> {
+pub(super) fn split_once_ci<'a>(haystack: &'a str, sep: &str) -> Option<(&'a str, &'a str)> {
     let idx = find_ci(haystack, sep)?;
     Some((&haystack[..idx], &haystack[idx + sep.len()..]))
 }
 
 #[inline]
-fn contains_ci(haystack: &str, needle: &str) -> bool {
+pub(super) fn contains_ci(haystack: &str, needle: &str) -> bool {
     find_ci(haystack, needle).is_some()
 }
 
@@ -1121,7 +1056,7 @@ pub(super) fn parse_keyword_id_list(
 // Section 3: Affected & ObjectFilter Helpers (Zero-Leak Checkpointing)
 // ============================================================================
 
-fn parse_object_with_qualifiers(
+pub(super) fn parse_object_with_qualifiers(
     raw: &str,
     ctx: &mut ParseCtx<'_>,
     opts: FilterOpts,
@@ -4736,7 +4671,12 @@ fn parse_replacement_sentence(
         if let Some((draw_ev, draw_cond)) = split_once_ci(event_part, " while ")
             .map(|(a, b)| (a.trim(), Some(b.trim())))
             .or(Some((event_part.trim(), None)))
-            && eq_ci(draw_ev, "you would draw a card")
+            && let Some(which) = strip_prefix_ci(draw_ev, "you would draw a card")
+            && let skip_first = eq_ci(
+                which.trim(),
+                "except the first one you draw in each of your draw steps",
+            )
+            && (which.is_empty() || skip_first)
             && contains_ci(rep_part, "instead")
             && contains_ci(rep_part, "draw two cards")
         {
@@ -4752,13 +4692,16 @@ fn parse_replacement_sentence(
                 }
                 None => condition,
             };
+            let mut draws = make_simple_event_pattern(EventKind::DrawReplacement);
+            draws.filter.detail = skip_first.then_some(magic_ir::EventDetail::Draw {
+                except_first_in_draw_step: true,
+            });
             return Some(vec![make_replacement(
-                make_simple_event_pattern(EventKind::DrawReplacement),
+                draws,
                 ReplacementWith::DrawScale {
                     spec: DrawScaleSpec {
                         factor: Some(2),
                         delta: None,
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 false,
@@ -5182,30 +5125,30 @@ fn parse_damage_scale_replacement(
     let noncombat_only = contains_ci(dmg_tail, "noncombat damage");
     let combat_only = !noncombat_only && contains_ci(dmg_tail, "combat damage");
 
-    let (mode, add) =
-        if contains_ci(rep_part, "twice that much") || contains_ci(rep_part, "double that") {
-            (DamageModMode::Double, None)
-        } else if contains_ci(rep_part, "triple that much")
-            || contains_ci(rep_part, "three times that much")
-        {
-            (DamageModMode::Triple, None)
-        } else if let Some((_, expr_raw)) = split_once_ci(
-            rep_part,
-            "that much damage plus an amount of damage equal to ",
-        ) {
-            let expr_clean = strip_suffix_ci(trim_clause_punct(expr_raw), " instead")
-                .unwrap_or(trim_clause_punct(expr_raw))
-                .trim();
-            let amt = parse_count_amount(expr_clean, ctx)?;
-            (DamageModMode::Add, Some(Box::new(amt)))
-        } else if let Some((_, plus_s)) = split_once_ci(rep_part, "that much damage plus ") {
-            let num_tok = plus_s.split_whitespace().next().unwrap_or("");
-            let n = parse_num_word_or_int(num_tok)?;
-            (DamageModMode::Add, Some(Box::new(fixed_amt(n))))
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
+    let (mode, add) = if contains_ci(rep_part, "twice that much")
+        || contains_ci(rep_part, "double that")
+    {
+        (DamageModMode::Double, None)
+    } else if contains_ci(rep_part, "triple that") || contains_ci(rep_part, "three times that much")
+    {
+        (DamageModMode::Triple, None)
+    } else if let Some((_, expr_raw)) = split_once_ci(
+        rep_part,
+        "that much damage plus an amount of damage equal to ",
+    ) {
+        let expr_clean = strip_suffix_ci(trim_clause_punct(expr_raw), " instead")
+            .unwrap_or(trim_clause_punct(expr_raw))
+            .trim();
+        let amt = parse_count_amount(expr_clean, ctx)?;
+        (DamageModMode::Add, Some(Box::new(amt)))
+    } else if let Some((_, plus_s)) = split_once_ci(rep_part, "that much damage plus ") {
+        let num_tok = plus_s.split_whitespace().next().unwrap_or("");
+        let n = parse_num_word_or_int(num_tok)?;
+        (DamageModMode::Add, Some(Box::new(fixed_amt(n))))
+    } else {
+        ctx.interner.rollback(cp);
+        return None;
+    };
 
     let target_filter = if contains_ci(dmg_tail, "permanent an opponent controls") {
         DamageModTarget::OpponentOrOpponentPerm
@@ -5609,6 +5552,123 @@ fn parse_damage_prevention_sentence(
 //            Global/Attached Type & Control, Combat, Restrictions & Grants
 // ============================================================================
 
+/// "If you tap a permanent for mana, it produces twice as much of that mana instead."
+fn more_mana(t: &str) -> Option<u16> {
+    let much = strip_prefix_ci(t, "if you tap a permanent for mana, it produces ")?;
+    match strip_suffix_ci(much, " as much of that mana instead")? {
+        "twice" => Some(2),
+        "three times" => Some(3),
+        _ => None,
+    }
+}
+
+/// "If one or more artifact tokens would be created under your control, those tokens plus an
+/// additional Map token are created instead."
+fn tokens_besides(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
+    let passive = strip_prefix_ci(t, "if one or more ").and_then(|r| {
+        let (kind, more) = split_once_ci(
+            r,
+            "tokens would be created under your control, those tokens plus ",
+        )?;
+        let more = strip_suffix_ci(more, " are created instead");
+        Some((
+            kind,
+            more.or_else(|| strip_suffix_ci(r, " is created instead"))?,
+        ))
+    });
+    let active = strip_prefix_ci(t, "if you would create one or more ")
+        .and_then(|r| split_once_ci(r, "tokens, instead create those tokens plus "));
+    let (kind, more) = passive.or(active)?;
+    let mut filter = match kind.trim() {
+        "" => ObjectFilter::default(),
+        kind => parse_object_phrase(kind, ctx, FilterOpts::default())?,
+    };
+    filter.zones = ZoneMask::empty();
+    filter.controller = Some(RelativeControl::You);
+    let more = more.trim();
+    let as_many = strip_prefix_ci(more, "that many ");
+    let one = as_many.or_else(|| {
+        let mut one = ["an additional ", "a ", "an "].iter();
+        one.find_map(|w| strip_prefix_ci(more, w))
+    })?;
+    Some(StaticBody::Multiplier {
+        what: MultiplierTarget::Tokens,
+        factor: 1.0,
+        delta: 0,
+        cause: None,
+        cause_or: Vec::new(),
+        filter: Some(Box::new(filter)),
+        counter: None,
+        round: None,
+        applies_to_players: false,
+        who_places: None,
+        who_creates: None,
+        extra_token: Some(Box::new(parse_static_token_with_keywords(one, ctx)?)),
+        extra_token_matching_count: as_many.is_some(),
+        trigger_source_attached_to: false,
+        by_effects_only: false,
+    })
+}
+
+/// "If a triggered ability of another Elemental you control triggers, it triggers an additional
+/// time": whatever makes it trigger.
+fn triggers_again(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
+    let rest = strip_prefix_ci(t, "if a triggered ability of ")?;
+    let (whose, again) = split_once_ci(rest, " triggers, ")?;
+    let again = ["it", "that ability"]
+        .iter()
+        .find_map(|w| strip_prefix_ci(again, w))?;
+    if !eq_ci(again.trim(), "triggers an additional time") {
+        return None;
+    }
+    let attached = eq_ci(whose, "equipped creature") || eq_ci(whose, "enchanted creature");
+    let filter = match attached {
+        true => None,
+        false => Some(Box::new(either_of(whose, ctx)?)),
+    };
+    Some(StaticBody::Multiplier {
+        what: MultiplierTarget::Triggers,
+        factor: 2.0,
+        delta: 0,
+        cause: None,
+        cause_or: Vec::new(),
+        filter,
+        counter: None,
+        round: None,
+        applies_to_players: false,
+        who_places: None,
+        who_creates: None,
+        extra_token: None,
+        extra_token_matching_count: false,
+        trigger_source_attached_to: attached,
+        by_effects_only: false,
+    })
+}
+
+/// "A Shaman or another Wizard you control": two kinds, and "another" is only about the second.
+fn either_of(what: &str, ctx: &mut ParseCtx<'_>) -> Option<ObjectFilter> {
+    let one = |what: &str, ctx: &mut ParseCtx<'_>| {
+        let mut f = parse_object_with_qualifiers(what, ctx, FilterOpts::default())?;
+        f.zones = ZoneMask::empty();
+        Some(f)
+    };
+    let cp = ctx.interner.checkpoint();
+    if let Some((first, second)) = split_once_ci(what, " or another ")
+        && let Some(kind) = strip_suffix_ci(second, " you control")
+    {
+        let first = one(&format!("{first} you control"), ctx)?;
+        let second = one(&format!("another {kind} you control"), ctx)?;
+        return Some(ObjectFilter {
+            extra: vec![ObjectPredicate::AnyOf {
+                filters: vec![first, second],
+            }],
+            ..Default::default()
+        });
+    }
+    ctx.interner.rollback(cp);
+    one(what, ctx)
+}
+
 fn parse_multiplier_sentence(
     raw: &str,
     condition: Option<Condition>,
@@ -5617,38 +5677,24 @@ fn parse_multiplier_sentence(
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
-    if let Some(after_if) = strip_prefix_ci(
-        t,
-        "if one or more tokens would be created under your control, those tokens plus ",
-    ) && let Some(extra_s) = strip_suffix_ci(after_if.trim(), " are created instead")
-        .or_else(|| strip_suffix_ci(after_if.trim(), " is created instead"))
-        && let Some(extra_tok) =
-            crate::parser::effect::parse_static_extra_token(extra_s.trim(), ctx)
-    {
-        let matching = starts_with_ci(extra_s.trim(), "that many ");
-        return Some(make_static(
-            StaticBody::Multiplier {
-                what: MultiplierTarget::Tokens,
-                factor: 1.0,
-                delta: 0,
-                cause: None,
-                cause_or: Vec::new(),
-                filter: Some(Box::new(ObjectFilter {
-                    controller: Some(RelativeControl::You),
-                    ..Default::default()
-                })),
-                counter: None,
-                round: None,
-                applies_to_players: false,
-                who_places: None,
-                who_creates: None,
-                extra_token: Some(Box::new(extra_tok)),
-                extra_token_matching_count: matching,
-                trigger_source_attached_to: false,
-                by_effects_only: false,
-            },
-            condition,
-        ));
+    if let Some(body) = tokens_besides(t, ctx) {
+        return Some(make_static(body, condition));
+    }
+    ctx.interner.rollback(cp);
+
+    if let Some(body) = triggers_again(t, ctx) {
+        return Some(make_static(body, condition));
+    }
+    ctx.interner.rollback(cp);
+
+    if let Some(factor) = more_mana(t) {
+        let filter = Box::new(ObjectFilter::default());
+        let body = StaticBody::TapForManaMultiplier {
+            factor,
+            filter,
+            all_players: false,
+        };
+        return Some(make_static(body, condition));
     }
 
     if contains_ci(t, "would create one or more tokens under your control")
@@ -6109,12 +6155,15 @@ fn parse_rule_modifier_multi_sentence(
         return Some(vec![
             make_static(
                 StaticBody::RuleModifier {
-                    rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
+                    rule: RuleMod::CantCastMatchingSpells {
+                        filter: None,
+                        from_zones: ZoneMask::empty(),
+                    },
                     who: PlayerFilter {
                         relation: PlayerRelation::EachOpponent,
                     },
                 },
-                condition,
+                Some(when.clone()),
             ),
             make_static(
                 StaticBody::CantActivateAbilities {
@@ -6155,36 +6204,6 @@ fn parse_rule_modifier_multi_sentence(
                 rule: RuleMod::SkipDrawStep,
                 who: PlayerFilter {
                     relation: PlayerRelation::You,
-                },
-            },
-            condition,
-        )]);
-    }
-    if eq_ci(
-        t,
-        "your opponents can't cast spells from anywhere other than their hands",
-    ) {
-        return Some(vec![make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::CastOnlyFromHand,
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachOpponent,
-                },
-            },
-            condition,
-        )]);
-    }
-    if eq_ci(t, "players can't cast spells from graveyards or libraries")
-        || eq_ci(t, "players can't cast spells from graveyards and libraries")
-    {
-        return Some(vec![make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::CantCastMatchingSpells {
-                    filter: None,
-                    from_zones: ZoneMask::GRAVEYARD | ZoneMask::LIBRARY,
-                },
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachPlayer,
                 },
             },
             condition,
@@ -6612,84 +6631,20 @@ fn parse_rule_modifier_sentence(
         ));
     }
 
-    if let Some(cap_body) = strip_prefix_ci(t, "each player can't cast more than one")
-        .or_else(|| strip_prefix_ci(t, "players can't cast more than one"))
-        && let Some(mid) = strip_suffix_ci(cap_body.trim(), "spell each turn")
+    if let Some(said) = strip_suffix_ci(t, " can't enter the battlefield")
+        && let Some((cards, zones)) = split_once_ci(said, " in ")
+        && let Some(zones) = super::locks::places(zones)
+        && let Some(mut f) = parse_object_with_qualifiers(cards, ctx, FilterOpts::default())
     {
-        let mid_trim = mid.trim();
-        let cap_filter = if mid_trim.is_empty() {
-            None
-        } else {
-            let mut sub_ctx = ctx.with_normalized_text(mid_trim);
-            parse_object_phrase(
-                mid_trim,
-                &mut sub_ctx,
-                FilterOpts {
-                    default_zone: ZoneMask::empty(),
-                    allow_plural_and_disjunction: true,
-                    allow_spell_noun: false,
-                    strip_trailing_card: false,
-                    ..Default::default()
-                },
-            )
-            .map(Box::new)
-        };
-        if mid_trim.is_empty() || cap_filter.is_some() {
-            let rule = match cap_filter {
-                None => RuleMod::OneSpellPerTurn,
-                Some(f) => RuleMod::FilteredSpellCapPerTurn {
-                    filter: Some(f),
-                    max: 1,
-                },
-            };
-            return Some(make_static(
-                StaticBody::RuleModifier {
-                    rule,
-                    who: PlayerFilter {
-                        relation: PlayerRelation::EachPlayer,
-                    },
-                },
-                condition,
-            ));
+        f.zones = ZoneMask::empty();
+        if f.types_any.is_empty() && contains_word_ci(cards, "permanent") {
+            f.types_any = CardTypeMask::PERMANENT;
         }
-    }
-
-    if eq_ci(
-        t,
-        "permanent cards in graveyards can't enter the battlefield",
-    ) {
         return Some(make_static(
             StaticBody::CantEnterFromZones {
-                filter: Box::new(ObjectFilter {
-                    types_any: CardTypeMask::PERMANENT,
-                    ..Default::default()
-                }),
-                zones: ZoneMask::GRAVEYARD,
+                filter: Box::new(f),
+                zones,
                 who: Some(RelativeControl::All),
-            },
-            condition,
-        ));
-    }
-
-    if eq_ci(
-        t,
-        "players can't cast noncreature spells from graveyards or exile",
-    ) {
-        return Some(make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::CantCastMatchingSpells {
-                    filter: Some(Box::new(ObjectFilter {
-                        types_none: CardTypeMask::CREATURE,
-                        extra: vec![ObjectPredicate::CastFromZones {
-                            zones: ZoneMask::GRAVEYARD | ZoneMask::EXILE,
-                        }],
-                        ..Default::default()
-                    })),
-                    from_zones: ZoneMask::empty(),
-                },
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachPlayer,
-                },
             },
             condition,
         ));
@@ -6777,26 +6732,6 @@ fn parse_rule_modifier_sentence(
                 who: PlayerFilter {
                     relation: PlayerRelation::You,
                 },
-            },
-            condition,
-        ));
-    }
-
-    if contains_ci(
-        t,
-        "creature cards in graveyards and libraries can't enter the battlefield",
-    ) || contains_ci(
-        t,
-        "creature cards in graveyards or libraries can't enter the battlefield",
-    ) {
-        return Some(make_static(
-            StaticBody::CantEnterFromZones {
-                filter: Box::new(ObjectFilter {
-                    types_any: CardTypeMask::CREATURE,
-                    ..Default::default()
-                }),
-                zones: ZoneMask::GRAVEYARD | ZoneMask::LIBRARY,
-                who: Some(RelativeControl::All),
             },
             condition,
         ));
@@ -8134,41 +8069,6 @@ fn parse_zone_play_and_visibility_sentence(
         }
     }
 
-    if let Some(rest) = strip_prefix_ci(t, "each ")
-        && let Some((what_s, has_s)) = split_once_ci(rest, " in your graveyard has ")
-    {
-        if let Some(f) = parse_object_with_qualifiers(what_s, ctx, FilterOpts::default()) {
-            if contains_ci(has_s, "unearth") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardKeywordAbility {
-                        filter: Box::new(f),
-                        keyword: magic_ir::GraveyardGrantKeyword::Unearth,
-                        cost_override: None,
-                    },
-                    condition,
-                )]);
-            } else if contains_ci(has_s, "scavenge") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardKeywordAbility {
-                        filter: Box::new(f),
-                        keyword: magic_ir::GraveyardGrantKeyword::Scavenge,
-                        cost_override: None,
-                    },
-                    condition,
-                )]);
-            } else if contains_ci(has_s, "escape") {
-                return Some(vec![make_static(
-                    StaticBody::GrantGraveyardEscape {
-                        filter: Box::new(f),
-                        exile_count: 3,
-                    },
-                    condition,
-                )]);
-            }
-        }
-        ctx.interner.rollback(cp);
-    }
-
     ctx.interner.rollback(cp);
     None
 }
@@ -9448,32 +9348,6 @@ fn parse_restriction_sentence(
         }
     }
 
-    if eq_ci(t, "your opponents can't cast spells during your turn")
-        || eq_ci(t, "opponents can't cast spells during your turn")
-    {
-        return Some(make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachOpponent,
-                },
-            },
-            condition,
-        ));
-    }
-    if eq_ci(t, "each player can't cast more than one spell each turn")
-        || eq_ci(t, "players can't cast more than one spell each turn")
-    {
-        return Some(make_static(
-            StaticBody::RuleModifier {
-                rule: RuleMod::OneSpellPerTurn,
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachPlayer,
-                },
-            },
-            condition,
-        ));
-    }
     if eq_ci(
         t,
         "each player who has cast a nonartifact spell this turn can't cast additional nonartifact spells",
@@ -9577,21 +9451,65 @@ fn parse_restriction_sentence(
         ));
     }
 
-    if let Some(subj) = strip_suffix_ci(t, " can't be countered") {
-        if let Some(mut f) = parse_object_with_qualifiers(subj, ctx, FilterOpts::default()) {
-            f.zones = ZoneMask::empty();
-            return Some(make_static(
-                StaticBody::Restriction {
-                    affected: Affected::Filter {
-                        filter: Box::new(f),
-                    },
-                    restriction: RestrictionKind::CantBeCountered,
-                },
-                condition,
-            ));
-        }
-        ctx.interner.rollback(cp);
+    if let Some(rule) = super::locks::cant_be_countered(t, ctx) {
+        let who = PlayerFilter {
+            relation: PlayerRelation::You,
+        };
+        return Some(make_static(
+            StaticBody::RuleModifier { rule, who },
+            condition,
+        ));
     }
+
+    // "Your opponents can't block with creatures with even mana values."
+    if let Some(creatures) = strip_prefix_ci(t, "your opponents can't block with ")
+        && let Some(mut f) = super::locks::spells(creatures, ctx)
+    {
+        f.zones = ZoneMask::BATTLEFIELD;
+        f.controller = Some(RelativeControl::Opponent);
+        return Some(make_static(
+            StaticBody::Restriction {
+                affected: Affected::Filter {
+                    filter: Box::new(f),
+                },
+                restriction: RestrictionKind::CantBlock,
+            },
+            condition,
+        ));
+    }
+
+    let everyone = PlayerFilter {
+        relation: PlayerRelation::EachPlayer,
+    };
+    let locked = super::locks::cant_be_cast(t, ctx).map(|rule| (everyone, rule));
+    let locked = locked.or_else(|| {
+        let (who, what) = super::locks::who(t)?;
+        Some((who, super::locks::cast_only(what)?))
+    });
+    if let Some((who, rule)) = locked {
+        return Some(make_static(
+            StaticBody::RuleModifier { rule, who },
+            condition,
+        ));
+    }
+
+    // "Your opponents can't cast spells during your turn", or that said the other way round.
+    let yours = strip_prefix_ci(t, "during your turn, ");
+    let yours = yours.or_else(|| strip_suffix_ci(t, " during your turn"));
+    if let Some((who, what)) = super::locks::who(yours.unwrap_or(t))
+        && let Some(rule) = super::locks::cant_cast(what, ctx)
+    {
+        let when = yours.map(|_| Condition::IsYourTurn);
+        let condition = match (condition.clone(), when) {
+            (Some(c), Some(when)) => Some(Condition::And { of: vec![c, when] }),
+            (c, when) => c.or(when),
+        };
+        return Some(make_static(
+            StaticBody::RuleModifier { rule, who },
+            condition,
+        ));
+    }
+    ctx.interner.rollback(cp);
 
     if let Some(rest) = strip_prefix_ci(t, "you can't cast ")
         && let Some((obj_s, cond_s)) = split_once_ci(rest, " unless ")
@@ -10529,6 +10447,10 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         return Some(grants.into_iter().map(StaticItem::Static).collect());
     }
 
+    if let Some(body) = super::given::by_a_permanent(body_str, ctx) {
+        return Some(vec![StaticItem::Static(make_static(body, condition))]);
+    }
+
     let has_instead = contains_ci(body_str, "instead");
     let has_would = contains_ci(body_str, "would ");
     let mut out_items: Option<Vec<StaticItem>> = None;
@@ -10554,6 +10476,7 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         out_items = Some(sts.into_iter().map(StaticItem::Static).collect());
     } else if (has_instead
         || contains_ci(body_str, "additional time")
+        || contains_ci(body_str, "for mana, it produces")
         || contains_ci(body_str, "cause abilities"))
         && let Some(st) = parse_multiplier_sentence(body_str, condition.clone(), ctx)
     {
@@ -10562,11 +10485,6 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         out_items = Some(sts.into_iter().map(StaticItem::Static).collect());
     } else if let Some(st) = parse_rule_modifier_sentence(body_str, condition.clone(), ctx) {
         out_items = Some(vec![StaticItem::Static(st)]);
-    } else if let Some(body) = keyword_in_hand(body_str, ctx) {
-        out_items = Some(vec![StaticItem::Static(make_static(
-            body,
-            condition.clone(),
-        ))]);
     } else if (contains_ci(body_str, "graveyard")
         || contains_ci(body_str, "exile")
         || contains_ci(body_str, "library")
@@ -10657,6 +10575,7 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         || contains_ci(body_str, "cannot")
         || starts_with_ci(body_str, "cast ")
         || contains_ci(body_str, "search")
+        || contains_ci(body_str, "can cast spells only ")
         || contains_ci(body_str, "doesn't untap"))
         && let Some(st) = parse_restriction_sentence(body_str, condition.clone(), ctx)
     {
@@ -11065,7 +10984,8 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
             }
 
             if let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && in_hand_for(s_norm, st)
+                && let StaticBody::CardsHave { given, .. } = &mut st.body
+                && super::given::its_cost(s_norm, given, ctx)
             {
                 i += 1;
                 continue;

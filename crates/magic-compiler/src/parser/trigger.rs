@@ -4800,8 +4800,15 @@ fn player_event(
     }
 
     if rel == PlayerRelation::You
-        && let Some(spell_raw) =
-            strip_prefix_word_ci(rest, "next cast").and_then(|r| strip_suffix_ws_ci(r, "this turn"))
+        && let Some(spell) = strip_prefix_word_ci(rest, "next cast")
+            .map(str::to_string)
+            .or_else(|| {
+                Some(format!(
+                    "a {}",
+                    strip_prefix_word_ci(rest, "cast your next")?
+                ))
+            })
+        && let Some(spell_raw) = strip_suffix_ws_ci(&spell, "this turn")
         && let Some(obj) = spell_filter(spell_raw, ctx)
         && matches!(obj, TriggerSubject::Filter { .. })
     {
@@ -7362,13 +7369,12 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         });
         if let Some(q_opt) = qual_opt {
             let cp = ctx.interner.checkpoint();
-            if let Some(obj) = parse_graveyard_leave_card_filter(q_opt, ctx) {
+            if let Some(mut obj) = parse_graveyard_leave_card_filter(q_opt, ctx) {
+                obj.owner = Some(RelativeControl::You);
                 return Some(make_trigger(
-                    EventKind::GraveyardLeaveBatch,
+                    EventKind::ZoneChange,
                     EventFilterBuilder {
-                        player: Some(PlayerFilter {
-                            relation: PlayerRelation::You,
-                        }),
+                        from: ZoneMask::GRAVEYARD,
                         object: Some(TriggerSubject::Filter {
                             filter: Box::new(obj),
                         }),
@@ -10875,6 +10881,13 @@ fn trigger_head_with_inline_while(
     raw_head: &str,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<(TriggerDef, Option<Condition>)> {
+    // Both halves are about what you don't own.
+    let both = "cast a spell or play a land you don't own";
+    let raw_head = &*replace_ci_sep(
+        raw_head,
+        both,
+        "cast a spell you don't own or play a land you don't own",
+    );
     {
         let cp = ctx.interner.checkpoint();
         if let Some(direct) = trigger_head(raw_head, ctx, 0) {
@@ -11889,7 +11902,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Discard
                 | EventKind::AttackedAndUnblocked
                 | EventKind::Sacrificed
-                | EventKind::GraveyardLeaveBatch
                 | EventKind::LoseLife
                 | EventKind::CoinFlipped
                 | EventKind::DieRolled
@@ -11913,7 +11925,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Scry
                 | EventKind::CommittedCrime
                 | EventKind::Sacrificed
-                | EventKind::GraveyardLeaveBatch
                 | EventKind::Discover
                 | EventKind::Forage
                 | EventKind::LoseLife

@@ -37,6 +37,8 @@ What a card gives to something else (a token's "Sacrifice this token: Add {C}", 
 - **Written back in English** (`in_words/`). `magic-cli in-words cards.jsonl "Card Name"` prints each line of a card with what the engine will do for it. Words that matter and are on one side only show what was read but simplified: `--differs` lists those lines, `--count` the words. It's a tool for reading, not a gate. A part without words is printed as it is in ⟦⟧, so nothing is left out quietly, and ⟨⟩ says what "it" is.
 - **The engine reads every part.** `tests/engine_reads_all.rs` reads the source of the card language and of the engine, and lists every variant and field no engine code looks at in `src/unread.txt`. When you teach the engine something, the test fails until the list is written again.
 
+`magic-cli why` says for each card that isn't automatic which of these stopped it.
+
 None of them sees a word that's recognized and then simplified, or a part that's read and done wrong. That's what [forge.md](forge.md) is for.
 
 ### `cards.bin`

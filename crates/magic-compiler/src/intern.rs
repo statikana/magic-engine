@@ -797,6 +797,15 @@ fn remap_cost_object_target(
     }
 }
 
+fn remap_given_ids(
+    given: &mut magic_ir::GivenKeyword,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    given.keyword = remapper.remap_keyword(given.keyword)?;
+    let mut costs = given.plus.iter_mut();
+    costs.try_for_each(|cost| remap_cost_def_ids(cost, remapper))
+}
+
 fn remap_cost_def_ids(
     cost: &mut CostDef,
     remapper: &mut impl IdRemapper,
@@ -1179,8 +1188,7 @@ fn remap_condition_ids(
         | Condition::YouControlGreatestManaValueFilter { filter }
         | Condition::YourTeamControlsOtherFilter { filter }
         | Condition::ZoneChangeFromToThisTurn { filter, .. }
-        | Condition::CountersAmongFilterAtLeast { filter, .. }
-        | Condition::ReturnedFilterToHandThisWay { filter } => {
+        | Condition::CountersAmongFilterAtLeast { filter, .. } => {
             remap_object_filter_ids(filter, remapper)
         }
         Condition::ObjectState { filter, .. }
@@ -1353,7 +1361,14 @@ fn remap_static_def_ids(
     if let Some(cond) = &mut st.condition {
         remap_condition_ids(cond, remapper)?;
     }
-    match &mut st.body {
+    remap_static_body_ids(&mut st.body, remapper)
+}
+
+fn remap_static_body_ids(
+    body: &mut StaticBody,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    match body {
         StaticBody::Continuous {
             affected, modifier, ..
         } => {
@@ -1521,9 +1536,6 @@ fn remap_static_def_ids(
         | StaticBody::ActivateAsThoughHaste { filter }
         | StaticBody::TapForManaMultiplier { filter, .. }
         | StaticBody::DefilerCostReduction { filter, .. }
-        | StaticBody::GrantGraveyardEscape { filter, .. }
-        | StaticBody::GrantGraveyardKeywordAbility { filter, .. }
-        | StaticBody::GrantHandForetell { filter, .. }
         | StaticBody::CantEnterFromZones { filter, .. } => {
             remap_object_filter_ids(filter, remapper)?;
         }
@@ -1552,11 +1564,9 @@ fn remap_static_def_ids(
                 *kw = remapper.remap_keyword(*kw)?;
             }
         }
-        StaticBody::GrantHandKeyword {
-            keyword, filter, ..
-        } => {
+        StaticBody::CardsHave { filter, given } => {
             remap_object_filter_ids(filter, remapper)?;
-            *keyword = remapper.remap_keyword(*keyword)?;
+            remap_given_ids(given, remapper)?;
         }
         StaticBody::CantBeTargetedBy {
             affected,
@@ -1678,12 +1688,19 @@ fn remap_rule_mod_ids(
     match rule {
         RuleMod::FilteredSpellCapPerTurn { filter, .. }
         | RuleMod::CantCastMatchingSpells { filter, .. }
+        | RuleMod::SpellsCantBeCountered { filter }
         | RuleMod::LegendRuleExempt { filter }
         | RuleMod::UntapStepCap { filter, .. } => {
             if let Some(f) = filter {
                 remap_object_filter_ids(f, remapper)?;
             }
             Ok(())
+        }
+        RuleMod::NextSpell { spells, gets } => {
+            if let Some(f) = spells {
+                remap_object_filter_ids(f, remapper)?;
+            }
+            remap_static_body_ids(gets, remapper)
         }
         RuleMod::CastAsThoughFlash { spells, .. } => {
             if let Some(f) = spells {
@@ -2326,22 +2343,15 @@ fn remap_effect_op_ids(
             Ok(())
         }
         EffectOp::GrantPlayer {
-            next_spell_cost_reduction_generic,
-            next_creature_enters_with_plus_counters,
             flash_cast_condition,
             ..
         } => {
-            if let Some(amt) = next_spell_cost_reduction_generic {
-                remap_amount_ids(amt, remapper)?;
-            }
-            if let Some(amt) = next_creature_enters_with_plus_counters {
-                remap_amount_ids(amt, remapper)?;
-            }
             if let Some(cond) = flash_cast_condition {
                 remap_condition_ids(cond, remapper)?;
             }
             Ok(())
         }
+        EffectOp::GiveRule { rule, .. } => remap_rule_mod_ids(rule, remapper),
         EffectOp::Fight { with, .. } => remap_selector_ids(with, remapper),
         EffectOp::DiscardHand { draw_after, .. } => {
             if let Some(amt) = draw_after {
@@ -2603,7 +2613,6 @@ fn remap_effect_op_ids(
                     default_steps,
                     unless_cost,
                     unless_effect,
-                    repeat_count,
                     ..
                 },
         } => {
@@ -2616,9 +2625,6 @@ fn remap_effect_op_ids(
             for s in unless_effect {
                 remap_effect_step_ids(s, remapper)?;
             }
-            if let Some(amt) = repeat_count {
-                remap_amount_ids(amt, remapper)?;
-            }
             Ok(())
         }
         EffectOp::PartitionKeepByTypes {
@@ -2630,14 +2636,18 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::RepeatSequence {
-            steps, condition, ..
-        } => {
+        EffectOp::RepeatSequence { steps, times } => {
             for s in steps {
                 remap_effect_step_ids(s, remapper)?;
             }
-            remap_condition_ids(condition, remapper)
+            if let Some(n) = times {
+                remap_amount_ids(n, remapper)?;
+            }
+            Ok(())
         }
+        EffectOp::GiveCards { given } => remap_given_ids(given, remapper),
+        EffectOp::RepeatThis { times: Some(n) } => remap_amount_ids(n, remapper),
+        EffectOp::RepeatThis { times: None } => Ok(()),
         EffectOp::ConditionalSequence {
             condition,
             then_steps,
@@ -2672,7 +2682,6 @@ fn remap_effect_op_ids(
         | EffectOp::EndCombatPhase
         | EffectOp::SuspendTick
         | EffectOp::SuspendCast
-        | EffectOp::DelayedNextSpellCopy { .. }
         | EffectOp::TapOrUntap
         | EffectOp::FreezeUntap { .. }
         | EffectOp::Transform

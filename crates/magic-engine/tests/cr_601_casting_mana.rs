@@ -60,7 +60,7 @@ fn synth_cr601_2_sequential_cast_modal_x_kicker_division_and_targets() {
                     min: 1,
                     max: 2,
                     allow_repeat: false,
-                    once_per_turn_unique: false,
+                    not_again: None,
                     up_to: false,
                     conditional_choose_all: None,
                     modes: vec![
@@ -98,7 +98,6 @@ fn synth_cr601_2_sequential_cast_modal_x_kicker_division_and_targets() {
                         },
                     ],
                     per_mode_costs: vec![],
-                    unchosen_permanent: false,
                     opponent_chooses: None,
                     pawprint_budget: None,
                     pawprint_costs: vec![],
@@ -1311,12 +1310,15 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
             .types(CardTypeMask::ENCHANTMENT)
             .static_ability(StaticDef {
                 body: StaticBody::RuleModifier {
-                    rule: RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true },
+                    rule: RuleMod::CantCastMatchingSpells {
+                        filter: None,
+                        from_zones: ZoneMask::empty(),
+                    },
                     who: PlayerFilter {
-                        relation: PlayerRelation::You,
+                        relation: PlayerRelation::EachOpponent,
                     },
                 },
-                condition: None,
+                condition: Some(Box::new(magic_ir::Condition::IsYourTurn)),
             });
     });
     let sorc_draw = b.add_synth_draw_sorcery("synth_sorc_1012", "Synth DrawOne", "{0}", 1);
@@ -1383,7 +1385,7 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
         drv.resolve_all_stack(8);
     }
 
-    // Now P1 casts OpponentsCantCastDuringYourTurn & OneSpellPerTurn -> CR 101.2 "can't" overrides Flash!
+    // Now P1 casts the lock & OneSpellPerTurn -> CR 101.2 "can't" overrides Flash!
     if let Some(sil_h) = drv.find_hand_object(PlayerId(1), opp_silence) {
         drv.macro_step(
             PlayerId(1),
@@ -1413,7 +1415,7 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
             );
             assert!(
                 matches!(err, Err(EngineError::IllegalAction(_))),
-                "CR 101.2: OpponentsCantCastDuringYourTurn must beat CastAsThoughFlash"
+                "CR 101.2: \"can't\" beats CastAsThoughFlash"
             );
         }
     }

@@ -177,6 +177,42 @@ pub struct KeywordDef {
 }
 
 impl KeywordDef {
+    /// It, and nothing else.
+    pub fn of(keyword: KeywordId) -> Self {
+        Self {
+            keyword,
+            cost: None,
+            param: None,
+            n: None,
+            cost_defs: Vec::new(),
+            kicker_costs: Vec::new(),
+            equip_filter: None,
+            enchant_filter: None,
+            enchant_player: None,
+            affinity_filter: None,
+            cycling_filter: None,
+            cycling_desc: None,
+            prototype_spec: None,
+            awaken_n: None,
+            emerge_filter: None,
+            champion_filter: None,
+            devour_filter: None,
+            devour_x: false,
+            equip_allow_planeswalker: false,
+            backup_ability_start_index: None,
+            gift_kind: None,
+            craft_materials: Vec::new(),
+            craft_any_number: false,
+            craft_share_card_type: false,
+            splice_filter: None,
+            impending_n: None,
+            landwalk_filter: None,
+            suspend_x: false,
+            equip_cost_reduction: None,
+            dynamic_amount: None,
+        }
+    }
+
     /// How much mana its price is: none for one without ("Flashback—Sacrifice a creature"), and
     /// `None` where there's no price.
     pub fn mana_price(&self) -> Option<ManaCost> {
@@ -238,6 +274,13 @@ pub struct ConditionalModalRange {
     pub max: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotAgain {
+    ThisTurn,
+    Ever,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModalDef {
@@ -245,8 +288,9 @@ pub struct ModalDef {
     pub max: u16,
     #[serde(default)]
     pub allow_repeat: bool,
+    /// "One that hasn't been chosen."
     #[serde(default)]
-    pub once_per_turn_unique: bool,
+    pub not_again: Option<NotAgain>,
     #[serde(default)]
     pub up_to: bool,
     #[serde(default)]
@@ -254,8 +298,6 @@ pub struct ModalDef {
     pub modes: Vec<ModalMode>,
     #[serde(default)]
     pub per_mode_costs: Vec<Vec<CostDef>>,
-    #[serde(default)]
-    pub unchosen_permanent: bool,
     #[serde(default)]
     pub opponent_chooses: Option<OpponentChoosesModal>,
     #[serde(default)]

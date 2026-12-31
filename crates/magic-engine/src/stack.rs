@@ -109,7 +109,10 @@ pub fn resolve_top_of_stack(state: &mut GameState) -> Result<bool, EngineError> 
 
     // Reload potentially updated entry and mark resolution_started = true.
     if let Some(pos) = state.stack_entries().iter().position(|e| e.id == stack_id) {
-        state.stack_entries_mut()[pos].choices.resolution_started = true;
+        let choices = &mut state.stack_entries_mut()[pos].choices;
+        if !std::mem::replace(&mut choices.resolution_started, true) {
+            crate::remembers::resolves(state, stack_id);
+        }
     }
     let Some(entry) = state
         .stack_entries()
@@ -405,13 +408,35 @@ pub(crate) fn choose_new_targets(
     copy: StackItemId,
     who: PlayerId,
 ) -> Result<(), Stop> {
+    change_targets(state, copy, who, NewTargets::OrTheSame).map(drop)
+}
+
+/// How the targets of something on the stack are changed (CR 115.7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewTargets {
+    /// "Choose new targets": any number of them may stay (CR 115.7d).
+    OrTheSame,
+    /// "Change the target": to another one, if there is one (CR 115.7a).
+    Another,
+    /// "Change the target to ~", where that could be its target.
+    This(TargetRef),
+}
+
+/// Changes its targets, and says which are new.
+pub(crate) fn change_targets(
+    state: &mut GameState,
+    copy: StackItemId,
+    who: PlayerId,
+    how: NewTargets,
+) -> Result<Vec<TargetRef>, Stop> {
     let place = |state: &GameState| state.stack_entries().iter().position(|e| e.id == copy);
+    let mut changed = Vec::new();
     let Some(at) = place(state) else {
-        return Ok(());
+        return Ok(changed);
     };
     let mut entry = state.stack_entries()[at].clone();
     if entry.targets.is_empty() {
-        return Ok(());
+        return Ok(changed);
     }
     let specs = target_specs_for_stack_entry(state, &entry);
     let mut all = match entry.choices.targets_by_spec.is_empty() {
@@ -431,11 +456,25 @@ pub(crate) fn choose_new_targets(
                 targets_by_spec: &all[..si],
                 ..info
             };
-            let mut could = vec![now];
             let legal = legal_targets_for_spec(state, spec, &info, &others);
-            could.extend(legal.into_iter().filter(|t| *t != now));
+            let other = legal.into_iter().filter(|t| *t != now);
+            let could: Vec<TargetRef> = match how {
+                NewTargets::OrTheSame => std::iter::once(now).chain(other).collect(),
+                NewTargets::Another => other.collect(),
+                NewTargets::This(to) => other.filter(|t| *t == to).collect(),
+            };
             let gone = matches!(now, TargetRef::Object { id } if state.object(id).is_none());
-            let new = ask::one_of(state, who, About::NewTarget { gone }, could)?.unwrap_or(now);
+            let about = About::NewTarget {
+                now,
+                gone,
+                copy: entry.choices.is_copy,
+                must_change: how != NewTargets::OrTheSame,
+            };
+            let new = ask::one_of(state, who, about, could)?.unwrap_or(now);
+            if new == now {
+                continue;
+            }
+            changed.push(new);
             all[si][ti] = new;
             for (target, _) in &mut entry.choices.divisions {
                 if *target == now {
@@ -449,7 +488,7 @@ pub(crate) fn choose_new_targets(
     if let Some(at) = place(state) {
         state.stack_entries_mut()[at] = entry;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// What was decided about a spell, and its copy has too: bestowed, face down, cast for its evoke cost
@@ -1416,6 +1455,34 @@ fn is_stack_item_uncounterable(state: &GameState, entry: &StackEntry) -> bool {
     }
     let ctx =
         EvalContext::for_source(entry.controller, object).with_board(BoardView::Cached(cache));
+    let owner = cache.player(entry.controller);
+    let next = owner.is_some_and(|p| {
+        let mut gets = p.next_spell_gets(state, cache, object, entry.controller);
+        let safe = |gets: &magic_ir::StaticBody| {
+            matches!(gets, magic_ir::StaticBody::RuleModifier { rule, .. }
+                if matches!(rule, magic_ir::RuleMod::SpellsCantBeCountered { .. }))
+        };
+        gets.any(|(gets, _)| safe(gets))
+    });
+    if next {
+        return true;
+    }
+    let rules = owner.map(|p| &p.active_rule_mods);
+    let safe = |rm: &crate::layers::predicates::ActiveRuleModEntry| match &rm.rule {
+        magic_ir::RuleMod::SpellsCantBeCountered { filter } => {
+            let ctx = EvalContext {
+                source: rm.source,
+                ..ctx
+            };
+            let is =
+                |f: &magic_ir::ObjectFilter| crate::matches_object_filter(state, object, f, &ctx);
+            filter.as_deref().is_none_or(is)
+        }
+        _ => false,
+    };
+    if rules.into_iter().flatten().any(safe) {
+        return true;
+    }
     active_abilities_for_object(state, object, &ctx)
         .iter()
         .any(|ab| {
@@ -2067,7 +2134,7 @@ mod tests {
             min: 1,
             max: 1,
             allow_repeat: false,
-            once_per_turn_unique: false,
+            not_again: None,
             up_to: false,
             conditional_choose_all: None,
             modes: vec![magic_ir::ModalMode {
@@ -2092,7 +2159,6 @@ mod tests {
                 span: Default::default(),
             }],
             per_mode_costs: vec![],
-            unchosen_permanent: false,
             opponent_chooses: None,
             pawprint_budget: None,
             pawprint_costs: vec![],

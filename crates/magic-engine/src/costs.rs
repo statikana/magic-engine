@@ -169,7 +169,7 @@ fn pip_matches_color(pip: ManaPip, color: ManaColor) -> bool {
         | ManaPip::Phyrexian { color: c }
         | ManaPip::ColorlessHybrid { color: c } => c == color,
         ManaPip::Hybrid { a, b } | ManaPip::HybridPhyrexian { a, b } => a == color || b == color,
-        ManaPip::Snow => false,
+        ManaPip::Snow | ManaPip::Unpayable => false,
     }
 }
 
@@ -589,7 +589,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         match ab {
             AbilityDef::Spell(sp) => {
                 if (!option.cleaved || face.cleaved_spell_spec.is_none())
-                    && (!option.gift_promised || face.gift_promised_spell_spec.is_none())
+                    && (option.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
                         match c {
@@ -760,7 +760,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             }
         }
     }
-    if option.gift_promised
+    if option.gift_to.is_some()
         && let Some(gift) = &face.gift_promised_spell_spec
     {
         for c in &gift.additional_costs {
@@ -1005,6 +1005,27 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                         _ => {}
                     }
                 }
+            }
+        }
+    }
+
+    if let Some(p) = cache.player(caster) {
+        for (gets, ctx) in p.next_spell_gets(state, cache, object, caster) {
+            match gets {
+                StaticBody::CostModifier { delta, .. } => {
+                    acc.push_delta(state, delta, &ctx, chosen_targets);
+                }
+                StaticBody::SpellGrantKeyword { keywords, .. } => {
+                    for name in keywords.iter().filter_map(|k| state.db().keyword_name(*k)) {
+                        match name.to_ascii_lowercase().as_str() {
+                            "convoke" => allows_convoke = true,
+                            "improvise" => allows_improvise = true,
+                            "delve" => allows_delve = true,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1659,7 +1680,7 @@ pub(crate) fn convoke_can_reduce_mana(
     remaining_mana: &ManaCost,
     creature_colors: ColorMask,
 ) -> bool {
-    if remaining_mana.generic > 0 {
+    if remaining_mana.takes_generic() {
         return true;
     }
     let colors = creature_colors & ColorMask::ALL_COLORS;
@@ -2897,7 +2918,8 @@ fn can_pay_convoke_improvise_dfs(
             && state
                 .player(player)
                 .is_some_and(|p| p.life.max(0) as u32 >= constraints.reserved_life + 2);
-        if has_mana_source_or_pool || can_pay_phy_life {
+        let by_two = matches!(pip, ManaPip::TwoBrid { .. });
+        if has_mana_source_or_pool || can_pay_phy_life || by_two {
             return can_pay_convoke_improvise_dfs(
                 state,
                 player,
@@ -2922,7 +2944,7 @@ fn can_pay_convoke_improvise_dfs(
     let mut leaf_constraints = constraints.clone();
     let mut local_used: SmallVec<[usize; 16]> = SmallVec::new();
     for (idx, cand) in cands.iter().enumerate() {
-        if leaf_cost.generic == 0 {
+        if !leaf_cost.takes_generic() {
             break;
         }
         if !used[idx]
@@ -2930,7 +2952,7 @@ fn can_pay_convoke_improvise_dfs(
             && (cand.can_convoke || cand.can_improvise)
             && leaf_constraints.allows_tap(cand.id)
         {
-            leaf_cost.generic -= 1;
+            leaf_cost.pay_one_generic();
             commit_aid_tap(&mut leaf_constraints, cand.id);
             local_used.push(idx);
         }
@@ -2966,9 +2988,9 @@ fn can_pay_convoke_improvise_dfs(
         }
     }
 
-    if leaf_cost.generic > 0 {
+    if leaf_cost.takes_generic() {
         for (idx, cand) in cands.iter().enumerate() {
-            if leaf_cost.generic == 0 {
+            if !leaf_cost.takes_generic() {
                 break;
             }
             if !used[idx]
@@ -2977,7 +2999,7 @@ fn can_pay_convoke_improvise_dfs(
                 && (cand.can_convoke || cand.can_improvise)
                 && leaf_constraints.allows_tap(cand.id)
             {
-                leaf_cost.generic -= 1;
+                leaf_cost.pay_one_generic();
                 commit_aid_tap(&mut leaf_constraints, cand.id);
                 if mana_cost_is_zero(&leaf_cost) {
                     return true;
@@ -5201,13 +5223,10 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     break;
                 }
             }
-            if !reduced_pip {
-                if plan.remaining_mana.generic == 0 {
-                    return Err(EngineError::IllegalAction(
-                        "Convoke target cannot reduce remaining mana cost".into(),
-                    ));
-                }
-                plan.remaining_mana.generic -= 1;
+            if !reduced_pip && !plan.remaining_mana.pay_one_generic() {
+                return Err(EngineError::IllegalAction(
+                    "Convoke target cannot reduce remaining mana cost".into(),
+                ));
             }
             if let Some(o) = state.object_mut(target_object) {
                 o.flags.insert(ObjectFlags::TAPPED);
@@ -5230,7 +5249,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                 || obj.flags.contains(ObjectFlags::TAPPED)
                 || ev.controller != payer
                 || !ev.types.contains(CardTypeMask::ARTIFACT)
-                || plan.remaining_mana.generic == 0
+                || !plan.remaining_mana.takes_generic()
             {
                 return Err(EngineError::IllegalAction(
                     "Improvise requires an untapped artifact you control and generic mana remaining".into(),
@@ -5241,7 +5260,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     "Improvise target is reserved for pending non-mana costs".into(),
                 ));
             }
-            plan.remaining_mana.generic -= 1;
+            plan.remaining_mana.pay_one_generic();
             if let Some(o) = state.object_mut(target_object) {
                 o.flags.insert(ObjectFlags::TAPPED);
             }
@@ -5258,7 +5277,9 @@ pub(crate) fn apply_cost_aid_with_constraints(
             Ok(())
         }
         CostAidKind::Delve => {
-            if obj.zone != Zone::Graveyard || obj.owner != payer || plan.remaining_mana.generic == 0
+            if obj.zone != Zone::Graveyard
+                || obj.owner != payer
+                || !plan.remaining_mana.takes_generic()
             {
                 return Err(EngineError::IllegalAction(
                     "Delve requires a card in your graveyard and generic mana remaining".into(),
@@ -5275,7 +5296,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     "Delve target is reserved for pending non-mana costs".into(),
                 ));
             }
-            plan.remaining_mana.generic -= 1;
+            plan.remaining_mana.pay_one_generic();
             let mv = zones::move_object(
                 state,
                 target_object,
@@ -7892,7 +7913,7 @@ mod tests {
             alt_kind: AltCastKind::Normal,
             kicker_indices: SmallVec::new(),
             is_kicked: false,
-            gift_promised: false,
+            gift_to: None,
             fused: false,
             cleaved: false,
             spree_required: false,
@@ -7900,6 +7921,9 @@ mod tests {
             mana_cost_override: None,
             extra_costs: Vec::new(),
             permission_source: None,
+            any_mana: false,
+            exile_after: false,
+            one_of: None,
         }
     }
 
@@ -8553,7 +8577,7 @@ mod tests {
                         min: 1,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -8588,7 +8612,6 @@ mod tests {
                                 },
                             ],
                         ],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8626,7 +8649,7 @@ mod tests {
                         min: 1,
                         max: 3,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -8647,7 +8670,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

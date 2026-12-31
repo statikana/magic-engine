@@ -4,12 +4,15 @@ pub mod cost;
 pub mod effect;
 pub mod filter;
 mod fuse;
+mod given;
 mod giver;
 pub mod it;
 pub mod keyword;
+mod locks;
 mod put_right;
 pub(crate) mod shorthand;
 pub mod static_def;
+mod this_way;
 pub mod trigger;
 pub mod value;
 

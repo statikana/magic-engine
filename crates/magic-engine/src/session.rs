@@ -866,12 +866,8 @@ impl MatchSession {
                         rare.map(|r| r.goaded_by.clone()).unwrap_or_default(),
                         rare.and_then(|r| r.class_level),
                         rare.map(|r| r.unlocked_faces.clone()).unwrap_or_default(),
-                        rare.and_then(|r| {
-                            r.playable_from_exile_by
-                                .as_ref()
-                                .and_then(|p| p.expires_turn)
-                        }),
-                        rare.and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                        rare.and_then(|r| r.playable.first().and_then(|p| p.expires_turn)),
+                        rare.and_then(|r| r.playable.first().map(|p| p.player)),
                         rare.and_then(|r| r.plotted_turn),
                         rare.and_then(|r| r.entered_with_x),
                         rare.and_then(|r| r.chosen_color),
@@ -4264,12 +4260,11 @@ mod tests {
                         min: 1,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![gain_life_mode(1), gain_life_mode(2)],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

@@ -74,6 +74,7 @@ fn radiation() -> Vec<EffectStep> {
             types_none: CardTypeMask::LAND,
             ..Default::default()
         })),
+        sharing: None,
     };
     let of = |amount: Amount, op| EffectStep {
         amount: Some(Box::new(amount)),

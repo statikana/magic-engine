@@ -125,7 +125,7 @@ fn test_all_41_precon_event_kinds_parse_and_pass_runtime_gate() {
         ("Whenever ~ blocks, draw a card.", EventKind::Blocks),
         (
             "Whenever one or more cards leave your graveyard, draw a card.",
-            EventKind::GraveyardLeaveBatch,
+            EventKind::ZoneChange,
         ),
         (
             "Whenever an opponent loses life, draw a card.",

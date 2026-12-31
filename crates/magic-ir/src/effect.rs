@@ -749,6 +749,8 @@ pub struct CastFreeSpec {
     /// "For its madness cost": which keyword lets it be cast.
     #[serde(default)]
     pub cast_for: Option<crate::NamedAltCostKind>,
+    #[serde(default)]
+    pub spend_mana_as_any_color: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -819,9 +821,9 @@ pub enum ProtectionColor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraveyardCastGrantSpec {
-    pub until_end_of_next_turn: bool,
     #[serde(default)]
-    pub flashback_equal_mana_cost: bool,
+    pub spend_mana_as_any_color: bool,
+    pub until_end_of_next_turn: bool,
     #[serde(default)]
     pub alternative_mana_cost: Option<ManaCost>,
     #[serde(default)]
@@ -925,20 +927,8 @@ pub enum PlayerRuleKind {
     ExtraLandPlay,
     CannotLoseGame,
     Hexproof,
-    OpponentsCantCastThisTurn,
-    CantCastSpellsThisTurn,
-    SpellsCantBeCounteredThisTurn,
     CastAsThoughFlashThisTurn,
-    NextSpellFlash,
-    NextSpellCantBeCountered,
     NoMaxHandSizeRestOfGame,
-    CantCastNoncreatureSpellsThisTurn,
-    CantCastInstantsOrSorceriesThisTurn,
-    CantActivateNonManaAbilitiesThisTurn,
-    CantCastAdditionalSpellsThisTurn,
-    CreatureSpellsCantBeCounteredThisTurn,
-    NextArtifactSpellGainsSunburst,
-    AllPlayersCantCastSpellsThisTurn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -972,10 +962,6 @@ pub struct PunisherSpec {
     #[serde(default)]
     pub unless_effect: Vec<EffectStep>,
     pub unless_who: PlayerRef,
-    #[serde(default)]
-    pub repeat_count: Option<Box<Amount>>,
-    #[serde(default)]
-    pub may_first: bool,
     #[serde(default)]
     pub mandatory_if_able: bool,
     #[serde(default)]
@@ -1131,8 +1117,6 @@ pub enum EffectOp {
         entered_flipped: bool,
         #[serde(default)]
         enters_tapped_and_attacking: bool,
-        #[serde(default)]
-        as_enchantment_only: bool,
         #[serde(default)]
         unearth: bool,
         #[serde(default)]
@@ -1465,16 +1449,10 @@ pub enum EffectOp {
         mana: SmallVec<[ManaColor; 2]>,
         to_tapping_player: bool,
     },
-    DelayedNextSpellCopy {
-        #[serde(default)]
-        types: CardTypeMask,
-        #[serde(default)]
-        not_types: CardTypeMask,
-        #[serde(default)]
-        colors: ColorMask,
-        copy_count: u16,
-        #[serde(default)]
-        may_choose_new_targets: bool,
+    /// These players have this rule for a while.
+    GiveRule {
+        rule: Box<crate::RuleMod>,
+        duration: Duration,
     },
     GrantPlayer {
         #[serde(default)]
@@ -1484,8 +1462,6 @@ pub enum EffectOp {
         #[serde(default)]
         extra_land_plays: Option<u16>,
         #[serde(default)]
-        next_spell_types: Option<(CardTypeMask, CardTypeMask)>,
-        #[serde(default)]
         spend_mana_as_any_color_top_of_library: bool,
         #[serde(default)]
         steal_opponent_entering_creatures_until_eot: bool,
@@ -1494,15 +1470,9 @@ pub enum EffectOp {
         #[serde(default)]
         attack_tax_until_your_next_turn: Option<u16>,
         #[serde(default)]
-        next_spell_cost_reduction_generic: Option<Box<Amount>>,
-        #[serde(default)]
-        next_creature_enters_with_plus_counters: Option<Box<Amount>>,
-        #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]
         flash_cast_condition: Option<Box<Condition>>,
-        #[serde(default)]
-        next_spell_cascade: Option<u8>,
         #[serde(default)]
         extra_loyalty_activations_this_turn: Option<u8>,
         #[serde(default)]
@@ -1575,6 +1545,10 @@ pub enum EffectOp {
         select: SelectionMod,
         #[serde(default)]
         cast_spell_cost_tax_for_opponents: Option<u16>,
+    },
+    /// "Target instant or sorcery card in your graveyard gains flashback until end of turn."
+    GiveCards {
+        given: Box<crate::GivenKeyword>,
     },
     GrantGraveyardCast {
         #[serde(default)]
@@ -1796,11 +1770,17 @@ pub enum EffectOp {
         #[serde(default)]
         put_vow_counter: bool,
     },
+    /// These steps, as many times as it says, or once. `RepeatThis` among them has them done again.
     RepeatSequence {
         steps: Vec<EffectStep>,
-        condition: Box<Condition>,
         #[serde(default)]
-        max_iterations: Option<u16>,
+        times: Option<Box<Amount>>,
+    },
+    /// "Repeat this process": what it's in starts over when it has come to its end. "Once", "twice more":
+    /// at most that many times.
+    RepeatThis {
+        #[serde(default)]
+        times: Option<Box<Amount>>,
     },
     ConditionalSequence {
         condition: Box<Condition>,

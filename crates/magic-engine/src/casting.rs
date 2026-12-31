@@ -49,8 +49,8 @@ use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, CostSelectionKind, DirtyMask, EngineError, FaceDownKind, FaceDownSpec,
     GameObject, GameState, GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan,
-    PendingNonManaCostStep, PendingPromptContext, PreCastExileState, PromptOwner, StackChoices,
-    StackEntry, StackEntryKind,
+    PendingNonManaCostStep, PendingPromptContext, PlayableFromExileState, PreCastExileState,
+    PromptOwner, StackChoices, StackEntry, StackEntryKind,
 };
 use crate::targets::{
     EffectiveModalBounds, TargetSourceInfo, build_ability_target_source_info_cached,
@@ -106,7 +106,7 @@ fn find_modal_def_cached<'a>(
                 eff_def,
                 cs.face_idx,
                 cs.cleaved,
-                cs.gift_promised,
+                cs.gift_to.is_some(),
                 cs.fused,
             )
             .and_then(|sa| sa.modal.as_ref())
@@ -126,6 +126,18 @@ fn find_modal_def_cached<'a>(
             .and_then(|m| m.modal.as_ref())
             .map(Cow::Borrowed),
     }
+}
+
+fn modes_taken(state: &GameState, cs: &CastingState, modal: &ModalDef) -> u32 {
+    use crate::remembers::{Which, taken, which};
+    let it = match cs.kind {
+        CastKind::Spell => None,
+        CastKind::ActivatedAbility { ability_index, .. } => {
+            Some((cs.object, Which::Activated(usize::from(ability_index))))
+        }
+        CastKind::TriggeredAbility { stack_item } => which(state, stack_item),
+    };
+    it.map_or(0, |(of, which)| taken(state, modal, of, &which))
 }
 
 fn is_cycling(state: &GameState, cs: &CastingState) -> bool {
@@ -166,7 +178,7 @@ fn base_target_specs_cached(
                     eff_def,
                     cs.face_idx,
                     cs.cleaved,
-                    cs.gift_promised,
+                    cs.gift_to.is_some(),
                     cs.fused,
                 ) {
                     specs.extend(sa.targets.iter().cloned());
@@ -342,7 +354,7 @@ fn reconstruct_cast_option_cached(
         alt_kind: cs.alt_kind,
         kicker_indices: cs.kicked_indices.clone(),
         is_kicked: cs.is_kicked,
-        gift_promised: cs.gift_promised,
+        gift_to: cs.gift_to,
         fused: cs.fused,
         cleaved: cs.cleaved,
         spree_required: false,
@@ -350,6 +362,9 @@ fn reconstruct_cast_option_cached(
         mana_cost_override: None,
         extra_costs: Vec::new(),
         permission_source: None,
+        any_mana: false,
+        exile_after: false,
+        one_of: None,
     }
 }
 
@@ -454,7 +469,7 @@ fn casting_x_cant_be_zero(state: &GameState, cs: &CastingState, cache: &LayerCac
                 eff_def,
                 cs.face_idx,
                 cs.cleaved,
-                cs.gift_promised,
+                cs.gift_to.is_some(),
                 cs.fused,
             )
             .is_some_and(|sa| sa.x_cant_be_zero)
@@ -1017,7 +1032,7 @@ fn collect_optional_cost_indices(
         match ab {
             AbilityDef::Spell(sp) => {
                 if (!cs.cleaved || face.cleaved_spell_spec.is_none())
-                    && (!cs.gift_promised || face.gift_promised_spell_spec.is_none())
+                    && (cs.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
                         if matches!(c, CostDef::Optional { .. }) {
@@ -1287,6 +1302,7 @@ pub(crate) fn legal_casting_mode_choices(
         min,
         max,
         option_count,
+        taken: modes_taken(state, cs, modal.as_ref()),
     };
     legal_next_modes_and_done_cached(
         state,
@@ -1336,7 +1352,7 @@ pub fn begin_cast_spell(
 
     let kicked_tags = kicked_tags(state, object, &opt);
 
-    let pre_cast_exile = if from_zone == Zone::Exile {
+    let pre_cast_exile = if matches!(from_zone, Zone::Exile | Zone::Graveyard) {
         let flags = state
             .object(object)
             .map_or(ObjectFlags::empty(), |o| o.flags);
@@ -1349,7 +1365,8 @@ pub fn begin_cast_spell(
             face_down: rare.and_then(|r| r.face_down.clone()),
             known_to_players: rare.map(|r| r.known_to_players.clone()).unwrap_or_default(),
             exiled_by: rare.and_then(|r| r.exiled_by),
-            playable_from_exile_by: rare.and_then(|r| r.playable_from_exile_by.clone()),
+            playable: rare.map(|r| r.playable.clone()).unwrap_or_default(),
+            given: rare.map(|r| r.given.clone()).unwrap_or_default(),
             plotted_by: rare.and_then(|r| r.plotted_by),
             plotted_turn: rare.and_then(|r| r.plotted_turn),
         })
@@ -1396,7 +1413,7 @@ pub fn begin_cast_spell(
                 kicked_tags,
                 fused: opt.fused,
                 cleaved: opt.cleaved,
-                gift_promised: opt.gift_promised,
+                gift_to: opt.gift_to,
                 additional_cost_paid: false,
                 bargained: false,
                 target_spec_cursor: 0,
@@ -1448,7 +1465,7 @@ pub fn begin_cast_spell(
         kicked_tags,
         fused: opt.fused,
         cleaved: opt.cleaved,
-        gift_promised: opt.gift_promised,
+        gift_to: opt.gift_to,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -1585,6 +1602,7 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
         }
         // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
         rare.bargained = bargained;
+        rare.gift_to = opt.gift_to;
         rare.kicked_count = if opt.is_kicked && counts_as_kicked(&tags) {
             opt.kicker_indices.len().max(1) as u16
         } else {
@@ -1634,7 +1652,7 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
         se.choices.from_zone = opt.from_zone;
         se.choices.fused = opt.fused;
         se.choices.cleaved = opt.cleaved;
-        se.choices.gift_promised = opt.gift_promised;
+        se.choices.gift_to = opt.gift_to;
         se.choices.bestowed = opt.alt_kind == AltCastKind::Bestow;
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
@@ -1706,7 +1724,7 @@ pub fn begin_activate_ability(
         kicked_tags: SmallVec::new(),
         fused: false,
         cleaved: false,
-        gift_promised: false,
+        gift_to: None,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -1785,7 +1803,7 @@ pub fn begin_triggered_ability_targets(
         kicked_tags: SmallVec::new(),
         fused: false,
         cleaved: false,
-        gift_promised: false,
+        gift_to: None,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -1956,6 +1974,10 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     let bounds = info.with_eval_context_cached(cache, |eval_ctx| {
                         effective_modal_bounds_cached(state, &modal, eval_ctx)
                     });
+                    let bounds = EffectiveModalBounds {
+                        taken: modes_taken(state, &cs, &modal),
+                        ..bounds
+                    };
                     if bounds.choose_all {
                         let all_modes: SmallVec<[u16; 8]> = (0..bounds.option_count).collect();
                         let (specs, mode_pos) =
@@ -2733,6 +2755,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     // CR 117.4: it only resolves once everybody has passed without doing anything in between. Whoever
     // passed before may respond to this.
     state.clear_passed_priority();
+    if let Some(group) = cs.cast_option.as_ref().and_then(|o| o.one_of) {
+        crate::zones::only_that_one(state, group);
+    }
     let cant_be_countered_from_mana = cs.cant_be_countered_from_mana
         || cs
             .payment_plan
@@ -2766,7 +2791,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             | AltCastKind::Harmonize
             | AltCastKind::Encore
             | AltCastKind::Aftermath
-    );
+    ) || cs.cast_option.as_ref().is_some_and(|o| o.exile_after);
     let x_val = cs.x_value.unwrap_or(0);
 
     match cs.kind {
@@ -2818,7 +2843,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
                 se.choices.cleaved = cs.cleaved;
-                se.choices.gift_promised = cs.gift_promised;
+                se.choices.gift_to = cs.gift_to;
                 se.choices.kicked_count = kicked_count;
                 se.choices.alt_cast_kind = cs.alt_kind;
                 se.choices.additional_cost_paid = cs.additional_cost_paid;
@@ -2963,6 +2988,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
             if !riders.is_empty() {
                 state.push_stack_mana_riders(sid, riders);
             }
+            if !cs.chosen_modes.is_empty() {
+                crate::remembers::chose(state, sid, &cs.chosen_modes);
+            }
             state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::PLAYER_STATE);
             emit_event(
                 state,
@@ -2989,6 +3017,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.targets_by_spec = cs.targets_by_spec.clone();
                 se.choices.modes_chosen = true;
                 se.choices.targets_chosen = true;
+            }
+            if !cs.chosen_modes.is_empty() {
+                crate::remembers::chose(state, stack_item, &cs.chosen_modes);
             }
             emit_target_and_crime_events(state, cs.caster, false, Some(stack_item), &cs.targets);
         }
@@ -3911,10 +3942,10 @@ fn cost_aid_enabled_cached(
         CastKind::Spell => match aid_kind {
             CostAidKind::Convoke => spell_has(state, cs, "convoke", cache),
             CostAidKind::Improvise => {
-                spell_has(state, cs, "improvise", cache) && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "improvise", cache) && plan.remaining_mana.takes_generic()
             }
             CostAidKind::Delve => {
-                spell_has(state, cs, "delve", cache) && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "delve", cache) && plan.remaining_mana.takes_generic()
             }
             CostAidKind::Emerge => must_emerge(cs, plan),
             CostAidKind::Waterbend => {
@@ -4661,13 +4692,12 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
         if let Some(rare) = state.rare_mut(cs.object) {
             rare.alt_cast_kind = AltCastKind::Normal;
             rare.bargained = false;
+            rare.gift_to = None;
             rare.additional_cost_paid = false;
             rare.kicked_count = 0;
             rare.kicked_tags.clear();
         }
-        if cs.from_zone == Zone::Exile
-            && let Some(ex) = cs.pre_cast_exile
-        {
+        if let Some(ex) = cs.pre_cast_exile {
             if let Some(o) = state.object_mut(cs.object) {
                 if ex.foretold {
                     o.flags.insert(ObjectFlags::FORETOLD);
@@ -4685,7 +4715,8 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             if (ex.face_down.is_some()
                 || !ex.known_to_players.is_empty()
                 || ex.exiled_by.is_some()
-                || ex.playable_from_exile_by.is_some()
+                || !ex.playable.is_empty()
+                || !ex.given.is_empty()
                 || ex.plotted_by.is_some()
                 || ex.plotted_turn.is_some())
                 && let Some(rare) = state.rare_or_default(cs.object)
@@ -4693,7 +4724,8 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
                 rare.face_down = ex.face_down;
                 rare.known_to_players = ex.known_to_players;
                 rare.exiled_by = ex.exiled_by;
-                rare.playable_from_exile_by = ex.playable_from_exile_by;
+                rare.playable = ex.playable;
+                rare.given = ex.given;
                 rare.plotted_by = ex.plotted_by;
                 rare.plotted_turn = ex.plotted_turn;
             }
@@ -4879,6 +4911,14 @@ pub fn apply_play_land(
     }
     if let Some(p) = state.player_mut(player) {
         p.lands_played_this_turn = p.lands_played_this_turn.saturating_add(1);
+    }
+    let turn = state.turn_number();
+    let mut may = state.rare(object).into_iter().flat_map(|r| &r.playable);
+    let alone = |p: &&PlayableFromExileState| p.lets(player, turn) && p.one_of.is_none();
+    if !may.clone().any(|p| alone(&p))
+        && let Some(group) = may.find(|p| p.lets(player, turn)).and_then(|p| p.one_of)
+    {
+        crate::zones::only_that_one(state, group);
     }
     let is_transform = state
         .object(object)
@@ -5486,7 +5526,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -5517,7 +5557,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -6487,6 +6526,8 @@ mod tests {
         tables.subtypes.push("Room".into());
         let sub_room = SubtypeId(1);
         tables.keywords.push("plot".into());
+        tables.keywords.push("foretell".into());
+        let kw_foretell_too = magic_ir::KeywordId(tables.keywords.len() as u16 - 1);
         let kw_plot = magic_ir::KeywordId(0);
 
         let island = CardDef {
@@ -6548,7 +6589,7 @@ mod tests {
             not_planned: None,
         };
 
-        // Card 2: GrantHandForetell { reduce_generic: 2 } permanent
+        // Card 2: CardsHave { reduce_generic: 2 } permanent
         let foretell_granter = CardDef {
             oracle_id: "sp_ft_grant".into(),
             compiler_version: 46,
@@ -6562,9 +6603,9 @@ mod tests {
                 ColorMask::U,
                 vec![AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
-                        body: StaticBody::GrantHandForetell {
+                        body: StaticBody::CardsHave {
                             filter: Box::new(ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(kw_foretell_too, 2),
                         },
                         condition: None,
                     },
@@ -6890,7 +6931,7 @@ mod tests {
         );
         assert!(all_untapped(&state));
 
-        // 7. Put GrantHandForetell creature on BF -> Foretell on plain_sorcery succeeds & emits Foretell event
+        // 7. Put CardsHave creature on BF -> Foretell on plain_sorcery succeeds & emits Foretell event
         let granter_id = state.players()[0]
             .hand
             .iter()
@@ -7984,7 +8025,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: true,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -7993,7 +8034,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8052,7 +8092,7 @@ mod tests {
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![ModalMode {
@@ -8061,7 +8101,6 @@ mod tests {
                             span: Default::default(),
                         }],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -8298,7 +8337,7 @@ mod tests {
         tables.keywords.push("foretell".into());
         let kw_foretell = magic_ir::KeywordId(0);
 
-        // Card 0: Noncreature Sorcery {2}{U} (no innate foretell; relies on GrantHandForetell -> {U})
+        // Card 0: Noncreature Sorcery {2}{U} (no innate foretell; relies on CardsHave -> {U})
         let granted_sorcery = CardDef {
             oracle_id: "ft_sorc".into(),
             compiler_version: 46,
@@ -8338,7 +8377,7 @@ mod tests {
             not_planned: None,
         };
 
-        // Card 2: Creature with GrantHandForetell (reduce_generic: 2)
+        // Card 2: Creature with CardsHave (reduce_generic: 2)
         let granter = CardDef {
             oracle_id: "ft_granter".into(),
             compiler_version: 46,
@@ -8352,9 +8391,9 @@ mod tests {
                 ColorMask::U,
                 vec![AbilityDef::Static(StaticAbility {
                     static_def: StaticDef {
-                        body: StaticBody::GrantHandForetell {
+                        body: StaticBody::CardsHave {
                             filter: Box::new(ObjectFilter::default()),
-                            reduce_generic: 2,
+                            given: crate::given::for_less(kw_foretell, 2),
                         },
                         condition: None,
                     },
@@ -8528,7 +8567,7 @@ mod tests {
         apply_casting_action(&mut state, PlayerId(0), &Action::PayFromPool).unwrap();
         assert_eq!(state.players()[0].noncreature_spells_cast_this_turn, 1);
 
-        // Now test CancelCast mid-ForetellCast on GrantHandForetell sorcery (costs {U}, not {2}{U})
+        // Now test CancelCast mid-ForetellCast on CardsHave sorcery (costs {U}, not {2}{U})
         state.set_active_player(PlayerId(0));
         state.set_phase(magic_ir::GamePhase::Main1);
         state.stack_mut().clear();
@@ -8940,12 +8979,11 @@ mod tests {
                         min: 0,
                         max: 2,
                         allow_repeat: true,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -9712,7 +9750,7 @@ mod tests {
                         min: 1,
                         max: 0,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -9728,7 +9766,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -10944,7 +10981,7 @@ mod tests {
                 alt_kind: AltCastKind::Normal,
                 kicker_indices: SmallVec::new(),
                 is_kicked: false,
-                gift_promised: false,
+                gift_to: None,
                 fused: false,
                 cleaved: false,
                 spree_required: false,
@@ -10952,6 +10989,9 @@ mod tests {
                 mana_cost_override: None,
                 extra_costs: Vec::new(),
                 permission_source: None,
+                any_mana: false,
+                exile_after: false,
+                one_of: None,
             });
             state.set_casting(Some(CastingState {
                 given_ability: None,
@@ -10978,7 +11018,7 @@ mod tests {
                 kicked_tags: SmallVec::new(),
                 fused: false,
                 cleaved: false,
-                gift_promised: false,
+                gift_to: None,
                 additional_cost_paid: false,
                 bargained: false,
                 target_spec_cursor: 0,
@@ -11795,12 +11835,11 @@ mod tests {
                 min: 2,
                 max: 2,
                 allow_repeat: false,
-                once_per_turn_unique: false,
+                not_again: None,
                 up_to: false,
                 conditional_choose_all: None,
                 modes,
                 per_mode_costs: vec![],
-                unchosen_permanent: false,
                 opponent_chooses: None,
                 pawprint_budget: None,
                 pawprint_costs: vec![],
@@ -12092,12 +12131,11 @@ mod tests {
                         min,
                         max,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes,
                         per_mode_costs,
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -12236,12 +12274,11 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![mode_cr0, mode_cr_other],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],
@@ -12609,7 +12646,7 @@ mod tests {
                         min: 2,
                         max: 2,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![
@@ -12625,7 +12662,6 @@ mod tests {
                             },
                         ],
                         per_mode_costs: vec![],
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: vec![],

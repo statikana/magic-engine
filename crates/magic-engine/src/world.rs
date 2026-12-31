@@ -22,6 +22,11 @@ pub fn name(state: &GameState, id: ObjectId) -> String {
         let name = t.name.trim_end_matches(" Token");
         return if name.is_empty() { "nameless" } else { name }.to_string();
     }
+    // "Except its name is ..."
+    let copy = rare.and_then(|r| r.copiable.as_ref()?.modifications.as_ref());
+    if let Some(other) = copy.and_then(|m| m.override_name.as_ref()) {
+        return other.clone();
+    }
     let (card, side) = crate::faces::shown(state, id).unwrap_or((o.card_def, 0));
     state.db().get(card).map_or_else(String::new, |c| {
         let up = c.faces.get(usize::from(side));
@@ -195,6 +200,7 @@ pub fn world(state: &GameState, spell: Option<CardDefId>) -> String {
         pending_trigger_order: _,
         triggered_once_this_turn: _,
         do_this_once_taken_this_turn: _,
+        ability_past: _,
         next_trigger_order: _,
         next_delayed_id: _,
         inline_mana_depth: _,

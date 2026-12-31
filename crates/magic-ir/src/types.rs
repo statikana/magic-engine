@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 /// Schema version for `magic-ir` v2 binary and JSON interchange artifacts.
-pub const IR_V2_VERSION: u32 = 24;
+pub const IR_V2_VERSION: u32 = 25;
 
 /// Dense identifier for a compiled [`crate::CardDef`] inside a [`crate::CardDatabase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -365,13 +365,29 @@ pub enum PrintedPt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ManaPip {
-    Colored { color: ManaColor },
+    Colored {
+        color: ManaColor,
+    },
     Snow,
-    Hybrid { a: ManaColor, b: ManaColor },
-    TwoBrid { color: ManaColor },
-    Phyrexian { color: ManaColor },
-    HybridPhyrexian { a: ManaColor, b: ManaColor },
-    ColorlessHybrid { color: ManaColor },
+    Hybrid {
+        a: ManaColor,
+        b: ManaColor,
+    },
+    TwoBrid {
+        color: ManaColor,
+    },
+    Phyrexian {
+        color: ManaColor,
+    },
+    HybridPhyrexian {
+        a: ManaColor,
+        b: ManaColor,
+    },
+    ColorlessHybrid {
+        color: ManaColor,
+    },
+    /// What a card without a mana cost has instead: nothing pays for that (CR 118.6).
+    Unpayable,
 }
 
 /// Pre-parsed MTG mana cost (`{2}{U}{U}`, `{X}{R}{G/P}`, etc.).
@@ -407,6 +423,7 @@ fn symbol(p: &ManaPip) -> String {
     match p {
         ManaPip::Colored { color } => format!("{{{color:?}}}"),
         ManaPip::Snow => "{S}".into(),
+        ManaPip::Unpayable => String::new(),
         ManaPip::Hybrid { a, b } => format!("{{{a:?}/{b:?}}}"),
         ManaPip::TwoBrid { color } => format!("{{2/{color:?}}}"),
         ManaPip::Phyrexian { color } => format!("{{{color:?}/P}}"),
@@ -508,10 +525,32 @@ impl ManaCost {
         for pip in &self.pips {
             mv = mv.saturating_add(match pip {
                 ManaPip::TwoBrid { .. } => 2,
+                ManaPip::Unpayable => 0,
                 _ => 1,
             });
         }
         mv
+    }
+
+    /// Whether something that pays for {1} pays for a part of this: of {2/W} too, if it's paid with two
+    /// generic mana (CR 107.4e).
+    pub fn takes_generic(&self) -> bool {
+        let two = |p: &ManaPip| matches!(p, ManaPip::TwoBrid { .. });
+        self.generic > 0 || self.pips.iter().any(two)
+    }
+
+    /// One generic mana of it is paid. Whether there was any.
+    pub fn pay_one_generic(&mut self) -> bool {
+        if self.generic == 0 {
+            let two = |p: &ManaPip| matches!(p, ManaPip::TwoBrid { .. });
+            let Some(at) = self.pips.iter().position(two) else {
+                return false;
+            };
+            self.pips.remove(at);
+            self.generic = 2;
+        }
+        self.generic -= 1;
+        true
     }
 
     pub fn is_empty(&self) -> bool {

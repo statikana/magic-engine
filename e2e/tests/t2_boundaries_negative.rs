@@ -667,7 +667,6 @@ fn t2_f05_05_repeated_zone_transitions_never_alias_stale_ids() {
                             entered_transformed: false,
                             entered_flipped: false,
                             enters_tapped_and_attacking: false,
-                            as_enchantment_only: false,
                             unearth: false,
                             with_counters: None,
                             attached_to: None,

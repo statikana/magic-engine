@@ -55,7 +55,7 @@ use crate::parser::trigger::{
 };
 use crate::parser::value::{parse_condition, parse_small_number};
 use crate::parser::{AbilityContext, ParseCtx, QuotedAbilityCompiler, Wave4RewriteOpts};
-use crate::{others, points_at_nothing, works_in};
+use crate::{aimed, others, points_at_nothing, works_in};
 
 const SUPPORTED_MULTIFACE_LAYOUTS: [CardLayout; 8] = [
     CardLayout::Split,
@@ -1165,6 +1165,7 @@ pub(crate) fn compile_faces_and_say(
         for ab in &mut abilities {
             works_in::settle(ab);
             others::settle(ab);
+            aimed::settle(ab);
             let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
                 continue;
             };
@@ -1199,6 +1200,19 @@ pub(crate) fn compile_faces_and_say(
         let why = UnsupportedReason::Unparsed;
         let left_out = unsupported_ability(why, "Fuse".into(), span, vec![span]);
         faces[0].abilities.push(left_out);
+    }
+    // The back of a card has none either, but nobody casts that for its mana cost.
+    if let Some(FaceDef {
+        characteristics, ..
+    }) = faces.first_mut()
+        && characteristics.mana_cost.is_empty()
+        && !characteristics.types.is_empty()
+        && !characteristics.types.contains(CardTypeMask::LAND)
+    {
+        characteristics
+            .mana_cost
+            .pips
+            .push(magic_ir::ManaPip::Unpayable);
     }
     let fully_supported = faces.iter().all(|f| {
         !f.abilities
@@ -1803,6 +1817,17 @@ fn compile_single_face_with_quoted(
             );
             abilities.extend(spell_out);
             gift_promised_spell_spec = promised.map(Box::new);
+            if !super::shorthand::gift_first(
+                &mut abilities,
+                gift_promised_spell_spec.as_deref_mut(),
+            ) {
+                abilities.push(unsupported_ability(
+                    UnsupportedReason::KeywordNotImplemented,
+                    "gift".to_string(),
+                    Span::default(),
+                    Vec::new(),
+                ));
+            }
         } else {
             let spell_out =
                 parse_spell_hook(&mut ctx, &norm, &spell_lines, wave4_flags, quoted_compiler);
@@ -6202,8 +6227,7 @@ fn compile_spree_or_tiered_spell(
         min: 1,
         max,
         allow_repeat: false,
-        once_per_turn_unique: false,
-        unchosen_permanent: false,
+        not_again: None,
         up_to: false,
         conditional_choose_all: None,
         conditional_choose_range: None,

@@ -15,7 +15,6 @@ use smallvec::SmallVec;
 
 use crate::action::{ChoiceAnswer, DecisionState, TargetRef};
 use crate::ask::{self, Stop};
-use crate::eval::evaluate_condition;
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::state::{
     ControlFlowFrame, EngineError, FaceDownKind, GameState, LkiSnapshot, ResolutionBinding,
@@ -24,7 +23,7 @@ use crate::state::{
 
 use self::vm::{
     StepExecOutcome, advance_active_pc, current_step_cloned, finish_accepted_step,
-    record_step_acceptance, with_vm_eval,
+    record_step_acceptance,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,14 +313,14 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         steps,
                         step_pc,
                         iterations,
-                        max_iterations,
-                        condition,
+                        times,
+                        again,
+                        ..
                     } => {
                         if *step_pc >= steps.len() {
-                            let cond_ok = with_vm_eval(state, |ctx, _| {
-                                evaluate_condition(state, condition, ctx)
-                            });
-                            let again = cond_ok && (*iterations + 1) < *max_iterations;
+                            let again = *again || *iterations + 1 < *times;
+                            // Two players who'd go on for ever are stopped (CR 732).
+                            let again = again && *iterations < 500;
                             SubAction::RepeatOrPop { again }
                         } else {
                             SubAction::ExecuteStep(Box::new(steps[*step_pc].clone()))
@@ -378,11 +377,15 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                             && let Some(ControlFlowFrame::RepeatLoop {
                                 step_pc,
                                 iterations,
+                                again,
+                                did_before,
                                 ..
                             }) = vm.subframes.last_mut()
                         {
                             *iterations += 1;
                             *step_pc = 0;
+                            *again = false;
+                            *did_before = vm.did.len();
                         }
                     } else {
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
@@ -903,11 +906,10 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             then_steps,
             else_steps,
         } => stack_control::exec_conditional_sequence(state, condition, then_steps, else_steps),
-        EffectOp::RepeatSequence {
-            steps,
-            condition,
-            max_iterations,
-        } => stack_control::exec_repeat_sequence(state, steps, condition, *max_iterations),
+        EffectOp::RepeatSequence { steps, times } => {
+            stack_control::exec_repeat_sequence(state, steps, times.as_deref())
+        }
+        EffectOp::RepeatThis { times } => stack_control::exec_repeat_this(state, times.as_deref()),
         EffectOp::PunisherChoice { spec } => stack_control::exec_punisher_choice(state, step, spec),
         EffectOp::PartitionKeepByTypes {
             types,
@@ -947,34 +949,19 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             mana,
             *to_tapping_player,
         ),
-        EffectOp::DelayedNextSpellCopy {
-            types,
-            not_types,
-            colors,
-            copy_count,
-            may_choose_new_targets: _,
-        } => stack_control::exec_delayed_next_spell_copy(
-            state,
-            step,
-            *types,
-            *not_types,
-            *colors,
-            *copy_count,
-        ),
+        EffectOp::GiveRule { rule, duration } => {
+            Ok(stack_control::exec_give_rule(state, step, rule, *duration))
+        }
         EffectOp::GrantPlayer {
             rules,
             duration,
             extra_land_plays,
-            next_spell_types: _,
             spend_mana_as_any_color_top_of_library: _,
             steal_opponent_entering_creatures_until_eot: _,
             opponents_spells_cost_more_until_next_turn: _,
             attack_tax_until_your_next_turn: _,
-            next_spell_cost_reduction_generic: _,
-            next_creature_enters_with_plus_counters: _,
             double_tokens_this_turn: _,
             flash_cast_condition: _,
-            next_spell_cascade: _,
             extra_loyalty_activations_this_turn: _,
             planar_action: _,
         } => stack_control::exec_grant_player(state, step, rules, *duration, *extra_land_plays),
@@ -983,6 +970,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             select,
             cast_spell_cost_tax_for_opponents: _,
         } => stack_control::exec_grant_play_from_exile(state, step, spec, select),
+        EffectOp::GiveCards { given } => Ok(stack_control::exec_give_cards(state, step, given)),
         EffectOp::GrantGraveyardCast {
             spec,
             grant_adventure_until_end_of_next_turn: _,
@@ -1704,8 +1692,7 @@ mod tests {
         loop_gain.amount = Some(Box::new(Amount::Const { n: 1 }));
         let mut repeat = make_step(EffectOp::RepeatSequence {
             steps: vec![loop_gain],
-            condition: Box::new(Condition::IsYourTurn),
-            max_iterations: Some(2),
+            times: Some(Box::new(Amount::Const { n: 2 })),
         });
         repeat.amount = Some(Box::new(Amount::Const { n: 2 }));
 
@@ -2063,7 +2050,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -3160,7 +3146,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -3371,7 +3356,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: Some((magic_ir::CounterId(0), 1)),
             attached_to: None,
@@ -4472,13 +4456,13 @@ mod tests {
         assert_eq!(
             state
                 .rare(ex1)
-                .and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                .and_then(|r| r.playable.first().map(|p| p.player)),
             None
         );
         assert_eq!(
             state
                 .rare(ex2)
-                .and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                .and_then(|r| r.playable.first().map(|p| p.player)),
             Some(PlayerId(0))
         );
 
@@ -5074,16 +5058,12 @@ mod tests {
             rules: vec![magic_ir::PlayerRuleKind::ProtectionFromEverything],
             duration: Some(magic_ir::Duration::UntilYourNextTurn),
             extra_land_plays: None,
-            next_spell_types: None,
             spend_mana_as_any_color_top_of_library: false,
             steal_opponent_entering_creatures_until_eot: false,
             opponents_spells_cost_more_until_next_turn: None,
             attack_tax_until_your_next_turn: None,
-            next_spell_cost_reduction_generic: None,
-            next_creature_enters_with_plus_counters: None,
             double_tokens_this_turn: false,
             flash_cast_condition: None,
-            next_spell_cascade: None,
             extra_loyalty_activations_this_turn: None,
             planar_action: None,
         });
@@ -6000,7 +5980,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -6138,7 +6117,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -6248,7 +6226,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -6480,7 +6457,7 @@ mod tests {
         let exiled_id = p0.exile[0];
         let pfe = restored
             .rare(exiled_id)
-            .and_then(|r| r.playable_from_exile_by.as_ref())
+            .and_then(|r| r.playable.first())
             .expect("exiled partition should be playable this turn");
         assert_eq!(pfe.player, PlayerId(0));
         assert_eq!(pfe.expires_turn, Some(restored.turn_number()));
@@ -6543,7 +6520,7 @@ mod tests {
         assert!(
             state2
                 .rare(state2.player(PlayerId(0)).unwrap().exile[0])
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_some()
         );
 
@@ -6800,7 +6777,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -6859,7 +6835,6 @@ mod tests {
             entered_transformed: false,
             entered_flipped: false,
             enters_tapped_and_attacking: false,
-            as_enchantment_only: false,
             unearth: false,
             with_counters: None,
             attached_to: None,
@@ -7470,9 +7445,9 @@ mod tests {
         assert!(
             restored
                 .rare(exiled_id)
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_some(),
-            "PartitionSecond staying in Exile must grant playable_from_exile_by"
+            "PartitionSecond staying in Exile must grant playable"
         );
         // top2 moved to library bottom (index 0; same-zone Library->Library preserves ObjectId).
         let p0_lib_after = &restored.player(PlayerId(0)).unwrap().library;
@@ -7483,7 +7458,7 @@ mod tests {
                 .is_some_and(|o| o.card_def == top2_def)
         );
 
-        // Also verify redirect away from Exile (to Graveyard) does NOT grant playable_from_exile_by.
+        // Also verify redirect away from Exile (to Graveyard) does NOT grant playable.
         put_bf(&mut restored, CardDefId(4)); // rep_exile_to_gy
         let lib2 = &restored.player(PlayerId(0)).unwrap().library;
         let b0 = lib2[lib2.len() - 1];
@@ -7552,9 +7527,9 @@ mod tests {
         assert!(
             restored
                 .rare(gy_id)
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_none(),
-            "card redirected out of Exile must NOT get playable_from_exile_by"
+            "card redirected out of Exile must NOT get playable"
         );
     }
 
@@ -8715,7 +8690,6 @@ mod tests {
                 entered_transformed: false,
                 entered_flipped: false,
                 enters_tapped_and_attacking: false,
-                as_enchantment_only: false,
                 unearth: false,
                 with_counters: None,
                 attached_to: None,

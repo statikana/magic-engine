@@ -1,9 +1,10 @@
 use magic_ir::{
-    CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
+    Amount, CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
     DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp, EffectStep,
     GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
     PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
-    PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone, ZoneMask,
+    PunisherSpec, RedirectMode, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
+    ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -14,9 +15,10 @@ use crate::events::{AtomicEventKind, emit_event};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::Payment;
+use crate::stack::NewTargets;
 use crate::state::{
-    ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, GameState, NONE_OBJECT_ID,
-    PlayableFromExileState, StackEntryKind, TOKEN_CARD_DEF_ID,
+    ControlFlowFrame, DirtyMask, GameState, NONE_OBJECT_ID, PlayableFromExileState, StackEntryKind,
+    TOKEN_CARD_DEF_ID,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
@@ -149,23 +151,30 @@ pub(crate) fn exec_redirect_targets(
     step: &EffectStep,
     spec: &RedirectTargetsSpec,
 ) -> Result<StepExecOutcome, Stop> {
-    let targets = resolve_selector_targets(state, &step.subject);
-    let Some(sid) = targets
-        .into_iter()
-        .find_map(|t| resolve_stack_item_for_target(state, t))
-    else {
+    let Some(&sid) = stack_items(state, step).first() else {
         return Ok(StepExecOutcome::Done);
     };
-    if spec.force_target_self
-        && let Some(src) = vm_source(state)
-    {
-        let new_t = TargetRef::Object { id: src };
-        if let Some(se) = state.stack_entries_mut().iter_mut().find(|e| e.id == sid) {
-            se.targets.fill(new_t);
-            for vec_t in &mut se.choices.targets_by_spec {
-                vec_t.fill(new_t);
-            }
-        }
+    let who = resolve_step_actor(state, step);
+    let how = match (spec.force_target_self, vm_source(state), spec.mode) {
+        (true, Some(id), _) => NewTargets::This(TargetRef::Object { id }),
+        (true, None, _) => return Ok(StepExecOutcome::Done),
+        (false, _, RedirectMode::ChooseNewTargets) => NewTargets::OrTheSame,
+        (false, _, RedirectMode::ChangeSingleTarget) => NewTargets::Another,
+    };
+    let new = crate::stack::change_targets(state, sid, who, how)?;
+    let Some(entry) = state.stack_entries().iter().find(|e| e.id == sid) else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let by_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    let controller = entry.controller;
+    for target in new {
+        let now = AtomicEventKind::BecomesTarget {
+            target,
+            by_spell,
+            controller,
+            stack_item: Some(sid),
+        };
+        emit_event(state, now);
     }
     Ok(StepExecOutcome::Done)
 }
@@ -198,6 +207,7 @@ pub(crate) fn exec_cast_name_lock(
         chosen_card_name: chosen_name,
         chosen_card_type: None,
         linked_exile_names: SmallVec::new(),
+        spell: None,
     });
     Ok(StepExecOutcome::Done)
 }
@@ -339,10 +349,10 @@ pub(crate) fn exec_conditional_sequence(
 pub(crate) fn exec_repeat_sequence(
     state: &mut GameState,
     steps: &[EffectStep],
-    condition: &Condition,
-    max_iterations: Option<u16>,
+    times: Option<&Amount>,
 ) -> Result<StepExecOutcome, Stop> {
-    if steps.is_empty() {
+    let times = times.map_or(1, |n| amount(state, n));
+    if steps.is_empty() || times == 0 {
         return Ok(StepExecOutcome::Done);
     }
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
@@ -350,11 +360,37 @@ pub(crate) fn exec_repeat_sequence(
             steps: steps.to_vec(),
             step_pc: 0,
             iterations: 0,
-            max_iterations: max_iterations.unwrap_or(64),
-            condition: condition.clone(),
+            times,
+            again: false,
+            did_before: 0,
         });
     }
     Ok(StepExecOutcome::EnterSubframe)
+}
+
+fn amount(state: &GameState, n: &Amount) -> u32 {
+    with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0) as u32
+}
+
+pub(crate) fn exec_repeat_this(
+    state: &mut GameState,
+    at_most: Option<&Amount>,
+) -> Result<StepExecOutcome, Stop> {
+    let at_most = at_most.map_or(u32::MAX, |n| amount(state, n));
+    let frames = state.resolution_vms_mut().last_mut();
+    let frames = frames
+        .into_iter()
+        .flat_map(|vm| vm.subframes.iter_mut().rev());
+    for frame in frames {
+        if let ControlFlowFrame::RepeatLoop {
+            iterations, again, ..
+        } = frame
+        {
+            *again = *iterations < at_most;
+            break;
+        }
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 pub(crate) fn exec_punisher_choice(
@@ -395,8 +431,9 @@ pub(crate) fn exec_punisher_choice(
     let source = vm_source(state).unwrap_or(NONE_OBJECT_ID);
     let x = state.resolution_vms().last().map_or(0, |v| v.x_value);
     let cost = super::vm::priced(state, &spec.unless_cost);
+    // "Each opponent sacrifices a creature or planeswalker. Each who can't discards a card."
     let pays = can_pay_cost_list(state, chooser, source, &cost, x)
-        && ask::yes(state, chooser, About::Unless(cost.clone()))?;
+        && (spec.mandatory_if_able || ask::yes(state, chooser, About::Unless(cost.clone()))?);
     if pays && !cost.is_empty() {
         let payment = Payment::new(chooser, source, cost, Some(x));
         let payment = ask::pay(state, payment)?;
@@ -498,7 +535,8 @@ pub(crate) fn exec_delayed_trigger(
                 {
                     DelayedExpiry::OneShot
                 }
-                Some(magic_ir::SpellDelayedDuration::NextThisTurn) => DelayedExpiry::OneShot,
+                Some(magic_ir::SpellDelayedDuration::Next) => DelayedExpiry::OneShot,
+                Some(magic_ir::SpellDelayedDuration::NextThisTurn) => DelayedExpiry::OnceThisTurn,
                 Some(magic_ir::SpellDelayedDuration::ThisTurn) => DelayedExpiry::ThisTurn,
                 Some(magic_ir::SpellDelayedDuration::NextUpkeep) => DelayedExpiry::NextUpkeep {
                     target_player: ctrl,
@@ -681,33 +719,61 @@ pub(crate) fn exec_delayed_tap_mana_trigger(
     Ok(StepExecOutcome::Done)
 }
 
-pub(crate) fn exec_delayed_next_spell_copy(
+/// "Your opponents can't cast spells this turn."
+pub(crate) fn exec_give_rule(
     state: &mut GameState,
     step: &EffectStep,
-    types: CardTypeMask,
-    not_types: CardTypeMask,
-    colors: ColorMask,
-    copy_count: u16,
-) -> Result<StepExecOutcome, Stop> {
-    let ctrl = resolve_step_actor(state, step);
-    let src = vm_source(state);
-    let filter = ObjectFilter {
-        types_any: types,
-        types_none: not_types,
-        colors_any: colors,
-        ..Default::default()
-    };
-    let expires_turn = state.turn_number();
-    rare_turn_state_mut(state)
-        .pending_delayed_next_spell_copies
-        .push(DelayedSpellCopyGrant {
-            controller: ctrl,
-            source: src,
-            count: copy_count,
-            filter: Some(filter),
+    rule: &RuleMod,
+    duration: Duration,
+) -> StepExecOutcome {
+    let players = resolve_target_players(state, step);
+    let source = vm_source(state);
+    let mut rule = rule.clone();
+    // "Costs {X} less, where X is the number of Wizards you control": as this resolves.
+    if let RuleMod::NextSpell { gets, .. } = &mut rule
+        && let magic_ir::StaticBody::CostModifier { delta, .. } = gets.as_mut()
+        && let Some(per) = &mut delta.per
+    {
+        let n = super::vm::amount_about(state, per, None);
+        **per = magic_ir::Amount::Const { n };
+    }
+    give_rule(state, source, &players, &rule, duration);
+    StepExecOutcome::Done
+}
+
+/// "Until your next turn" is about whoever gives the rule, not about those who have it.
+fn give_rule(
+    state: &mut GameState,
+    source: Option<ObjectId>,
+    players: &[PlayerId],
+    rule: &RuleMod,
+    duration: Duration,
+) {
+    let giver = vm_controller(state);
+    let (expires_turn, expires_on_player) =
+        crate::state::compute_timed_expiry(state, duration, giver);
+    let chosen = source.and_then(|s| state.rare(s)?.chosen_card_name.clone());
+    for &controller in players {
+        let id = allocate_continuous_effect_id(state);
+        let timestamp = state.allocate_timestamp();
+        state.add_player_continuous_effect(PlayerContinuousEffect {
+            id,
+            source,
+            controller,
+            who: PlayerFilter {
+                relation: PlayerRelation::You,
+            },
+            rule: rule.clone(),
+            duration,
+            timestamp,
             expires_turn,
+            expires_on_player,
+            chosen_card_name: chosen.clone(),
+            chosen_card_type: None,
+            linked_exile_names: SmallVec::new(),
+            spell: None,
         });
-    Ok(StepExecOutcome::Done)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -768,9 +834,6 @@ pub(crate) fn exec_grant_player(
                     PlayerRuleKind::LifeTotalCantChange => Some(RuleMod::LifeTotalCantChange),
                     PlayerRuleKind::CannotLoseGame => Some(RuleMod::CantLose),
                     PlayerRuleKind::Hexproof => Some(RuleMod::PlayerHexproof),
-                    PlayerRuleKind::OpponentsCantCastThisTurn => {
-                        Some(RuleMod::OpponentsCantCastDuringYourTurn { spells_only: true })
-                    }
                     PlayerRuleKind::CastAsThoughFlashThisTurn => Some(RuleMod::CastAsThoughFlash {
                         spells: None,
                         self_only: false,
@@ -779,29 +842,8 @@ pub(crate) fn exec_grant_player(
                     }),
                     _ => None,
                 };
-                if let Some(rule_mod) = rm {
-                    for &pid in &players {
-                        let id = allocate_continuous_effect_id(state);
-                        let ts = state.allocate_timestamp();
-                        let (expires_turn, expires_on_player) =
-                            crate::state::compute_timed_expiry(state, dur, pid);
-                        state.add_player_continuous_effect(PlayerContinuousEffect {
-                            id,
-                            source: src,
-                            controller: pid,
-                            who: PlayerFilter {
-                                relation: PlayerRelation::You,
-                            },
-                            rule: rule_mod.clone(),
-                            duration: dur,
-                            timestamp: ts,
-                            expires_turn,
-                            expires_on_player,
-                            chosen_card_name: None,
-                            chosen_card_type: None,
-                            linked_exile_names: SmallVec::new(),
-                        });
-                    }
+                if let Some(rule) = rm {
+                    give_rule(state, src, &players, &rule, dur);
                 }
             }
         }
@@ -830,20 +872,46 @@ pub(crate) fn exec_grant_play_from_exile(
         if state.object(id).is_some_and(|o| o.zone == Zone::Exile)
             && let Some(r) = state.rare_or_default(id)
         {
-            r.playable_from_exile_by = Some(PlayableFromExileState {
-                player: actor,
-                expires_turn,
-                until,
-                one_of,
-                cast_with_mana_cost: alt_cost.clone(),
-                spells_only: spec.spells_only,
-                for_life: spec.pay_life_equal_mana_value,
-                after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn).then_some(turn),
-            });
+            r.let_play(
+                PlayableFromExileState {
+                    player: actor,
+                    expires_turn,
+                    until,
+                    one_of,
+                    cast_with_mana_cost: alt_cost.clone(),
+                    spells_only: spec.spells_only,
+                    for_life: spec.pay_life_equal_mana_value,
+                    after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn)
+                        .then_some(turn),
+                    any_mana: spec.spend_mana_as_any_color,
+                    exile_after: false,
+                },
+                turn,
+            );
         }
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
     Ok(StepExecOutcome::Done)
+}
+
+/// "Gains flashback until end of turn."
+pub(crate) fn exec_give_cards(
+    state: &mut GameState,
+    step: &EffectStep,
+    given: &magic_ir::GivenKeyword,
+) -> StepExecOutcome {
+    let turn = state.turn_number();
+    for id in resolve_selector_objects(state, &step.subject) {
+        let there = state.object(id).map(|o| o.zone);
+        if matches!(there, Some(Zone::Graveyard | Zone::Hand))
+            && let Some(rare) = state.rare_or_default(id)
+        {
+            rare.given.retain(|(then, _)| *then == turn);
+            rare.given.push((turn, given.clone()));
+        }
+    }
+    state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
+    StepExecOutcome::Done
 }
 
 pub(crate) fn exec_grant_graveyard_cast(
@@ -857,7 +925,8 @@ pub(crate) fn exec_grant_graveyard_cast(
         true => PlayFromExileDuration::UntilEndOfYourNextTurn,
         false => PlayFromExileDuration::ThisTurn,
     };
-    let (exp, until) = crate::state::PlayableUntil::of(how_long, state.turn_number());
+    let turn = state.turn_number();
+    let (exp, until) = crate::state::PlayableUntil::of(how_long, turn);
     let alt = spec.and_then(|s| {
         if s.without_paying_mana_cost {
             Some(magic_ir::ManaCost::default())
@@ -869,16 +938,21 @@ pub(crate) fn exec_grant_graveyard_cast(
         if state.object(id).is_some_and(|o| o.zone == Zone::Graveyard)
             && let Some(r) = state.rare_or_default(id)
         {
-            r.playable_from_exile_by = Some(PlayableFromExileState {
-                player: actor,
-                expires_turn: exp,
-                until,
-                one_of: None,
-                cast_with_mana_cost: alt.clone(),
-                spells_only: false,
-                for_life: false,
-                after_turn: None,
-            });
+            r.let_play(
+                PlayableFromExileState {
+                    player: actor,
+                    expires_turn: exp,
+                    until,
+                    one_of: None,
+                    cast_with_mana_cost: alt.clone(),
+                    spells_only: false,
+                    for_life: false,
+                    after_turn: None,
+                    any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
+                    exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),
+                },
+                turn,
+            );
         }
     }
     state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);

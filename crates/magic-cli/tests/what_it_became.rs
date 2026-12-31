@@ -10,7 +10,7 @@ use table::*;
 
 fn aura(text: &str) -> RawCardInput {
     let text = format!("Enchant creature\n{text}");
-    card("t_aura", "Test Aura", "", "Enchantment — Aura", &text)
+    card("t_aura", "Test Aura", "{0}", "Enchantment — Aura", &text)
 }
 
 fn zap() -> RawCardInput {
@@ -225,7 +225,7 @@ fn the_creature_it_hit() {
 #[test]
 fn what_it_was_on_then() {
     let text = "Sacrifice Test Wings: You gain 1 life. Sacrifice equipped creature at the beginning of the next end step.\nEquip {0}";
-    let wings = card("t_wings", "Test Wings", "", "Artifact — Equipment", text);
+    let wings = card("t_wings", "Test Wings", "{0}", "Artifact — Equipment", text);
     let mut t = Table::new(&[bear(), wings], &[&["t_wings", "t_bear"], &["t_bear"]]);
     t.main(1);
     t.play(ME, "t_bear", vec![]);
@@ -244,4 +244,24 @@ fn what_it_was_on_then() {
     assert!(t.on_table(ME, "t_bear").is_some());
     t.main(2);
     assert!(t.on_table(ME, "t_bear").is_none());
+}
+
+/// Welcome to . . .: one that isn't mine is a wall for as long as I have this.
+#[test]
+fn a_wall_for_each_opponent() {
+    let text = "When Test Wall enters, for each opponent, up to one target noncreature artifact they control becomes a 0/4 Wall artifact creature with defender for as long as you control Test Wall.";
+    let it = card("t_wall", "Test Wall", "{0}", "Enchantment", text);
+    let rock = card("t_rock", "Test Rock", "{0}", "Artifact", "");
+    let mut t = Table::new(&[it, rock, bear()], &[&["t_wall", "t_bear"], &["t_rock"]]);
+    t.main(2);
+    t.play(THEM, "t_rock", vec![]);
+    t.main(3);
+    let rock = t.on_table(THEM, "t_rock").unwrap();
+    t.play(ME, "t_wall", vec![]);
+    let target = object(rock);
+    t.drv
+        .step(ME, magic_engine::Action::SelectTarget { target })
+        .unwrap();
+    t.finish();
+    assert_eq!(t.size(rock), (0, 4));
 }

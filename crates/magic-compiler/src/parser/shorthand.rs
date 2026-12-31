@@ -7,10 +7,10 @@
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, CastFreeSpec, Compare, CompareOp, Condition, CostDef,
     CostObjectTarget, CountersFor, EffectOp, EffectStep, EtbChoiceSpec, EventDetail, EventKind,
-    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, KeywordDef, KeywordId,
-    NamedAltCostKind, ObjectFilter, OptionalMode, OptionalSpec, PerOpponentAttackMode, PlayerRef,
-    Ref, ReplacementWith, Selector, Span, StatKind, StaticBody, StepGate, TriggerSubject,
-    TriggeredAbility, ZoneMask,
+    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, GiftKind, KeywordDef,
+    KeywordId, NamedAltCostKind, ObjectFilter, OptionalMode, OptionalSpec, PerOpponentAttackMode,
+    PlayerRef, Ref, ReplacementWith, Selector, Span, SpellAbility, StatKind, StaticBody, StepGate,
+    TriggerSubject, TriggeredAbility, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -96,6 +96,19 @@ fn when_cast(name: &str) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+/// "The next spell you cast this turn has cascade": what happens when it's cast, and the rest of it.
+#[allow(clippy::type_complexity)]
+pub(super) fn once_cast(name: &str) -> Option<(&'static str, Box<dyn Fn(&mut Vec<EffectStep>)>)> {
+    let says = when_cast(name).filter(|_| name != "demonstrate")?;
+    let cascades = name == "cascade";
+    let finish = move |steps: &mut Vec<EffectStep>| {
+        if cascades {
+            *steps = vec![cascade(Ref::EventObject)];
+        }
+    };
+    Some((says, Box::new(finish)))
 }
 
 /// The rest of [`when_cast`], where a sentence can't say it.
@@ -543,6 +556,8 @@ fn sentences(
             "When ~ enters, put {} on target creature.",
             counters(n, "+1/+1")
         )),
+        // [`adjust`] says who, and only if it was promised. An instant or sorcery gives it first.
+        "gift" => one(format!("When ~ enters, target opponent {}", gives(k.gift_kind?))),
         // [`adjust`]: what it enters with depends on what's done as it enters.
         "devour" | "amplify" | "tribute" => one("~ enters with a +1/+1 counter on it.".into()),
         "living metal" => one("During your turn, ~ is an artifact creature in addition to its other types.".into()),
@@ -597,6 +612,7 @@ const NOT_GIVEN: &[&str] = &[
     "mayhem",
     "suspend",
     "madness",
+    "gift",
     "miracle",
     "ninjutsu",
     "commander ninjutsu",
@@ -619,9 +635,31 @@ fn apart(name: &str) -> (&str, Option<i32>, &str) {
     }
 }
 
+/// What the promised opponent gets (CR 702.174d and on).
+fn gives(kind: GiftKind) -> &'static str {
+    match kind {
+        GiftKind::Card => "draws a card.",
+        GiftKind::Food => "creates a Food token.",
+        GiftKind::Treasure => "creates a Treasure token.",
+        GiftKind::TappedFish => "creates a tapped 1/1 blue Fish creature token.",
+        GiftKind::Octopus => "creates an 8/8 blue Octopus creature token.",
+        GiftKind::ExtraTurn => "takes an extra turn after this one.",
+    }
+}
+
 /// What a sentence can't say yet but the abilities can.
 fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut AbilityDef) {
     match (name, ab) {
+        ("gift", AbilityDef::Triggered(t)) => {
+            t.condition = Some(Box::new(Condition::GiftPromised));
+            t.targets.clear();
+            for step in &mut t.effect {
+                step.actor = Some(PlayerRef::ChosenOpponent);
+                step.subject = Selector::PlayerRef {
+                    player: PlayerRef::ChosenOpponent,
+                };
+            }
+        }
         ("training", AbilityDef::Triggered(t)) => {
             t.condition = Some(Box::new(Condition::TrainingGreaterAttacker));
         }
@@ -937,6 +975,41 @@ pub(super) fn entwine(abilities: &mut [AbilityDef], ctx: &ParseCtx<'_>) {
             }));
         }
     }
+}
+
+/// An instant or sorcery gives its gift before it does anything else (CR 702.174j).
+pub(super) fn gift_first(
+    abilities: &mut Vec<AbilityDef>,
+    promised: Option<&mut SpellAbility>,
+) -> bool {
+    let gives = |a: &AbilityDef| match a {
+        AbilityDef::Triggered(t) => t.condition.as_deref() == Some(&Condition::GiftPromised),
+        _ => false,
+    };
+    let Some(at) = abilities.iter().position(gives) else {
+        return true;
+    };
+    let AbilityDef::Triggered(gift) = abilities.remove(at) else {
+        return true;
+    };
+    let mut first = gift.effect;
+    for step in &mut first {
+        step.gate = Some(StepGate::Condition {
+            condition: Box::new(Condition::GiftPromised),
+        });
+    }
+    let spells = abilities.iter_mut().filter_map(|a| match a {
+        AbilityDef::Spell(s) => Some(s),
+        _ => None,
+    });
+    for spell in spells.chain(promised) {
+        if spell.modal.is_some() {
+            return false;
+        }
+        super::fuse::moved_down(&mut spell.effect, first.len() as u16);
+        spell.effect.splice(0..0, first.iter().cloned());
+    }
+    true
 }
 
 /// Points every span at the keyword: the sentence isn't in the card's text.

@@ -52,8 +52,12 @@ pub(crate) fn rare_turn_state_mut(state: &mut GameState) -> &mut RareTurnState {
 
 /// What this ability has done so far.
 pub(crate) fn done(vm: &ResolutionVmState) -> Done<'_> {
+    let before = vm.subframes.iter().rev().find_map(|f| match f {
+        ControlFlowFrame::RepeatLoop { did_before, .. } => Some(*did_before),
+        _ => None,
+    });
     Done {
-        all: &vm.did,
+        all: vm.did.get(before.unwrap_or(0)..).unwrap_or(&[]),
         step: vm.step,
     }
 }
@@ -909,7 +913,10 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
         vm.step = vm.step.saturating_add(1);
     }
     expect_binding(state, step);
-    let gate = step.gate.as_ref();
+    // "If you haven't cast a spell this turn, you may cast that card": it has been cast by now.
+    let goes_on = state.resolution_vms().last();
+    let goes_on = goes_on.is_some_and(|vm| !vm.cast_so_far.is_empty());
+    let gate = step.gate.as_ref().filter(|_| !goes_on);
     if gate.is_some_and(|gate| !evaluate_step_gate(state, gate)) {
         return Ok(StepExecOutcome::Declined);
     }

@@ -3275,10 +3275,6 @@ fn matches_replacement_def(
                 return false;
             }
             match &def.with {
-                ReplacementWith::DrawScale { spec } => {
-                    !(spec.skip_first_in_your_draw_step
-                        && !is_first_draw_in_own_draw_step(state, *player))
-                }
                 ReplacementWith::StealOpponentExtraDraws => {
                     *player != src_ctrl && !is_first_draw_in_own_draw_step(state, *player)
                 }
@@ -3911,16 +3907,11 @@ fn apply_candidate(
                 }
                 ReplacementWith::DrawScale { spec } => {
                     if let ReplaceableEventKind::Draw { count, .. } = event {
-                        if spec.skip_first_in_your_draw_step {
-                            mods.skipped = true;
-                            *count = 0;
-                        } else {
-                            if let Some(delta) = spec.delta {
-                                *count = (*count as i32 + i32::from(delta)).max(0) as u32;
-                            }
-                            if let Some(factor) = spec.factor {
-                                *count = count.saturating_mul(u32::from(factor));
-                            }
+                        if let Some(delta) = spec.delta {
+                            *count = (*count as i32 + i32::from(delta)).max(0) as u32;
+                        }
+                        if let Some(factor) = spec.factor {
+                            *count = count.saturating_mul(u32::from(factor));
                         }
                     }
                 }
@@ -4015,6 +4006,22 @@ fn apply_candidate(
                                 )
                             }) {
                                 *c = scale_count(*c, factor, delta, round);
+                            }
+                        }
+                    }
+                    // What comes with them is among the tokens this is about (CR 616.1f).
+                    if !mods.extra_tokens.is_empty() && extra_token.is_none() {
+                        let cache = state.evaluate_board();
+                        let ctx = EvalContext::for_source(source_controller, sid.object)
+                            .with_board(BoardView::Cached(cache));
+                        for (more, n) in &mut mods.extra_tokens {
+                            let f = token_filter.as_deref();
+                            if f.is_none_or(|f| {
+                                matches_token_spec_filter(
+                                    state, *tok_ctrl, *tok_ctrl, false, more, f, &ctx,
+                                )
+                            }) {
+                                *n = scale_count(*n, factor, delta, round);
                             }
                         }
                     }
@@ -6764,7 +6771,6 @@ mod tests {
                     spec: DrawScaleSpec {
                         factor: None,
                         delta: Some(1),
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: true,
@@ -6787,7 +6793,6 @@ mod tests {
                     spec: DrawScaleSpec {
                         factor: Some(2),
                         delta: None,
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: false,
@@ -8340,7 +8345,6 @@ mod tests {
                     spec: DrawScaleSpec {
                         factor: Some(2),
                         delta: None,
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: false,
@@ -8832,7 +8836,6 @@ mod tests {
                     spec: DrawScaleSpec {
                         factor: Some(2),
                         delta: None,
-                        skip_first_in_your_draw_step: false,
                     },
                 },
                 self_replacement: false,

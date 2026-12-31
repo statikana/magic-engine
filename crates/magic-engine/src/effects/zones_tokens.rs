@@ -257,7 +257,11 @@ fn attack_each(
 
 /// They enter attacking. Their controller chooses whom (CR 508.4), unless that comes with the price:
 /// what's put onto the battlefield with ninjutsu attacks what the returned creature did (702.49c).
-fn attack_too(state: &mut GameState, player: PlayerId, attackers: &[ObjectId]) -> Result<(), Stop> {
+pub(super) fn attack_too(
+    state: &mut GameState,
+    player: PlayerId,
+    attackers: &[ObjectId],
+) -> Result<(), Stop> {
     for &attacker in attackers {
         let combat = state.combat();
         let there = combat::on_the_table(state, attacker);

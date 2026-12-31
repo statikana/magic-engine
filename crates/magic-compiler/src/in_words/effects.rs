@@ -562,6 +562,9 @@ impl Words<'_> {
                 format!("{who}: {}{when}", what.join(" and "))
                     + &extra("rules duration extra_land_plays")
             }
+            EffectOp::GiveRule { rule, duration } => {
+                format!("{who}: {}{}", self.rule(rule), until(Some(*duration)))
+            }
             EffectOp::Fight { with, .. } => {
                 format!("{it} fights {}", self.selector(with)) + &extra("with")
             }
@@ -684,6 +687,8 @@ impl Words<'_> {
                 }
                 let gone = ". if it would be put into a graveyard, exile it instead";
                 out += &mark(c.exile_if_put_into_graveyard, gone);
+                let any = ", and mana of any type can be spent to cast it";
+                out += &mark(c.spend_mana_as_any_color, any);
                 // Whoever it is can say no (`effects/cast_now.rs`).
                 format!("{who} may {out}")
             }
@@ -849,15 +854,26 @@ impl Words<'_> {
                     + &extra("players steps choose_object_to_bind exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
-            EffectOp::RepeatSequence {
-                steps,
-                condition,
-                max_iterations,
-            } => {
-                let c = self.condition(condition);
-                let most =
-                    max_iterations.map_or(String::new(), |n| format!(" ⟨at most {n} times⟩"));
-                format!("{} repeat this while {c}{most}", self.steps(steps))
+            EffectOp::RepeatSequence { steps, times } => {
+                let steps = self.steps(steps);
+                match times {
+                    Some(n) => format!("do this {} times: {steps}", self.amount(n)),
+                    None => format!("this process: {steps}"),
+                }
+            }
+            EffectOp::GiveCards { given } => {
+                format!(
+                    "{} gains {} until end of turn",
+                    self.selector(&s.subject),
+                    self.given(given)
+                )
+            }
+            EffectOp::RepeatThis { times } => {
+                let most = times.as_ref();
+                let most = most.map_or(String::new(), |n| {
+                    format!(" ({} more times)", self.amount(n))
+                });
+                format!("repeat this process{most}")
             }
             EffectOp::ConditionalSequence {
                 condition,
@@ -2001,16 +2017,18 @@ impl Words<'_> {
                 instead.trim_end_matches('.')
             ));
         }
-        let times = p.repeat_count.as_ref();
-        let times = times.map_or(String::new(), |n| format!(" ⟨{} times⟩", self.amount(n)));
         let does_it = does_it.trim_end_matches('.');
+        let able = if p.mandatory_if_able {
+            ", and they do if they can"
+        } else {
+            ""
+        };
         format!(
-            "{each}{does_it} unless {chooser} {}{times}",
+            "{each}{does_it} unless {chooser} {}{able}",
             price.join(" and ")
         ) + &rest(
             p,
-            "players default_steps unless_cost unless_effect unless_who \
-            repeat_count",
+            "players default_steps unless_cost unless_effect unless_who mandatory_if_able",
         )
     }
 }

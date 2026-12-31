@@ -1023,7 +1023,7 @@ fn colors_from_mana_cost(mc: &ManaCost) -> ColorMask {
                 mask |= (ColorMask::from_mana_color(a) | ColorMask::from_mana_color(b))
                     & ColorMask::ALL_COLORS;
             }
-            ManaPip::Snow => {}
+            ManaPip::Snow | ManaPip::Unpayable => {}
         }
     }
     mask

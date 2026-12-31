@@ -164,11 +164,7 @@ fn warped_and_exiled_by_something_else() {
     t.play(ME, "t_gone", vec![object(orc)]);
     end_step(&mut t, 1);
     let state = t.drv.session.state();
-    let given = |id: &ObjectId| {
-        state
-            .rare(*id)
-            .is_some_and(|r| r.playable_from_exile_by.is_some())
-    };
+    let given = |id: &ObjectId| state.rare(*id).is_some_and(|r| !r.playable.is_empty());
     assert_eq!(exiled(&t).len(), 1);
     assert!(!exiled(&t).iter().any(given));
 }

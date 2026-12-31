@@ -166,7 +166,7 @@ fn only_of_that_kind() {
 #[test]
 fn paying_for_it_is_part_of_it() {
     let text = "Test It enters with three charge counters on it.\n{0}, Remove all charge counters from Test It: You gain that much life.";
-    let it = card("t_it", "Test It", "", "Artifact", text);
+    let it = card("t_it", "Test It", "{0}", "Artifact", text);
     let mut t = with_bears(&[it], &["t_it"], 2);
     t.play(ME, "t_it", vec![]);
     let it = t.on_table(ME, "t_it").unwrap();

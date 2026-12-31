@@ -7,19 +7,14 @@
 //! nobody is asked.
 
 use magic_ir::{
-    AbilityDef, CastFreeSpec, EffectOp, KeywordDef, ManaCost, NamedAltCostKind,
-    ReflexiveTriggerSpec, Selector, StaticBody, Zone,
+    CastFreeSpec, EffectOp, ManaCost, NamedAltCostKind, ReflexiveTriggerSpec, Selector, Zone,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ChoiceRequest, DecisionState};
 use crate::effects::keywords_do::does;
-use crate::eval::{BoardView, EvalContext, evaluate_condition};
-use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
-use crate::state::{
-    EngineError, GameState, PendingPromptContext, PromptOwner, SbaPromptKind, StaticPresenceFlags,
-};
+use crate::state::{EngineError, GameState, PendingPromptContext, PromptOwner, SbaPromptKind};
 use crate::triggers::{PendingReflexiveTrigger, queue_reflexive_trigger};
 
 const NAME: &str = "miracle";
@@ -49,57 +44,9 @@ fn costs(state: &GameState, player: PlayerId, card: ObjectId) -> Vec<ManaCost> {
     let Some(face) = face else {
         return Vec::new();
     };
-    let named = |id| {
-        let name = state.db().keyword_name(id);
-        name.is_some_and(|n| n.eq_ignore_ascii_case(NAME))
-    };
-    let own = face.abilities.iter().filter_map(|a| match a {
-        AbilityDef::Keyword(k) if named(k.keyword.keyword) => KeywordDef::mana_price(&k.keyword),
-        _ => None,
-    });
-    let mut costs: Vec<ManaCost> = own.collect();
     let cache = state.evaluate_board();
-    let any = StaticPresenceFlags::KEYWORDS_IN_HAND;
-    let Some(p) = state
-        .player(player)
-        .filter(|_| cache.static_presence.contains(any))
-    else {
-        return costs;
-    };
-    for &source in p.battlefield.iter().chain(&p.command) {
-        let here = state.object(source).is_some_and(|o| !o.is_phased_out());
-        if !here || cache.get(source).is_some_and(|e| e.lost_all_abilities) {
-            continue;
-        }
-        let ctx = EvalContext::for_source(player, source).with_board(BoardView::Cached(cache));
-        for a in crate::faces::active_abilities_for_object(state, source, &ctx) {
-            let AbilityDef::Static(st) = a.ability else {
-                continue;
-            };
-            let StaticBody::GrantHandKeyword {
-                keyword,
-                filter,
-                cost,
-                reduce_generic,
-            } = &st.static_def.body
-            else {
-                continue;
-            };
-            let when = st.static_def.condition.as_deref();
-            if !named(*keyword)
-                || !when.is_none_or(|c| evaluate_condition(state, c, &ctx))
-                || !matches_object_filter(state, card, filter, &ctx)
-            {
-                continue;
-            }
-            costs.push(cost.clone().unwrap_or_else(|| {
-                let mut own = face.characteristics.mana_cost.clone();
-                own.generic = own.generic.saturating_sub(u32::from(*reduce_generic));
-                own
-            }));
-        }
-    }
-    costs
+    let all = crate::given::keywords(state, cache, card, face, NAME);
+    all.iter().filter_map(|k| k.mana_price()).collect()
 }
 
 /// Asks about the next one that's still in the hand. Whether somebody has to answer.

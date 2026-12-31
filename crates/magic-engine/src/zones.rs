@@ -71,13 +71,12 @@ pub struct CreateTokenOptions {
 }
 
 /// "You may cast a spell from among them", and this was it.
-fn only_that_one(state: &mut GameState, group: u64) {
+pub(crate) fn only_that_one(state: &mut GameState, group: u64) {
     let exiled = state.players().iter().flat_map(|p| &p.exile);
     let exiled: Vec<ObjectId> = exiled.copied().collect();
     for id in exiled {
         if let Some(r) = state.rare_mut(id) {
-            r.playable_from_exile_by
-                .take_if(|m| m.one_of == Some(group));
+            r.playable.retain(|m| m.one_of != Some(group));
         }
     }
 }
@@ -299,15 +298,10 @@ pub fn move_object_raw(
                 obj.flags.remove(ObjectFlags::FACE_DOWN);
             }
         }
-        let may = state
-            .rare(id)
-            .and_then(|r| r.playable_from_exile_by.as_ref());
-        if let Some(group) = may.and_then(|m| m.one_of).filter(|_| dest == Zone::Stack) {
-            only_that_one(state, group);
-        }
         if let Some(rare) = state.rare_mut(id) {
             rare.exiled_by = None;
-            rare.playable_from_exile_by = None;
+            rare.playable.clear();
+            rare.given.clear();
             rare.commander_sba_declined_gen = None;
             if clear_face_down {
                 rare.face_down = None;
@@ -326,8 +320,14 @@ pub fn move_object_raw(
         if let Some(rare) = state.rare_or_default(id) {
             rare.discarded_in = Some(turn);
         }
-    } else if let Some(rare) = state.rare_mut(id) {
-        rare.discarded_in = None;
+    } else {
+        // Its own madness puts it into the graveyard by way of exile, and it's still discarded
+        // (CR 702.35a).
+        let by_itself = crate::vm::vm_source(state) == Some(id);
+        let madness = by_itself && (from_zone, dest) == (Zone::Exile, Zone::Graveyard);
+        if let Some(rare) = state.rare_mut(id).filter(|_| !madness) {
+            rare.discarded_in = None;
+        }
     }
 
     state.remove_rare_if_default(id);
@@ -1743,6 +1743,7 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.gift_to = None;
     rare.extras_paid.clear();
     rare.bargained = false;
     rare.chosen_color = None;
@@ -1788,6 +1789,7 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.gift_to = None;
     rare.extras_paid.clear();
     rare.bargained = false;
 }

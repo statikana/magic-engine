@@ -284,10 +284,6 @@ pub enum AtomicEventKind {
         new_total: u32,
         amount_spent: u32,
     },
-    GraveyardLeaveBatch {
-        owner: PlayerId,
-        objects: Vec<ObjectId>,
-    },
     Discover {
         player: PlayerId,
         n: u16,
@@ -746,9 +742,6 @@ pub fn dirty_mask_for_event(kind: &AtomicEventKind) -> DirtyMask {
         | AtomicEventKind::AttachmentChanged { .. }
         | AtomicEventKind::Mutates { .. }
         | AtomicEventKind::SoulbondPaired { .. } => DirtyMask::TOPOLOGY,
-        AtomicEventKind::GraveyardLeaveBatch { .. } => {
-            DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY
-        }
         AtomicEventKind::PhaseStepEntered { phase, .. } => match phase {
             GamePhase::BeginCombat => DirtyMask::TURN_HISTORY | DirtyMask::COMBAT,
             GamePhase::Upkeep => DirtyMask::TURN_HISTORY,
@@ -1019,7 +1012,6 @@ pub(crate) fn event_count_tag(kind: &AtomicEventKind) -> (u16, PlayerId) {
         AtomicEventKind::BecameMonstrous { player, .. } => (58, *player),
         AtomicEventKind::Exploited { player, .. } => (59, *player),
         AtomicEventKind::ManaExpended { player, .. } => (60, *player),
-        AtomicEventKind::GraveyardLeaveBatch { owner, .. } => (61, *owner),
         AtomicEventKind::ClassLevelGained { controller, .. } => (62, *controller),
         AtomicEventKind::CaseSolved { controller, .. } => (63, *controller),
         AtomicEventKind::BecameRenowned { controller, .. } => (64, *controller),
@@ -1220,6 +1212,7 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             ..
         } => {
             if !*is_copy {
+                state.next_spell_is(*player, *object);
                 let spell = SpellCast::of(state, *player, *object);
                 let th = state.turn_history_mut();
                 th.spells_this_turn.extend(spell);

@@ -315,7 +315,6 @@ pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) 
         entered_transformed: false,
         entered_flipped: false,
         enters_tapped_and_attacking: false,
-        as_enchantment_only: false,
         unearth: false,
         with_counters: None,
         attached_to: None,
@@ -326,4 +325,97 @@ pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) 
     };
     state.push_step(make_step(op, Selector::Binding { name }, span), false);
     true
+}
+
+/// "... to cast that spell": what comes after "mana of any type can be spent" and the like.
+fn to_cast_it(text: &str) -> bool {
+    let what = strip_prefix_word_ci(text, "to cast").unwrap_or("").trim();
+    let what = what.trim_end_matches('.');
+    let all = [
+        "it",
+        "them",
+        "that card",
+        "that spell",
+        "those spells",
+        "spells this way",
+        "a spell this way",
+    ];
+    all.iter().any(|w| eq_ci(what, w))
+}
+
+/// "... and mana of any type can be spent to cast that spell": what's before that.
+fn before_any_mana(text: &str) -> Option<&str> {
+    let ways = [
+        " and mana of any type can be spent ",
+        " and you may spend mana as though it were mana of any color ",
+        " and you may spend mana as though it were mana of any type ",
+        " and they may spend mana as though it were mana of any color ",
+    ];
+    ways.iter().find_map(|w| {
+        let at = find_word_ci(text, w)?;
+        let before = text[..at].trim_end().trim_end_matches(',');
+        to_cast_it(&text[at + w.len()..]).then_some(before)
+    })
+}
+
+/// "Mana of any type can be spent to cast spells this way", as a sentence of its own.
+pub(super) fn says_any_mana(text: &str) -> bool {
+    let ways = [
+        "mana of any type can be spent ",
+        "you may spend mana as though it were mana of any color ",
+        "you may spend mana as though it were mana of any type ",
+        "if you cast a spell this way, you may spend mana as though it were mana of any color ",
+        "if you cast a spell this way, you may spend mana as though it were mana of any type ",
+    ];
+    let rest = ways.iter().find_map(|w| strip_prefix_ci(text, w));
+    rest.is_some_and(to_cast_it)
+}
+
+/// The same sentences, with that in one of its own.
+pub(super) fn any_mana_apart(all: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
+    let has = |s: &NormalizedSentence| before_any_mana(&s.text).is_some();
+    if !all.iter().any(has) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for sentence in all {
+        let Some(before) = before_any_mana(&sentence.text) else {
+            out.push(sentence.clone());
+            continue;
+        };
+        let at = before.len() as u32;
+        let mut first = sentence.clone();
+        let mut then = sentence.clone();
+        first.text = before.into();
+        first.span.end = first.span.start + at;
+        then.text = "mana of any type can be spent to cast it".into();
+        then.span.start += at;
+        out.extend([first, then]);
+    }
+    Some(out)
+}
+
+/// Lets the last of these that lets someone cast something be paid with any mana.
+pub(super) fn with_any_mana(steps: &mut [EffectStep]) -> bool {
+    steps.iter_mut().rev().any(|step| {
+        let any = match &mut step.op {
+            EffectOp::GrantPlayFromExile { spec, .. } => &mut spec.spend_mana_as_any_color,
+            EffectOp::ExileUntil { spec } => &mut spec.spend_mana_as_any_color,
+            EffectOp::CastFree {
+                spec: Some(spec), ..
+            } => &mut spec.spend_mana_as_any_color,
+            EffectOp::GrantGraveyardCast {
+                spec: Some(spec), ..
+            } => &mut spec.spend_mana_as_any_color,
+            EffectOp::Dig { spec, .. } => match &mut spec.play_from_exile {
+                Some(play) => &mut play.spend_mana_as_any_color,
+                None => return false,
+            },
+            EffectOp::ForEachPlayerLoop { steps, .. } => return with_any_mana(steps),
+            EffectOp::ConditionalSequence { then_steps, .. } => return with_any_mana(then_steps),
+            _ => return false,
+        };
+        *any = true;
+        true
+    })
 }

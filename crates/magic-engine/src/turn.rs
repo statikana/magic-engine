@@ -951,7 +951,9 @@ pub fn end_the_turn_immediately(
     state: &mut GameState,
     _actor: PlayerId,
 ) -> Result<TurnAdvanceOutcome, EngineError> {
-    // CR 725.1b: Exile all spells and abilities from the stack.
+    // CR 724.1b: what triggered before this and isn't on the stack yet never gets there.
+    state.pending_triggers_mut().clear();
+    // CR 724.1c: every spell and ability on the stack is exiled.
     let stack_objs: Vec<ObjectId> = state.stack().to_vec();
     state.stack_mut().clear();
     state.stack_entries_mut().clear();
@@ -2005,30 +2007,24 @@ fn expire_end_of_next_turn_effects_for(state: &mut GameState, active: PlayerId) 
 fn end_play_permissions(state: &mut GameState, active: PlayerId, at: GamePhase) {
     use crate::state::PlayableUntil as Until;
     let turn = state.turn_number();
-    let over = |id: &ObjectId| {
-        let may = state
-            .rare(*id)
-            .and_then(|r| r.playable_from_exile_by.as_ref());
-        may.is_some_and(|m| {
-            m.player == active
-                && match m.until {
-                    Some(Until::EndOfNextTurn { got_in }) => {
-                        at == GamePhase::Cleanup && turn > got_in
-                    }
-                    Some(Until::NextEndStep) => at == GamePhase::EndStep,
-                    Some(Until::NextTurn) => at == GamePhase::Untap,
-                    None => false,
-                }
-        })
+    let over = |m: &crate::state::PlayableFromExileState| {
+        m.player == active
+            && match m.until {
+                Some(Until::EndOfNextTurn { got_in }) => at == GamePhase::Cleanup && turn > got_in,
+                Some(Until::NextEndStep) => at == GamePhase::EndStep,
+                Some(Until::NextTurn) => at == GamePhase::Untap,
+                None => false,
+            }
     };
     let cards = state
         .players()
         .iter()
         .flat_map(|p| p.exile.iter().chain(&p.graveyard));
-    let ended: Vec<ObjectId> = cards.copied().filter(over).collect();
+    let has = |id: &ObjectId| state.rare(*id).is_some_and(|r| r.playable.iter().any(over));
+    let ended: Vec<ObjectId> = cards.copied().filter(has).collect();
     for id in &ended {
         if let Some(r) = state.rare_mut(*id) {
-            r.playable_from_exile_by = None;
+            r.playable.retain(|m| !over(m));
         }
     }
     if !ended.is_empty() {

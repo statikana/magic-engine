@@ -910,7 +910,7 @@ pub fn colors_from_mana_cost(mc: &ManaCost) -> ColorMask {
             magic_ir::ManaPip::Hybrid { a, b } | magic_ir::ManaPip::HybridPhyrexian { a, b } => {
                 mask |= ColorMask::from_mana_color(*a) | ColorMask::from_mana_color(*b);
             }
-            magic_ir::ManaPip::Snow => {}
+            magic_ir::ManaPip::Snow | magic_ir::ManaPip::Unpayable => {}
         }
     }
     mask & ColorMask::ALL_COLORS

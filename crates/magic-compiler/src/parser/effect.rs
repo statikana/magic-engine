@@ -244,17 +244,20 @@ struct ParserMark {
     targets_len: usize,
     unparsed_len: usize,
     mentions: Mentions,
+    /// As it was before the sentence, and before the one before it.
+    mentions_before: [Mentions; 2],
     last_player: Option<Selector>,
     last_optional_step: Option<usize>,
     defined_x: Option<Amount>,
     is_each_loop: bool,
-    pending_repeat: Option<Amount>,
+    /// "Repeat the following process X times": where that begins, and X.
+    repeats_from: Option<(usize, Amount)>,
     pending_dig: Option<usize>,
     alt_pending_dig: Option<usize>,
     prev_sentence_step_start: usize,
     prev_sentence_target_start: usize,
     last_sentence_target_start: usize,
-    last_compare: Option<(Amount, Amount)>,
+    difference: Option<Amount>,
     last_target_counter_cap: Option<(PlayerRef, PlayerCounterKind, i32)>,
     modal: Option<ModalDef>,
     interner_cp: InternCheckpoint,
@@ -269,6 +272,8 @@ struct ParserState<'a> {
     /// The types of the card it's on.
     this: CardTypeMask,
     mentions: Mentions,
+    /// As it was before the sentence, and before the one before it.
+    mentions_before: [Mentions; 2],
     /// A word was read that nothing fits.
     last_player: Option<Selector>,
     last_optional_step: Option<usize>,
@@ -276,14 +281,15 @@ struct ParserState<'a> {
     trigger_had_counter: Option<CounterTarget>,
     trigger_has_exiled_with_self: bool,
     is_each_loop: bool,
-    pending_repeat: Option<Amount>,
+    /// "Repeat the following process X times": where that begins, and X.
+    repeats_from: Option<(usize, Amount)>,
     pending_dig: Option<usize>,
     alt_pending_dig: Option<usize>,
     last_sentence_step_start: usize,
     prev_sentence_step_start: usize,
     last_sentence_target_start: usize,
     prev_sentence_target_start: usize,
-    last_compare: Option<(Amount, Amount)>,
+    difference: Option<Amount>,
     last_target_counter_cap: Option<(PlayerRef, PlayerCounterKind, i32)>,
     modal: Option<ModalDef>,
     bind_counter: usize,
@@ -309,6 +315,10 @@ impl<'a> ParserState<'a> {
             context,
             trigger,
             this,
+            mentions_before: [
+                Mentions::before(trigger, this),
+                Mentions::before(trigger, this),
+            ],
             mentions: Mentions::before(trigger, this),
             last_player: None,
             last_optional_step: None,
@@ -316,14 +326,14 @@ impl<'a> ParserState<'a> {
             trigger_had_counter: None,
             trigger_has_exiled_with_self: false,
             is_each_loop: false,
-            pending_repeat: None,
+            repeats_from: None,
             pending_dig: None,
             alt_pending_dig: None,
             last_sentence_step_start: 0,
             prev_sentence_step_start: 0,
             last_sentence_target_start: 0,
             prev_sentence_target_start: 0,
-            last_compare: None,
+            difference: None,
             last_target_counter_cap: None,
             modal: None,
             bind_counter: 0,
@@ -342,17 +352,18 @@ impl<'a> ParserState<'a> {
             targets_len: self.targets.len(),
             unparsed_len: self.unparsed.len(),
             mentions: self.mentions.clone(),
+            mentions_before: self.mentions_before.clone(),
             last_player: self.last_player.clone(),
             last_optional_step: self.last_optional_step,
             defined_x: self.defined_x.clone(),
             is_each_loop: self.is_each_loop,
-            pending_repeat: self.pending_repeat.clone(),
+            repeats_from: self.repeats_from.clone(),
             pending_dig: self.pending_dig,
             alt_pending_dig: self.alt_pending_dig,
             prev_sentence_step_start: self.prev_sentence_step_start,
             prev_sentence_target_start: self.prev_sentence_target_start,
             last_sentence_target_start: self.last_sentence_target_start,
-            last_compare: self.last_compare.clone(),
+            difference: self.difference.clone(),
             last_target_counter_cap: self.last_target_counter_cap.clone(),
             modal: self.modal.clone(),
             interner_cp: ctx.interner.checkpoint(),
@@ -364,17 +375,18 @@ impl<'a> ParserState<'a> {
         self.targets.truncate(mark.targets_len);
         self.unparsed.truncate(mark.unparsed_len);
         self.mentions = mark.mentions;
+        self.mentions_before = mark.mentions_before;
         self.last_player = mark.last_player;
         self.last_optional_step = mark.last_optional_step;
         self.defined_x = mark.defined_x;
         self.is_each_loop = mark.is_each_loop;
-        self.pending_repeat = mark.pending_repeat;
+        self.repeats_from = mark.repeats_from;
         self.pending_dig = mark.pending_dig;
         self.alt_pending_dig = mark.alt_pending_dig;
         self.prev_sentence_step_start = mark.prev_sentence_step_start;
         self.prev_sentence_target_start = mark.prev_sentence_target_start;
         self.last_sentence_target_start = mark.last_sentence_target_start;
-        self.last_compare = mark.last_compare;
+        self.difference = mark.difference;
         self.last_target_counter_cap = mark.last_target_counter_cap;
         self.modal = mark.modal;
         ctx.interner.rollback(mark.interner_cp);
@@ -503,10 +515,28 @@ impl<'a> ParserState<'a> {
         }
     }
 
-    fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
-        if let Some(rep) = self.pending_repeat.take() {
-            step.amount = Some(Box::new(rep));
+    /// Everything so far is the process that "repeat this process" at its end repeats.
+    fn close_loop(&mut self) {
+        let again = |s: &EffectStep| matches!(s.op, EffectOp::RepeatThis { .. });
+        if self.steps.iter().any(again) {
+            self.wrap_from(0, None);
         }
+    }
+
+    fn wrap_from(&mut self, start: usize, times: Option<Amount>) {
+        let steps = self.steps.split_off(start);
+        if steps.is_empty() {
+            return;
+        }
+        let span = steps[0].span;
+        let times = times.map(Box::new);
+        let all = EffectOp::RepeatSequence { steps, times };
+        self.steps.push(make_step(all, Selector::None, span));
+        self.last_sentence_step_start = self.last_sentence_step_start.min(self.steps.len());
+        self.prev_sentence_step_start = self.prev_sentence_step_start.min(self.steps.len());
+    }
+
+    fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
         self.look_again(&mut step);
         self.mentions.forget(&Ref::Affected);
         // "Draw a card and reveal it. If it's a land card, ...".
@@ -523,9 +553,11 @@ impl<'a> ParserState<'a> {
                 step.subject,
                 Selector::All { .. } | Selector::LibraryTop { .. } | Selector::Target { .. }
             );
-        let sets_it = sets_it || shown || moves;
-        if shown {
-            step.bind_as = Some(self.alloc_bind_name("drawn"));
+        // "You choose a nonland card from it. That player discards that card."
+        let chosen = matches!(step.op, EffectOp::RevealAndDiscard { spec: Some(_), .. });
+        let sets_it = sets_it || shown || moves || chosen;
+        if shown || chosen {
+            step.bind_as = Some(self.alloc_bind_name(if shown { "drawn" } else { "chosen" }));
         }
         let idx = self.steps.len();
         let mut said = None;
@@ -768,6 +800,10 @@ impl ParserScope for ParserState<'_> {
         &self,
     ) -> Option<(PlayerRef, magic_ir::PlayerCounterKind, i32)> {
         self.last_target_counter_cap.clone()
+    }
+
+    fn difference(&self) -> Option<Amount> {
+        self.difference.clone()
     }
 }
 
@@ -1532,11 +1568,15 @@ fn parse_condition_str(
     }
     scope.truncate_targets(tlen);
     ctx.interner.rollback(cp);
+    let body = strip_prefix_word_ci(t, "if").unwrap_or(t);
+    if let Some(c) = super::this_way::condition(body, ctx) {
+        return Some(c);
+    }
+    ctx.interner.rollback(cp);
     if let Some(c) = parse_wave_condition_str(t, ctx, scope) {
         return Some(c);
     }
     scope.truncate_targets(tlen);
-    let body = strip_prefix_word_ci(t, "if").unwrap_or(t);
     if let Some(or_pos) = find_word_ci(body, " or ") {
         let lhs = body[..or_pos].trim();
         let rhs = body[or_pos + " or ".len()..].trim();
@@ -1550,6 +1590,185 @@ fn parse_condition_str(
     None
 }
 
+/// "The next instant or sorcery spell you cast this turn has storm", "... costs {2} less to cast",
+/// "copy the next spell you cast this turn when you cast it".
+fn next_spell(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<'_>) -> bool {
+    let (copied, t) = match strip_prefix_ci(t, "copy the next ") {
+        Some(rest) => (true, rest),
+        None => match strip_prefix_ci(t, "the next ") {
+            Some(rest) => (false, rest),
+            None => return false,
+        },
+    };
+    let Some((kind, gets)) = super::static_def::split_once_ci(t, "spell you cast this turn ")
+    else {
+        return false;
+    };
+    let kind = kind.trim();
+    let when = {
+        let vowel = kind.starts_with(['a', 'e', 'i', 'o', 'u']);
+        let article = if vowel { "an" } else { "a" };
+        let spell = format!("{article} {kind} spell").replace("  ", " ");
+        format!("when you next cast {spell} this turn, ")
+    };
+    if copied {
+        return eq_ci(gets, "when you cast it")
+            && parse_delayed_trigger_sentence(&format!("{when}copy it"), span, ctx, state);
+    }
+    if let Some(name) = strip_prefix_ci(gets, "has ")
+        && let Some((says, finish)) = super::shorthand::once_cast(&name.to_ascii_lowercase())
+    {
+        let steps = state.steps.len();
+        if !parse_delayed_trigger_sentence(&format!("{when}{says}"), span, ctx, state) {
+            return false;
+        }
+        if let Some(EffectStep {
+            op:
+                EffectOp::DelayedTrigger {
+                    delayed: Some(later),
+                    ..
+                },
+            ..
+        }) = state.steps.get_mut(steps)
+        {
+            finish(&mut later.effect);
+        }
+        return true;
+    }
+    let spells = match kind {
+        "" => None,
+        _ => match super::locks::spells(&format!("{kind} spells"), ctx) {
+            Some(f) => Some(Box::new(f)),
+            None => return false,
+        },
+    };
+    let gets = if let Some(cost) = strip_prefix_ci(gets, "costs ") {
+        let Some((unit, per)) = super::static_def::split_once_ci(cost, " less to cast") else {
+            return false;
+        };
+        let unit = unit.trim().trim_start_matches('{').trim_end_matches('}');
+        let per = per.trim_start_matches(',').trim();
+        let (generic, per) = match (unit.parse::<u16>(), strip_prefix_ci(per, "where x is ")) {
+            (Ok(n), None) if per.is_empty() => (n, None),
+            (Ok(n), None) if starts_with_ci(per, "for each ") => (n, Some(per)),
+            (Err(_), Some(x)) if eq_ci(unit, "x") => (1, Some(x)),
+            _ => return false,
+        };
+        let per = match per {
+            None => None,
+            Some(what) => {
+                let what = strip_suffix_ci(what, " as this ability resolves").unwrap_or(what);
+                let amount = match what {
+                    "for each counter removed this way" => Some(Amount::CountersRemovedThisWay),
+                    _ => parse_amount_str(what, ctx, state),
+                };
+                match amount {
+                    Some(n) => Some(Box::new(n)),
+                    None => return false,
+                }
+            }
+        };
+        magic_ir::StaticBody::CostModifier {
+            affects: magic_ir::SpellOrAbilityFilter::Spell {
+                filter: Box::default(),
+                alt_cost_keyword: None,
+            },
+            delta: magic_ir::CostDelta {
+                mode: magic_ir::CostDeltaMode::Reduce,
+                generic,
+                per,
+                additional_costs: Vec::new(),
+                colored: SmallVec::new(),
+                hybrid_colored: SmallVec::new(),
+                colored_only: false,
+                min_total_mana: None,
+                max_reduction: None,
+                per_target_life: None,
+            },
+            who: PlayerFilter {
+                relation: PlayerRelation::You,
+            },
+            who_enchanted_player: false,
+            active_zones: ZoneMask::empty(),
+        }
+    } else {
+        let said = match gets {
+            "can't be countered" => "spells you control can't be countered".into(),
+            "can be cast as though it had flash" => {
+                "you may cast spells as though they had flash".into()
+            }
+            _ => match strip_prefix_ci(gets, "has ") {
+                Some(keyword) => format!("spells you cast have {keyword}"),
+                None => return false,
+            },
+        };
+        let all = super::static_def::parse_statics(&said, span.start, ctx);
+        match all.items.as_slice() {
+            [super::static_def::StaticItem::Static(def)]
+                if all.unparsed.is_empty() && def.condition.is_none() =>
+            {
+                def.body.clone()
+            }
+            _ => return false,
+        }
+    };
+    let gets = Box::new(gets);
+    let rule = magic_ir::RuleMod::NextSpell { spells, gets };
+    push_rule(rule, you_sel(), Duration::EndOfTurn, span, state);
+    true
+}
+
+/// "Until your next turn, you may cast sorcery spells as though they had flash".
+fn flash_for_a_while(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    if find_word_ci(t, "as though they had flash").is_none() {
+        return false;
+    }
+    let (first, rest) = parse_duration_prefix(t);
+    let (what, last) = parse_duration_suffix(t);
+    let said = t.replacen(" this turn as though", " as though", 1);
+    let (duration, what) = match (first, last) {
+        (Some(duration), _) => (duration, rest),
+        (_, Some(duration)) => (duration, what),
+        _ if said != t => (Duration::EndOfTurn, said.as_str()),
+        _ => return false,
+    };
+    if !starts_with_ci(what, "you may cast ") {
+        return false;
+    }
+    let all = super::static_def::parse_statics(what, span.start, ctx);
+    let [super::static_def::StaticItem::Static(def)] = all.items.as_slice() else {
+        return false;
+    };
+    let magic_ir::StaticBody::RuleModifier { rule, .. } = &def.body else {
+        return false;
+    };
+    if def.condition.is_some() {
+        return false;
+    }
+    push_rule(rule.clone(), you_sel(), duration, span, state);
+    true
+}
+
+/// These players have this rule for a while.
+fn push_rule(
+    rule: magic_ir::RuleMod,
+    who: Selector,
+    duration: Duration,
+    span: Span,
+    state: &mut ParserState<'_>,
+) {
+    let rule = Box::new(rule);
+    state.push_step(
+        make_step(EffectOp::GiveRule { rule, duration }, who, span),
+        false,
+    );
+}
+
 fn parse_duration_suffix(s: &str) -> (&str, Option<Duration>) {
     let t = trim_trailing_period(s);
     let suffixes: &[(&str, Duration)] = &[
@@ -1559,6 +1778,10 @@ fn parse_duration_suffix(s: &str) -> (&str, Option<Duration>) {
         ("until end of combat", Duration::UntilEndOfCombat),
         (
             "until end of your next turn",
+            Duration::UntilEndOfYourNextTurn,
+        ),
+        (
+            "until the end of your next turn",
             Duration::UntilEndOfYourNextTurn,
         ),
         (
@@ -4256,6 +4479,13 @@ fn extract_token_with_clause(body: &str) -> (&str, Vec<&str>, &str) {
 }
 
 fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
+    // "If excess damage was dealt this way, create that many tokens".
+    if let Some(Amount::Difference { left, .. }) = &state.difference
+        && let Amount::CountedThisWay { kind, .. } = &**left
+        && *kind == CountedThisWayKind::ExcessDamageThisWay
+    {
+        return Amount::ExcessDamage;
+    }
     for step in state.steps.iter().rev() {
         match &step.op {
             EffectOp::Discard { .. } => {
@@ -4263,6 +4493,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DiscardedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Sacrifice { .. } => {
@@ -4270,6 +4501,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::SacrificedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Destroy { .. } => {
@@ -4277,6 +4509,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DestroyedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Exile { .. } => {
@@ -4284,6 +4517,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::ExiledThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Mill => {
@@ -4291,6 +4525,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::MilledThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Tap { .. } => {
@@ -4298,6 +4533,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::TappedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Draw { .. } => {
@@ -4315,6 +4551,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DrawnThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Bounce { .. }
@@ -4326,6 +4563,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::ReturnedToHandThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Damage { .. } => {
@@ -4333,6 +4571,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DamageDealtThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::Reveal { .. } => {
@@ -4340,6 +4579,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::RevealedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::PreventDamage { .. } => {
@@ -4347,6 +4587,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DamagePrevented,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EffectOp::GainLife { .. } | EffectOp::LoseLife => {
@@ -4392,6 +4633,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::SacrificedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EventKind::Discard => {
@@ -4399,6 +4641,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DiscardedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EventKind::DrawCard => {
@@ -4406,6 +4649,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                     kind: CountedThisWayKind::DrawnThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 };
             }
             EventKind::DealsDamage
@@ -4428,6 +4672,7 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
                         kind: CountedThisWayKind::ExiledThisWay,
                         whose: None,
                         of: None,
+                        sharing: None,
                     };
                 }
             }
@@ -4828,6 +5073,7 @@ fn parse_wave_amount_str(
             kind: CountedThisWayKind::MilledTotalManaValue,
             whose: None,
             of: None,
+            sharing: None,
         });
     }
     if (low == "total mana value of those cards"
@@ -5098,25 +5344,21 @@ fn parse_wave_condition_str(
     } else if body.eq_ignore_ascii_case("the gift was promised") {
         Some(Condition::GiftPromised)
     } else if body.eq_ignore_ascii_case("you haven't cast a spell this turn") {
-        Some(Condition::NoSpellCastThisTurn)
+        Some(Condition::Compare {
+            left: Box::new(Amount::SpellsCastThisTurnCount {
+                filter: None,
+                who: Some(SpellsCastWho::You),
+                before_it: false,
+            }),
+            op: magic_ir::CompareOp::Eq,
+            right: Box::new(Amount::Const { n: 0 }),
+        })
     } else if body.eq_ignore_ascii_case("you played a land this turn") {
         Some(Condition::PlayedLandThisTurn)
-    } else if body.eq_ignore_ascii_case("you didn't draw cards this way") {
-        Some(Condition::NotDrawnCardsThisWay)
     } else if body.eq_ignore_ascii_case("you revealed it this way") {
         Some(Condition::DidRevealThisWay)
-    } else if body.eq_ignore_ascii_case("a creature card was discarded this way") {
-        Some(Condition::DiscardedCreatureThisWay)
-    } else if body.eq_ignore_ascii_case("a noncreature card was discarded this way") {
-        Some(Condition::DiscardedNoncreatureThisWay)
     } else if body.eq_ignore_ascii_case("the discarded card wasn't a land card") {
-        Some(Condition::DiscardedNonlandThisWay)
-    } else if body.eq_ignore_ascii_case("a land card was milled this way") {
-        Some(Condition::LandCardMilledThisWay)
-    } else if body.eq_ignore_ascii_case("the player mills at least one creature card this way") {
-        Some(Condition::CreatureCardMilledThisWay)
-    } else if body.eq_ignore_ascii_case("a nonland permanent is sacrificed this way") {
-        Some(Condition::SacrificedNonlandThisWay)
+        super::this_way::condition("a nonland card was discarded this way", ctx)
     } else if body.eq_ignore_ascii_case("you don't put the card onto the battlefield") {
         Some(Condition::DidntPutOntoBattlefieldThisWay)
     } else if body.eq_ignore_ascii_case("you cast a creature spell this way") {
@@ -5130,8 +5372,6 @@ fn parse_wave_condition_str(
         )
     {
         Some(Condition::DistinctCardTypesAmongSacrificedAtLeast { min: 3 })
-    } else if body.eq_ignore_ascii_case("two or more cards are exiled this way") {
-        Some(Condition::ExiledCountAtLeast { min: 2 })
     } else if body.eq_ignore_ascii_case("it's the first combat phase of your turn")
         || body.eq_ignore_ascii_case("it's the first combat phase of the turn")
         || body.eq_ignore_ascii_case("this is the first combat phase of the turn")
@@ -5234,32 +5474,8 @@ fn parse_wave_condition_str(
                 }),
             });
         }
-        if let Some(after_ret) = strip_prefix_word_ci(body, "returned")
-            && let Some(f_raw) = strip_suffix_word_ci(after_ret, "to your hand this way")
-        {
-            let clean = strip_prefix_word_ci(f_raw, "a")
-                .or_else(|| strip_prefix_word_ci(f_raw, "an"))
-                .unwrap_or(f_raw);
-            let ftoks = tokenize(clean, 0);
-            let cp = ctx.interner.checkpoint();
-            if let Some((mut f, used)) = parse_object_filter(
-                &ftoks,
-                ctx,
-                FilterOpts {
-                    default_zone: ZoneMask::empty(),
-                    allow_plural_and_disjunction: true,
-                    strip_trailing_card: true,
-                    ..Default::default()
-                },
-                scope,
-            ) && used == ftoks.len()
-            {
-                f.zones = ZoneMask::empty();
-                return Some(Condition::ReturnedFilterToHandThisWay {
-                    filter: Box::new(f),
-                });
-            }
-            ctx.interner.rollback(cp);
+        if starts_with_word_ci(body, "returned ") {
+            return super::this_way::condition(&format!("you {body}"), ctx);
         }
         if let Some(after_ctrl) =
             strip_prefix_word_ci(body, "you control the creature with the greatest")
@@ -5745,12 +5961,25 @@ fn parse_core_imperative(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    if let Some((who, given)) = super::given::this_turn(clause, ctx) {
+        let mark = state.mark(ctx);
+        if let Some(cards) = parse_object_selector(who, ZoneMask::GRAVEYARD, ctx, state) {
+            let given = Box::new(given);
+            let step = make_step(EffectOp::GiveCards { given }, cards.into_selector(), span);
+            state.push_step(step, true);
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     for when in ["until end of turn,", "until your next turn,"] {
         let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
             continue;
         };
         if !starts_with_word_ci(after, "you may cast") {
             continue;
+        }
+        if flash_for_a_while(trim_trailing_period(clause), span, ctx, state) {
+            return true;
         }
         let mark = state.mark(ctx);
         let until = match when {
@@ -6167,6 +6396,7 @@ fn parse_core_imperative_inner(
                         kind: CountedThisWayKind::TappedThisWay,
                         whose: None,
                         of: None,
+                        sharing: None,
                     });
                 }
                 return true;
@@ -6899,7 +7129,7 @@ fn parse_core_imperative_inner(
             }
         }
         "copy" => {
-            if parse_copy_imperative(t, span, ctx, state) {
+            if parse_copy_imperative(t, span, ctx, state) || next_spell(t, span, ctx, state) {
                 return true;
             }
         }
@@ -6918,6 +7148,9 @@ fn parse_core_imperative_inner(
             }
         }
         "the" => {
+            if next_spell(t, span, ctx, state) {
+                return true;
+            }
             if eq_ci(t, "the ring tempts you") {
                 state.push_step(make_step(EffectOp::TemptWithRing, you_sel(), span), false);
                 return true;
@@ -8611,7 +8844,6 @@ fn parse_return_clause(
                                     entered_transformed: false,
                                     entered_flipped: false,
                                     enters_tapped_and_attacking: false,
-                                    as_enchantment_only: false,
                                     unearth: false,
                                     with_counters: None,
                                     attached_to: None,
@@ -8722,7 +8954,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -8799,7 +9030,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -9009,9 +9239,9 @@ fn parse_return_clause(
                         && (starts_with_word_ci(clean_subj, "a")
                             || starts_with_word_ci(clean_subj, "an")
                             || starts_with_word_ci(clean_subj, "one"))))
-                && (starts_with_word_ci(clean_subj, "a")
-                    || starts_with_word_ci(clean_subj, "an")
-                    || starts_with_word_ci(clean_subj, "one"));
+                && ["a", "an", "one", "another"]
+                    .iter()
+                    .any(|w| starts_with_word_ci(clean_subj, w));
             let sel = obj.into_selector();
             let exiled_with = matches!(&sel, Selector::All { filter }
                 if filter.extra.contains(&ObjectPredicate::ExiledWithSelf));
@@ -9071,7 +9301,6 @@ fn parse_return_clause(
                     entered_transformed,
                     entered_flipped: false,
                     enters_tapped_and_attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to,
@@ -9113,7 +9342,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -9316,8 +9544,6 @@ fn parse_sacrifice_clause(
                                 unless_cost: cost_parse.defs,
                                 unless_effect: Vec::new(),
                                 unless_who: PlayerRef::EachLoopPlayer,
-                                repeat_count: None,
-                                may_first: false,
                                 mandatory_if_able: true,
                                 track_not_done_kind: None,
                                 track_done_kind: None,
@@ -10155,19 +10381,7 @@ fn parse_put_clause(
         let target_raw = tail[..eq_pos].trim();
         let amt_s = tail[eq_pos + " equal to ".len()..].trim();
         let mark = state.mark(ctx);
-        let amt_opt = if eq_ci(amt_s, "the difference") {
-            state
-                .last_compare
-                .as_ref()
-                .map(|(l, r)| Amount::Difference {
-                    left: Box::new(l.clone()),
-                    right: Box::new(r.clone()),
-                })
-        } else {
-            None
-        }
-        .or_else(|| parse_amount_str(amt_s, ctx, state));
-        if let Some(amt) = amt_opt
+        if let Some(amt) = parse_amount_str(amt_s, ctx, state)
             && let Some(obj) = parse_object_selector(target_raw, ZoneMask::BATTLEFIELD, ctx, state)
         {
             let mut st = make_step(
@@ -10283,12 +10497,11 @@ fn parse_put_clause(
                         min: 1,
                         max: 1,
                         allow_repeat: false,
-                        once_per_turn_unique: false,
+                        not_again: None,
                         up_to: false,
                         conditional_choose_all: None,
                         modes: vec![m1, m2],
                         per_mode_costs: Vec::new(),
-                        unchosen_permanent: false,
                         opponent_chooses: None,
                         pawprint_budget: None,
                         pawprint_costs: Vec::new(),
@@ -10656,7 +10869,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to: None,
@@ -10747,7 +10959,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: attacking,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters,
                         attached_to: None,
@@ -10885,7 +11096,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to: None,
@@ -11097,7 +11307,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -11200,7 +11409,6 @@ fn parse_put_clause(
                             entered_transformed: false,
                             entered_flipped: false,
                             enters_tapped_and_attacking: false,
-                            as_enchantment_only: false,
                             unearth: false,
                             with_counters: None,
                             attached_to: None,
@@ -11273,7 +11481,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -11372,7 +11579,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -12108,7 +12314,6 @@ fn parse_shuffle_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -12160,7 +12365,6 @@ fn parse_shuffle_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -12210,7 +12414,6 @@ fn parse_shuffle_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -13876,7 +14079,16 @@ fn parse_copy_imperative(
             };
             (subj_raw[..pos].trim(), times)
         }
-        None => (subj_raw, Amount::Const { n: 1 }),
+        None => {
+            let times = |(suffix, n): &(&str, i32)| {
+                let what = strip_suffix_word_ci(subj_raw, suffix)?;
+                Some((what.trim(), Amount::Const { n: *n }))
+            };
+            let known = [("twice", 2), ("three times", 3), ("an additional time", 1)];
+            let x = strip_suffix_word_ci(subj_raw, "x times").map(|what| (what.trim(), Amount::X));
+            let said = known.iter().find_map(times).or(x);
+            said.unwrap_or((subj_raw, Amount::Const { n: 1 }))
+        }
     };
     if eq_ci(subj_raw, "that ability") || eq_ci(subj_raw, "that triggered ability") {
         state.push_step(
@@ -14598,7 +14810,7 @@ fn parse_damage_or_object_predicate(
     if let Some((pron, after_its)) = strip_prefix_word_ci(t, "it's")
         .map(|r| ("it", r))
         .or_else(|| strip_prefix_word_ci(t, "they're").map(|r| ("they", r)))
-        && contains_word_ci(after_its, "in addition to")
+        && (contains_word_ci(after_its, "in addition to") || eq_ci(after_its, "an enchantment"))
     {
         let mark = state.mark(ctx);
         let verb = if pron == "they" { "are" } else { "is" };
@@ -15966,7 +16178,10 @@ fn parse_object_predicate_tail(
             remove_all_abilities = true;
         }
         let (work_clean, in_addition, keep_colors) = strip_animate_retention(work);
-        if is_is_verb && !in_addition {
+        // "Return it to the battlefield. It's an enchantment."
+        let only_that = matches!(work_clean.trim(), "enchantment" | "artifact" | "land")
+            && put_there(&state.steps, &subj);
+        if is_is_verb && !in_addition && !only_that {
             return false;
         }
         work = work_clean;
@@ -17059,7 +17274,6 @@ fn parse_player_or_object_subject_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -17430,37 +17644,18 @@ fn parse_what_a_player_does(
         );
         return true;
     }
-    if eq_ci(pred, "can't cast spells this turn") {
-        let gp_subj = match subj {
+    if starts_with_ci(pred, "can't cast ")
+        && !contains_word_ci(pred, "same name")
+        && let (what, Some(duration)) = parse_duration_suffix(pred)
+        && let Some(rule) = super::locks::cant_cast(what, ctx)
+    {
+        let who = match subj {
             Selector::Target { index } => Selector::PlayerRef {
                 player: PlayerRef::Target { index },
             },
             other => other,
         };
-        state.push_step(
-            make_step(
-                EffectOp::GrantPlayer {
-                    rules: vec![PlayerRuleKind::CantCastSpellsThisTurn],
-                    duration: Some(Duration::EndOfTurn),
-                    extra_land_plays: None,
-                    next_spell_types: None,
-                    spend_mana_as_any_color_top_of_library: false,
-                    steal_opponent_entering_creatures_until_eot: false,
-                    opponents_spells_cost_more_until_next_turn: None,
-                    attack_tax_until_your_next_turn: None,
-                    next_spell_cost_reduction_generic: None,
-                    next_creature_enters_with_plus_counters: None,
-                    double_tokens_this_turn: false,
-                    flash_cast_condition: None,
-                    next_spell_cascade: None,
-                    extra_loyalty_activations_this_turn: None,
-                    planar_action: None,
-                },
-                gp_subj,
-                span,
-            ),
-            false,
-        );
+        push_rule(rule, who, duration, span, state);
         return true;
     }
     if let Some(after_same) = strip_prefix_word_ci(pred, "can't cast spells with the same name as")
@@ -17967,7 +18162,6 @@ fn parse_what_a_player_does(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -18003,7 +18197,6 @@ fn parse_what_a_player_does(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -18306,19 +18499,7 @@ fn parse_prefixed_or_conditional_clause(
     // 2. Delayed trigger: "At the beginning of [the next|your next] [end step|upkeep], <effect>"
     //    or "<effect> at the beginning of [the|your] next [end step|upkeep]"
     //    or "Until end of turn, whenever ..." or "When that creature dies this turn, ..."
-    if !eq_ci(
-        t,
-        "when you next cast an instant or sorcery spell this turn, copy that spell",
-    ) && !eq_ci(
-        t,
-        "when you cast your next instant or sorcery spell this turn, copy it",
-    ) && !eq_ci(
-        t,
-        "when you next cast an artifact spell this turn, that spell gains sunburst",
-    ) && !eq_ci(
-        t,
-        "when you cast your next artifact spell this turn, that spell gains sunburst",
-    ) && (starts_with_word_ci(t, "at the beginning of")
+    if (starts_with_word_ci(t, "at the beginning of")
         || starts_with_word_ci(t, "whenever ")
         || starts_with_word_ci(t, "when ")
         || starts_with_word_ci(t, "until end of turn, whenever ")
@@ -18329,6 +18510,10 @@ fn parse_prefixed_or_conditional_clause(
         || strip_suffix_word_ci(t, "at the end of that combat").is_some())
         && parse_delayed_trigger_sentence(t, span, ctx, state)
     {
+        return true;
+    }
+
+    if flash_for_a_while(t, span, ctx, state) {
         return true;
     }
 
@@ -18988,9 +19173,10 @@ fn parse_prefixed_or_conditional_clause(
     }
     if let Some(after) = strip_prefix_word_ci(t, "otherwise,")
         && state.steps.len() > state.prev_sentence_step_start
-        && !state
+        && (!state
             .last_optional_step
             .is_some_and(|idx| idx >= state.prev_sentence_step_start)
+            || is_this_way(&state.steps[state.prev_sentence_step_start]))
         && let Some(StepGate::Condition { condition }) =
             state.steps[state.prev_sentence_step_start].gate.clone()
         && state.steps[state.prev_sentence_step_start..]
@@ -19004,7 +19190,10 @@ fn parse_prefixed_or_conditional_clause(
     {
         let before = state.steps.len();
         let mark = state.mark(ctx);
-        if let Some((Ref::Binding { .. }, idx)) = state.last()
+        // None of what's said there has happened.
+        if is_this_way(&state.steps[state.prev_sentence_step_start]) {
+            state.mentions = state.mentions_before[0].clone();
+        } else if let Some((Ref::Binding { .. }, idx)) = state.last()
             && idx >= state.prev_sentence_step_start
             && let Some(then0) = state.steps.get(state.prev_sentence_step_start)
         {
@@ -19155,10 +19344,19 @@ fn parse_prefixed_or_conditional_clause(
                 };
                 *of_ref = Ref::Binding { name: b };
             }
-            let saved_cmp = state.last_compare.take();
+            let saved_difference = state.difference.take();
             let saved_cap = state.last_target_counter_cap.take();
-            if let Condition::Compare { left, right, .. } = &cond {
-                state.last_compare = Some((*left.clone(), *right.clone()));
+            if let Condition::Compare { left, op, right } = &cond
+                && !matches!(**left, Amount::HandSizeDifference { .. })
+            {
+                let (more, less) = match op {
+                    magic_ir::CompareOp::Lt | magic_ir::CompareOp::Le => (right, left),
+                    _ => (left, right),
+                };
+                state.difference = Some(Amount::Difference {
+                    left: more.clone(),
+                    right: less.clone(),
+                });
             }
             if let Condition::TargetHasFewerCountersThan { counter, max } = &cond {
                 let idx = if state.targets.len() > targets_before_cond {
@@ -19180,7 +19378,7 @@ fn parse_prefixed_or_conditional_clause(
             }
             let targets_before = state.targets.len();
             let parsed = parse_clauses_into(body_part, span.start, ctx, state);
-            state.last_compare = saved_cmp;
+            state.difference = saved_difference;
             state.last_target_counter_cap = saved_cap;
             if parsed && state.steps.len() > before {
                 if ends_with_ci(cond_part.as_bytes(), b" on it")
@@ -19225,6 +19423,16 @@ fn parse_prefixed_or_conditional_clause(
     }
 
     false
+}
+
+/// "If a land was destroyed this way, its controller may ... Otherwise, ...": that's if none was. With
+/// "if it's a land card, you may put it onto the battlefield", it's also if you don't.
+fn is_this_way(step: &EffectStep) -> bool {
+    let Some(StepGate::Condition { condition }) = &step.gate else {
+        return false;
+    };
+    matches!(&**condition, Condition::Compare { left, .. }
+        if matches!(**left, Amount::CountedThisWay { .. }))
 }
 
 fn detect_reflexive_event_filter(hdr: &str) -> Option<ReflexiveEventFilter> {
@@ -19604,7 +19812,6 @@ fn parse_delayed_trigger_sentence(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -19685,7 +19892,7 @@ fn parse_delayed_trigger_sentence(
         // Without "this turn" it waits as long as it takes (CR 603.7b).
         let when = split_at_top_level_comma(trig_text).map_or(trig_text, |(hdr, _)| hdr);
         if dur_inline.is_none() && !contains_word_ci(when, "this turn") {
-            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::NextThisTurn);
+            trig.spell_delayed = Some(magic_ir::SpellDelayedDuration::Next);
         }
         if trig.filter.object == Some(TriggerSubject::SelfObj) {
             trig.filter.object = None;
@@ -20001,6 +20208,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         ", and shuffle the other",
         "and put the rest",
         "and put the other",
+        "and shuffle the rest",
         "and the rest",
         "and the other",
     ]
@@ -20133,7 +20341,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         keep_to,
         keep_tapped: keep_low.contains("tapped"),
         keep_face_down: keep_low.contains("face down"),
-        keep_attacking: false,
+        keep_attacking: keep_low.contains("attacking"),
         keep_attacking_player: None,
         reveal_all: rest_low.contains("reveal all"),
         reveal_kept: keep_low.contains("reveal"),
@@ -20181,6 +20389,23 @@ fn and_or(
     read
 }
 
+/// "Put all cards revealed this way into your hand": also the one that was looked for.
+fn all_revealed_go(text: &str, spec: &mut DigSpec) -> bool {
+    let what = ["put all cards revealed this way", "put those cards"];
+    let there = what.iter().find_map(|w| strip_prefix_word_ci(text, w));
+    let to_hand = there.is_some_and(|t| eq_ci(t, "into your hand"));
+    if !to_hand && !there.is_some_and(|t| eq_ci(t, "into your graveyard")) {
+        return false;
+    }
+    (spec.keep_to, spec.rest) = if to_hand {
+        (DigKeepTo::Hand, DigRestTo::LibraryBottom)
+    } else {
+        (DigKeepTo::Graveyard, DigRestTo::Graveyard)
+    };
+    spec.rest_to_hand = to_hand;
+    true
+}
+
 fn try_complete_pending_dig(
     s_text: &str,
     ctx: &mut ParseCtx<'_>,
@@ -20195,6 +20420,13 @@ fn try_complete_pending_dig(
             } else {
                 clean
             };
+        let said_otherwise = clean_dig
+            .replace(
+                "exile all other cards revealed this way",
+                "the rest into exile",
+            )
+            .replace("all other cards revealed this way", "the rest");
+        let clean_dig = said_otherwise.as_str();
         let is_put_follow = (starts_with_word_ci(clean_dig, "put")
             || starts_with_word_ci(clean_dig, "you may put")
             || starts_with_word_ci(clean_dig, "reveal")
@@ -20282,6 +20514,14 @@ fn try_complete_pending_dig(
                 return true;
             }
             return false;
+        }
+        if let Some(st) = state.steps.get_mut(idx)
+            && let EffectOp::Dig { spec, look_only } = &mut st.op
+            && spec.until_filter.is_some()
+            && all_revealed_go(clean_dig, spec)
+        {
+            *look_only = false;
+            return true;
         }
         if !is_put_follow {
             return false;
@@ -20437,8 +20677,7 @@ fn try_complete_pending_dig(
         spec.play_from_exile = Some(PlayFromExileSpec {
             one_of_them: false,
             duration: dur,
-            spend_mana_as_any_color: contains_ascii_ci(clean.as_bytes(), b"any color")
-                || contains_ascii_ci(clean.as_bytes(), b"any type"),
+            spend_mana_as_any_color: false,
             spells_only: contains_ascii_ci(clean.as_bytes(), b"you may cast"),
             without_paying_mana_cost: contains_ascii_ci(clean.as_bytes(), b"without paying"),
             alternative_mana_cost: None,
@@ -20758,7 +20997,7 @@ fn try_complete_pending_dig(
             EffectOp::PunisherChoice { spec }
                 if spec.default_steps.is_empty() && spec.unless_cost.len() == 1 =>
             {
-                may_first = spec.may_first;
+                may_first = !spec.mandatory_if_able;
                 if let magic_ir::CostDef::Sacrifice {
                     count,
                     target: magic_ir::CostObjectTarget::Filter { filter },
@@ -20808,8 +21047,6 @@ fn try_complete_pending_dig(
                                 }],
                                 unless_effect: Vec::new(),
                                 unless_who: PlayerRef::EachLoopPlayer,
-                                repeat_count: None,
-                                may_first,
                                 mandatory_if_able: !may_first,
                                 track_not_done_kind: None,
                                 track_done_kind: None,
@@ -20940,8 +21177,6 @@ fn try_complete_pending_dig(
                             unless_cost,
                             unless_effect: Vec::new(),
                             unless_who: PlayerRef::EachLoopPlayer,
-                            repeat_count: None,
-                            may_first,
                             mandatory_if_able: !may_first,
                             track_not_done_kind: None,
                             track_done_kind: None,
@@ -21108,47 +21343,32 @@ fn parse_wave10_11_sentence(
         return true;
     }
 
-    // 4. RepeatSequence: "Repeat the following process X times" / "If <cond>, repeat this process"
+    // 4. "Repeat the following process X times", "repeat this process".
     if let Some(after) = strip_prefix_word_ci(t, "repeat the following process")
-        && let Some(amt_s) = strip_suffix_word_ci(after, "times")
-        && let Some(amt) = parse_amount_str(amt_s, ctx, state)
+        && let Some(times) = strip_suffix_word_ci(after, "times")
+        && let Some(times) = parse_amount_str(times, ctx, state)
     {
-        state.pending_repeat = Some(amt);
+        state.repeats_from = Some((state.steps.len(), times));
         return true;
     }
-    if let Some((hdr, tail)) = split_at_top_level_comma(t)
-        && eq_ci(tail, "repeat this process")
+    if let Some(after) = strip_prefix_word_ci(t, "repeat this process")
         && !state.steps.is_empty()
     {
-        let cond = if eq_ci(hdr, "if you win") {
-            Some(Condition::WonClashThisWay)
-        } else if eq_ci(hdr, "if you do") {
-            Some(Condition::DidLastOptionalStep)
-        } else {
-            parse_condition_str(hdr, ctx, state)
+        let often =
+            strip_suffix_word_ci(after, "more times").or(strip_suffix_word_ci(after, "times"));
+        let times = match (after.trim(), often) {
+            ("" | "any number of times" | "as many times as they choose", _) => None,
+            ("once" | "one more time", _) => Some(Amount::Const { n: 1 }),
+            (_, Some(n)) => match parse_amount_str(n, ctx, state) {
+                Some(n) => Some(n),
+                None => return false,
+            },
+            _ => return false,
         };
-        if let Some(c) = cond {
-            let start_idx = if state.last_sentence_step_start < state.steps.len() {
-                state.last_sentence_step_start
-            } else {
-                state.prev_sentence_step_start
-            }
-            .min(state.steps.len());
-            let body_steps = state.steps.split_off(start_idx);
-            state.push_step(
-                make_step(
-                    EffectOp::RepeatSequence {
-                        steps: body_steps,
-                        condition: Box::new(c),
-                        max_iterations: Some(20),
-                    },
-                    Selector::None,
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
+        let times = times.map(Box::new);
+        let again = make_step(EffectOp::RepeatThis { times }, Selector::None, span);
+        state.push_step(again, false);
+        return true;
     }
 
     // 5. ConditionalSequence: "If <cond>, <steps...>. Otherwise, <steps...>" or Ribbon counter check
@@ -21356,7 +21576,6 @@ fn parse_wave10_11_sentence(
                     }
                     state.targets.extend(def_sub.targets);
                     state.targets.extend(extra_targets);
-                    let repeat_count = state.pending_repeat.take().map(Box::new);
                     state.push_step(
                         make_step(
                             EffectOp::PunisherChoice {
@@ -21366,8 +21585,6 @@ fn parse_wave10_11_sentence(
                                     unless_cost,
                                     unless_effect,
                                     unless_who,
-                                    repeat_count,
-                                    may_first: false,
                                     mandatory_if_able: false,
                                     track_not_done_kind: None,
                                     track_done_kind: None,
@@ -21503,8 +21720,7 @@ fn parse_wave10_11_sentence(
                         hit_action,
                         cast_free_condition: None,
                         fallback_to_hand: tail_low.contains("into your hand"),
-                        spend_mana_as_any_color: tail_low.contains("any color")
-                            || tail_low.contains("any type"),
+                        spend_mana_as_any_color: false,
                         without_paying_mana_cost: tail_low.contains("without paying"),
                         spells_only: tail_low.contains("cast"),
                         pay_life_equal_mana_value: tail_low.contains("pay life equal to"),
@@ -21578,8 +21794,6 @@ fn parse_wave10_11_sentence(
             (t, None)
         };
         let free = contains_ascii_ci(main_t.as_bytes(), b"without paying");
-        let any_color = contains_ascii_ci(main_t.as_bytes(), b"any color")
-            || contains_ascii_ci(main_t.as_bytes(), b"any type");
         let pay_life_mv = contains_ascii_ci(main_t.as_bytes(), b"pay life equal to its mana value")
             || contains_ascii_ci(main_t.as_bytes(), b"lose life equal to its mana value");
         let dur = if contains_ascii_ci(main_t.as_bytes(), b"for as long as it remains exiled")
@@ -21633,6 +21847,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: false,
                             without_paying_mana_cost: true,
@@ -21715,6 +21930,7 @@ fn parse_wave10_11_sentence(
                     let mut st = make_step(
                         EffectOp::CastFree {
                             spec: Some(Box::new(CastFreeSpec {
+                                spend_mana_as_any_color: false,
                                 cast_for: None,
                                 copy_card_first: false,
                                 without_paying_mana_cost: true,
@@ -21856,6 +22072,11 @@ fn parse_wave10_11_sentence(
                 Selector::Binding {
                     name: bname.clone(),
                 }
+            } else if contains_ascii_ci(main_t.as_bytes(), b"the exiled card")
+                && let of = it::exiled_card(state)
+                && of != Ref::LinkedExile
+            {
+                ref_to_selector(&of)
             } else {
                 state
                     .it()
@@ -21909,6 +22130,7 @@ fn parse_wave10_11_sentence(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: is_copy,
                             without_paying_mana_cost: free,
@@ -21959,10 +22181,8 @@ fn parse_wave10_11_sentence(
                 return true;
             }
             // Without a time, it's now, while this resolves (CR 608.2g).
-            let now = contains_word_ci(main_t, "you may cast")
-                && !any_color
-                && !is_owner_actor
-                && !says_when(main_t);
+            let now =
+                contains_word_ci(main_t, "you may cast") && !is_owner_actor && !says_when(main_t);
             if now {
                 let spec = CastFreeSpec {
                     without_paying_mana_cost: free,
@@ -21987,7 +22207,7 @@ fn parse_wave10_11_sentence(
                     spec: PlayFromExileSpec {
                         one_of_them: false,
                         duration: dur,
-                        spend_mana_as_any_color: any_color,
+                        spend_mana_as_any_color: false,
                         spells_only: contains_ascii_ci(main_t.as_bytes(), b"you may cast")
                             || contains_ascii_ci(main_t.as_bytes(), b"its owner may cast"),
                         without_paying_mana_cost: free,
@@ -22240,7 +22460,9 @@ fn parse_wave10_11_sentence(
                     state.pending_dig = Some(idx);
                     return true;
                 }
+                let rest_dig = strip_prefix_word_ci(rest_dig, "then").unwrap_or(rest_dig);
                 let mut spec = build_dig_spec(rest_dig, ctx, state);
+                all_revealed_go(rest_dig, &mut spec);
                 if is_x_until {
                     spec.keep = keep_n;
                 }
@@ -22285,7 +22507,6 @@ fn parse_wave10_11_sentence(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -22627,31 +22848,6 @@ fn parse_wave10_11_sentence(
         }
     }
 
-    // 12. DelayedNextSpellCopy (*Double Vision*, *Swarm Intelligence*, *Teach by Example*)
-    if eq_ci(
-        t,
-        "when you next cast an instant or sorcery spell this turn, copy that spell",
-    ) || eq_ci(
-        t,
-        "when you cast your next instant or sorcery spell this turn, copy it",
-    ) {
-        state.push_step(
-            make_step(
-                EffectOp::DelayedNextSpellCopy {
-                    types: CardTypeMask::INSTANT | CardTypeMask::SORCERY,
-                    not_types: CardTypeMask::empty(),
-                    colors: ColorMask::empty(),
-                    copy_count: 1,
-                    may_choose_new_targets: true,
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
     // 13. DelayedTapManaTrigger (*Bubbling Muck*, *High Tide*, *Heartbeat of Spring*)
     if eq_ci(
         t,
@@ -22894,6 +23090,7 @@ fn parse_wave10_11_sentence(
                     kind: CountedThisWayKind::TappedThisWay,
                     whose: None,
                     of: None,
+                    sharing: None,
                 });
             }
             return true;
@@ -22992,19 +23189,24 @@ fn parse_wave10_11_sentence(
         || eq_ci(t, "you may choose new targets for it")
     {
         for prev in state.steps.iter_mut().rev().take(2) {
-            match prev.op {
-                EffectOp::CopySpell {
-                    ref mut may_choose_new_targets,
+            // "When you next cast a spell this turn, copy it. You may choose new targets for the copy."
+            let prev = match &mut prev.op {
+                EffectOp::DelayedTrigger {
+                    delayed: Some(later),
                     ..
-                }
-                | EffectOp::DelayedNextSpellCopy {
-                    ref mut may_choose_new_targets,
-                    ..
-                } => {
-                    *may_choose_new_targets = true;
-                    return true;
-                }
-                _ => {}
+                } if later.trigger.event == EventKind::Cast => later.effect.last_mut(),
+                _ => Some(prev),
+            };
+            let Some(prev) = prev else {
+                continue;
+            };
+            if let EffectOp::CopySpell {
+                may_choose_new_targets,
+                ..
+            } = &mut prev.op
+            {
+                *may_choose_new_targets = true;
+                return true;
             }
         }
     }
@@ -23756,37 +23958,6 @@ fn parse_extra_precon_ops(
     }
 
     // 6. GrantGraveyardCast
-    if let Some((fb_subj_s, _dur)) = {
-        let (body_no_dur, has_dur) = if let Some(r) = strip_suffix_word_ci(t, "until end of turn") {
-            (r, true)
-        } else {
-            (t, false)
-        };
-        strip_suffix_word_ci(body_no_dur, "gains flashback")
-            .or_else(|| strip_suffix_word_ci(body_no_dur, "gain flashback"))
-            .filter(|s| contains_word_ci(s, "graveyard"))
-            .map(|s| (s, has_dur))
-    } && let Some(po) = parse_object_selector(fb_subj_s, ZoneMask::GRAVEYARD, ctx, state)
-    {
-        state.push_step(
-            make_step(
-                EffectOp::GrantGraveyardCast {
-                    spec: Some(GraveyardCastGrantSpec {
-                        until_end_of_next_turn: false,
-                        flashback_equal_mana_cost: true,
-                        alternative_mana_cost: None,
-                        without_paying_mana_cost: false,
-                        exile_if_would_enter_graveyard: true,
-                    }),
-                    grant_adventure_until_end_of_next_turn: false,
-                },
-                po.into_selector(),
-                span,
-            ),
-            true,
-        );
-        return true;
-    }
     let (gy_body, gy_next_turn_pref, gy_once_turn) =
         if let Some(r) = strip_prefix_word_ci(t, "until end of turn,") {
             (r.trim(), false, false)
@@ -23825,8 +23996,8 @@ fn parse_extra_precon_ops(
                 make_step(
                     EffectOp::GrantGraveyardCast {
                         spec: Some(GraveyardCastGrantSpec {
+                            spend_mana_as_any_color: false,
                             until_end_of_next_turn: true,
-                            flashback_equal_mana_cost: false,
                             alternative_mana_cost: None,
                             without_paying_mana_cost: false,
                             exile_if_would_enter_graveyard: false,
@@ -23929,8 +24100,7 @@ fn parse_extra_precon_ops(
             || gy_once_turn
             || gy_low.contains("this turn")
             || gy_low.contains("next turn")
-            || gy_low.contains("until ")
-            || gy_low.contains("flashback");
+            || gy_low.contains("until ");
         // Which cards wasn't understood. And "you may cast a creature spell from your graveyard this
         // turn" is one of all that are there by then, where a grant is for each that's there now.
         let one_of_all = is_timed_gy_grant
@@ -23988,6 +24158,7 @@ fn parse_extra_precon_ops(
             let mut st = make_step(
                 EffectOp::CastFree {
                     spec: Some(Box::new(CastFreeSpec {
+                        spend_mana_as_any_color: false,
                         cast_for: None,
                         copy_card_first: false,
                         without_paying_mana_cost: gy_low.contains("without paying"),
@@ -24034,8 +24205,8 @@ fn parse_extra_precon_ops(
         let mut st = make_step(
             EffectOp::GrantGraveyardCast {
                 spec: Some(GraveyardCastGrantSpec {
+                    spend_mana_as_any_color: false,
                     until_end_of_next_turn: gy_next_turn_pref || gy_low.contains("next turn"),
-                    flashback_equal_mana_cost: gy_low.contains("flashback"),
                     alternative_mana_cost: None,
                     without_paying_mana_cost: gy_low.contains("without paying"),
                     exile_if_would_enter_graveyard: gy_low.contains("exile it instead"),
@@ -24083,6 +24254,38 @@ fn parse_extra_precon_ops(
                 ),
                 false,
             );
+            return true;
+        }
+
+        if flash_for_a_while(t, span, ctx, state) {
+            return true;
+        }
+        let (first, rest) = parse_duration_prefix(t);
+        let (rest, last) = match first {
+            Some(_) => (rest, None),
+            None => parse_duration_suffix(t),
+        };
+        if let Some(duration) = first.or(last)
+            && let Some((who, what)) = super::locks::who(rest)
+            && let Some(rule) = super::locks::cant_cast(what, ctx)
+        {
+            push_rule(
+                rule,
+                Selector::Player { filter: who },
+                duration,
+                span,
+                state,
+            );
+            return true;
+        }
+        // "Spells you cast this turn can't be countered", "spells you control can't be countered this turn".
+        let said = t.replacen(" this turn can't be", " can't be", 1);
+        let duration = last.or((said != t).then_some(Duration::EndOfTurn));
+        let what = if last.is_some() { rest } else { said.as_str() };
+        if let Some(duration) = duration
+            && let Some(rule) = super::locks::cant_be_countered(what, ctx)
+        {
+            push_rule(rule, you_sel(), duration, span, state);
             return true;
         }
 
@@ -24140,69 +24343,10 @@ fn parse_extra_precon_ops(
                 Some(Duration::UntilYourNextTurn),
                 None,
             ))
-        } else if eq_ci(t, "spells you cast this turn can't be countered") {
-            Some((
-                vec![PlayerRuleKind::SpellsCantBeCounteredThisTurn],
-                Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(t, "your opponents can't cast spells this turn") {
-            Some((
-                vec![PlayerRuleKind::OpponentsCantCastThisTurn],
-                Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(t, "players can't cast spells this turn")
-            || eq_ci(t, "each player can't cast spells this turn")
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::AllPlayersCantCastSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Player {
-                        filter: PlayerFilter {
-                            relation: PlayerRelation::EachPlayer,
-                        },
-                    },
-                    span,
-                ),
-                false,
-            );
-            return true;
         } else if eq_ci(t, "damage can't be prevented this turn") {
             Some((
                 vec![PlayerRuleKind::DamageCantBePrevented],
                 Some(Duration::EndOfTurn),
-                None,
-            ))
-        } else if eq_ci(
-            t,
-            "the next artifact spell you cast this turn gains sunburst",
-        ) || eq_ci(
-            t,
-            "when you next cast an artifact spell this turn, that spell gains sunburst",
-        ) || eq_ci(
-            t,
-            "when you cast your next artifact spell this turn, that spell gains sunburst",
-        ) {
-            Some((
-                vec![PlayerRuleKind::NextArtifactSpellGainsSunburst],
-                None,
                 None,
             ))
         } else if eq_ci(
@@ -24225,57 +24369,16 @@ fn parse_extra_precon_ops(
                         rules,
                         duration,
                         extra_land_plays,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
                     you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
-        if eq_ci(t, "your opponents can't cast noncreature spells this turn")
-            || eq_ci(t, "players can't cast noncreature spells this turn")
-        {
-            let rel = if starts_with_ci(t, "players") {
-                PlayerRelation::EachPlayer
-            } else {
-                PlayerRelation::EachOpponent
-            };
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CantCastNoncreatureSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Player {
-                        filter: PlayerFilter { relation: rel },
-                    },
                     span,
                 ),
                 false,
@@ -24297,32 +24400,22 @@ fn parse_extra_precon_ops(
                 max: 1,
                 ..default_target_spec()
             });
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![
-                            PlayerRuleKind::CantCastInstantsOrSorceriesThisTurn,
-                            PlayerRuleKind::CantActivateNonManaAbilitiesThisTurn,
-                        ],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    Selector::Target { index: tidx },
-                    span,
-                ),
-                false,
+            let who = Selector::PlayerRef {
+                player: PlayerRef::Target { index: tidx },
+            };
+            let filter = Some(Box::new(ObjectFilter {
+                types_any: CardTypeMask::INSTANT | CardTypeMask::SORCERY,
+                ..Default::default()
+            }));
+            let from_zones = ZoneMask::empty();
+            let spells = magic_ir::RuleMod::CantCastMatchingSpells { filter, from_zones };
+            push_rule(spells, who.clone(), Duration::EndOfTurn, span, state);
+            push_rule(
+                magic_ir::RuleMod::OnlyManaAbilities,
+                who,
+                Duration::EndOfTurn,
+                span,
+                state,
             );
             return true;
         }
@@ -24340,16 +24433,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: true,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24380,56 +24469,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: Some((noncreature_only, n)),
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
-        if let Some(after_with) = strip_prefix_ci(
-            t,
-            "when you next cast a creature spell this turn, that creature enters with ",
-        ) && let Some(cnt_s) = strip_suffix_ci(after_with, " additional +1/+1 counters on it")
-            .or_else(|| strip_suffix_ci(after_with, " additional +1/+1 counter on it"))
-            && let Some(n) = if eq_ci(cnt_s.trim(), "an") || eq_ci(cnt_s.trim(), "a") {
-                Some(1)
-            } else {
-                parse_small_number(cnt_s.trim())
-            }
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: Vec::new(),
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: Some(Box::new(Amount::Const {
-                            n,
-                        })),
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24482,34 +24527,6 @@ fn parse_extra_precon_ops(
             return true;
         }
 
-        if eq_ci(t, "creature spells you cast this turn can't be countered") {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CreatureSpellsCantBeCounteredThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
         if eq_ci(
             t,
             "until end of turn, if one or more tokens would be created under your control, twice that many of those tokens are created instead",
@@ -24523,16 +24540,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: true,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24560,16 +24573,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: Some(n),
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24619,16 +24628,12 @@ fn parse_extra_precon_ops(
                         rules: Vec::new(),
                         duration: None,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: Some(Box::new(cond)),
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24638,57 +24643,6 @@ fn parse_extra_precon_ops(
                 false,
             );
             return true;
-        }
-
-        if let Some(after_cost) = strip_prefix_word_ci(t, "the next spell you cast this turn costs")
-            && let Some(fe_pos) = find_word_ci(after_cost, " less to cast for each ")
-        {
-            let pip_s = after_cost[..fe_pos].trim();
-            let fe_raw = after_cost[fe_pos + " less to cast for each ".len()..].trim();
-            let unit = pip_s
-                .strip_prefix('{')
-                .and_then(|r| r.strip_suffix('}'))
-                .and_then(|r| r.parse::<i32>().ok());
-            let cnt_amt = if eq_ci(fe_raw, "counter removed this way") {
-                Some(Amount::CountersRemovedThisWay)
-            } else {
-                parse_amount_str(&format!("for each {fe_raw}"), ctx, state)
-            };
-            if let (Some(u), Some(a)) = (unit, cnt_amt) {
-                let final_amt = if u == 1 {
-                    a
-                } else {
-                    Amount::Mul {
-                        factor: u,
-                        of: Box::new(a),
-                    }
-                };
-                state.push_step(
-                    make_step(
-                        EffectOp::GrantPlayer {
-                            rules: Vec::new(),
-                            duration: None,
-                            extra_land_plays: None,
-                            next_spell_types: None,
-                            spend_mana_as_any_color_top_of_library: false,
-                            steal_opponent_entering_creatures_until_eot: false,
-                            opponents_spells_cost_more_until_next_turn: None,
-                            attack_tax_until_your_next_turn: None,
-                            next_spell_cost_reduction_generic: Some(Box::new(final_amt)),
-                            next_creature_enters_with_plus_counters: None,
-                            double_tokens_this_turn: false,
-                            flash_cast_condition: None,
-                            next_spell_cascade: None,
-                            extra_loyalty_activations_this_turn: None,
-                            planar_action: None,
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
         }
     }
 
@@ -24707,16 +24661,12 @@ fn parse_extra_precon_ops(
                         rules: vec![PlayerRuleKind::Hexproof],
                         duration: eff_dur,
                         extra_land_plays: None,
-                        next_spell_types: None,
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
                         attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
-                        next_spell_cascade: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
                     },
@@ -24901,7 +24851,6 @@ fn parse_extra_precon_ops(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -24951,7 +24900,6 @@ fn parse_extra_precon_ops(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -25016,7 +24964,6 @@ fn parse_extra_precon_ops(
                 entered_transformed: false,
                 entered_flipped: false,
                 enters_tapped_and_attacking: false,
-                as_enchantment_only: false,
                 unearth: false,
                 with_counters: None,
                 attached_to: None,
@@ -25068,6 +25015,7 @@ fn parse_extra_precon_ops(
                     kind: CountedThisWayKind::DestroyedThisWay,
                     whose: Some(Box::new(PlayerRef::EachLoopPlayer)),
                     of: None,
+                    sharing: None,
                 }));
             }
             state.push_step(
@@ -25115,6 +25063,7 @@ fn parse_extra_precon_ops(
                             kind: CountedThisWayKind::OpponentsDidThisWay,
                             whose: None,
                             of: None,
+                            sharing: None,
                         }));
                     }
                     EffectOp::CreateToken {
@@ -25133,6 +25082,7 @@ fn parse_extra_precon_ops(
                                 kind: CountedThisWayKind::OpponentsDidThisWay,
                                 whose: None,
                                 of: None,
+                                sharing: None,
                             }));
                         }
                         st.bind_as = None;
@@ -25142,6 +25092,7 @@ fn parse_extra_precon_ops(
                             kind: CountedThisWayKind::OpponentsDidThisWay,
                             whose: None,
                             of: None,
+                            sharing: None,
                         }));
                     }
                     _ => {}
@@ -25270,8 +25221,6 @@ fn parse_extra_precon_ops(
                                 }],
                                 unless_effect: Vec::new(),
                                 unless_who: who.clone(),
-                                repeat_count: None,
-                                may_first: false,
                                 mandatory_if_able: false,
                                 track_not_done_kind: None,
                                 track_done_kind: None,
@@ -25358,7 +25307,6 @@ fn make_simple_move(from: Option<Zone>, to: Zone) -> EffectOp {
         entered_transformed: false,
         entered_flipped: false,
         enters_tapped_and_attacking: false,
-        as_enchantment_only: false,
         unearth: false,
         with_counters: None,
         attached_to: None,
@@ -26330,14 +26278,25 @@ fn means_two_groups(sentence: &str, last: &[EffectStep]) -> bool {
     })
 }
 
+fn last_search(steps: &mut [EffectStep]) -> Option<&mut magic_ir::SearchSpec> {
+    steps.iter_mut().rev().find_map(|s| match &mut s.op {
+        EffectOp::Search { spec, .. } => Some(&mut **spec),
+        EffectOp::RepeatSequence { steps, .. } => last_search(steps),
+        _ => None,
+    })
+}
+
 fn parse_sentences_into(
     sentences: &[NormalizedSentence],
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) {
+    let apart = cast::any_mana_apart(sentences);
+    let sentences = apart.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {
+        state.close_loop();
         let sent = &sentences[sent_idx];
         let s_text = sent.text.trim();
         if s_text.is_empty() {
@@ -26911,6 +26870,7 @@ fn parse_sentences_into(
                 let mut st = make_step(
                     EffectOp::CastFree {
                         spec: Some(Box::new(CastFreeSpec {
+                            spend_mana_as_any_color: false,
                             cast_for: None,
                             copy_card_first: true,
                             without_paying_mana_cost: true,
@@ -26965,7 +26925,6 @@ fn parse_sentences_into(
                             entered_transformed: false,
                             entered_flipped: false,
                             enters_tapped_and_attacking: false,
-                            as_enchantment_only: false,
                             unearth: false,
                             with_counters: None,
                             attached_to: None,
@@ -27143,42 +27102,19 @@ fn parse_sentences_into(
             "if you do, you can't cast additional spells this turn",
         ) || eq_ci(s_clean_choose, "you can't cast additional spells this turn")
         {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: vec![PlayerRuleKind::CantCastAdditionalSpellsThisTurn],
-                        duration: None,
-                        extra_land_plays: None,
-                        next_spell_types: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
-                        next_spell_cost_reduction_generic: None,
-                        next_creature_enters_with_plus_counters: None,
-                        double_tokens_this_turn: false,
-                        flash_cast_condition: None,
-                        next_spell_cascade: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    sent.span,
-                ),
-                false,
-            );
-            sent_idx += 1;
-            continue;
-        }
-        if eq_ci(s_clean_choose, "it's an enchantment")
-            && let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::Move {
-                to: Some(Zone::Battlefield),
-                ref mut as_enchantment_only,
-                ..
-            } = last_step.op
-        {
-            *as_enchantment_only = true;
+            let rule = magic_ir::RuleMod::CantCastMatchingSpells {
+                filter: None,
+                from_zones: ZoneMask::empty(),
+            };
+            let cast = starts_with_ci(s_clean_choose, "if you do")
+                .then(|| state.steps.len().checked_sub(1))
+                .flatten();
+            push_rule(rule, you_sel(), Duration::EndOfTurn, sent.span, state);
+            if let (Some(at), Some(step)) = (cast, state.steps.last_mut()) {
+                step.gate = Some(StepGate::IfPrecedingAccepted {
+                    step_index: at as u16,
+                });
+            }
             sent_idx += 1;
             continue;
         }
@@ -27257,16 +27193,7 @@ fn parse_sentences_into(
                             spec: PlayFromExileSpec {
                                 one_of_them: false,
                                 duration: dur,
-                                spend_mana_as_any_color: contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana of any color",
-                                ) || contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana as though it were mana of any",
-                                ) || contains_ascii_ci(
-                                    s1_clean.as_bytes(),
-                                    b"mana of any type",
-                                ),
+                                spend_mana_as_any_color: false,
                                 spells_only: contains_ascii_ci(
                                     s1_clean.as_bytes(),
                                     b"you may cast",
@@ -27406,7 +27333,6 @@ fn parse_sentences_into(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -27550,22 +27476,15 @@ fn parse_sentences_into(
                 continue;
             }
         }
-        if let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::Search { spec, .. } = &mut last_step.op
-            && (eq_ci(
-                s_clean_choose,
-                "if you search your library this way, shuffle",
-            ) || eq_ci(
-                s_clean_choose,
-                "if you search your library this way, shuffle your library",
-            ) || eq_ci(
-                s_clean_choose,
-                "if you searched your library this way, shuffle",
-            ) || eq_ci(
-                s_clean_choose,
-                "if you searched your library this way, shuffle your library",
-            ))
-            && spec.zones.contains(ZoneMask::LIBRARY)
+        if [
+            "if you search your library this way, shuffle",
+            "if you search your library this way, shuffle your library",
+            "if you searched your library this way, shuffle",
+            "if you searched your library this way, shuffle your library",
+        ]
+        .iter()
+        .any(|w| eq_ci(s_clean_choose, w))
+            && let Some(spec) = last_search(&mut state.steps)
         {
             spec.shuffle_only_if_library = true;
             sent_idx += 1;
@@ -27778,6 +27697,13 @@ fn parse_sentences_into(
                 continue;
             }
         }
+        if cast::says_any_mana(s_clean_choose) && cast::with_any_mana(&mut state.steps) {
+            if let Some(step) = state.steps.last_mut() {
+                step.span.end = sent.span.end;
+            }
+            sent_idx += 1;
+            continue;
+        }
         if cast::the_rest(s_clean_choose, sent.span, state) {
             sent_idx += 1;
             continue;
@@ -27799,19 +27725,9 @@ fn parse_sentences_into(
             }
         }
         if let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::GrantGraveyardCast {
-                spec: Some(spec), ..
-            } = &mut last_step.op
-            && (eq_ci(
-                s_clean_choose,
-                "the flashback cost is equal to that card's mana cost",
-            ) || eq_ci(
-                s_clean_choose,
-                "the flashback cost is equal to its mana cost",
-            ))
+            && let EffectOp::GiveCards { given } = &mut last_step.op
+            && super::given::its_cost(s_clean_choose, given, ctx)
         {
-            spec.flashback_equal_mana_cost = true;
-            spec.exile_if_would_enter_graveyard = true;
             last_step.span.end = sent.span.end;
             sent_idx += 1;
             continue;
@@ -28094,6 +28010,8 @@ fn parse_sentences_into(
         if state.steps.len() > state.last_sentence_step_start {
             state.prev_sentence_step_start = state.last_sentence_step_start;
             state.last_sentence_step_start = state.steps.len();
+            state.mentions_before.swap(0, 1);
+            state.mentions_before[1] = state.mentions.clone();
             state.prev_sentence_target_start = state.last_sentence_target_start;
             state.last_sentence_target_start = state.targets.len();
         }
@@ -28384,6 +28302,13 @@ fn parse_sentences_into(
         state.unparsed.push(sent.span);
         sent_idx += 1;
     }
+    state.close_loop();
+    // What a gate goes by is counted from the first step.
+    match state.repeats_from.take() {
+        Some((0, times)) => state.wrap_from(0, Some(times)),
+        Some(_) => state.unparsed.extend(sentences.last().map(|s| s.span)),
+        None => {}
+    }
 }
 // ============================================================================
 // Section 8: Modals (Standard, Spree, Tiered, Pawprint, Expanded) & Spell Face
@@ -28406,46 +28331,38 @@ fn strip_bullet_marker(s: &str) -> (&str, u32) {
 fn parse_modal_header_bounds(
     header: &str,
     mode_count: usize,
-) -> Option<(u16, u16, bool, bool, bool)> {
+) -> Option<(u16, u16, bool, Option<magic_ir::NotAgain>, bool)> {
     let h = trim_trailing_period(header)
         .trim_end_matches('—')
         .trim_end_matches("--")
         .trim();
     let allow_repeat = contains_ascii_ci(h.as_bytes(), b"same mode more than once");
-    let once_per_turn_unique = contains_ascii_ci(h.as_bytes(), b"hasn't been chosen");
+    let not_again = if contains_ascii_ci(h.as_bytes(), b"hasn't been chosen this turn") {
+        Some(magic_ir::NotAgain::ThisTurn)
+    } else {
+        contains_ascii_ci(h.as_bytes(), b"hasn't been chosen").then_some(magic_ir::NotAgain::Ever)
+    };
     let up_to = contains_ascii_ci(h.as_bytes(), b"up to ");
 
     if starts_with_ci(h, "choose one or more") {
-        return Some((
-            1,
-            mode_count.max(1) as u16,
-            allow_repeat,
-            once_per_turn_unique,
-            false,
-        ));
+        return Some((1, mode_count.max(1) as u16, allow_repeat, not_again, false));
     }
     if starts_with_ci(h, "choose one or both") {
         return Some((
             1,
             2.min(mode_count.max(1)) as u16,
             allow_repeat,
-            once_per_turn_unique,
+            not_again,
             false,
         ));
     }
     if starts_with_ci(h, "choose any number") {
-        return Some((
-            0,
-            mode_count.max(1) as u16,
-            allow_repeat,
-            once_per_turn_unique,
-            false,
-        ));
+        return Some((0, mode_count.max(1) as u16, allow_repeat, not_again, false));
     }
     if let Some(rest) = strip_prefix_ci(h, "choose up to ") {
         let num_w = rest.split([' ', '.', '—']).next().unwrap_or("");
         let n = parse_small_number(num_w)?.max(1) as u16;
-        return Some((0, n, allow_repeat, once_per_turn_unique, true));
+        return Some((0, n, allow_repeat, not_again, true));
     }
     if let Some(rest) = strip_prefix_ci(h, "choose ") {
         let num_w = rest.split([' ', '.', '—']).next().unwrap_or("");
@@ -28453,16 +28370,10 @@ fn parse_modal_header_bounds(
             && n >= 1
         {
             let nu = n as u16;
-            return Some((nu, nu, allow_repeat, once_per_turn_unique, up_to));
+            return Some((nu, nu, allow_repeat, not_again, up_to));
         }
         if eq_ci(num_w, "x") {
-            return Some((
-                1,
-                mode_count.max(1) as u16,
-                allow_repeat,
-                once_per_turn_unique,
-                false,
-            ));
+            return Some((1, mode_count.max(1) as u16, allow_repeat, not_again, false));
         }
     }
     None
@@ -28492,7 +28403,7 @@ fn parse_modal_inner(
         return expanded;
     }
 
-    let Some((min, max, allow_repeat, once_per_turn_unique, up_to)) =
+    let Some((min, max, allow_repeat, not_again, up_to)) =
         parse_modal_header_bounds(header, bullets.len())
     else {
         return EffectParse {
@@ -28538,12 +28449,11 @@ fn parse_modal_inner(
             min,
             max,
             allow_repeat,
-            once_per_turn_unique,
+            not_again,
             up_to,
             conditional_choose_all: None,
             modes,
             per_mode_costs: Vec::new(),
-            unchosen_permanent: false,
             opponent_chooses: None,
             pawprint_budget: None,
             pawprint_costs: Vec::new(),
@@ -28665,12 +28575,11 @@ fn parse_expanded_modal_inner(
                 min: 1,
                 max,
                 allow_repeat: false,
-                once_per_turn_unique: false,
+                not_again: None,
                 up_to: is_spree_bullets,
                 conditional_choose_all: None,
                 modes,
                 per_mode_costs,
-                unchosen_permanent: false,
                 opponent_chooses: None,
                 pawprint_budget: None,
                 pawprint_costs: Vec::new(),
@@ -28725,12 +28634,11 @@ fn parse_expanded_modal_inner(
                 min: 0,
                 max: bullets.len() as u16,
                 allow_repeat: true,
-                once_per_turn_unique: false,
+                not_again: None,
                 up_to: true,
                 conditional_choose_all: None,
                 modes,
                 per_mode_costs: Vec::new(),
-                unchosen_permanent: false,
                 opponent_chooses: None,
                 pawprint_budget: Some(budget),
                 pawprint_costs,
@@ -28824,8 +28732,8 @@ fn parse_expanded_modal_inner(
         return None;
     }
 
-    let (min, max, allow_repeat, once_per_turn_unique, up_to) =
-        parse_modal_header_bounds(h_trim, bullets.len()).unwrap_or((1, 1, false, false, false));
+    let (min, max, allow_repeat, not_again, up_to) =
+        parse_modal_header_bounds(h_trim, bullets.len()).unwrap_or((1, 1, false, None, false));
 
     let mut modes = Vec::with_capacity(bullets.len());
     let mut unparsed = Vec::new();
@@ -28866,12 +28774,11 @@ fn parse_expanded_modal_inner(
             min,
             max,
             allow_repeat,
-            once_per_turn_unique,
+            not_again,
             up_to,
             conditional_choose_all: cond_all,
             modes,
             per_mode_costs: Vec::new(),
-            unchosen_permanent: false,
             opponent_chooses,
             pawprint_budget: None,
             pawprint_costs: Vec::new(),
@@ -29138,6 +29045,7 @@ fn step_supported(step: &EffectStep) -> bool {
                 || !spec.unless_cost.is_empty()
         }
         EffectOp::RepeatSequence { steps, .. } => !steps.is_empty() && steps_supported(steps),
+        EffectOp::RepeatThis { .. } => true,
         EffectOp::ConditionalSequence {
             then_steps,
             else_steps,

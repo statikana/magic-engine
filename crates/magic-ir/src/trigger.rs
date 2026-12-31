@@ -85,6 +85,8 @@ pub enum PhaseTurnFilter {
 #[serde(rename_all = "camelCase")]
 pub enum SpellDelayedDuration {
     NextThisTurn,
+    /// The next time, whenever that is.
+    Next,
     ThisTurn,
     NextUpkeep,
     UntilYourNextTurn,
@@ -142,7 +144,6 @@ pub enum EventKind {
     Exploited,
     Expended,
     Sacrificed,
-    GraveyardLeaveBatch,
     Discover,
     Forage,
     CollectEvidence,
@@ -215,7 +216,6 @@ impl EventKind {
                 | Amass
                 | CommittedCrime
                 | Expended
-                | GraveyardLeaveBatch
                 | Discover
                 | Forage
                 | CollectEvidence
@@ -256,7 +256,6 @@ impl EventKind {
                 | Amass
                 | BecameMonstrous
                 | Expended
-                | GraveyardLeaveBatch
                 | Discover
                 | CollectEvidence
                 | ClassLevelGained

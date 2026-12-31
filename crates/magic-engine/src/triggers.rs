@@ -262,6 +262,7 @@ pub struct PendingTrigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DelayedExpiry {
     OneShot,
+    OnceThisTurn,
     ThisTurn,
     UntilYourNextTurn {
         creator: PlayerId,
@@ -2425,16 +2426,6 @@ fn extract_matching_subevents(
                 });
             }
         }
-        EventKind::GraveyardLeaveBatch => {
-            if let AE::GraveyardLeaveBatch { owner, objects } = ev {
-                out.push(MatchedSubEvent {
-                    event_object: objects.first().copied(),
-                    event_player: Some(*owner),
-                    event_amount: Some(objects.len() as i32),
-                    ..Default::default()
-                });
-            }
-        }
         EventKind::Discover => {
             if let AE::Discover {
                 player,
@@ -3226,6 +3217,19 @@ fn matches_subject_object_filter(
             ..
         })
     );
+
+    // "Whenever a creature card leaves your graveyard": what it was there, wherever it is now.
+    let leaves_a_graveyard = matches!(
+        detail,
+        Some(EventDetail::ZoneChange { from, to: None, .. }) if *from == ZoneMask::GRAVEYARD
+    );
+    if leaves_a_graveyard && let Some(id) = sub.event_new_id.or(sub.event_object) {
+        let there = EvalContext {
+            zone_override: Some(Zone::Graveyard),
+            ..*ctx
+        };
+        return matches_object_filter(state, id, filter, &there);
+    }
 
     // ZoneChange special cases (`CR 603.6a` vs `CR 603.10a` vs `CR 603.6c`):
     if let Some(to_z) = sub.to_zone {
@@ -4274,7 +4278,13 @@ pub fn trigger_multiplier(
                     // Applies to players: check player filter / controller match.
                     continue;
                 }
-                if *trigger_source_attached_to && obj.attached_to != Some(triggered_source) {
+                // It's gone by then, and what was attached to it isn't any more.
+                let was_on_it =
+                    || triggered_lki.is_some_and(|lki| lki.attached_ids.contains(&src_id));
+                if *trigger_source_attached_to
+                    && obj.attached_to != Some(triggered_source)
+                    && !was_on_it()
+                {
                     continue;
                 }
                 if let Some(f) = filter.as_deref() {
@@ -4490,8 +4500,14 @@ fn record_pending_trigger(
         };
     }
     // "At the beginning of your next upkeep" is over once it has been, like any other one-shot.
-    if let (Some(did), Some(DelayedExpiry::OneShot | DelayedExpiry::NextUpkeep { .. })) =
-        (cand.delayed_id, cand.delayed_expiry)
+    let once = matches!(
+        cand.delayed_expiry,
+        Some(
+            DelayedExpiry::OneShot | DelayedExpiry::OnceThisTurn | DelayedExpiry::NextUpkeep { .. }
+        )
+    );
+    if once
+        && let Some(did) = cand.delayed_id
         && let Some(pos) = state.delayed_triggers().iter().position(|d| d.id == did)
     {
         state.delayed_triggers_mut().remove(pos);
@@ -5248,6 +5264,7 @@ fn has_legal_trigger_targets_and_modes(
         modal,
         &info,
         &eval_ctx,
+        0,
         |_| true,
         cache,
     )
@@ -5649,10 +5666,11 @@ pub fn clear_turn_trigger_flags_only(state: &mut GameState) {
 
     state.triggered_once_this_turn_mut().clear();
     state.do_this_once_taken_this_turn_mut().clear();
+    crate::remembers::turn_ends(state);
     state.batch_triggered_keys_mut().clear();
 
     state.delayed_triggers_mut().retain(|dt| match dt.expiry {
-        DelayedExpiry::ThisTurn => false,
+        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn => false,
         DelayedExpiry::UntilYourNextTurn {
             creator,
             created_turn,
@@ -9580,7 +9598,7 @@ mod tests {
                     min: 2,
                     max: 2,
                     allow_repeat: false,
-                    once_per_turn_unique: false,
+                    not_again: None,
                     up_to: false,
                     conditional_choose_all: None,
                     modes: vec![
@@ -9603,7 +9621,6 @@ mod tests {
                         },
                     ],
                     per_mode_costs: vec![],
-                    unchosen_permanent: false,
                     opponent_chooses: None,
                     pawprint_budget: None,
                     pawprint_costs: vec![],
