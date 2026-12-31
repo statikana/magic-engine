@@ -381,7 +381,7 @@ impl<'a> Words<'a> {
             cycling_filter cycling_desc emerge_filter champion_filter \
             devour_filter splice_filter landwalk_filter enchant_player cost \
             cost_defs kicker_costs dynamic_amount craft_materials \
-            equip_cost_reduction backup_ability_start_index";
+            equip_cost_reduction";
         out + &rest(k, SAID)
     }
 

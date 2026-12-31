@@ -239,9 +239,19 @@ pub(crate) fn draw(
         return Ok(());
     }
     let source = vm_source(state);
-    let out = replace::resolve_draw(state, player, count, source)?;
-    let out = ask::decided(state, out)?;
-    apply_resolved_draw(state, &out, reveal_drawn, bind_as)
+    // Several cards are drawn one after another (CR 121.2), and each draw can be something else.
+    let mut left = count;
+    while left > 0 {
+        let n = match replace::can_dredge(state, player).is_empty() {
+            true => left,
+            false => 1,
+        };
+        let out = replace::resolve_draw(state, player, n, source)?;
+        let out = ask::decided(state, out)?;
+        apply_resolved_draw(state, &out, reveal_drawn, bind_as)?;
+        left -= n;
+    }
+    Ok(())
 }
 
 pub(crate) fn exec_draw(
@@ -554,6 +564,7 @@ fn put_found(
         if let Some(raw) = place(state, id, to.zone, opts.clone())? {
             let now = raw.new_id.unwrap_or(raw.old_id);
             note_moved(state, What::Moved, &raw);
+            exiled_by_this(state, now);
             append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
             moved.push(now);
         }
@@ -584,8 +595,19 @@ fn put(
         return Ok(None);
     };
     let now = raw.new_id.unwrap_or(raw.old_id);
+    exiled_by_this(state, now);
     append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
     Ok(Some(now))
+}
+
+/// Another ability of its source may ask for it, if it's in exile now (CR 607.2a).
+fn exiled_by_this(state: &mut GameState, card: ObjectId) {
+    let source = vm_source(state);
+    let there = state.object(card).is_some_and(|o| o.zone == Zone::Exile);
+    if there && let Some(rare) = state.rare_or_default(card) {
+        rare.exiled_by = source;
+        state.mark_dirty(DirtyMask::EXILE);
+    }
 }
 
 /// The same for a card the text doesn't speak of any more.
@@ -721,6 +743,15 @@ pub(crate) fn exec_dig(
         zones::rearrange_library(state, whose, &top, &top, &[])?;
         for id in top {
             append_step_binding(state, step.bind_as.as_deref(), id, None);
+        }
+    } else if spec.keep_face_down && to == Zone::Exile {
+        let source = vm_source(state);
+        for id in kept {
+            let raw = zones::exile_face_down(state, id, Default::default(), source)?;
+            super::vm::note_moved(state, crate::did::What::Exiled, &raw);
+            let now = raw.new_id.unwrap_or(raw.old_id);
+            zones::reveal_to_player(state, now, player);
+            append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
         }
     } else {
         at_once(state, |state| {

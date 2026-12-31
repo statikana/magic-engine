@@ -1529,6 +1529,7 @@ fn parse_the_number_of(
             Amount::SpellsCastThisTurnCount {
                 filter: None,
                 who: None,
+                before_it: false,
             },
             cur.pos(),
         ));
@@ -1538,6 +1539,7 @@ fn parse_the_number_of(
             Amount::SpellsCastThisTurnCount {
                 filter: None,
                 who: Some(SpellsCastWho::You),
+                before_it: false,
             },
             cur.pos(),
         ));

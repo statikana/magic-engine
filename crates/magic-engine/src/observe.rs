@@ -1189,6 +1189,7 @@ mod tests {
             x_value: None,
             optional_costs: SmallVec::new(),
             optional_cost_cursor: 0,
+            extras_paid: Vec::new(),
             targets: Vec::new(),
             divisions: SmallVec::new(),
             locked_cost: ManaCost::default(),

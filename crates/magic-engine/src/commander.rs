@@ -190,7 +190,8 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                     *ci |= mana_cost_color_identity(mana_cost);
                     scan_cost_defs(cost_defs, ci);
                 }
-                StaticBody::AdditionalCastCost { costs } => {
+                StaticBody::AdditionalCastCost { costs }
+                | StaticBody::ExtraPrice { price: costs, .. } => {
                     scan_cost_defs(costs, ci);
                 }
                 StaticBody::ZonePlayPermission { alt_cost_defs, .. } => {
@@ -422,7 +423,10 @@ fn scan_effect_steps(steps: &[EffectStep], ci: &mut ColorMask) {
                     *ci |= mana_cost_color_identity(mc);
                 }
             }
-            EffectOp::CumulativeUpkeep { cost, .. } => scan_cost_defs(cost, ci),
+            EffectOp::CumulativeUpkeep { cost, doing } => {
+                scan_cost_defs(cost, ci);
+                scan_effect_steps(doing, ci);
+            }
             EffectOp::DelayedTrigger {
                 delayed: Some(d), ..
             } => scan_effect_steps(&d.effect, ci),

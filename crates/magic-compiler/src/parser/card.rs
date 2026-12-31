@@ -549,6 +549,14 @@ fn apply_wave4_text_rewrite(s: &str, opts: Wave4RewriteOpts) -> String {
         );
     }
     if opts.devour_cond {
+        // "~ has flying if it devoured a creature" is always so, and not when something happens.
+        if starts_with_ci(&out, "~ has ") {
+            out = replace_word_ci(
+                &out,
+                "if it devoured a creature",
+                "as long as ~ is monstrous",
+            );
+        }
         out = replace_word_ci(&out, "if it devoured a creature", "if ~ is monstrous");
         out = replace_word_ci(&out, "if ~ devoured a creature", "if ~ is monstrous");
     }
@@ -684,10 +692,11 @@ fn map_amount_wave4(amount: &mut Amount, opts: Wave4RewriteOpts) {
         Amount::KickedCount { multiplier, .. } if opts.devour_count => {
             let mult = multiplier.unwrap_or(1);
             if mult <= 1 {
-                *amount = Amount::DevouredCount;
+                *amount = Amount::DevouredCount { of: None };
             } else {
-                *amount = Amount::Sum {
-                    args: (0..mult).map(|_| Amount::DevouredCount).collect(),
+                *amount = Amount::Mul {
+                    factor: mult,
+                    of: Box::new(Amount::DevouredCount { of: None }),
                 };
             }
         }
@@ -734,7 +743,7 @@ fn map_condition_wave4(cond: &mut Condition, opts: Wave4RewriteOpts) {
         Condition::Monstrous if opts.self_prepared_cond => *cond = Condition::SelfPrepared,
         Condition::Monstrous if opts.devour_cond => {
             *cond = Condition::Compare {
-                left: Box::new(Amount::DevouredCount),
+                left: Box::new(Amount::DevouredCount { of: None }),
                 op: CompareOp::Ge,
                 right: Box::new(Amount::Const { n: 1 }),
             };
@@ -1358,6 +1367,7 @@ fn compile_single_face_with_quoted(
         has_gift_keyword,
         prototype_spec: None,
         paid_with: None,
+        exiles_to_pay: false,
     };
 
     let mut abilities: Vec<AbilityDef> = Vec::new();
@@ -1822,13 +1832,13 @@ fn compile_single_face_with_quoted(
         }
     }
 
-    // CR 702.165b: Backup post-pass
-    for (idx, ab) in abilities.iter_mut().enumerate() {
-        if let AbilityDef::Keyword(ka) = ab
-            && ctx.interner.keyword_name(ka.keyword.keyword) == Some("backup")
-        {
-            ka.keyword.backup_ability_start_index = Some((idx + 1) as u16);
-        }
+    if !super::shorthand::gives_what_is_below(&mut ctx, &norm.lines, &mut abilities) {
+        abilities.push(unsupported_ability(
+            UnsupportedReason::KeywordNotImplemented,
+            "backup".to_string(),
+            Span::default(),
+            Vec::new(),
+        ));
     }
 
     // `granted_N` IDs post-pass
@@ -1855,7 +1865,9 @@ fn compile_single_face_with_quoted(
 
     super::static_def::that_player_is_chosen(&mut abilities);
     super::static_def::protection_from_the_chosen(&mut abilities, &ctx);
-    super::shorthand::give_cascade(&mut ctx, &mut abilities);
+    super::shorthand::given_when_cast(&mut ctx, &mut abilities);
+    super::shorthand::entwine(&mut abilities, &ctx);
+    super::shorthand::number_prices(&mut abilities);
     let is_siege = |&id: &magic_ir::SubtypeId| ctx.interner.subtype_name(id) == Some("Siege");
     if is_battle && characteristics.subtypes.iter().any(is_siege) {
         abilities.extend(super::shorthand::siege(&mut ctx));
@@ -5168,6 +5180,8 @@ fn activated_line_core_with_colon(
     }
 
     ctx.paid_with = it::paid_with(&cost.defs);
+    let exiles = |c: &CostDef| matches!(c, CostDef::ExileFrom { .. });
+    ctx.exiles_to_pay = cost.defs.iter().any(exiles);
     let effect = parse_effects_with_quoted(
         &res.cleaned_effect_for_parse,
         effect_start,
@@ -5177,6 +5191,7 @@ fn activated_line_core_with_colon(
         quoted_compiler,
     );
     ctx.paid_with = None;
+    ctx.exiles_to_pay = false;
     // CR 605.1a.
     let is_mana = !is_loyalty && effect.targets.is_empty() && adds_mana(&effect.steps);
     let timing = if is_mana { Timing::Mana } else { res.timing };

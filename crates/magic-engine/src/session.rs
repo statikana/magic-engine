@@ -1328,7 +1328,8 @@ impl MatchSession {
                 PendingReplacementPrompt::ChooseReplacement => {
                     (PromptPurposeView::ChooseReplacement, true)
                 }
-                PendingReplacementPrompt::EnterOn { .. } => {
+                PendingReplacementPrompt::EnterOn { .. }
+                | PendingReplacementPrompt::Dredge { .. } => {
                     (PromptPurposeView::ChooseReplacement, true)
                 }
                 PendingReplacementPrompt::EtbCopy { .. } => {

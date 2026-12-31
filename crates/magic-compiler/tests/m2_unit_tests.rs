@@ -319,7 +319,7 @@ fn test_class_leveler_case_and_backup_striations() {
             && matches!(sa.static_def.body, StaticBody::Continuous { .. })
     )));
 
-    // Backup N post-pass sets backup_ability_start_index on backup keyword ability
+    // Backup gives what is below it.
     let c_backup = make_card(
         "syn-backup",
         "Supportive Scout",
@@ -330,16 +330,14 @@ fn test_class_leveler_case_and_backup_striations() {
         vec![],
     );
     let ir_backup = compile_card(&c_backup, &mut interner).unwrap();
-    let backup_ab = ir_backup.faces[0].abilities.iter().find_map(|ab| match ab {
-        AbilityDef::Keyword(ka) if interner.keyword_name(ka.keyword.keyword) == Some("backup") => {
-            Some(&ka.keyword)
-        }
+    let given = ir_backup.faces[0].abilities.iter().find_map(|ab| match ab {
+        AbilityDef::Triggered(t) => t.effect.iter().find_map(|s| match &s.op {
+            EffectOp::Grant { keywords, .. } => Some(keywords.len()),
+            _ => None,
+        }),
         _ => None,
     });
-    assert_eq!(
-        backup_ab.and_then(|k| k.backup_ability_start_index),
-        Some(1)
-    );
+    assert_eq!(given, Some(2));
 
     // Max speed + infinity threshold
     let c_maxspeed = make_card(
@@ -598,6 +596,7 @@ fn test_costs_loyalty_delta_spending_and_validators() {
         has_gift_keyword: false,
         prototype_spec: None,
         paid_with: None,
+        exiles_to_pay: false,
     };
 
     let toks = tokenize(text, 0);
@@ -763,6 +762,7 @@ fn test_filters_targets_values_and_conditions() {
         has_gift_keyword: false,
         prototype_spec: None,
         paid_with: None,
+        exiles_to_pay: false,
     };
     let mut scope = NullScope;
 
@@ -1057,6 +1057,7 @@ fn make_ctx<'a>(
         has_gift_keyword: false,
         prototype_spec: None,
         paid_with: None,
+        exiles_to_pay: false,
     }
 }
 

@@ -1115,6 +1115,7 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::DistinctNamesControlled { filter }
         | Amount::ChosenPlayerZoneCount { filter, .. }
         | Amount::CountedThisWay { of: filter, .. }
+        | Amount::DevouredCount { of: filter }
         | Amount::SpellsCastThisTurnCount { filter, .. } => {
             if let Some(f) = filter {
                 remap_object_filter_ids(f, remapper)?;
@@ -1446,6 +1447,20 @@ fn remap_static_def_ids(
         StaticBody::AdditionalCastCost { costs } => {
             for c in costs {
                 remap_cost_def_ids(c, remapper)?;
+            }
+        }
+        StaticBody::ExtraPrice {
+            keyword,
+            price,
+            of_spells,
+            ..
+        } => {
+            *keyword = remapper.remap_keyword(*keyword)?;
+            for c in price {
+                remap_cost_def_ids(c, remapper)?;
+            }
+            if let Some(f) = of_spells {
+                remap_object_filter_ids(f, remapper)?;
             }
         }
         StaticBody::AltCastPermission {
@@ -1879,6 +1894,12 @@ fn remap_zone_change_mod_ids(
     }
     for kw in &mut zm.etb_discard_for_keyword_counters {
         *kw = remapper.remap_keyword(*kw)?;
+    }
+    if let Some((counter, what)) = &mut zm.counters_for {
+        *counter = remapper.remap_counter(*counter)?;
+        if let magic_ir::CountersFor::Devour { filter, .. } = what {
+            remap_object_filter_ids(filter, remapper)?;
+        }
     }
     if let Some((_, opt_f)) = &mut zm.etb_remove_counters_for_plus_counters
         && let Some(f) = opt_f
@@ -2467,9 +2488,12 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::CumulativeUpkeep { cost, .. } => {
+        EffectOp::CumulativeUpkeep { cost, doing } => {
             for c in cost {
                 remap_cost_def_ids(c, remapper)?;
+            }
+            for step in doing {
+                remap_effect_step_ids(step, remapper)?;
             }
             Ok(())
         }
@@ -2662,6 +2686,8 @@ fn remap_effect_op_ids(
         | EffectOp::GainEnergy
         | EffectOp::BecomeMonarch
         | EffectOp::Saddle
+        | EffectOp::Exploit
+        | EffectOp::BecomeRenowned
         | EffectOp::Exert
         | EffectOp::Populate
         | EffectOp::Manifest

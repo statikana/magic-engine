@@ -1607,7 +1607,8 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
         &djinn.items[0],
         StaticItem::Static(s) if matches!(
             &s.body,
-            StaticBody::SpellGrantKeyword { filter, .. } if filter.controller.is_none()
+            StaticBody::ExtraPrice { of_spells: Some(filter), its_mana_cost: true, .. }
+                if filter.controller.is_none()
         )
     ));
 

@@ -3195,16 +3195,16 @@ pub fn parse_keyword_line(
                             matches!(**count, Amount::Const { .. })
                                 && !matches!(target, Some(magic_ir::CostObjectTarget::SelfObj))
                         }
-                        CostDef::TapOthers { count, .. } => matches!(**count, Amount::Const { .. }),
+                        CostDef::TapOthers { count, .. } | CostDef::PutCounters { count, .. } => {
+                            matches!(**count, Amount::Const { .. })
+                        }
                         _ => false,
                     }
                 });
-            if !scalable {
-                ctx.interner.rollback(part_cp);
-                out.push(unsupported(UnsupportedReason::Unparsed, part, span));
-                continue;
+            // "Cumulative upkeep—Add {R}" is read as something to do.
+            if scalable {
+                kd.cost_defs = cp.defs;
             }
-            kd.cost_defs = cp.defs;
         }
 
         // CR 702.166a: like a kicker that costs a permanent.
@@ -3217,8 +3217,9 @@ pub fn parse_keyword_line(
             }];
         }
 
-        // Kicker / Multikicker
-        if kw_name == "kicker" || kw_name == "multikicker" {
+        // Kicker / Multikicker, and what is paid the same way without being one.
+        let like_a_kicker = matches!(&*kw_name, "buyback" | "entwine");
+        if like_a_kicker || kw_name == "kicker" || kw_name == "multikicker" {
             let raw_k = kd
                 .cost
                 .as_ref()
@@ -3248,7 +3249,10 @@ pub fn parse_keyword_line(
                     failed = true;
                     break;
                 }
-                let tags = kicker_tags_for_entry(entry, &cp.defs);
+                let tags = match like_a_kicker {
+                    true => vec![kw_name.to_string()],
+                    false => kicker_tags_for_entry(entry, &cp.defs),
+                };
                 parsed_entries.push(magic_ir::KickerCostOption {
                     cost_defs: cp.defs,
                     tags,
@@ -3810,6 +3814,9 @@ pub fn parse_keyword_line(
             .unwrap_or_default();
         let ab_id = format!("{}_{raw_idx}_{i}", kw_name.replace(' ', "_"));
         let stands_for = shorthand::abilities_for(ctx, &kw_name, &kd, &cost, &ab_id, span);
+        // That's in what it stands for.
+        kd.devour_filter = None;
+        kd.devour_x = false;
         out.push(AbilityDef::Keyword(KeywordAbility {
             keyword: kd.with_mana_apart(),
             id,

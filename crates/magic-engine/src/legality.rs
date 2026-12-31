@@ -714,7 +714,7 @@ fn enumerate_cast_options_with_perms_cached(
             let Some(face) = card.faces.get(usize::from(fopt.face_index)) else {
                 continue;
             };
-            if let Some(kk) = ["kicker", "multikicker", "bargain"]
+            if let Some(kk) = ["kicker", "multikicker", "bargain", "buyback", "entwine"]
                 .iter()
                 .find_map(|name| find_keyword(face, db, name))
             {

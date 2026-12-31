@@ -698,6 +698,21 @@ pub enum StaticBody {
     AdditionalCastCost {
         costs: Vec<CostDef>,
     },
+    /// What a keyword lets you pay on top as you cast a spell: squad, offspring, replicate, casualty,
+    /// conspire. The ability after it asks whether it was paid ([`crate::value::Amount::ExtraPaid`]).
+    ExtraPrice {
+        keyword: KeywordId,
+        price: Vec<CostDef>,
+        /// "Any number of times".
+        #[serde(default)]
+        often: bool,
+        /// Your spells like this, and not this one.
+        #[serde(default)]
+        of_spells: Option<Box<ObjectFilter>>,
+        /// And the spell's own mana cost.
+        #[serde(default)]
+        its_mana_cost: bool,
+    },
     AltCastPermission {
         mana_cost: ManaCost,
         #[serde(default)]

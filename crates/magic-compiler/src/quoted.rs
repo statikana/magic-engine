@@ -18,7 +18,7 @@ use crate::compile_card;
 use crate::input::RawCardInput;
 use crate::intern::Interner;
 use crate::parser::card::{compile_quoted, unsupported_ability};
-use crate::parser::shorthand::{Handed, handed};
+use crate::parser::shorthand::{Handed, handed, is_a_name};
 use crate::parts;
 
 /// What the card language can say and the engine never looks at. `tests/engine_reads_all.rs` finds
@@ -198,8 +198,22 @@ fn this_ability(v: &mut Value, name: &str) -> bool {
     }
 }
 
-fn compile_with_itself(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
+/// The keyword itself is given apart from what it stands for.
+fn compile_said(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
     let mut all = compile_quoted(text, interner);
+    // Exiled by what gives it this, and not by what has it.
+    let exiled = "the exiled card";
+    if text.contains(exiled) && !text.replace(exiled, "").to_lowercase().contains("exile") {
+        return Vec::new();
+    }
+    if is_a_name(text) {
+        all.retain(|a| !matches!(a, AbilityDef::Keyword(_)));
+    }
+    all
+}
+
+fn compile_with_itself(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
+    let mut all = compile_said(text, interner);
     for ab in &mut all {
         if let Ok(mut v) = serde_json::to_value(&*ab)
             && this_ability(&mut v, text)
@@ -334,7 +348,7 @@ fn said_by_static(ab: &AbilityDef, interner: &mut Interner) -> Vec<AbilityDef> {
     }
     let given: Vec<AbilityDef> = lines
         .iter()
-        .flat_map(|text| compile_quoted(text, interner))
+        .flat_map(|text| compile_said(text, interner))
         .collect();
     // "Ward {10} as long as it was cast": that's no price.
     let odd = given

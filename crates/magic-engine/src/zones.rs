@@ -1531,6 +1531,7 @@ fn remove_from_stack(state: &mut GameState, id: ObjectId) {
                 .position(|(idx, &x)| idx >= entries_len && x == id)
         })
     {
+        crate::stack::remember(state, pos);
         state.stack_mut().remove(pos);
         if pos < state.stack_entries().len() {
             state.stack_entries_mut().remove(pos);
@@ -1733,11 +1734,14 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.extras_paid.clear();
     rare.bargained = false;
     rare.chosen_color = None;
     rare.chosen_subtype = None;
     rare.chosen_card_name = None;
     rare.chosen_player = None;
+    rare.devoured.clear();
+    rare.tribute_paid = false;
     rare.chosen_card_type = None;
     rare.chosen_number = None;
     rare.chosen_object = None;
@@ -1774,6 +1778,7 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
     rare.kicked_count = 0;
+    rare.extras_paid.clear();
     rare.bargained = false;
 }
 

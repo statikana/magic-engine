@@ -120,7 +120,10 @@ impl Words<'_> {
             Amount::ColorsOfManaSpentToCast => {
                 "the number of colors of mana spent to cast it".into()
             }
-            Amount::ManaSpentToCast => "the amount of mana spent to cast it".into(),
+            Amount::ManaSpentToCast { of } => {
+                let what = of.as_ref().map_or("it".into(), |of| self.thing(of));
+                format!("the amount of mana spent to cast {what}")
+            }
             Amount::DistinctCardTypesInZone { zone: z, whose } => {
                 let whose = match whose {
                     ZoneScopeWhose::You => "your",
@@ -174,6 +177,19 @@ impl Words<'_> {
                 format!("the greatest number of {} a player controls", among(filter))
             }
             Amount::TargetsBeyondFirst => "the number of targets beyond the first".into(),
+            Amount::CreaturesBlocking { of } => {
+                format!("the number of creatures blocking {}", self.thing(of))
+            }
+            Amount::DevouredCount { of } => {
+                let what = of.as_ref().map_or("creatures".into(), |f| among(f));
+                format!("the number of {what} it devoured")
+            }
+            Amount::ExtraPaid { of, .. } => {
+                format!("the number of times that was paid for {}", self.thing(of))
+            }
+            Amount::PlayersAttackedThisCombat => {
+                "the number of players you attacked this combat".into()
+            }
             Amount::DistinctManaValuesInGraveyard { filter } => {
                 let what = filter.as_ref().map_or("cards".into(), |f| among(f));
                 format!("the number of different mana values among {what} in your graveyard")
@@ -238,9 +254,14 @@ impl Words<'_> {
             Amount::NontokenCreaturesDiedThisTurn { controller } => {
                 died("nontoken creatures", *controller)
             }
-            Amount::SpellsCastThisTurnCount { filter, who } => {
+            Amount::SpellsCastThisTurnCount {
+                filter,
+                who,
+                before_it,
+            } => {
                 let what = filter.as_ref().map_or("spells".into(), |f| among(f));
-                match who {
+                let before = if *before_it { " before it" } else { "" };
+                let count = match who {
                     None => format!("the number of {what} cast this turn"),
                     Some(SpellsCastWho::You) => {
                         format!("the number of {what} you've cast this turn")
@@ -248,7 +269,8 @@ impl Words<'_> {
                     Some(SpellsCastWho::ActivePlayer) => {
                         format!("the number of {what} the player whose turn it is has cast")
                     }
-                }
+                };
+                count + before
             }
             Amount::OpponentsLifeLostThisTurn => {
                 "the amount of life your opponents have lost this turn".into()
@@ -363,6 +385,8 @@ impl Words<'_> {
                 multiplier: None,
             } => "time ~ was kicked".into(),
             Amount::TargetsBeyondFirst => "target beyond the first".into(),
+            Amount::CreaturesBlocking { of } => format!("creature blocking {}", self.thing(of)),
+            Amount::PlayersAttackedThisCombat => "opponent you attacked this combat".into(),
             Amount::ColorsOfManaSpentToCast => "color of mana spent to cast it".into(),
             Amount::CountersRemovedThisWay => "counter removed this way".into(),
             Amount::CountedThisWay {
@@ -629,13 +653,20 @@ impl Words<'_> {
             C::PlayerLostLifeThisTurn { player } => {
                 format!("{} lost life this turn", self.player(player))
             }
-            C::PlayerLostLifeAtLeastThisTurn { min, opponent_only } => {
+            C::PlayerLostLifeAtLeastThisTurn {
+                min,
+                opponent_only,
+                by_damage,
+            } => {
                 let who = if *opponent_only {
                     "an opponent"
                 } else {
                     "a player"
                 };
-                format!("{who} lost {min} or more life this turn")
+                match by_damage {
+                    true => format!("{who} was dealt {min} or more damage this turn"),
+                    false => format!("{who} lost {min} or more life this turn"),
+                }
             }
             C::DescendedThisTurn => "you descended this turn".into(),
             C::ManaColorSpentToCast { color, min_total } => {
@@ -651,9 +682,6 @@ impl Words<'_> {
                 Some(c) => format!("{min} or more {{{c:?}}} mana was spent to cast it"),
                 None => format!("{min} or more mana of the same color was spent to cast it"),
             },
-            C::ManaSpentGreaterThanSelfPower => {
-                "the mana spent to cast it is greater than ~'s power".into()
-            }
             C::OpponentComparison { metric } => match metric {
                 OpponentComparisonMetric::Lands => "an opponent controls more lands than you",
                 OpponentComparisonMetric::Creatures => {

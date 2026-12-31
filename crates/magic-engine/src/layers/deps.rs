@@ -1025,14 +1025,17 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::CountersOn { .. }
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
-        | Amount::ManaSpentToCast
+        | Amount::ManaSpentToCast { .. }
         | Amount::LastRollResult
         | Amount::CoinHeadsCount
-        | Amount::DevouredCount
+        | Amount::DevouredCount { .. }
         | Amount::OpponentCount
         | Amount::ExcessDamage
         | Amount::LastEffectAmount
         | Amount::TargetsBeyondFirst
+        | Amount::CreaturesBlocking { .. }
+        | Amount::PlayersAttackedThisCombat
+        | Amount::ExtraPaid { .. }
         | Amount::LifeGainedThisTurn
         | Amount::StartingLifeDifference
         | Amount::CreaturesAttackedWithThisTurn
@@ -1118,7 +1121,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
             .map_or(BoardFieldsMask::empty(), reads_for_player_ref),
 
         Condition::DistinctControlledCreaturePowers { .. }
-        | Condition::ManaSpentGreaterThanSelfPower
         | Condition::TrainingGreaterAttacker
         | Condition::TotalPowerControlled { .. }
         | Condition::AttackingTotalPowerAtLeast { .. }

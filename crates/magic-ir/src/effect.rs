@@ -546,6 +546,8 @@ pub struct DigSpec {
     #[serde(default)]
     pub keep_tapped: bool,
     #[serde(default)]
+    pub keep_face_down: bool,
+    #[serde(default)]
     pub keep_attacking: bool,
     #[serde(default)]
     pub keep_attacking_player: Option<PlayerRef>,
@@ -736,6 +738,9 @@ pub struct CastFreeSpec {
     pub total_max_mv: Option<Box<Amount>>,
     #[serde(default)]
     pub exiled_with_self: bool,
+    /// "You may play it": also when it's a land.
+    #[serde(default)]
+    pub play: bool,
     /// Cast with its back face up (CR 712.8d).
     #[serde(default)]
     pub transformed: bool,
@@ -901,6 +906,8 @@ pub enum DesignationKind {
 pub enum PerOpponentAttackMode {
     All,
     Other,
+    /// "For each opponent other than defending player, you may".
+    OthersYouLike,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1646,9 +1653,13 @@ pub enum EffectOp {
     Saddle,
     CumulativeUpkeep {
         cost: Vec<CostDef>,
+        /// What there is to do instead of a price: "Cumulative upkeep—Add {R}".
         #[serde(default)]
-        text: Option<String>,
+        doing: Vec<EffectStep>,
     },
+    /// Sacrifices a creature, which is exploited (CR 702.110b).
+    Exploit,
+    BecomeRenowned,
     Exert,
     Amass {
         #[serde(default)]

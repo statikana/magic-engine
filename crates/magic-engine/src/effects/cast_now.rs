@@ -4,15 +4,17 @@
 //! it like any other spell, with modes, targets and prices, but at any time. Then the same step runs
 //! again: it may offer another card, or it's done. Taking the cast back asks again.
 
-use magic_ir::{CastFreeSpec, CompareOp, EffectStep, ManaCost};
+use magic_ir::{CastFreeSpec, CompareOp, EffectStep, ManaCost, Zone};
 
 use crate::ask::{self, About, Stop};
 use crate::casting::begin_cast_spell;
 use crate::effects::vm::{self, StepExecOutcome, with_vm_eval};
 use crate::eval::{compare_u32, evaluate_amount};
+use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::{find_objects, matches_object_filter};
 use crate::id::{ObjectId, PlayerId};
-use crate::state::{AltCastKind, CastHow, CastNow, CastOption, EngineError, GameState};
+use crate::state::{AltCastKind, CastHow, CastNow, CastOption, DirtyMask, EngineError, GameState};
+use crate::zones::MoveRawOptions;
 
 /// What this player may cast now because of the effect that's resolving, when it's this card.
 pub(crate) fn allowed(state: &GameState, who: PlayerId, card: ObjectId) -> Option<&CastNow> {
@@ -121,12 +123,30 @@ fn ways(state: &mut GameState, now: &CastNow) -> Vec<CastOption> {
     ways
 }
 
+/// What's paid for on top, when that isn't a kicker.
+fn paid_like_a_kicker(face: &magic_ir::FaceDef, way: &CastOption) -> Option<&'static str> {
+    let tags = face.abilities.iter().flat_map(|a| match a {
+        magic_ir::AbilityDef::Keyword(k) => &k.keyword.kicker_costs[..],
+        _ => &[],
+    });
+    let mut tags = tags.filter(|_| way.is_kicked).flat_map(|k| &k.tags);
+    tags.find_map(|tag| match &**tag {
+        crate::state::BUYBACK => Some("with buyback"),
+        crate::state::ENTWINE => Some("entwined"),
+        "bargain" => Some("bargained"),
+        _ => None,
+    })
+}
+
 fn in_words(state: &GameState, card: ObjectId, way: &CastOption) -> String {
     let def = state.object(card).and_then(|o| state.db().get(o.card_def));
     let face = def.and_then(|d| d.faces.get(usize::from(way.face_idx)));
     let name = face.map_or("It", |f| f.name.as_str());
     match way.alt_kind {
-        _ if way.is_kicked => format!("{name}, kicked"),
+        _ if way.is_kicked => {
+            let paid = face.and_then(|f| paid_like_a_kicker(f, way));
+            format!("{name}, {}", paid.unwrap_or("kicked"))
+        }
         AltCastKind::Fuse => "Both halves".to_string(),
         AltCastKind::Normal
         | AltCastKind::AdventureHalf
@@ -208,14 +228,16 @@ pub(crate) fn offer(
         how: CastHow::Asking,
     };
     let mut all: Vec<(ObjectId, Vec<CastOption>)> = Vec::new();
-    for &card in cards.iter().filter(|_| so_far.len() < most) {
+    let there = |id: &&ObjectId| state.object(**id).is_some();
+    let cards_left: Vec<ObjectId> = cards.iter().filter(there).copied().collect();
+    for card in cards_left.into_iter().filter(|_| so_far.len() < most) {
         let mut ways = ways(state, &now(card));
         ways.retain(|way| {
             let value = value_of(state, card, way);
             let fits = |(op, n)| compare_u32(value, op, n);
             left.is_none_or(|left| i64::from(value) <= left) && each.is_none_or(fits)
         });
-        if !ways.is_empty() {
+        if !ways.is_empty() || (spec.play && land_face(state, who, card).is_some()) {
             all.push((card, ways));
         }
     }
@@ -233,6 +255,13 @@ pub(crate) fn offer(
             StepExecOutcome::Done
         });
     };
+    if ways.is_empty() {
+        play_it(state, who, *card)?;
+        if let Some(vm) = state.resolution_vms_mut().last_mut() {
+            vm.cast_so_far.push(0);
+        }
+        return offer(state, who, cards, spec, each, any_number);
+    }
     let way = if ways.len() > 1 {
         let words = ways.iter().map(|w| in_words(state, *card, w)).collect();
         ask::word(state, who, About::CastHow, words)?
@@ -246,6 +275,58 @@ pub(crate) fn offer(
     };
     set(state, Some(now));
     Ok(StepExecOutcome::Casting)
+}
+
+/// As which land this player can play it now: only in their own turn, and not one too many (CR 305.2,
+/// 305.3).
+fn land_face(state: &GameState, who: PlayerId, card: ObjectId) -> Option<u8> {
+    let player = state.player(who)?;
+    let rules = state.evaluate_board().player(who);
+    let more = rules.map_or(0, |e| e.extra_land_plays);
+    let most = u16::from(player.max_lands_per_turn).saturating_add(more);
+    if state.active_player() != who
+        || rules.is_some_and(|e| e.cant_play_lands)
+        || u16::from(player.lands_played_this_turn) >= most
+    {
+        return None;
+    }
+    let def = state.object(card)?.card_def;
+    let faces = crate::faces::playable_land_faces(state.db(), def);
+    faces.first().copied()
+}
+
+fn play_it(state: &mut GameState, who: PlayerId, card: ObjectId) -> Result<StepExecOutcome, Stop> {
+    let (Some(face), Some(from_zone)) = (
+        land_face(state, who, card),
+        state.object(card).map(|o| o.zone),
+    ) else {
+        return Ok(StepExecOutcome::Declined);
+    };
+    if let Some(p) = state.player_mut(who) {
+        p.lands_played_this_turn = p.lands_played_this_turn.saturating_add(1);
+    }
+    if let Some(o) = state.object_mut(card) {
+        o.active_face_index = face;
+    }
+    state.mark_dirty(DirtyMask::PLAYER_STATE | DirtyMask::TOPOLOGY);
+    let opts = MoveRawOptions {
+        controller: Some(who),
+        ..Default::default()
+    };
+    if let Some(raw) = super::library_hand::place(state, card, Zone::Battlefield, opts)? {
+        let object = raw.new_id.unwrap_or(raw.old_id);
+        if let Some(o) = state.object_mut(object) {
+            o.active_face_index = face;
+        }
+        state.mark_dirty(DirtyMask::TOPOLOGY);
+        let played = AtomicEventKind::LandPlayed {
+            player: who,
+            object,
+            from_zone,
+        };
+        emit_event(state, played);
+    }
+    Ok(StepExecOutcome::Done)
 }
 
 /// The mana value of the spell it would be, which can be one half of the card.

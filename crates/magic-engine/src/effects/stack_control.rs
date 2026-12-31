@@ -55,30 +55,50 @@ pub(crate) fn exec_copy_spell(
     state: &mut GameState,
     step: &EffectStep,
     count: Option<&magic_ir::Amount>,
-    _may_choose_new_targets: bool,
+    may_choose_new_targets: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let n = count
         .map(|a| with_vm_eval(state, |ctx, _| evaluate_amount(state, a, ctx).max(0) as u32))
         .unwrap_or(1);
-    if n == 0 {
-        return Ok(StepExecOutcome::Done);
-    }
-    let named = stack_items(state, step).first().copied();
-    let stack_id = named.or_else(|| {
-        let self_id = state.resolution_vms().last().map(|v| v.stack_item);
-        state
-            .stack_entries()
-            .iter()
-            .rev()
-            .find(|se| Some(se.id) != self_id)
-            .map(|se| se.id)
-    });
-    let Some(sid) = stack_id else {
-        return Ok(StepExecOutcome::Done);
+    let resolving = state.resolution_vms().last().map(|vm| vm.stack_item);
+    let there = match &step.subject {
+        Selector::None => {
+            let mut entries = state.stack_entries().iter().rev();
+            entries.find(|e| Some(e.id) != resolving).map(|e| e.id)
+        }
+        _ => stack_items(state, step).first().copied(),
     };
+    // Countered by now: it's copied as it was (CR 608.2h).
+    let about_it = matches!(step.subject, Selector::EventObject | Selector::SelfObj);
+    let gone = resolving.filter(|_| there.is_none() && about_it);
+    let gone = gone.and_then(|id| state.stack_trigger_meta(id)?.event_spell.clone());
+    let mut copies = Vec::new();
     for _ in 0..n {
-        let _new_sid = crate::stack::copy_stack_item(state, sid, ctrl, None)?;
+        copies.push(match (there, &gone) {
+            (Some(id), _) => crate::stack::copy_stack_item(state, id, ctrl, None)?,
+            (None, Some(spell)) => {
+                crate::stack::copy_gone_spell(state, spell.as_ref().clone(), ctrl)
+            }
+            (None, None) => return Ok(StepExecOutcome::Done),
+        });
+    }
+    for copy in copies {
+        if may_choose_new_targets {
+            crate::stack::choose_new_targets(state, copy, ctrl)?;
+        }
+        let entry = state.stack_entries().iter().find(|e| e.id == copy);
+        let Some(entry) = entry else { continue };
+        let by_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+        for target in entry.targets.clone() {
+            let now = AtomicEventKind::BecomesTarget {
+                target,
+                by_spell,
+                controller: ctrl,
+                stack_item: Some(copy),
+            };
+            emit_event(state, now);
+        }
     }
     Ok(StepExecOutcome::Done)
 }

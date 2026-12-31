@@ -4,9 +4,10 @@ use std::sync::Arc;
 use magic_ir::{
     AbilityDef, CardTypeMask, CounterReplacementZone, EffectStep, ModalDef, TargetSpec, Zone,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::action::{DecisionState, TargetRef};
-use crate::ask::{self, Stop};
+use crate::ask::{self, About, Stop};
 use crate::casting::prepare_next_untargeted_stack_trigger;
 use crate::effects::{FrameOutcome, begin_guided_resolution_frame, begin_resolution_frame};
 use crate::eval::{BoardView, EvalContext};
@@ -19,15 +20,17 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::resolve_activated_abilities;
 use crate::sba::check_sbas;
 use crate::state::{
-    AltCastKind, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, MergedComponent,
-    ObjectFlags, ReplacementResumeHook, ResolutionBinding, StackChoices, StackEntry,
-    StackEntryKind, TOKEN_CARD_DEF_ID,
+    AltCastKind, BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot,
+    MergedComponent, ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding,
+    StackChoices, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::targets::{
     TargetRevalidation, TargetSourceInfo, build_stack_entry_target_source_info,
-    is_target_legal_for_spec, revalidate_targets,
+    is_target_legal_for_spec, legal_targets_for_spec, revalidate_targets,
 };
-use crate::triggers::{flush_triggers, trigger_intervening_if_holds_on_resolution};
+use crate::triggers::{
+    StackTriggerMeta, flush_triggers, trigger_intervening_if_holds_on_resolution,
+};
 use crate::zones::{
     MoveObjectOutcome, MoveRawOptions, ZonePosition, create_token_copy_raw, move_object,
 };
@@ -242,6 +245,7 @@ pub(crate) fn counter_stack_item(
     }
 
     let countered_lki = build_stack_entry_lki(state, &entry);
+    remember(state, pos);
     state.stack_mut().remove(pos);
     state.stack_entries_mut().remove(pos);
     state.remove_stack_trigger_meta(target);
@@ -297,6 +301,156 @@ pub(crate) fn counter_stack_item(
     Ok(())
 }
 
+/// A spell as it was when it left the stack, for what still copies it (CR 608.2h).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeftStack {
+    entry: StackEntry,
+    object: GameObject,
+    rare: Option<Box<RareObjectState>>,
+}
+
+impl LeftStack {
+    fn of(state: &GameState, entry: &StackEntry) -> Option<Self> {
+        let StackEntryKind::Spell { object } = entry.kind else {
+            return None;
+        };
+        Some(Self {
+            entry: entry.clone(),
+            object: *state.object(object)?,
+            rare: state.rare(object).cloned().map(Box::new),
+        })
+    }
+}
+
+/// What was decided about a spell that isn't on the stack any more, while something is about it.
+pub(crate) fn gone_spell(state: &GameState, id: ObjectId) -> Option<&RareObjectState> {
+    let waiting = state.stack_entries().iter();
+    let mut gone = waiting.filter_map(|e| state.stack_trigger_meta(e.id)?.event_spell.as_deref());
+    let spell = gone.find(|s| s.entry.kind == StackEntryKind::Spell { object: id })?;
+    spell.rare.as_deref()
+}
+
+/// Before the spell at this place leaves: whatever was triggered by casting it can still copy it.
+pub(crate) fn remember(state: &mut GameState, pos: usize) {
+    let Some(entry) = state.stack_entries().get(pos) else {
+        return;
+    };
+    let id = entry.id;
+    let about_it = |meta: &StackTriggerMeta| meta.event_item == Some(id);
+    let mut waiting = state.stack_entries().iter();
+    if !waiting.any(|e| state.stack_trigger_meta(e.id).is_some_and(about_it)) {
+        return;
+    }
+    let spell = LeftStack::of(state, entry).map(Box::new);
+    for (_, meta) in state.stack_trigger_meta_mut() {
+        if about_it(meta) {
+            meta.event_spell.clone_from(&spell);
+        }
+    }
+}
+
+/// Puts a copy of this spell on the stack.
+pub(crate) fn copy_gone_spell(
+    state: &mut GameState,
+    mut spell: LeftStack,
+    new_controller: PlayerId,
+) -> StackItemId {
+    let id = state.allocate_stack_id();
+    spell.entry.choices.is_copy = true;
+    spell.entry.choices.resolution_started = false;
+    copy_spell(state, id, spell, new_controller);
+    id
+}
+
+fn copy_spell(state: &mut GameState, id: StackItemId, of: LeftStack, controller: PlayerId) {
+    let mut rare = of.rare;
+    // It wasn't cast, so no mana was spent on it: converge finds none.
+    if let Some(r) = &mut rare {
+        r.paid_mana_colors = magic_ir::ColorMask::empty();
+        r.mana_spent_count = 0;
+        r.mana_spent_counts = [0; 6];
+        r.granted_keywords.clear();
+    }
+    let ts = state.allocate_timestamp();
+    let how_cast = of.object.flags & HOW_IT_WAS_CAST;
+    let mut copy = GameObject::new(
+        of.object.card_def,
+        controller,
+        Zone::Stack,
+        ts,
+        ObjectFlags::IS_TOKEN | how_cast,
+    );
+    copy.active_face_index = of.object.active_face_index();
+    let object = state.insert_object(copy, rare.map(|r| Arc::new(*r)));
+    state.stack_mut().push(object);
+    state.stack_entries_mut().push(StackEntry {
+        id,
+        kind: StackEntryKind::Spell { object },
+        controller,
+        paid_mana_colors: magic_ir::ColorMask::empty(),
+        ..of.entry
+    });
+    state.mark_dirty(DirtyMask::TOPOLOGY);
+    let copied = AtomicEventKind::SpellCopied {
+        player: controller,
+        object,
+        stack_item: id,
+    };
+    emit_event(state, copied);
+}
+
+/// "You may choose new targets for the copy" (CR 707.10c): of each target, another one or the same.
+pub(crate) fn choose_new_targets(
+    state: &mut GameState,
+    copy: StackItemId,
+    who: PlayerId,
+) -> Result<(), Stop> {
+    let place = |state: &GameState| state.stack_entries().iter().position(|e| e.id == copy);
+    let Some(at) = place(state) else {
+        return Ok(());
+    };
+    let mut entry = state.stack_entries()[at].clone();
+    if entry.targets.is_empty() {
+        return Ok(());
+    }
+    let specs = target_specs_for_stack_entry(state, &entry);
+    let mut all = match entry.choices.targets_by_spec.is_empty() {
+        true => vec![entry.targets.clone()],
+        false => entry.choices.targets_by_spec.clone(),
+    };
+    for (si, spec) in specs.iter().enumerate().take(all.len()) {
+        for ti in 0..all[si].len() {
+            let now = all[si][ti];
+            let others: Vec<TargetRef> = {
+                let mut others = all[si].clone();
+                others.remove(ti);
+                others
+            };
+            let info = build_stack_entry_target_source_info(state, &entry, &all);
+            let info = TargetSourceInfo {
+                targets_by_spec: &all[..si],
+                ..info
+            };
+            let mut could = vec![now];
+            let legal = legal_targets_for_spec(state, spec, &info, &others);
+            could.extend(legal.into_iter().filter(|t| *t != now));
+            let new = ask::one_of(state, who, About::NewTarget, could)?.unwrap_or(now);
+            all[si][ti] = new;
+            for (target, _) in &mut entry.choices.divisions {
+                if *target == now {
+                    *target = new;
+                }
+            }
+        }
+    }
+    entry.targets = all.iter().flatten().copied().collect();
+    entry.choices.targets_by_spec = all;
+    if let Some(at) = place(state) {
+        state.stack_entries_mut()[at] = entry;
+    }
+    Ok(())
+}
+
 /// What was decided about a spell, and its copy has too: bestowed, face down, cast for its evoke cost
 /// (CR 707.10).
 const HOW_IT_WAS_CAST: ObjectFlags = ObjectFlags::FACE_DOWN
@@ -315,12 +469,8 @@ pub fn copy_stack_item(
     new_controller: PlayerId,
     new_targets: Option<Vec<TargetRef>>,
 ) -> Result<StackItemId, EngineError> {
-    let Some(orig) = state
-        .stack_entries()
-        .iter()
-        .find(|e| e.id == source_stack_id)
-        .cloned()
-    else {
+    let mut entries = state.stack_entries().iter();
+    let Some(orig) = entries.find(|e| e.id == source_stack_id).cloned() else {
         return Err(EngineError::IllegalAction(format!(
             "stack item {source_stack_id:?} not found to copy"
         )));
@@ -340,50 +490,18 @@ pub fn copy_stack_item(
     }
 
     match &orig.kind {
-        StackEntryKind::Spell { object } => {
-            let orig_obj = state
-                .object(*object)
+        StackEntryKind::Spell { .. } => {
+            let spell = LeftStack::of(state, &orig)
                 .ok_or_else(|| EngineError::IllegalAction("stack spell object missing".into()))?;
-            let card_def = orig_obj.card_def;
-            let active_face = orig_obj.active_face_index();
-            let how_cast = orig_obj.flags & HOW_IT_WAS_CAST;
-            let mut orig_rare = state.rare(*object).cloned();
-            // It wasn't cast, so no mana was spent on it: converge finds none.
-            if let Some(r) = &mut orig_rare {
-                r.paid_mana_colors = magic_ir::ColorMask::empty();
-                r.mana_spent_count = 0;
-                r.mana_spent_counts = [0; 6];
-            }
-            let ts = state.allocate_timestamp();
-            let mut copy_obj = GameObject::new(
-                card_def,
-                new_controller,
-                Zone::Stack,
-                ts,
-                ObjectFlags::IS_TOKEN | how_cast,
-            );
-            copy_obj.active_face_index = active_face;
-            let copy_oid = state.insert_object(copy_obj, orig_rare.map(Arc::new));
-
-            state.stack_mut().push(copy_oid);
-            state.stack_entries_mut().push(StackEntry {
-                id: new_sid,
-                kind: StackEntryKind::Spell { object: copy_oid },
-                controller: new_controller,
-                choices,
-                targets,
-                x_value: orig.x_value,
-                paid_mana_colors: magic_ir::ColorMask::empty(),
-            });
-            state.mark_dirty(DirtyMask::TOPOLOGY);
-            emit_event(
-                state,
-                AtomicEventKind::SpellCopied {
-                    player: new_controller,
-                    object: copy_oid,
-                    stack_item: new_sid,
+            let spell = LeftStack {
+                entry: StackEntry {
+                    choices,
+                    targets,
+                    ..orig
                 },
-            );
+                ..spell
+            };
+            copy_spell(state, new_sid, spell, new_controller);
         }
         StackEntryKind::Activated { source, .. } => {
             state.stack_mut().push(*source);
@@ -527,10 +645,18 @@ fn finalize_resolved_stack_entry(
             } else {
                 // Instant / Sorcery / AdventureHalf / OmenHalf
                 let is_adventure = entry.choices.alt_cast_kind == AltCastKind::AdventureHalf;
-                let dest = if is_adventure || entry.choices.exile_on_leave_stack {
+                // CR 702.27a
+                let bought_back = entry.choices.kicked_tags.iter().any(|t| t == BUYBACK);
+                let rebounds = entry.choices.from_zone == Zone::Hand
+                    && !is_adventure
+                    && !bought_back
+                    && crate::keywords::has_keyword(state, object, "rebound");
+                let dest = if is_adventure || entry.choices.exile_on_leave_stack || rebounds {
                     Zone::Exile
                 } else if entry.choices.alt_cast_kind == AltCastKind::OmenHalf {
                     Zone::Library
+                } else if bought_back {
+                    Zone::Hand
                 } else {
                     Zone::Graveyard
                 };
@@ -546,6 +672,13 @@ fn finalize_resolved_stack_entry(
                         },
                     ));
                     return Ok(false);
+                }
+                if let MoveObjectOutcome::Moved(raw) = &mv
+                    && rebounds
+                    && raw.to_zone == Zone::Exile
+                    && let Some(card) = raw.new_id
+                {
+                    crate::effects::keywords_do::rebound(state, card, entry.controller);
                 }
                 complete_stack_resolution_after_replacement(
                     state,

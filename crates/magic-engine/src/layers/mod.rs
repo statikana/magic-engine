@@ -213,6 +213,7 @@ fn accumulate_static_dirty_reads(
         | StaticBody::TopOfLibraryVisibility { .. }
         | StaticBody::ZonePlayPermission { .. }
         | StaticBody::AdditionalCastCost { .. }
+        | StaticBody::ExtraPrice { .. }
         | StaticBody::AltCastPermission { .. }
         | StaticBody::MayChooseNotToUntap { .. }
         | StaticBody::AssignCombatDamageByToughness { .. }

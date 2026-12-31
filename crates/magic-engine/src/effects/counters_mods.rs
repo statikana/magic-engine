@@ -928,7 +928,16 @@ pub(crate) fn exec_grant(
     remove_all_abilities: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
-    let targets: SmallVec<[ObjectId; 4]> = resolve_selector_objects(state, &step.subject)
+    let all = resolve_selector_objects(state, &step.subject);
+    // "That spell gains rebound": the layers are about what's on the battlefield.
+    for &id in &all {
+        let spell = state.object(id).is_some_and(|o| o.zone == Zone::Stack);
+        if spell && let Some(rare) = state.rare_or_default(id) {
+            rare.granted_keywords.extend(keywords.iter().copied());
+            state.mark_dirty(DirtyMask::TOPOLOGY);
+        }
+    }
+    let targets: SmallVec<[ObjectId; 4]> = all
         .into_iter()
         .filter(|&id| {
             state

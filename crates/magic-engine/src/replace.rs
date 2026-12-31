@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use magic_ir::{
     AbilityDef, Affected, BASIC_LAND_TYPES, CardDefId, CardTypeMask, ColorMask,
-    CopyModificationSpec, CounterId, DamageModMode, DamageModTarget, DamagePreventionSpec,
-    DealtDamageExileScope, EtbChoiceSpec, EventDetail, EventKind, FilterFlags, GamePhase,
-    KeywordId, ManaColor, ObjectFilter, ObjectPredicate, PlayerCounterKind, PreventMode,
-    PreventRedirectTo, PreventScope, ReplacementDef, ReplacementWith, RoundMode, SourceKindFilter,
-    StaticBody, StaticDamageAmount, StaticDamageSourceFilter, StaticDamageTarget,
+    CopyModificationSpec, CounterId, CountersFor, DamageModMode, DamageModTarget,
+    DamagePreventionSpec, DealtDamageExileScope, EtbChoiceSpec, EventDetail, EventKind,
+    FilterFlags, GamePhase, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, PlayerCounterKind,
+    PreventMode, PreventRedirectTo, PreventScope, ReplacementDef, ReplacementWith, RoundMode,
+    SourceKindFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter, StaticDamageTarget,
     SubTypeChoiceScope, SubtypeId, SubtypeKinds, SupertypeMask, TokenSpec, TriggerSubject, Zone,
     ZoneMask,
 };
@@ -665,6 +665,66 @@ pub fn resume_pending_replacement(
                         ));
                     }
                 },
+                EtbInteractiveStep::CountersFor {
+                    counter,
+                    what,
+                    candidates,
+                    picked,
+                } => {
+                    let mut picked = picked.clone();
+                    let agreed = answer == ChoiceAnswer::YesNo { value: true };
+                    let done = match (&answer, what) {
+                        (ChoiceAnswer::YesNo { .. }, CountersFor::Tribute { .. }) => true,
+                        (_, CountersFor::Tribute { .. }) => {
+                            return Err(EngineError::IllegalAction("expected yes or no".into()));
+                        }
+                        (ChoiceAnswer::PickObject { id }, _)
+                            if candidates.contains(id) && !picked.contains(id) =>
+                        {
+                            picked.push(*id);
+                            picked.len() == candidates.len()
+                        }
+                        (ChoiceAnswer::DonePicking, _) => true,
+                        _ => {
+                            return Err(EngineError::IllegalAction(
+                                "that can't be picked for it".into(),
+                            ));
+                        }
+                    };
+                    state.take_pending_replacement();
+                    state.set_decision(pending.resume_decision.clone());
+                    state.set_priority_player(pending.resume_priority_player);
+                    if !done {
+                        return pause_etb_choice(
+                            state,
+                            pending.chooser,
+                            event,
+                            applied,
+                            mods,
+                            pending.continuation.clone(),
+                            pending.resume_decision,
+                            pending.resume_priority_player,
+                            *source_id,
+                            *source_controller,
+                            mod_spec.clone(),
+                            EtbInteractiveStep::CountersFor {
+                                counter: *counter,
+                                what: what.clone(),
+                                candidates: candidates.clone(),
+                                picked,
+                            },
+                            *step_idx,
+                        );
+                    }
+                    let it = event_moving_object(&event);
+                    let n = give_up_for_counters(state, it, what, &picked, agreed)?;
+                    if n > 0 {
+                        mods.extra_counters.push((*counter, n));
+                    }
+                    if !mods.etb_answered_steps.contains(step_idx) {
+                        mods.etb_answered_steps.push(*step_idx);
+                    }
+                }
                 _ => {
                     apply_etb_interactive_answer(state, &mut event, step, answer, &mut mods)?;
                     state.take_pending_replacement();
@@ -792,6 +852,20 @@ pub fn resume_pending_replacement(
             state.set_priority_player(pending.resume_priority_player);
             mods.move_opts.get_or_insert_default().onto = Some(vec![host]);
         }
+        PendingReplacementPrompt::Dredge { candidates } => {
+            let card = match answer {
+                ChoiceAnswer::PickObject { id } if candidates.contains(&id) => Some(id),
+                ChoiceAnswer::DonePicking => None,
+                _ => return Err(EngineError::IllegalAction("it can't be dredged".into())),
+            };
+            state.take_pending_replacement();
+            state.set_decision(pending.resume_decision.clone());
+            state.set_priority_player(pending.resume_priority_player);
+            if let Some(card) = card {
+                dredge(state, pending.chooser, card)?;
+                mods.skipped = true;
+            }
+        }
         PendingReplacementPrompt::AbundanceChoice { source_id } => {
             let ChoiceAnswer::YesNo { value } = answer else {
                 return Err(EngineError::IllegalAction(
@@ -902,6 +976,16 @@ pub fn legal_replacement_actions(state: &GameState, player: PlayerId) -> Vec<Act
                 });
             }
         }
+        PendingReplacementPrompt::Dredge { candidates } => {
+            let cards = candidates.iter();
+            let answers = cards.map(|&id| ChoiceAnswer::PickObject { id });
+            for answer in answers.chain([ChoiceAnswer::DonePicking]) {
+                actions.push(Action::Answer {
+                    prompt_id: pid,
+                    answer,
+                });
+            }
+        }
         PendingReplacementPrompt::CommanderRedirect { .. }
         | PendingReplacementPrompt::AbundanceChoice { .. } => {
             actions.push(Action::Answer {
@@ -971,10 +1055,24 @@ pub fn legal_replacement_actions(state: &GameState, player: PlayerId) -> Vec<Act
                     });
                 }
             }
+            EtbInteractiveStep::CountersFor {
+                what: magic_ir::CountersFor::Tribute { .. },
+                ..
+            } => {
+                for value in [true, false] {
+                    actions.push(Action::Answer {
+                        prompt_id: pid,
+                        answer: ChoiceAnswer::YesNo { value },
+                    });
+                }
+            }
             EtbInteractiveStep::DiscardForKeywordCounters {
                 candidates, picked, ..
             }
             | EtbInteractiveStep::RemoveCountersForPlusCounters {
+                candidates, picked, ..
+            }
+            | EtbInteractiveStep::CountersFor {
                 candidates, picked, ..
             } => {
                 for &id in candidates {
@@ -1366,6 +1464,55 @@ pub(crate) fn no_shields_now(state: &mut GameState) {
     }
 }
 
+/// The number after "dredge" on this card.
+fn dredge_of(state: &GameState, card: ObjectId) -> Option<usize> {
+    let face = |id| {
+        let o = state.object(id)?;
+        let card = state.db().get(o.card_def)?;
+        card.faces.get(usize::from(o.active_face_index()))
+    };
+    let keyword = crate::legality::find_keyword(face(card)?, state.db(), "dredge")?;
+    usize::try_from(keyword.n?).ok()
+}
+
+/// The cards this player could dredge now: only with as many in the library (CR 702.52b).
+pub(crate) fn can_dredge(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    let Some(p) = state.player(player) else {
+        return Vec::new();
+    };
+    let there = p.library.len();
+    let enough = |id: &&ObjectId| dredge_of(state, **id).is_some_and(|n| n <= there);
+    p.graveyard.iter().filter(enough).copied().collect()
+}
+
+/// CR 702.52a: mills that many and returns the card.
+fn dredge(state: &mut GameState, player: PlayerId, card: ObjectId) -> Result<(), EngineError> {
+    let n = dredge_of(state, card).unwrap_or(0);
+    let milled = crate::effects::library_hand::top_cards(state, player, n);
+    let to_mill = milled.len();
+    crate::events::begin_simultaneous_batch(state, &[]);
+    let moves = milled.into_iter().map(|id| (id, Zone::Graveyard));
+    for (i, (id, to)) in moves.chain([(card, Zone::Hand)]).enumerate() {
+        if i == to_mill {
+            crate::events::end_batch_of_a_step(state);
+        }
+        let opts = crate::zones::MoveRawOptions::default();
+        let raw = crate::zones::move_object_raw(state, id, to, opts, None)?;
+        crate::events::emit_zone_change(
+            state,
+            raw.old_id,
+            raw.new_id,
+            raw.from_zone,
+            raw.to_zone,
+            Some(player),
+            Some(player),
+            raw.lki.as_ref(),
+            raw.ceased_to_exist,
+        );
+    }
+    Ok(())
+}
+
 fn run_replacement_loop(
     state: &mut GameState,
     mut event: ReplaceableEventKind,
@@ -1471,6 +1618,43 @@ fn run_replacement_loop(
             state.set_decision(DecisionState::Prompt { request });
             state.set_priority_player(chooser);
             return Ok(ReplacementResult::Paused { prompt_id, chooser });
+        }
+        if candidates.is_empty()
+            && let ReplaceableEventKind::Draw {
+                player, count: 1, ..
+            } = event
+            && !mods.skipped
+            && !mods.dredge_asked
+        {
+            mods.dredge_asked = true;
+            let candidates = can_dredge(state, player);
+            if !candidates.is_empty() {
+                let prompt_id = state.allocate_prompt_id();
+                let request = ChoiceRequest::ChooseObjects {
+                    prompt_id,
+                    candidates: candidates.clone(),
+                    min: 0,
+                    max: 1,
+                };
+                state.set_pending_replacement(Some(PendingReplacementState {
+                    prompt_id,
+                    chooser: player,
+                    event,
+                    applied,
+                    candidates: Vec::new(),
+                    prompt_kind: PendingReplacementPrompt::Dredge { candidates },
+                    mods,
+                    continuation,
+                    resume_decision,
+                    resume_priority_player,
+                }));
+                state.set_decision(DecisionState::Prompt { request });
+                state.set_priority_player(player);
+                return Ok(ReplacementResult::Paused {
+                    prompt_id,
+                    chooser: player,
+                });
+            }
         }
         if candidates.is_empty() {
             finalize_draw_rule_clamp(state, &mut event, &mods);
@@ -3055,6 +3239,7 @@ fn matches_replacement_def(
                     && !mod_spec.exile_and_extra_turn_on_bf_to_gy
                     && mod_spec.etb_discard_for_keyword_counters.is_empty()
                     && mod_spec.etb_remove_counters_for_plus_counters.is_none()
+                    && mod_spec.counters_for.is_none()
                 {
                     return false;
                 }
@@ -4429,6 +4614,40 @@ fn apply_zone_change_mod(
         }
     }
 
+    if let Some((counter, what)) = &mod_spec.counters_for
+        && !mods.etb_answered_steps.contains(&504)
+    {
+        let who = match what {
+            CountersFor::Tribute { .. } => state.rare(moving_id).and_then(|r| r.chosen_player),
+            _ => Some(*controller),
+        };
+        let candidates = counters_for_these(state, moving_id, *controller, what);
+        let asks = matches!(what, CountersFor::Tribute { .. }) || !candidates.is_empty();
+        if let Some(who) = who.filter(|_| asks) {
+            return pause_etb_choice_step(
+                state,
+                who,
+                event.clone(),
+                applied.clone(),
+                mods.clone(),
+                continuation.clone(),
+                resume_decision,
+                resume_priority_player,
+                sid,
+                source_controller,
+                Box::new(mod_spec.clone()),
+                EtbInteractiveStep::CountersFor {
+                    counter: *counter,
+                    what: what.clone(),
+                    candidates,
+                    picked: Vec::new(),
+                },
+                504,
+            );
+        }
+        mods.etb_answered_steps.push(504);
+    }
+
     if let Some(life) = mod_spec.pay_life_or_enter_tapped {
         let step_idx = 500u16;
         if !mods.etb_answered_steps.contains(&step_idx) {
@@ -4710,10 +4929,20 @@ fn choice_request_for_etb_step(prompt_id: u32, step: &EtbInteractiveStep) -> Cho
             min: if *optional { 0 } else { 1 },
             max: 1,
         },
+        EtbInteractiveStep::CountersFor {
+            what: magic_ir::CountersFor::Tribute { n },
+            ..
+        } => ChoiceRequest::YesNo {
+            prompt_id,
+            label: format!("Put {n} +1/+1 counters on it as it enters?"),
+        },
         EtbInteractiveStep::DiscardForKeywordCounters {
             candidates, picked, ..
         }
         | EtbInteractiveStep::RemoveCountersForPlusCounters {
+            candidates, picked, ..
+        }
+        | EtbInteractiveStep::CountersFor {
             candidates, picked, ..
         } => {
             let rem: Vec<ObjectId> = candidates
@@ -5262,10 +5491,109 @@ fn apply_etb_interactive_answer(
             }
         },
         EtbInteractiveStep::DiscardForKeywordCounters { .. }
-        | EtbInteractiveStep::RemoveCountersForPlusCounters { .. } => {}
+        | EtbInteractiveStep::RemoveCountersForPlusCounters { .. }
+        | EtbInteractiveStep::CountersFor { .. } => {}
     }
     state.mark_dirty(DirtyMask::DESIGNATIONS);
     Ok(())
+}
+
+/// What can be sacrificed or revealed for the counters `it` enters with: nothing that enters with it.
+fn counters_for_these(
+    state: &GameState,
+    it: ObjectId,
+    player: PlayerId,
+    what: &CountersFor,
+) -> Vec<ObjectId> {
+    let Some(p) = state.player(player) else {
+        return Vec::new();
+    };
+    let cache = state.evaluate_board();
+    let ctx = etb_eval_context(state, player, it, cache);
+    match what {
+        CountersFor::Devour { filter, .. } => {
+            let mine = p.battlefield.iter().copied();
+            mine.filter(|&id| {
+                id != it
+                    && state.object(id).is_some_and(|o| !o.is_phased_out())
+                    && matches_object_filter(state, id, filter, &ctx)
+                    && crate::effects::zones_tokens::can_be_sacrificed(state, id, false)
+            })
+            .collect()
+        }
+        CountersFor::Amplify { .. } => {
+            let filter = ObjectFilter {
+                extra: vec![magic_ir::ObjectPredicate::SharesWith {
+                    what: magic_ir::Shared::CreatureType,
+                    of: magic_ir::Ref::SelfObj,
+                }],
+                ..Default::default()
+            };
+            let hand = p.hand.iter().copied();
+            hand.filter(|&id| id != it && matches_object_filter(state, id, &filter, &ctx))
+                .collect()
+        }
+        CountersFor::Tribute { .. } => Vec::new(),
+    }
+}
+
+/// How many counters it gets for these.
+fn give_up_for_counters(
+    state: &mut GameState,
+    it: Option<ObjectId>,
+    what: &CountersFor,
+    picked: &[ObjectId],
+    agreed: bool,
+) -> Result<u32, EngineError> {
+    let many = picked.len() as u32;
+    match what {
+        CountersFor::Devour { each, .. } => {
+            let mut devoured = Vec::new();
+            crate::events::begin_simultaneous_batch(state, picked);
+            for &id in picked {
+                let opts = crate::zones::MoveRawOptions::default();
+                let raw = crate::zones::move_object_raw(state, id, Zone::Graveyard, opts, None)?;
+                let player = raw.lki.as_ref().map(|l| l.controller);
+                crate::events::emit_zone_change(
+                    state,
+                    raw.old_id,
+                    raw.new_id,
+                    raw.from_zone,
+                    raw.to_zone,
+                    player,
+                    player,
+                    raw.lki.as_ref(),
+                    raw.ceased_to_exist,
+                );
+                if let (Some(lki), Some(player)) = (raw.lki, player) {
+                    devoured.push(Arc::clone(&lki));
+                    let gone = crate::events::AtomicEventKind::Sacrificed {
+                        player,
+                        object: raw.old_id,
+                        lki,
+                    };
+                    crate::events::emit_event(state, gone);
+                }
+            }
+            crate::events::end_batch_of_a_step(state);
+            if let Some(rare) = it.and_then(|id| state.rare_or_default(id)) {
+                rare.devoured.extend(devoured);
+            }
+            Ok(many * each.map_or(many, u32::from))
+        }
+        CountersFor::Amplify { each } => {
+            for &id in picked {
+                crate::zones::reveal_to_all(state, id);
+            }
+            Ok(many * u32::from(*each))
+        }
+        CountersFor::Tribute { n } => {
+            if let Some(rare) = it.and_then(|id| state.rare_or_default(id)) {
+                rare.tribute_paid = agreed;
+            }
+            Ok(if agreed { u32::from(*n) } else { 0 })
+        }
+    }
 }
 
 fn finalize_etb_discard_for_keywords(

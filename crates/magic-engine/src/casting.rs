@@ -870,11 +870,139 @@ fn face_being_cast<'a>(state: &'a GameState, cs: &CastingState) -> Option<&'a ma
     card.faces.get(usize::from(cs.face_idx))
 }
 
+/// A price that a keyword lets the caster pay on top: the spell's own keyword, or one it has from a
+/// permanent of theirs.
+pub(crate) struct ExtraPrice {
+    giver: Option<ObjectId>,
+    nth: u16,
+    keyword: magic_ir::KeywordId,
+    pub(crate) price: Vec<CostDef>,
+    often: bool,
+}
+
+impl ExtraPrice {
+    fn in_words(&self, state: &GameState) -> String {
+        let name = state.db().keyword_name(self.keyword).unwrap_or("extra");
+        let mana = self.price.iter().find_map(|c| match c {
+            CostDef::Mana { cost, .. } => Some(format!(" {}", cost.raw)),
+            _ => None,
+        });
+        let mut words = format!("{name}{}", mana.unwrap_or_default());
+        words[..1].make_ascii_uppercase();
+        words
+    }
+}
+
+pub(crate) fn extra_prices(
+    state: &GameState,
+    caster: PlayerId,
+    spell: ObjectId,
+    face: &magic_ir::FaceDef,
+    cache: &LayerCache,
+) -> Vec<ExtraPrice> {
+    let mut out = Vec::new();
+    let extra = |giver, nth, body: &magic_ir::StaticBody| {
+        let magic_ir::StaticBody::ExtraPrice {
+            keyword,
+            price,
+            often,
+            its_mana_cost,
+            ..
+        } = body
+        else {
+            return None;
+        };
+        let mut price = price.clone();
+        if *its_mana_cost {
+            price.push(CostDef::Mana {
+                cost: face.characteristics.mana_cost.clone(),
+                x_spend_colors: ColorMask::empty(),
+                x_colored_only: false,
+                x_max_one_per_color: false,
+            });
+        }
+        Some(ExtraPrice {
+            giver,
+            nth,
+            keyword: *keyword,
+            price,
+            often: *often,
+        })
+    };
+    let mut nth = 0;
+    for ab in &face.abilities {
+        let AbilityDef::Static(st) = ab else { continue };
+        let body = &st.static_def.body;
+        if let magic_ir::StaticBody::ExtraPrice { of_spells, .. } = body {
+            if of_spells.is_none() {
+                out.extend(extra(None, nth, body));
+            }
+            nth += 1;
+        }
+    }
+    let mine = state.player(caster).map_or(&[][..], |p| &p.battlefield);
+    for &giver in mine {
+        let there = state.object(giver).is_some_and(|o| !o.is_phased_out());
+        if !there || cache.get(giver).is_none_or(|e| e.lost_all_abilities) {
+            continue;
+        }
+        let own = EvalContext::for_source(caster, giver).with_board(BoardView::Cached(cache));
+        let on_the_stack = EvalContext {
+            zone_override: Some(Zone::Stack),
+            ..own
+        };
+        let mut nth = 0;
+        for a in crate::faces::active_abilities_for_object(state, giver, &own) {
+            let AbilityDef::Static(st) = a.ability else {
+                continue;
+            };
+            let body = &st.static_def.body;
+            let magic_ir::StaticBody::ExtraPrice { of_spells, .. } = body else {
+                continue;
+            };
+            let when = st.static_def.condition.as_deref();
+            if let Some(filter) = of_spells
+                && when.is_none_or(|c| evaluate_condition(state, c, &own))
+                && crate::filter::matches_object_filter(state, spell, filter, &on_the_stack)
+            {
+                out.extend(extra(Some(giver), nth, body));
+            }
+            nth += 1;
+        }
+    }
+    out
+}
+
+/// Something that may be paid on top: its place, what it's called, and whether more than once.
+type MayPay = (u16, String, bool);
+
+/// Which of the extra prices were paid, and how often. Their places come after the other optional costs.
+fn extras_paid(
+    state: &GameState,
+    cs: &CastingState,
+    cache: &LayerCache,
+) -> Vec<crate::state::ExtraPaid> {
+    let Some(face) = face_being_cast(state, cs) else {
+        return Vec::new();
+    };
+    let all = extra_prices(state, cs.caster, cs.object, face, cache);
+    let before = collect_optional_cost_indices(state, cs, cache).len() - all.len();
+    let paid = all.iter().zip(before as u16..).map(|(e, index)| {
+        let times = cs.optional_costs.iter().filter(|i| **i == index).count();
+        crate::state::ExtraPaid {
+            giver: e.giver,
+            nth: e.nth,
+            times: times as u16,
+        }
+    });
+    paid.filter(|e| e.times > 0).collect()
+}
+
 fn collect_optional_cost_indices(
     state: &GameState,
     cs: &CastingState,
     cache: &LayerCache,
-) -> Vec<(u16, String)> {
+) -> Vec<MayPay> {
     let mut out = Vec::new();
     if cs.kind != CastKind::Spell {
         return out;
@@ -894,7 +1022,7 @@ fn collect_optional_cost_indices(
                     for c in &sp.additional_costs {
                         if matches!(c, CostDef::Optional { .. }) {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}")));
+                            out.push((idx, format!("Pay optional cost #{idx}"), false));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -911,7 +1039,7 @@ fn collect_optional_cost_indices(
                     for c in costs {
                         if matches!(c, CostDef::Optional { .. }) {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}")));
+                            out.push((idx, format!("Pay optional cost #{idx}"), false));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -919,6 +1047,10 @@ fn collect_optional_cost_indices(
             }
             _ => {}
         }
+    }
+    let extras = extra_prices(state, cs.caster, cs.object, face, cache);
+    for (e, index) in extras.iter().zip(opt_idx_counter..) {
+        out.push((index, e.in_words(state), e.often));
     }
     out
 }
@@ -929,13 +1061,23 @@ fn can_pay_optional_cost_cached(
     cost_index: u16,
     cache: &LayerCache,
 ) -> bool {
+    let already = cs.optional_costs.contains(&cost_index);
+    can_pay_optional_cost_times(state, cs, cost_index, u16::from(!already), cache)
+}
+
+/// So many times more than now.
+fn can_pay_optional_cost_times(
+    state: &GameState,
+    cs: &CastingState,
+    cost_index: u16,
+    times: u16,
+    cache: &LayerCache,
+) -> bool {
     if cs.kind != CastKind::Spell {
         return false;
     }
     let mut test_optional = cs.optional_costs.clone();
-    if !test_optional.contains(&cost_index) {
-        test_optional.push(cost_index);
-    }
+    test_optional.extend((0..times).map(|_| cost_index));
     let opt = reconstruct_cast_option_cached(state, cs, cache);
     let Ok(breakdown) = compute_effective_spell_cost_with_modes_cached(
         state,
@@ -1240,6 +1382,7 @@ pub fn begin_cast_spell(
                 x_value: None,
                 optional_costs: opt.optional_cost_indices.clone(),
                 optional_cost_cursor: 0,
+                extras_paid: Vec::new(),
                 targets: Vec::new(),
                 divisions: SmallVec::new(),
                 locked_cost: ManaCost::default(),
@@ -1291,6 +1434,7 @@ pub fn begin_cast_spell(
         x_value: None,
         optional_costs: opt.optional_cost_indices.clone(),
         optional_cost_cursor: 0,
+        extras_paid: Vec::new(),
         targets: Vec::new(),
         divisions: SmallVec::new(),
         locked_cost: ManaCost::default(),
@@ -1424,7 +1568,8 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
             _ => {}
         }
     }
-    let bargained = opt.is_kicked && kicked_tags(state, spell, opt).iter().any(|t| is_bargain(t));
+    let tags = kicked_tags(state, spell, opt);
+    let bargained = opt.is_kicked && tags.iter().any(|t| is_bargain(t));
     if let Some(rare) = state.rare_or_default(spell) {
         rare.cast_from_zone = Some(opt.from_zone);
         rare.alt_cast_kind = opt.alt_kind;
@@ -1439,16 +1584,24 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
         }
         // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
         rare.bargained = bargained;
-        rare.kicked_count = if opt.is_kicked {
+        rare.kicked_count = if opt.is_kicked && counts_as_kicked(&tags) {
             opt.kicker_indices.len().max(1) as u16
         } else {
             0
         };
+        rare.kicked_tags = tags;
     }
 }
 
 fn is_bargain(tag: &str) -> bool {
     tag.eq_ignore_ascii_case("bargain")
+}
+
+/// Buyback and entwine are paid like a kicker, but don't kick the spell (CR 702.27a, 702.42a).
+fn counts_as_kicked(tags: &[String]) -> bool {
+    !tags
+        .iter()
+        .any(|t| t == crate::state::BUYBACK || t == crate::state::ENTWINE)
 }
 
 /// Which of its kickers those are ("if it was kicked with its {G} kicker").
@@ -1535,6 +1688,7 @@ pub fn begin_activate_ability(
         x_value: None,
         optional_costs: SmallVec::new(),
         optional_cost_cursor: 0,
+        extras_paid: Vec::new(),
         targets: Vec::new(),
         divisions: SmallVec::new(),
         locked_cost: ManaCost::default(),
@@ -1616,6 +1770,7 @@ pub fn begin_triggered_ability_targets(
         x_value: Some(meta.x_value),
         optional_costs: SmallVec::new(),
         optional_cost_cursor: 0,
+        extras_paid: Vec::new(),
         targets: Vec::new(),
         divisions: SmallVec::new(),
         locked_cost: ManaCost::default(),
@@ -2024,15 +2179,30 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
             CastStep::ChooseOptionalCosts => {
                 let cache = state.evaluate_board();
                 let opt_list = collect_optional_cost_indices(state, &cs, cache);
-                if let Some((idx, label)) = opt_list.into_iter().find(|(idx, _)| {
+                if let Some((idx, label, often)) = opt_list.into_iter().find(|(idx, ..)| {
                     usize::from(*idx) >= cs.optional_cost_cursor
                         && !cs.optional_costs.contains(idx)
                         && can_pay_optional_cost_cached(state, &cs, *idx, cache)
                 }) {
+                    let most = match often {
+                        true => (1..=100)
+                            .take_while(|&n| can_pay_optional_cost_times(state, &cs, idx, n, cache))
+                            .last()
+                            .unwrap_or(0),
+                        false => 0,
+                    };
                     let prompt_id = state.allocate_prompt_id();
-                    let req = ChoiceRequest::YesNo {
-                        prompt_id,
-                        label: label.clone(),
+                    let req = if often {
+                        ChoiceRequest::ChooseNumber {
+                            prompt_id,
+                            min: 0,
+                            max: i32::from(most),
+                        }
+                    } else {
+                        ChoiceRequest::YesNo {
+                            prompt_id,
+                            label: label.clone(),
+                        }
                     };
                     let chooser = cs.caster;
                     state.set_pending_prompt(Some(PendingPromptContext {
@@ -2042,6 +2212,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                             cost_index: idx,
                             label,
+                            most,
                         }),
                     }));
                     state.set_casting(Some(cs));
@@ -2228,6 +2399,9 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         || !cs.optional_costs.is_empty()
                         || cs.is_kicked;
                     cs.bargained = cs.kicked_tags.iter().any(|t| is_bargain(t));
+                    if cs.kind == CastKind::Spell {
+                        cs.extras_paid = extras_paid(state, &cs, state.evaluate_board());
+                    }
                     let plan = PendingCostPaymentPlan {
                         waterbend: breakdown.waterbend,
                         locked_mana_cost: breakdown.locked_mana.clone(),
@@ -2578,7 +2752,8 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     let paid = cost_lki.iter().chain(&discarded_lki).map(|l| l.object_id);
     let did = plan.map_or_else(Vec::new, |p| crate::did::by_paying(state, p));
     let became = crate::became::by_cost(state, paid.chain([cs.object]));
-    let kicked_count = if cs.is_kicked {
+    let is_kicked = cs.is_kicked && counts_as_kicked(&cs.kicked_tags);
+    let kicked_count = if is_kicked {
         cs.kicked_indices.len().max(1) as u16
     } else {
         0
@@ -2603,6 +2778,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 rare.mana_spent_count = cs.mana_spent_total;
                 rare.mana_spent_counts = cs.mana_spent_counts;
                 rare.kicked_count = kicked_count;
+                rare.extras_paid = cs.extras_paid.clone();
                 rare.bargained = cs.bargained;
                 rare.additional_cost_paid = cs.additional_cost_paid;
                 rare.alt_cast_kind = cs.alt_kind;
@@ -2676,7 +2852,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     targets: cs.targets.clone(),
                     mana_spent: cs.mana_spent_total,
                     colored_mana_spent: colored_spent,
-                    kicked: cs.is_kicked,
+                    kicked: is_kicked,
                     from_zone: cs.from_zone,
                 },
             );
@@ -3016,6 +3192,27 @@ pub fn resume_casting_prompt(
                 if let Some(option) = &mut cs.cast_option {
                     option.kicker_indices = kicks(times);
                 }
+                cs.step = CastStep::ChooseOptionalCosts;
+            }
+            state.set_decision(DecisionState::CastingSequence);
+            advance_casting_state_machine(state)
+        }
+        CastingPromptKind::CastOptionalCost {
+            cost_index, most, ..
+        } if *most > 0 => {
+            let times = match answer {
+                ChoiceAnswer::PickNumber { value } => u16::try_from(value).ok(),
+                _ => None,
+            };
+            let Some(times) = times.filter(|n| n <= most) else {
+                return Err(EngineError::IllegalAction(
+                    "that's no number of times to pay it".into(),
+                ));
+            };
+            state.take_pending_prompt();
+            if let Some(cs) = state.casting_mut() {
+                cs.optional_costs.extend((0..times).map(|_| *cost_index));
+                cs.optional_cost_cursor = usize::from(*cost_index) + 1;
                 cs.step = CastStep::ChooseOptionalCosts;
             }
             state.set_decision(DecisionState::CastingSequence);
@@ -4061,7 +4258,7 @@ pub fn apply_casting_action(
             {
                 let cache = state.evaluate_board();
                 let valid = collect_optional_cost_indices(state, cs_ref, cache);
-                if !valid.iter().any(|(i, _)| i == index) {
+                if !valid.iter().any(|(i, ..)| i == index) {
                     return Err(EngineError::IllegalAction(format!(
                         "invalid optional cost index {index}"
                     )));
@@ -4464,6 +4661,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             rare.alt_cast_kind = AltCastKind::Normal;
             rare.bargained = false;
             rare.additional_cost_paid = false;
+            rare.kicked_count = 0;
             rare.kicked_tags.clear();
         }
         if cs.from_zone == Zone::Exile
@@ -10749,6 +10947,7 @@ mod tests {
                 x_value: None,
                 optional_costs: SmallVec::new(),
                 optional_cost_cursor: 0,
+                extras_paid: Vec::new(),
                 targets: Vec::new(),
                 divisions: SmallVec::new(),
                 locked_cost: ManaCost::default(),
@@ -10797,6 +10996,7 @@ mod tests {
                 owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                     cost_index: 0,
                     label: "Pay optional cost #0".into(),
+                    most: 0,
                 }),
             }));
             state.set_decision(DecisionState::Prompt { request: req });
@@ -14269,6 +14469,7 @@ mod tests {
                 sid,
                 crate::triggers::StackTriggerMeta {
                     event_item: None,
+                    event_spell: None,
                     source: fury_bf,
                     face_index: 0,
                     ability_idx: 0,

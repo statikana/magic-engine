@@ -1008,6 +1008,7 @@ mod tests {
             x_value: None,
             optional_costs: SmallVec::new(),
             optional_cost_cursor: 0,
+            extras_paid: Vec::new(),
             targets: vec![],
             divisions: SmallVec::new(),
             locked_cost: ManaCost::default(),
@@ -1256,6 +1257,7 @@ mod tests {
             stack_id,
             crate::triggers::StackTriggerMeta {
                 event_item: None,
+                event_spell: None,
                 source: p0_lib_0,
                 face_index: 0,
                 ability_idx: 0,
