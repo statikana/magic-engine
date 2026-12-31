@@ -71,9 +71,13 @@ pub enum About {
     Attach,
     TurnOver,
     Copy,
-    /// What a copy of a spell targets. What the original does comes first, also when that's gone.
+    /// What it targets from here on. If that needn't change, what it targets now comes first, also
+    /// when that's gone.
     NewTarget {
+        now: TargetRef,
         gone: bool,
+        copy: bool,
+        must_change: bool,
     },
     PhaseOut,
     Reveal,
@@ -234,6 +238,12 @@ impl About {
             Self::Enchant(_) => "Choose what it goes on.",
             Self::AttackToo => "Choose the other opponents a copy attacks.",
             Self::Attacked(_) => "Choose what it attacks.",
+            Self::NewTarget {
+                must_change: true, ..
+            } => "Choose a new target.",
+            Self::NewTarget { copy: false, .. } => {
+                "Choose a new target. The first one is what it has now."
+            }
             Self::NewTarget { .. } => {
                 "Choose a target for the copy. The first one is what it has now."
             }
@@ -336,7 +346,11 @@ impl Question {
     /// If they can be picked as objects.
     fn all_there(&self, of: &[TargetRef]) -> Option<Vec<ObjectId>> {
         match self.about {
-            About::NewTarget { gone: true } => None,
+            About::NewTarget {
+                gone: true,
+                must_change: false,
+                ..
+            } => None,
             _ => all_objects(of),
         }
     }

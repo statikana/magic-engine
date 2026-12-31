@@ -7045,7 +7045,6 @@ fn t1_f14_03_iterative_sba_fixpoint_cr704_3() {
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: Some((plus_counter, 1)),
                         attached_to: None,

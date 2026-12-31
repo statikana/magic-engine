@@ -809,7 +809,8 @@ pub fn resolve_player_ref(
         }
         PlayerRef::ChosenOpponent => ctx
             .chosen_opponent
-            .or_else(|| ctx.source.and_then(|s| state.rare(s)?.chosen_player)),
+            .or_else(|| ctx.source.and_then(|s| state.rare(s)?.chosen_player))
+            .or_else(|| gift_to(state, ctx)),
         PlayerRef::EachLoopPlayer => ctx.each_loop_player,
         PlayerRef::PlayerToYourRight => {
             let players = state.players();
@@ -826,6 +827,12 @@ pub fn resolve_player_ref(
             Some(ctx.controller)
         }
     }
+}
+
+/// Who was promised a gift for this spell, or for the permanent it became.
+fn gift_to(state: &GameState, ctx: &EvalContext<'_>) -> Option<PlayerId> {
+    let spell = ctx.stack_item.and_then(|s| s.choices.gift_to);
+    spell.or_else(|| state.rare(ctx.source?)?.gift_to)
 }
 
 /// CR 508.5: who this creature attacks, or did before it was removed from combat.
@@ -3946,9 +3953,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::Saddled => source_has_flag(state, &child_ctx, ObjectFlags::SADDLED),
         Condition::ExertedThisTurn => source_has_flag(state, &child_ctx, ObjectFlags::EXERTED),
         Condition::Monstrous => source_has_flag(state, &child_ctx, ObjectFlags::MONSTROUS),
-        Condition::GiftPromised => child_ctx
-            .stack_item
-            .is_some_and(|s| s.choices.gift_promised),
+        Condition::GiftPromised => gift_to(state, &child_ctx).is_some(),
         Condition::IsRenowned => source_has_flag(state, &child_ctx, ObjectFlags::RENOWNED),
         Condition::SelfPrepared => source_has_flag(state, &child_ctx, ObjectFlags::PREPARED),
         Condition::IsSuspended => {

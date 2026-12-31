@@ -106,7 +106,7 @@ fn find_modal_def_cached<'a>(
                 eff_def,
                 cs.face_idx,
                 cs.cleaved,
-                cs.gift_promised,
+                cs.gift_to.is_some(),
                 cs.fused,
             )
             .and_then(|sa| sa.modal.as_ref())
@@ -166,7 +166,7 @@ fn base_target_specs_cached(
                     eff_def,
                     cs.face_idx,
                     cs.cleaved,
-                    cs.gift_promised,
+                    cs.gift_to.is_some(),
                     cs.fused,
                 ) {
                     specs.extend(sa.targets.iter().cloned());
@@ -342,7 +342,7 @@ fn reconstruct_cast_option_cached(
         alt_kind: cs.alt_kind,
         kicker_indices: cs.kicked_indices.clone(),
         is_kicked: cs.is_kicked,
-        gift_promised: cs.gift_promised,
+        gift_to: cs.gift_to,
         fused: cs.fused,
         cleaved: cs.cleaved,
         spree_required: false,
@@ -454,7 +454,7 @@ fn casting_x_cant_be_zero(state: &GameState, cs: &CastingState, cache: &LayerCac
                 eff_def,
                 cs.face_idx,
                 cs.cleaved,
-                cs.gift_promised,
+                cs.gift_to.is_some(),
                 cs.fused,
             )
             .is_some_and(|sa| sa.x_cant_be_zero)
@@ -1017,7 +1017,7 @@ fn collect_optional_cost_indices(
         match ab {
             AbilityDef::Spell(sp) => {
                 if (!cs.cleaved || face.cleaved_spell_spec.is_none())
-                    && (!cs.gift_promised || face.gift_promised_spell_spec.is_none())
+                    && (cs.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
                         if matches!(c, CostDef::Optional { .. }) {
@@ -1396,7 +1396,7 @@ pub fn begin_cast_spell(
                 kicked_tags,
                 fused: opt.fused,
                 cleaved: opt.cleaved,
-                gift_promised: opt.gift_promised,
+                gift_to: opt.gift_to,
                 additional_cost_paid: false,
                 bargained: false,
                 target_spec_cursor: 0,
@@ -1448,7 +1448,7 @@ pub fn begin_cast_spell(
         kicked_tags,
         fused: opt.fused,
         cleaved: opt.cleaved,
-        gift_promised: opt.gift_promised,
+        gift_to: opt.gift_to,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -1585,6 +1585,7 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
         }
         // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
         rare.bargained = bargained;
+        rare.gift_to = opt.gift_to;
         rare.kicked_count = if opt.is_kicked && counts_as_kicked(&tags) {
             opt.kicker_indices.len().max(1) as u16
         } else {
@@ -1634,7 +1635,7 @@ fn apply_stack_cast_flags(state: &mut GameState, stack_obj: ObjectId, opt: &Cast
         se.choices.from_zone = opt.from_zone;
         se.choices.fused = opt.fused;
         se.choices.cleaved = opt.cleaved;
-        se.choices.gift_promised = opt.gift_promised;
+        se.choices.gift_to = opt.gift_to;
         se.choices.bestowed = opt.alt_kind == AltCastKind::Bestow;
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
@@ -1706,7 +1707,7 @@ pub fn begin_activate_ability(
         kicked_tags: SmallVec::new(),
         fused: false,
         cleaved: false,
-        gift_promised: false,
+        gift_to: None,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -1785,7 +1786,7 @@ pub fn begin_triggered_ability_targets(
         kicked_tags: SmallVec::new(),
         fused: false,
         cleaved: false,
-        gift_promised: false,
+        gift_to: None,
         additional_cost_paid: false,
         bargained: false,
         target_spec_cursor: 0,
@@ -2818,7 +2819,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.divisions = cs.divisions.clone();
                 se.choices.fused = cs.fused;
                 se.choices.cleaved = cs.cleaved;
-                se.choices.gift_promised = cs.gift_promised;
+                se.choices.gift_to = cs.gift_to;
                 se.choices.kicked_count = kicked_count;
                 se.choices.alt_cast_kind = cs.alt_kind;
                 se.choices.additional_cost_paid = cs.additional_cost_paid;
@@ -4661,6 +4662,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
         if let Some(rare) = state.rare_mut(cs.object) {
             rare.alt_cast_kind = AltCastKind::Normal;
             rare.bargained = false;
+            rare.gift_to = None;
             rare.additional_cost_paid = false;
             rare.kicked_count = 0;
             rare.kicked_tags.clear();
@@ -10944,7 +10946,7 @@ mod tests {
                 alt_kind: AltCastKind::Normal,
                 kicker_indices: SmallVec::new(),
                 is_kicked: false,
-                gift_promised: false,
+                gift_to: None,
                 fused: false,
                 cleaved: false,
                 spree_required: false,
@@ -10978,7 +10980,7 @@ mod tests {
                 kicked_tags: SmallVec::new(),
                 fused: false,
                 cleaved: false,
-                gift_promised: false,
+                gift_to: None,
                 additional_cost_paid: false,
                 bargained: false,
                 target_spec_cursor: 0,

@@ -1803,6 +1803,17 @@ fn compile_single_face_with_quoted(
             );
             abilities.extend(spell_out);
             gift_promised_spell_spec = promised.map(Box::new);
+            if !super::shorthand::gift_first(
+                &mut abilities,
+                gift_promised_spell_spec.as_deref_mut(),
+            ) {
+                abilities.push(unsupported_ability(
+                    UnsupportedReason::KeywordNotImplemented,
+                    "gift".to_string(),
+                    Span::default(),
+                    Vec::new(),
+                ));
+            }
         } else {
             let spell_out =
                 parse_spell_hook(&mut ctx, &norm, &spell_lines, wave4_flags, quoted_compiler);

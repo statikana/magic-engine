@@ -405,13 +405,35 @@ pub(crate) fn choose_new_targets(
     copy: StackItemId,
     who: PlayerId,
 ) -> Result<(), Stop> {
+    change_targets(state, copy, who, NewTargets::OrTheSame).map(drop)
+}
+
+/// How the targets of something on the stack are changed (CR 115.7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewTargets {
+    /// "Choose new targets": any number of them may stay (CR 115.7d).
+    OrTheSame,
+    /// "Change the target": to another one, if there is one (CR 115.7a).
+    Another,
+    /// "Change the target to ~", where that could be its target.
+    This(TargetRef),
+}
+
+/// Changes its targets, and says which are new.
+pub(crate) fn change_targets(
+    state: &mut GameState,
+    copy: StackItemId,
+    who: PlayerId,
+    how: NewTargets,
+) -> Result<Vec<TargetRef>, Stop> {
     let place = |state: &GameState| state.stack_entries().iter().position(|e| e.id == copy);
+    let mut changed = Vec::new();
     let Some(at) = place(state) else {
-        return Ok(());
+        return Ok(changed);
     };
     let mut entry = state.stack_entries()[at].clone();
     if entry.targets.is_empty() {
-        return Ok(());
+        return Ok(changed);
     }
     let specs = target_specs_for_stack_entry(state, &entry);
     let mut all = match entry.choices.targets_by_spec.is_empty() {
@@ -431,11 +453,25 @@ pub(crate) fn choose_new_targets(
                 targets_by_spec: &all[..si],
                 ..info
             };
-            let mut could = vec![now];
             let legal = legal_targets_for_spec(state, spec, &info, &others);
-            could.extend(legal.into_iter().filter(|t| *t != now));
+            let other = legal.into_iter().filter(|t| *t != now);
+            let could: Vec<TargetRef> = match how {
+                NewTargets::OrTheSame => std::iter::once(now).chain(other).collect(),
+                NewTargets::Another => other.collect(),
+                NewTargets::This(to) => other.filter(|t| *t == to).collect(),
+            };
             let gone = matches!(now, TargetRef::Object { id } if state.object(id).is_none());
-            let new = ask::one_of(state, who, About::NewTarget { gone }, could)?.unwrap_or(now);
+            let about = About::NewTarget {
+                now,
+                gone,
+                copy: entry.choices.is_copy,
+                must_change: how != NewTargets::OrTheSame,
+            };
+            let new = ask::one_of(state, who, about, could)?.unwrap_or(now);
+            if new == now {
+                continue;
+            }
+            changed.push(new);
             all[si][ti] = new;
             for (target, _) in &mut entry.choices.divisions {
                 if *target == now {
@@ -449,7 +485,7 @@ pub(crate) fn choose_new_targets(
     if let Some(at) = place(state) {
         state.stack_entries_mut()[at] = entry;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// What was decided about a spell, and its copy has too: bestowed, face down, cast for its evoke cost

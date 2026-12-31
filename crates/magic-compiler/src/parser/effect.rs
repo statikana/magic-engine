@@ -8611,7 +8611,6 @@ fn parse_return_clause(
                                     entered_transformed: false,
                                     entered_flipped: false,
                                     enters_tapped_and_attacking: false,
-                                    as_enchantment_only: false,
                                     unearth: false,
                                     with_counters: None,
                                     attached_to: None,
@@ -8722,7 +8721,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -8799,7 +8797,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -9071,7 +9068,6 @@ fn parse_return_clause(
                     entered_transformed,
                     entered_flipped: false,
                     enters_tapped_and_attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to,
@@ -9113,7 +9109,6 @@ fn parse_return_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -10656,7 +10651,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to: None,
@@ -10747,7 +10741,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: attacking,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters,
                         attached_to: None,
@@ -10885,7 +10878,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: attacking,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters,
                     attached_to: None,
@@ -11097,7 +11089,6 @@ fn parse_put_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -11200,7 +11191,6 @@ fn parse_put_clause(
                             entered_transformed: false,
                             entered_flipped: false,
                             enters_tapped_and_attacking: false,
-                            as_enchantment_only: false,
                             unearth: false,
                             with_counters: None,
                             attached_to: None,
@@ -11273,7 +11263,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -11372,7 +11361,6 @@ fn parse_put_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -12108,7 +12096,6 @@ fn parse_shuffle_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -12160,7 +12147,6 @@ fn parse_shuffle_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -12210,7 +12196,6 @@ fn parse_shuffle_clause(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -14598,7 +14583,7 @@ fn parse_damage_or_object_predicate(
     if let Some((pron, after_its)) = strip_prefix_word_ci(t, "it's")
         .map(|r| ("it", r))
         .or_else(|| strip_prefix_word_ci(t, "they're").map(|r| ("they", r)))
-        && contains_word_ci(after_its, "in addition to")
+        && (contains_word_ci(after_its, "in addition to") || eq_ci(after_its, "an enchantment"))
     {
         let mark = state.mark(ctx);
         let verb = if pron == "they" { "are" } else { "is" };
@@ -15966,7 +15951,10 @@ fn parse_object_predicate_tail(
             remove_all_abilities = true;
         }
         let (work_clean, in_addition, keep_colors) = strip_animate_retention(work);
-        if is_is_verb && !in_addition {
+        // "Return it to the battlefield. It's an enchantment."
+        let only_that = matches!(work_clean.trim(), "enchantment" | "artifact" | "land")
+            && put_there(&state.steps, &subj);
+        if is_is_verb && !in_addition && !only_that {
             return false;
         }
         work = work_clean;
@@ -17059,7 +17047,6 @@ fn parse_player_or_object_subject_clause(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -17967,7 +17954,6 @@ fn parse_what_a_player_does(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -18003,7 +17989,6 @@ fn parse_what_a_player_does(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -19604,7 +19589,6 @@ fn parse_delayed_trigger_sentence(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -20001,6 +19985,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         ", and shuffle the other",
         "and put the rest",
         "and put the other",
+        "and shuffle the rest",
         "and the rest",
         "and the other",
     ]
@@ -20133,7 +20118,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         keep_to,
         keep_tapped: keep_low.contains("tapped"),
         keep_face_down: keep_low.contains("face down"),
-        keep_attacking: false,
+        keep_attacking: keep_low.contains("attacking"),
         keep_attacking_player: None,
         reveal_all: rest_low.contains("reveal all"),
         reveal_kept: keep_low.contains("reveal"),
@@ -20181,6 +20166,23 @@ fn and_or(
     read
 }
 
+/// "Put all cards revealed this way into your hand": also the one that was looked for.
+fn all_revealed_go(text: &str, spec: &mut DigSpec) -> bool {
+    let what = ["put all cards revealed this way", "put those cards"];
+    let there = what.iter().find_map(|w| strip_prefix_word_ci(text, w));
+    let to_hand = there.is_some_and(|t| eq_ci(t, "into your hand"));
+    if !to_hand && !there.is_some_and(|t| eq_ci(t, "into your graveyard")) {
+        return false;
+    }
+    (spec.keep_to, spec.rest) = if to_hand {
+        (DigKeepTo::Hand, DigRestTo::LibraryBottom)
+    } else {
+        (DigKeepTo::Graveyard, DigRestTo::Graveyard)
+    };
+    spec.rest_to_hand = to_hand;
+    true
+}
+
 fn try_complete_pending_dig(
     s_text: &str,
     ctx: &mut ParseCtx<'_>,
@@ -20195,6 +20197,13 @@ fn try_complete_pending_dig(
             } else {
                 clean
             };
+        let said_otherwise = clean_dig
+            .replace(
+                "exile all other cards revealed this way",
+                "the rest into exile",
+            )
+            .replace("all other cards revealed this way", "the rest");
+        let clean_dig = said_otherwise.as_str();
         let is_put_follow = (starts_with_word_ci(clean_dig, "put")
             || starts_with_word_ci(clean_dig, "you may put")
             || starts_with_word_ci(clean_dig, "reveal")
@@ -20282,6 +20291,14 @@ fn try_complete_pending_dig(
                 return true;
             }
             return false;
+        }
+        if let Some(st) = state.steps.get_mut(idx)
+            && let EffectOp::Dig { spec, look_only } = &mut st.op
+            && spec.until_filter.is_some()
+            && all_revealed_go(clean_dig, spec)
+        {
+            *look_only = false;
+            return true;
         }
         if !is_put_follow {
             return false;
@@ -22240,7 +22257,9 @@ fn parse_wave10_11_sentence(
                     state.pending_dig = Some(idx);
                     return true;
                 }
+                let rest_dig = strip_prefix_word_ci(rest_dig, "then").unwrap_or(rest_dig);
                 let mut spec = build_dig_spec(rest_dig, ctx, state);
+                all_revealed_go(rest_dig, &mut spec);
                 if is_x_until {
                     spec.keep = keep_n;
                 }
@@ -22285,7 +22304,6 @@ fn parse_wave10_11_sentence(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -24901,7 +24919,6 @@ fn parse_extra_precon_ops(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,
@@ -24951,7 +24968,6 @@ fn parse_extra_precon_ops(
                     entered_transformed: false,
                     entered_flipped: false,
                     enters_tapped_and_attacking: false,
-                    as_enchantment_only: false,
                     unearth: false,
                     with_counters: None,
                     attached_to: None,
@@ -25016,7 +25032,6 @@ fn parse_extra_precon_ops(
                 entered_transformed: false,
                 entered_flipped: false,
                 enters_tapped_and_attacking: false,
-                as_enchantment_only: false,
                 unearth: false,
                 with_counters: None,
                 attached_to: None,
@@ -25358,7 +25373,6 @@ fn make_simple_move(from: Option<Zone>, to: Zone) -> EffectOp {
         entered_transformed: false,
         entered_flipped: false,
         enters_tapped_and_attacking: false,
-        as_enchantment_only: false,
         unearth: false,
         with_counters: None,
         attached_to: None,
@@ -26965,7 +26979,6 @@ fn parse_sentences_into(
                             entered_transformed: false,
                             entered_flipped: false,
                             enters_tapped_and_attacking: false,
-                            as_enchantment_only: false,
                             unearth: false,
                             with_counters: None,
                             attached_to: None,
@@ -27167,18 +27180,6 @@ fn parse_sentences_into(
                 ),
                 false,
             );
-            sent_idx += 1;
-            continue;
-        }
-        if eq_ci(s_clean_choose, "it's an enchantment")
-            && let Some(last_step) = state.steps.last_mut()
-            && let EffectOp::Move {
-                to: Some(Zone::Battlefield),
-                ref mut as_enchantment_only,
-                ..
-            } = last_step.op
-        {
-            *as_enchantment_only = true;
             sent_idx += 1;
             continue;
         }
@@ -27406,7 +27407,6 @@ fn parse_sentences_into(
                         entered_transformed: false,
                         entered_flipped: false,
                         enters_tapped_and_attacking: false,
-                        as_enchantment_only: false,
                         unearth: false,
                         with_counters: None,
                         attached_to: None,

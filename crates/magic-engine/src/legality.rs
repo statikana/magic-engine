@@ -650,7 +650,7 @@ fn enumerate_cast_options_with_perms_cached(
                 alt_kind,
                 kicker_indices: SmallVec::new(),
                 is_kicked: false,
-                gift_promised: false,
+                gift_to: None,
                 fused: fopt.is_fuse,
                 cleaved: false,
                 spree_required: card
@@ -702,7 +702,7 @@ fn enumerate_cast_options_with_perms_cached(
                 alt_kind: AltCastKind::Prototype,
                 kicker_indices: SmallVec::new(),
                 is_kicked: false,
-                gift_promised: false,
+                gift_to: None,
                 fused: false,
                 cleaved: false,
                 spree_required: false,
@@ -731,7 +731,7 @@ fn enumerate_cast_options_with_perms_cached(
             alt_kind,
             kicker_indices: SmallVec::new(),
             is_kicked: false,
-            gift_promised: false,
+            gift_to: None,
             fused: false,
             cleaved: false,
             spree_required: false,
@@ -783,7 +783,7 @@ fn enumerate_cast_options_with_perms_cached(
                             alt_kind: AltCastKind::Normal,
                             kicker_indices: kick_idx,
                             is_kicked: true,
-                            gift_promised: false,
+                            gift_to: None,
                             fused: false,
                             cleaved: false,
                             spree_required: false,
@@ -807,7 +807,7 @@ fn enumerate_cast_options_with_perms_cached(
                         alt_kind: AltCastKind::Cleave,
                         kicker_indices: SmallVec::new(),
                         is_kicked: false,
-                        gift_promised: false,
+                        gift_to: None,
                         fused: false,
                         cleaved: true,
                         spree_required: false,
@@ -818,26 +818,30 @@ fn enumerate_cast_options_with_perms_cached(
                     },
                 );
             }
-            if face.gift_promised_spell_spec.is_some() {
-                push_opt(
-                    &mut out,
-                    CastOption {
-                        option_id: 0,
-                        face_idx: fopt.face_index,
-                        from_zone: zone,
-                        alt_kind: AltCastKind::Normal,
-                        kicker_indices: SmallVec::new(),
-                        is_kicked: false,
-                        gift_promised: true,
-                        fused: false,
-                        cleaved: false,
-                        spree_required: false,
-                        optional_cost_indices: SmallVec::new(),
-                        mana_cost_override: base_cost_override.clone(),
-                        extra_costs: base_extra_costs.clone(),
-                        permission_source: base_perm_source,
-                    },
-                );
+            // CR 702.174a: "You may promise an opponent a gift as you cast this spell."
+            if find_keyword(face, db, "gift").is_some() {
+                let opponents = state.players().iter();
+                for to in opponents.filter(|p| p.id != player && !p.lost) {
+                    push_opt(
+                        &mut out,
+                        CastOption {
+                            option_id: 0,
+                            face_idx: fopt.face_index,
+                            from_zone: zone,
+                            alt_kind: AltCastKind::Normal,
+                            kicker_indices: SmallVec::new(),
+                            is_kicked: false,
+                            gift_to: Some(to.id),
+                            fused: false,
+                            cleaved: false,
+                            spree_required: false,
+                            optional_cost_indices: SmallVec::new(),
+                            mana_cost_override: base_cost_override.clone(),
+                            extra_costs: base_extra_costs.clone(),
+                            permission_source: base_perm_source,
+                        },
+                    );
+                }
             }
             for (kw_name, kind) in [
                 ("overload", AltCastKind::Overload),
@@ -867,7 +871,7 @@ fn enumerate_cast_options_with_perms_cached(
                             alt_kind: kind,
                             kicker_indices: SmallVec::new(),
                             is_kicked: false,
-                            gift_promised: false,
+                            gift_to: None,
                             fused: false,
                             cleaved: kind == AltCastKind::Overload,
                             spree_required: false,
@@ -904,7 +908,7 @@ fn enumerate_cast_options_with_perms_cached(
                     alt_kind: AltCastKind::ForetellCast,
                     kicker_indices: SmallVec::new(),
                     is_kicked: false,
-                    gift_promised: false,
+                    gift_to: None,
                     fused: false,
                     cleaved: false,
                     spree_required: false,
@@ -937,7 +941,7 @@ fn enumerate_cast_options_with_perms_cached(
                 alt_kind: AltCastKind::PlotCast,
                 kicker_indices: SmallVec::new(),
                 is_kicked: false,
-                gift_promised: false,
+                gift_to: None,
                 fused: false,
                 cleaved: false,
                 spree_required: has_keyword(f0, db, "spree"),
@@ -1006,7 +1010,7 @@ fn enumerate_cast_options_with_perms_cached(
                         alt_kind: kind,
                         kicker_indices: SmallVec::new(),
                         is_kicked: false,
-                        gift_promised: false,
+                        gift_to: None,
                         fused: false,
                         cleaved: false,
                         spree_required: false,
@@ -1029,7 +1033,7 @@ fn enumerate_cast_options_with_perms_cached(
                     alt_kind: AltCastKind::Disturb,
                     kicker_indices: SmallVec::new(),
                     is_kicked: false,
-                    gift_promised: false,
+                    gift_to: None,
                     fused: false,
                     cleaved: false,
                     spree_required: false,
@@ -1157,7 +1161,7 @@ fn enumerate_cast_options_with_perms_cached(
                                     alt_kind: AltCastKind::ExternalPermission(ext_idx),
                                     kicker_indices: SmallVec::new(),
                                     is_kicked: false,
-                                    gift_promised: false,
+                                    gift_to: None,
                                     fused: false,
                                     cleaved: false,
                                     spree_required: false,
@@ -1912,7 +1916,7 @@ fn can_cast_spell_option_with_bound(
     face_opts.face_index = opt.face_idx;
     face_opts.fused = opt.fused;
     face_opts.cleaved = opt.cleaved;
-    face_opts.gift_promised = opt.gift_promised;
+    face_opts.gift_promised = opt.gift_to.is_some();
     face_opts.prototyped = opt.alt_kind == AltCastKind::Prototype;
     face_opts.bestowed = opt.alt_kind == AltCastKind::Bestow;
     let resolved = resolve_object_faces(state.db(), eff_def, &face_opts)?;
@@ -1940,7 +1944,7 @@ fn can_cast_spell_option_with_bound(
     // SpellAbility restrictions & conditions
     let spell_ab = match opt.fused {
         true => face.fused_spell_spec.as_deref(),
-        false => face_spell_ability(face, opt.cleaved, opt.gift_promised),
+        false => face_spell_ability(face, opt.cleaved, opt.gift_to.is_some()),
     };
     let eval_ctx = EvalContext::for_source(player, object).with_board(BoardView::Cached(cache));
     if let Some(sa) = spell_ab {

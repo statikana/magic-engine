@@ -142,7 +142,6 @@ pub enum EventKind {
     Exploited,
     Expended,
     Sacrificed,
-    GraveyardLeaveBatch,
     Discover,
     Forage,
     CollectEvidence,
@@ -215,7 +214,6 @@ impl EventKind {
                 | Amass
                 | CommittedCrime
                 | Expended
-                | GraveyardLeaveBatch
                 | Discover
                 | Forage
                 | CollectEvidence
@@ -256,7 +254,6 @@ impl EventKind {
                 | Amass
                 | BecameMonstrous
                 | Expended
-                | GraveyardLeaveBatch
                 | Discover
                 | CollectEvidence
                 | ClassLevelGained

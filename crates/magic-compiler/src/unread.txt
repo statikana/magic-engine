@@ -81,12 +81,10 @@ CrewSaddleScope::saddle
 DamagePreventionSpec.choose_source
 DigSpec.choose_one_of_exiled
 DigSpec.destination_buckets
-DigSpec.keep_attacking
 DigSpec.keep_attacking_player
 DigSpec.keep_label
 DigSpec.keep_max_mana_value
 DigSpec.keep_max_mv_strict_lt
-DigSpec.until_filter
 EffectOp::airbend
 EffectOp::animate.choose_basic_land_type
 EffectOp::animate.choose_color
@@ -150,7 +148,6 @@ EffectOp::heal
 EffectOp::increaseSpeed
 EffectOp::learn
 EffectOp::meld
-EffectOp::move.as_enchantment_only
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
 EffectOp::move.library_choice_by
@@ -193,7 +190,6 @@ EventKind::evolved
 EventKind::exhaustActivated
 EventKind::facedDilemma
 EventKind::giftGiven
-EventKind::graveyardLeaveBatch
 EventKind::hauntedCreatureDies
 EventKind::phasedIn
 EventKind::playersFinishedVoting
@@ -283,9 +279,6 @@ PunisherSpec.may_first
 PunisherSpec.repeat_count
 PunisherSpec.track_done_kind
 PunisherSpec.track_not_done_kind
-RedirectMode::changeSingleTarget
-RedirectMode::chooseNewTargets
-RedirectTargetsSpec.mode
 ReflexiveTriggerSpec.object_filter
 RestrictionKind::cantBeCopied
 RestrictionKind::cantHaveCounters

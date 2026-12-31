@@ -644,6 +644,33 @@ fn wherever(state: &GameState, id: ObjectId, to: Zone, player: PlayerId) -> Move
     }
 }
 
+/// The cards from the top until `n` of them are like this, and those (CR 701.20b): the whole library if
+/// there are fewer.
+fn top_until(
+    state: &GameState,
+    player: PlayerId,
+    like: &magic_ir::ObjectFilter,
+    n: usize,
+    found: &mut Vec<ObjectId>,
+) -> Vec<ObjectId> {
+    let all = top_cards(state, player, usize::MAX);
+    let mut left = n;
+    let mut seen = Vec::new();
+    with_vm_eval(state, |ctx, _| {
+        for id in all {
+            if left == 0 {
+                break;
+            }
+            seen.push(id);
+            if matches_object_filter(state, id, like, ctx) {
+                found.push(id);
+                left -= 1;
+            }
+        }
+    });
+    seen
+}
+
 /// `player` may play it from exile for this long.
 fn may_play(
     state: &mut GameState,
@@ -681,7 +708,17 @@ pub(crate) fn exec_dig(
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
     let whose = resolve_target_players(state, step).into_iter();
-    let cards: Vec<ObjectId> = whose.flat_map(|p| top_cards(state, p, n)).collect();
+    let mut found = Vec::new();
+    let cards: Vec<ObjectId> = match spec.until_filter.as_deref() {
+        // "Until you reveal a land card": the compiler has no number for that, and says 999.
+        Some(f) => {
+            let n = if n == 999 { 1 } else { n };
+            whose
+                .flat_map(|p| top_until(state, p, f, n, &mut found))
+                .collect()
+        }
+        None => whose.flat_map(|p| top_cards(state, p, n)).collect(),
+    };
     if cards.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
@@ -693,7 +730,13 @@ pub(crate) fn exec_dig(
         }
     }
     if look_only {
-        let seen: Vec<_> = cards.into_iter().map(|id| (id, None)).collect();
+        // "Until you reveal a Shrine card. You may put that card ...": that one, not all of them.
+        let about = if spec.until_filter.is_some() {
+            found
+        } else {
+            cards
+        };
+        let seen: Vec<_> = about.into_iter().map(|id| (id, None)).collect();
         record_step_bindings(state, step.bind_as.as_deref(), &seen);
         return Ok(StepExecOutcome::Done);
     }
@@ -703,7 +746,11 @@ pub(crate) fn exec_dig(
         return Ok(StepExecOutcome::Done);
     }
     let whose = state.object(cards[0]).map_or(player, |o| o.owner);
-    let mut fit = cards.clone();
+    let mut fit = if spec.until_filter.is_some() {
+        found
+    } else {
+        cards.clone()
+    };
     if let Some(f) = spec.keep_filter.as_deref() {
         with_vm_eval(state, |ctx, _| {
             fit.retain(|&id| matches_object_filter(state, id, f, ctx));
@@ -755,6 +802,7 @@ pub(crate) fn exec_dig(
             append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
         }
     } else {
+        let mut attack = Vec::new();
         at_once(state, |state| {
             for id in kept {
                 let opts = MoveRawOptions {
@@ -762,6 +810,7 @@ pub(crate) fn exec_dig(
                     ..wherever(state, id, to, player)
                 };
                 let now = put(state, step, id, to, opts)?;
+                attack.extend(now.filter(|_| spec.keep_attacking));
                 if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
                     let cost = play.alternative_mana_cost.clone();
                     may_play(state, now, player, play.duration, cost);
@@ -769,6 +818,7 @@ pub(crate) fn exec_dig(
             }
             Ok(())
         })?;
+        super::zones_tokens::attack_too(state, player, &attack)?;
     }
     let random = spec.rest_random || spec.rest_order == Some(DigRestOrder::Random);
     if spec.rest_to_hand {

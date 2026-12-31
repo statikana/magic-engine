@@ -428,6 +428,7 @@ pub struct RareObjectState {
     pub mana_spent_count: u32,
     pub mana_spent_counts: [u32; 6],
     pub kicked_count: u16,
+    pub gift_to: Option<PlayerId>,
     pub chosen_color: Option<ColorMask>,
     pub chosen_subtype: Option<SubtypeId>,
     pub chosen_card_name: Option<String>,
@@ -500,6 +501,7 @@ impl RareObjectState {
             && self.paid_mana_colors.is_empty()
             && self.mana_spent_count == 0
             && self.kicked_count == 0
+            && self.gift_to.is_none()
             && self.chosen_color.is_none()
             && self.chosen_subtype.is_none()
             && self.chosen_card_name.is_none()
@@ -799,7 +801,8 @@ pub struct StackChoices {
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     pub fused: bool,
     pub cleaved: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub kicked_count: u16,
     pub alt_cast_kind: AltCastKind,
     pub additional_cost_paid: bool,
@@ -841,7 +844,7 @@ impl Default for StackChoices {
             divisions: SmallVec::new(),
             fused: false,
             cleaved: false,
-            gift_promised: false,
+            gift_to: None,
             kicked_count: 0,
             alt_cast_kind: AltCastKind::Normal,
             additional_cost_paid: false,
@@ -1417,7 +1420,8 @@ pub struct CastOption {
     pub alt_kind: AltCastKind,
     pub kicker_indices: SmallVec<[u16; 2]>,
     pub is_kicked: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub fused: bool,
     pub cleaved: bool,
     pub spree_required: bool,
@@ -1534,7 +1538,8 @@ pub struct CastingState {
     pub kicked_tags: SmallVec<[String; 2]>,
     pub fused: bool,
     pub cleaved: bool,
-    pub gift_promised: bool,
+    /// The opponent who was promised a gift for it (CR 702.174a).
+    pub gift_to: Option<PlayerId>,
     pub additional_cost_paid: bool,
     pub bargained: bool,
     pub target_spec_cursor: usize,
@@ -5485,7 +5490,7 @@ mod tests {
             kicked_tags: SmallVec::new(),
             fused: false,
             cleaved: false,
-            gift_promised: false,
+            gift_to: None,
             additional_cost_paid: false,
             bargained: false,
             target_spec_cursor: 0,

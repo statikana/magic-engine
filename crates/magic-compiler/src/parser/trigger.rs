@@ -7362,13 +7362,12 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         });
         if let Some(q_opt) = qual_opt {
             let cp = ctx.interner.checkpoint();
-            if let Some(obj) = parse_graveyard_leave_card_filter(q_opt, ctx) {
+            if let Some(mut obj) = parse_graveyard_leave_card_filter(q_opt, ctx) {
+                obj.owner = Some(RelativeControl::You);
                 return Some(make_trigger(
-                    EventKind::GraveyardLeaveBatch,
+                    EventKind::ZoneChange,
                     EventFilterBuilder {
-                        player: Some(PlayerFilter {
-                            relation: PlayerRelation::You,
-                        }),
+                        from: ZoneMask::GRAVEYARD,
                         object: Some(TriggerSubject::Filter {
                             filter: Box::new(obj),
                         }),
@@ -11889,7 +11888,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Discard
                 | EventKind::AttackedAndUnblocked
                 | EventKind::Sacrificed
-                | EventKind::GraveyardLeaveBatch
                 | EventKind::LoseLife
                 | EventKind::CoinFlipped
                 | EventKind::DieRolled
@@ -11913,7 +11911,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Scry
                 | EventKind::CommittedCrime
                 | EventKind::Sacrificed
-                | EventKind::GraveyardLeaveBatch
                 | EventKind::Discover
                 | EventKind::Forage
                 | EventKind::LoseLife

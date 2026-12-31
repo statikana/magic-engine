@@ -113,7 +113,7 @@ pub fn face_opts_for_game_object<'a>(
 ) -> FaceResolveOpts<'a> {
     let fused = rare.is_some_and(|r| r.fused) || stack_entry.is_some_and(|s| s.choices.fused);
     let cleaved = stack_entry.is_some_and(|s| s.choices.cleaved);
-    let gift_promised = stack_entry.is_some_and(|s| s.choices.gift_promised);
+    let gift_promised = stack_entry.is_some_and(|s| s.choices.gift_to.is_some());
     let prototyped_face = rare.and_then(|r| r.prototyped_face);
     let prototyped = obj.flags.contains(ObjectFlags::PROTOTYPED)
         || prototyped_face.is_some()

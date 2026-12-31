@@ -1132,8 +1132,6 @@ pub enum EffectOp {
         #[serde(default)]
         enters_tapped_and_attacking: bool,
         #[serde(default)]
-        as_enchantment_only: bool,
-        #[serde(default)]
         unearth: bool,
         #[serde(default)]
         with_counters: Option<(CounterId, u16)>,

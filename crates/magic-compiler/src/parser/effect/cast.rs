@@ -315,7 +315,6 @@ pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) 
         entered_transformed: false,
         entered_flipped: false,
         enters_tapped_and_attacking: false,
-        as_enchantment_only: false,
         unearth: false,
         with_counters: None,
         attached_to: None,

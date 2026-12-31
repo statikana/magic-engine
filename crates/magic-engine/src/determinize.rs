@@ -1022,7 +1022,7 @@ mod tests {
             kicked_tags: SmallVec::new(),
             fused: false,
             cleaved: false,
-            gift_promised: false,
+            gift_to: None,
             additional_cost_paid: false,
             bargained: false,
             target_spec_cursor: 0,

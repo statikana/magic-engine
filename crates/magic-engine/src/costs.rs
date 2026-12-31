@@ -589,7 +589,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         match ab {
             AbilityDef::Spell(sp) => {
                 if (!option.cleaved || face.cleaved_spell_spec.is_none())
-                    && (!option.gift_promised || face.gift_promised_spell_spec.is_none())
+                    && (option.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
                         match c {
@@ -760,7 +760,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             }
         }
     }
-    if option.gift_promised
+    if option.gift_to.is_some()
         && let Some(gift) = &face.gift_promised_spell_spec
     {
         for c in &gift.additional_costs {
@@ -7892,7 +7892,7 @@ mod tests {
             alt_kind: AltCastKind::Normal,
             kicker_indices: SmallVec::new(),
             is_kicked: false,
-            gift_promised: false,
+            gift_to: None,
             fused: false,
             cleaved: false,
             spree_required: false,

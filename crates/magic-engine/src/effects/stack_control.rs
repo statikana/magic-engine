@@ -3,7 +3,8 @@ use magic_ir::{
     DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp, EffectStep,
     GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
     PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
-    PunisherSpec, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone, ZoneMask,
+    PunisherSpec, RedirectMode, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
+    ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -14,6 +15,7 @@ use crate::events::{AtomicEventKind, emit_event};
 use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::Payment;
+use crate::stack::NewTargets;
 use crate::state::{
     ControlFlowFrame, DelayedSpellCopyGrant, DirtyMask, GameState, NONE_OBJECT_ID,
     PlayableFromExileState, StackEntryKind, TOKEN_CARD_DEF_ID,
@@ -149,23 +151,30 @@ pub(crate) fn exec_redirect_targets(
     step: &EffectStep,
     spec: &RedirectTargetsSpec,
 ) -> Result<StepExecOutcome, Stop> {
-    let targets = resolve_selector_targets(state, &step.subject);
-    let Some(sid) = targets
-        .into_iter()
-        .find_map(|t| resolve_stack_item_for_target(state, t))
-    else {
+    let Some(&sid) = stack_items(state, step).first() else {
         return Ok(StepExecOutcome::Done);
     };
-    if spec.force_target_self
-        && let Some(src) = vm_source(state)
-    {
-        let new_t = TargetRef::Object { id: src };
-        if let Some(se) = state.stack_entries_mut().iter_mut().find(|e| e.id == sid) {
-            se.targets.fill(new_t);
-            for vec_t in &mut se.choices.targets_by_spec {
-                vec_t.fill(new_t);
-            }
-        }
+    let who = resolve_step_actor(state, step);
+    let how = match (spec.force_target_self, vm_source(state), spec.mode) {
+        (true, Some(id), _) => NewTargets::This(TargetRef::Object { id }),
+        (true, None, _) => return Ok(StepExecOutcome::Done),
+        (false, _, RedirectMode::ChooseNewTargets) => NewTargets::OrTheSame,
+        (false, _, RedirectMode::ChangeSingleTarget) => NewTargets::Another,
+    };
+    let new = crate::stack::change_targets(state, sid, who, how)?;
+    let Some(entry) = state.stack_entries().iter().find(|e| e.id == sid) else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let by_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    let controller = entry.controller;
+    for target in new {
+        let now = AtomicEventKind::BecomesTarget {
+            target,
+            by_spell,
+            controller,
+            stack_item: Some(sid),
+        };
+        emit_event(state, now);
     }
     Ok(StepExecOutcome::Done)
 }

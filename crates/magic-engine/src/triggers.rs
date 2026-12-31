@@ -2425,16 +2425,6 @@ fn extract_matching_subevents(
                 });
             }
         }
-        EventKind::GraveyardLeaveBatch => {
-            if let AE::GraveyardLeaveBatch { owner, objects } = ev {
-                out.push(MatchedSubEvent {
-                    event_object: objects.first().copied(),
-                    event_player: Some(*owner),
-                    event_amount: Some(objects.len() as i32),
-                    ..Default::default()
-                });
-            }
-        }
         EventKind::Discover => {
             if let AE::Discover {
                 player,
@@ -3226,6 +3216,19 @@ fn matches_subject_object_filter(
             ..
         })
     );
+
+    // "Whenever a creature card leaves your graveyard": what it was there, wherever it is now.
+    let leaves_a_graveyard = matches!(
+        detail,
+        Some(EventDetail::ZoneChange { from, to: None, .. }) if *from == ZoneMask::GRAVEYARD
+    );
+    if leaves_a_graveyard && let Some(id) = sub.event_new_id.or(sub.event_object) {
+        let there = EvalContext {
+            zone_override: Some(Zone::Graveyard),
+            ..*ctx
+        };
+        return matches_object_filter(state, id, filter, &there);
+    }
 
     // ZoneChange special cases (`CR 603.6a` vs `CR 603.10a` vs `CR 603.6c`):
     if let Some(to_z) = sub.to_zone {

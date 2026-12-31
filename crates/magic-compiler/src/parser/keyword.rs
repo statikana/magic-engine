@@ -3821,6 +3821,7 @@ pub fn parse_keyword_line(
         // That's in what it stands for.
         kd.devour_filter = None;
         kd.devour_x = false;
+        kd.gift_kind = None;
         out.push(AbilityDef::Keyword(KeywordAbility {
             keyword: kd.with_mana_apart(),
             id,
