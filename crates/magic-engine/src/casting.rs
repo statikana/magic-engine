@@ -1568,7 +1568,8 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
             _ => {}
         }
     }
-    let bargained = opt.is_kicked && kicked_tags(state, spell, opt).iter().any(|t| is_bargain(t));
+    let tags = kicked_tags(state, spell, opt);
+    let bargained = opt.is_kicked && tags.iter().any(|t| is_bargain(t));
     if let Some(rare) = state.rare_or_default(spell) {
         rare.cast_from_zone = Some(opt.from_zone);
         rare.alt_cast_kind = opt.alt_kind;
@@ -1583,16 +1584,24 @@ fn becomes_the_spell(state: &mut GameState, spell: ObjectId, opt: &CastOption) {
         }
         // Said before anything is paid (CR 601.2b), so what it costs can depend on it.
         rare.bargained = bargained;
-        rare.kicked_count = if opt.is_kicked {
+        rare.kicked_count = if opt.is_kicked && counts_as_kicked(&tags) {
             opt.kicker_indices.len().max(1) as u16
         } else {
             0
         };
+        rare.kicked_tags = tags;
     }
 }
 
 fn is_bargain(tag: &str) -> bool {
     tag.eq_ignore_ascii_case("bargain")
+}
+
+/// Buyback and entwine are paid like a kicker, but don't kick the spell (CR 702.27a, 702.42a).
+fn counts_as_kicked(tags: &[String]) -> bool {
+    !tags
+        .iter()
+        .any(|t| t == crate::state::BUYBACK || t == crate::state::ENTWINE)
 }
 
 /// Which of its kickers those are ("if it was kicked with its {G} kicker").
@@ -2743,7 +2752,8 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     let paid = cost_lki.iter().chain(&discarded_lki).map(|l| l.object_id);
     let did = plan.map_or_else(Vec::new, |p| crate::did::by_paying(state, p));
     let became = crate::became::by_cost(state, paid.chain([cs.object]));
-    let kicked_count = if cs.is_kicked {
+    let is_kicked = cs.is_kicked && counts_as_kicked(&cs.kicked_tags);
+    let kicked_count = if is_kicked {
         cs.kicked_indices.len().max(1) as u16
     } else {
         0
@@ -2842,7 +2852,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                     targets: cs.targets.clone(),
                     mana_spent: cs.mana_spent_total,
                     colored_mana_spent: colored_spent,
-                    kicked: cs.is_kicked,
+                    kicked: is_kicked,
                     from_zone: cs.from_zone,
                 },
             );
@@ -4651,6 +4661,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             rare.alt_cast_kind = AltCastKind::Normal;
             rare.bargained = false;
             rare.additional_cost_paid = false;
+            rare.kicked_count = 0;
             rare.kicked_tags.clear();
         }
         if cs.from_zone == Zone::Exile

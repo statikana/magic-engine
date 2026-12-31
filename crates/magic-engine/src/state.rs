@@ -860,6 +860,10 @@ pub enum StackEntryKind {
     },
 }
 
+/// What `kicked_tags` says of a spell whose buyback or entwine cost was paid.
+pub const BUYBACK: &str = "buyback";
+pub const ENTWINE: &str = "entwine";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
     pub id: StackItemId,

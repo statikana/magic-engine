@@ -22,9 +22,7 @@ use crate::normalize::{NormalizedLine, normalize_face};
 /// When you add one to the engine or below, play it in `magic-cli/tests/cards_as_written.rs`.
 const NOT_PLAYED: &[&str] = &[
     "suspend",
-    "buyback",
     "start your engines!",
-    "entwine",
     "daybound",
     "nightbound",
     "ninjutsu",
@@ -592,6 +590,8 @@ const NOT_GIVEN: &[&str] = &[
     "replicate",
     "casualty",
     "conspire",
+    "buyback",
+    "entwine",
 ];
 
 /// Whether [`handed`] wrote this instead of a sentence.
@@ -874,6 +874,27 @@ fn cascade(spell: Ref) -> EffectStep {
         spec: Box::new(spec),
     };
     make_step(op, Selector::None, Span::default())
+}
+
+/// CR 702.42a: "You may choose all modes of this spell instead of just the number specified."
+pub(super) fn entwine(abilities: &mut [AbilityDef], ctx: &ParseCtx<'_>) {
+    let is_entwine = |a: &AbilityDef| match a {
+        AbilityDef::Keyword(k) => ctx.interner.keyword_name(k.keyword.keyword) == Some("entwine"),
+        _ => false,
+    };
+    if !abilities.iter().any(is_entwine) {
+        return;
+    }
+    for ability in abilities {
+        if let AbilityDef::Spell(spell) = ability
+            && let Some(modal) = &mut spell.modal
+        {
+            modal.conditional_choose_all = Some(Box::new(Condition::Kicked {
+                tag: Some("entwine".into()),
+                min_count: None,
+            }));
+        }
+    }
 }
 
 /// Points every span at the keyword: the sentence isn't in the card's text.

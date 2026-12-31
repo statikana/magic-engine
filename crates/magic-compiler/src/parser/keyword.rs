@@ -3217,8 +3217,9 @@ pub fn parse_keyword_line(
             }];
         }
 
-        // Kicker / Multikicker
-        if kw_name == "kicker" || kw_name == "multikicker" {
+        // Kicker / Multikicker, and what is paid the same way without being one.
+        let like_a_kicker = matches!(&*kw_name, "buyback" | "entwine");
+        if like_a_kicker || kw_name == "kicker" || kw_name == "multikicker" {
             let raw_k = kd
                 .cost
                 .as_ref()
@@ -3248,7 +3249,10 @@ pub fn parse_keyword_line(
                     failed = true;
                     break;
                 }
-                let tags = kicker_tags_for_entry(entry, &cp.defs);
+                let tags = match like_a_kicker {
+                    true => vec![kw_name.to_string()],
+                    false => kicker_tags_for_entry(entry, &cp.defs),
+                };
                 parsed_entries.push(magic_ir::KickerCostOption {
                     cost_defs: cp.defs,
                     tags,

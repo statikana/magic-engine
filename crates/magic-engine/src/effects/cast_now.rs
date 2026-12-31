@@ -123,12 +123,30 @@ fn ways(state: &mut GameState, now: &CastNow) -> Vec<CastOption> {
     ways
 }
 
+/// What's paid for on top, when that isn't a kicker.
+fn paid_like_a_kicker(face: &magic_ir::FaceDef, way: &CastOption) -> Option<&'static str> {
+    let tags = face.abilities.iter().flat_map(|a| match a {
+        magic_ir::AbilityDef::Keyword(k) => &k.keyword.kicker_costs[..],
+        _ => &[],
+    });
+    let mut tags = tags.filter(|_| way.is_kicked).flat_map(|k| &k.tags);
+    tags.find_map(|tag| match &**tag {
+        crate::state::BUYBACK => Some("with buyback"),
+        crate::state::ENTWINE => Some("entwined"),
+        "bargain" => Some("bargained"),
+        _ => None,
+    })
+}
+
 fn in_words(state: &GameState, card: ObjectId, way: &CastOption) -> String {
     let def = state.object(card).and_then(|o| state.db().get(o.card_def));
     let face = def.and_then(|d| d.faces.get(usize::from(way.face_idx)));
     let name = face.map_or("It", |f| f.name.as_str());
     match way.alt_kind {
-        _ if way.is_kicked => format!("{name}, kicked"),
+        _ if way.is_kicked => {
+            let paid = face.and_then(|f| paid_like_a_kicker(f, way));
+            format!("{name}, {}", paid.unwrap_or("kicked"))
+        }
         AltCastKind::Fuse => "Both halves".to_string(),
         AltCastKind::Normal
         | AltCastKind::AdventureHalf

@@ -20,9 +20,9 @@ use crate::id::{ObjectId, PlayerId, StackItemId};
 use crate::legality::resolve_activated_abilities;
 use crate::sba::check_sbas;
 use crate::state::{
-    AltCastKind, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, MergedComponent,
-    ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding, StackChoices,
-    StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
+    AltCastKind, BUYBACK, DirtyMask, EngineError, GameObject, GameState, LkiSnapshot,
+    MergedComponent, ObjectFlags, RareObjectState, ReplacementResumeHook, ResolutionBinding,
+    StackChoices, StackEntry, StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::targets::{
     TargetRevalidation, TargetSourceInfo, build_stack_entry_target_source_info,
@@ -645,13 +645,18 @@ fn finalize_resolved_stack_entry(
             } else {
                 // Instant / Sorcery / AdventureHalf / OmenHalf
                 let is_adventure = entry.choices.alt_cast_kind == AltCastKind::AdventureHalf;
+                // CR 702.27a
+                let bought_back = entry.choices.kicked_tags.iter().any(|t| t == BUYBACK);
                 let rebounds = entry.choices.from_zone == Zone::Hand
                     && !is_adventure
+                    && !bought_back
                     && crate::keywords::has_keyword(state, object, "rebound");
                 let dest = if is_adventure || entry.choices.exile_on_leave_stack || rebounds {
                     Zone::Exile
                 } else if entry.choices.alt_cast_kind == AltCastKind::OmenHalf {
                     Zone::Library
+                } else if bought_back {
+                    Zone::Hand
                 } else {
                     Zone::Graveyard
                 };
