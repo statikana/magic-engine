@@ -4,6 +4,7 @@
 mod cast;
 mod copied;
 mod distribute;
+mod each;
 mod exchange;
 mod for_a_while;
 mod milled;
@@ -1314,7 +1315,7 @@ fn split_clauses_quote_aware<'a>(text: &'a str, base_offset: u32) -> Vec<(&'a st
             if starts_with_word_ci(rest, "and") {
                 let after_and = rest[3..].trim_start();
                 let left = text[start..i].trim();
-                if should_split_on_and(left, after_and) {
+                if should_split_on_and(left, after_and) && !each::does_both(left, after_and) {
                     push_slice(&mut out, start, i);
                     i = i + ws + 3;
                     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -4596,9 +4597,10 @@ fn resolve_that_many_amount(state: &ParserState<'_>) -> Amount {
     for step in state.steps.iter().rev() {
         match &step.op {
             EffectOp::Discard { .. } => {
+                let they = state.is_each_loop.then_some(PlayerRef::EachLoopPlayer);
                 return Amount::CountedThisWay {
                     kind: CountedThisWayKind::DiscardedThisWay,
-                    whose: None,
+                    whose: they.map(Box::new),
                     of: None,
                     sharing: None,
                 };
@@ -5090,7 +5092,7 @@ fn parse_wave_amount_str(
                 "their life" | "their life total" => Some(if scope.is_each_loop_player() {
                     PlayerRef::EachLoopPlayer
                 } else {
-                    scope.last_player_ref().unwrap_or(PlayerRef::You)
+                    scope.last_player_ref()?
                 }),
                 "your life" | "your life total" => Some(PlayerRef::You),
                 _ => None,
@@ -7449,8 +7451,19 @@ fn parse_draw_clause(
             return true;
         }
     }
+    // Everybody as many as they had themselves (`each`), not as many as all of them.
+    if starts_with_word_ci(body, "that many") && each::all_did(&subj, state) {
+        return false;
+    }
     let amt = if eq_ci(body, "an additional card") || eq_ci(body, "another card") {
         Some(Amount::Const { n: 1 })
+    } else if let Some(less) = strip_prefix_word_ci(body, "that many cards minus") {
+        parse_amount_str(less, ctx, state).map(|less| Amount::Sum {
+            args: vec![
+                resolve_that_many_amount(state),
+                Amount::Negate { of: Box::new(less) },
+            ],
+        })
     } else if let Some(plus_s) = strip_prefix_word_ci(body, "that many cards plus")
         .or_else(|| strip_prefix_word_ci(body, "that many card plus"))
     {
@@ -7470,7 +7483,8 @@ fn parse_draw_clause(
         } else if eq_ci(amt_raw, "that many") {
             Some(resolve_that_many_amount(state))
         } else {
-            parse_amount_str(amt_raw, ctx, state)
+            let more = strip_suffix_word_ci(amt_raw, "additional");
+            parse_amount_str(more.unwrap_or(amt_raw), ctx, state)
         }
     };
     if let Some(amt) = amt {
@@ -7581,7 +7595,9 @@ fn parse_discard_clause(
                 }
             }
         }
+        let all = strip_suffix_word_ci(body, "all the cards in their hand");
         if eq_ci(body, "discard your hand")
+            || all.is_some_and(|verb| eq_ci(verb, "discards"))
             || eq_ci(body, "discards their hand")
             || eq_ci(body, "discard their hand")
         {
@@ -12466,49 +12482,8 @@ fn parse_shuffle_clause(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
-    if eq_ci(t, "shuffle your hand and graveyard into your library")
-        || eq_ci(t, "shuffle their hand and graveyard into their library")
-    {
-        let owner = if contains_word_ci(t, "your") {
-            Some(RelativeControl::You)
-        } else {
-            None
-        };
-        state.push_step(
-            make_step(
-                EffectOp::Move {
-                    from: None,
-                    to: Some(Zone::Library),
-                    select: SelectionMod::default(),
-                    tapped: false,
-                    under_your_control: false,
-                    topmost_only: false,
-                    may_shuffle: true,
-                    position: None,
-                    from_top: None,
-                    random_order: false,
-                    entered_transformed: false,
-                    entered_flipped: false,
-                    enters_tapped_and_attacking: false,
-                    unearth: false,
-                    with_counters: None,
-                    attached_to: None,
-                    condition: None,
-                    choose_at_random_from_exiled_with_self: false,
-                    leave_chosen_in_graveyard_rest_to_hand: false,
-                    split_exiled_cost_cards_to_bottom_and_battlefield: false,
-                },
-                Selector::All {
-                    filter: Box::new(ObjectFilter {
-                        zones: ZoneMask::HAND | ZoneMask::GRAVEYARD,
-                        owner,
-                        ..Default::default()
-                    }),
-                },
-                span,
-            ),
-            false,
-        );
+    if let Some(step) = each::whole_hand(&you_sel(), t, span) {
+        state.push_step(step, false);
         return true;
     }
     if eq_ci(t, "shuffle")
@@ -17576,7 +17551,18 @@ fn parse_player_predicate(
         return true;
     }
     let before = state.steps.len();
+    // "Target player mills cards equal to the number of cards in *their* hand".
+    let you = you_sel();
+    let theirs = contains_word_ci(pred, "their") || contains_word_ci(pred, "they");
+    if theirs && subj != you && actor != Some(PlayerRef::You) {
+        let one = matches!(subj, Selector::PlayerRef { .. } | Selector::Target { .. });
+        state.last_player = one.then(|| subj.clone());
+    }
     if !parse_what_a_player_does(subj, actor, pred, span, ctx, state) {
+        return false;
+    }
+    // "Each player gains control of all creatures *they* own" isn't about the event's player.
+    if players.is_some() && each::takes_them_for_one(pred, &state.steps[before..]) {
         return false;
     }
     let nobodys = |st: &EffectStep| {
@@ -18172,43 +18158,8 @@ fn parse_what_a_player_does(
         );
         return true;
     }
-    if eq_ci(pred, "shuffles their hand and graveyard into their library")
-        || eq_ci(pred, "shuffle their hand and graveyard into their library")
-    {
-        state.push_step(
-            make_step(
-                EffectOp::Move {
-                    from: None,
-                    to: Some(Zone::Library),
-                    select: SelectionMod::default(),
-                    tapped: false,
-                    under_your_control: false,
-                    topmost_only: false,
-                    may_shuffle: true,
-                    position: None,
-                    from_top: None,
-                    random_order: false,
-                    entered_transformed: false,
-                    entered_flipped: false,
-                    enters_tapped_and_attacking: false,
-                    unearth: false,
-                    with_counters: None,
-                    attached_to: None,
-                    condition: None,
-                    choose_at_random_from_exiled_with_self: false,
-                    leave_chosen_in_graveyard_rest_to_hand: false,
-                    split_exiled_cost_cards_to_bottom_and_battlefield: false,
-                },
-                Selector::All {
-                    filter: Box::new(ObjectFilter {
-                        zones: ZoneMask::HAND | ZoneMask::GRAVEYARD,
-                        ..Default::default()
-                    }),
-                },
-                span,
-            ),
-            false,
-        );
+    if let Some(step) = each::whole_hand(&subj, pred, span) {
+        state.push_step(step, false);
         return true;
     }
     if eq_ci(
@@ -22027,9 +21978,14 @@ fn parse_wave10_11_sentence(
             {
                 ref_to_selector(&of)
             } else {
-                state
-                    .it()
-                    .map(|r| ref_to_selector(&r))
+                let it = state.it();
+                let many = contains_word_ci(main_t, "those cards")
+                    || contains_word_ci(main_t, "them")
+                    || contains_word_ci(main_t, "they remain");
+                if many && it == Some(Ref::SelfObj) {
+                    return false;
+                }
+                it.map(|r| ref_to_selector(&r))
                     .unwrap_or_else(|| Selector::Binding {
                         name: "exiled".to_string(),
                     })
@@ -25839,7 +25795,21 @@ fn parse_clauses_into(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
-    parse_clauses_into_depth(text, base_offset, 0, ctx, state)
+    let mark = state.mark(ctx);
+    if parse_clauses_into_depth(text, base_offset, 0, ctx, state) {
+        return true;
+    }
+    state.rollback(mark, ctx);
+    let whole = Span {
+        start: base_offset,
+        end: base_offset + text.len() as u32,
+    };
+    let mark = state.mark(ctx);
+    let read = each::of_players(text, whole, ctx, state);
+    if !read {
+        state.rollback(mark, ctx);
+    }
+    read
 }
 
 fn parse_clauses_into_depth(
@@ -25927,7 +25897,7 @@ fn parse_clauses_into_depth(
             }
             let left = clause[..pos].trim();
             let right = clause[pos + 5..].trim();
-            if left.is_empty() || right.is_empty() {
+            if left.is_empty() || right.is_empty() || each::does_both(left, right) {
                 continue;
             }
             attempts += 1;
@@ -26061,6 +26031,7 @@ fn parse_effects_once(
     parse_sentences_into(&sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
+        each::their_own(&mut state.steps, &state.targets);
         super::put_right::put_right(&mut state.steps);
         names::tidy(&mut state.steps);
     }
@@ -26111,6 +26082,8 @@ fn parse_sentences_into(
     let sentences = said.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
+    let rounded = each::made_plain(sentences);
+    let sentences = rounded.as_deref().unwrap_or(sentences);
     let together = for_a_while::kept_together(sentences);
     let sentences = together.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
@@ -28515,6 +28488,7 @@ fn parse_spell_face_once(
     parse_sentences_into(&all_sentences, ctx, &mut state);
 
     if !state.steps.is_empty() {
+        each::their_own(&mut state.steps, &state.targets);
         super::put_right::put_right(&mut state.steps);
         names::tidy(&mut state.steps);
     }

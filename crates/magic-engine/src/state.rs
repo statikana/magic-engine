@@ -1993,6 +1993,8 @@ pub enum StepAcceptance {
 pub enum ControlFlowFrame {
     ForEachPlayer {
         players: Vec<PlayerId>,
+        /// The number of the step that said so.
+        began: u16,
         next_player_idx: usize,
         steps: Vec<EffectStep>,
         step_pc: usize,

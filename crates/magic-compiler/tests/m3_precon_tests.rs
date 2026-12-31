@@ -737,7 +737,7 @@ fn test_iter2_watchpoints_and_s1a() {
     let (go_def, _) = compile_supported(&game_over);
     assert_eq!(go_def.faces[0].abilities.len(), 2);
 
-    // 3. Fast Forward (honest StaticNotCompiled / Unparsed because OpponentsAttackedThisTurn is absent in locked magic-ir)
+    // 3. Fast Forward
     let fast_fwd = synth_card(
         "synth-fast-forward",
         "Synthetic Fast Forward",
@@ -745,9 +745,8 @@ fn test_iter2_watchpoints_and_s1a() {
         "Sorcery",
         "This spell costs {1} less to cast for each opponent you attacked this turn.\nGoad all creatures your opponents control.",
     );
-    let mut ff_int = Interner::new();
-    let ff_def = compile_card(&fast_fwd, &mut ff_int).expect("compile");
-    assert!(!ff_def.fully_supported);
+    let (ff_def, _) = compile_supported(&fast_fwd);
+    assert_eq!(ff_def.faces[0].abilities.len(), 2);
 }
 
 #[test]

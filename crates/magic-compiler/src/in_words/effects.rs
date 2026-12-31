@@ -869,6 +869,7 @@ impl Words<'_> {
                         (false, true) => "each opponent who didn't",
                     },
                     LoopPlayersKind::WithoutVotes => "each player without votes",
+                    LoopPlayersKind::Subject => "each of those players",
                     LoopPlayersKind::OpponentsVoted { alike: true } => {
                         "each opponent who voted as you did"
                     }

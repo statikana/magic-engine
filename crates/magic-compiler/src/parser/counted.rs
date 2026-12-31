@@ -200,8 +200,18 @@ fn opponents_who(
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
-    let who = says(tokens, "opponent(s) who")?;
-    let rest = &tokens[who..];
+    let n = says(tokens, "opponent(s) who")?;
+    let (like, used) = who(&tokens[n..], ctx, scope)?;
+    let like = Box::new(like);
+    Some((Amount::OpponentsLike { like }, n + used))
+}
+
+/// "[Who] controls more lands than you", of `EachLoopPlayer`.
+pub(super) fn who(
+    rest: &[Token<'_>],
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(Condition, usize)> {
     let they = PlayerRef::EachLoopPlayer;
     let (like, n) = if let Some(n) = says(rest, "lost life this turn") {
         (Condition::PlayerLostLifeThisTurn { player: they }, n)
@@ -226,8 +236,7 @@ fn opponents_who(
         let (left, right) = (Box::new(left), Box::new(right));
         (Condition::Compare { left, op, right }, n)
     };
-    let like = Box::new(like);
-    Some((Amount::OpponentsLike { like }, who + n))
+    Some((like, n))
 }
 
 /// "Has less life than you", "drew two or more cards this turn", "controls a creature".
@@ -263,7 +272,7 @@ fn compared(
         let one = Amount::Const { n: 1 };
         return Some((Amount::Count { of: theirs }, Ge, one, end));
     }
-    let n = says(rest, "has|have|drew")?;
+    let n = says(rest, "has|have|drew|with")?;
     let many = Amount::Const {
         n: parse_small_number(rest.get(n)?.raw)?,
     };
@@ -274,7 +283,7 @@ fn compared(
         players: None,
     };
     let any = [
-        ("has|have", "or more poison counters", poison, Ge),
+        ("has|have|with", "or more poison counters", poison, Ge),
         ("has|have", "or fewer cards in hand", hand(of()), Le),
         (
             "drew",
@@ -445,6 +454,21 @@ fn different_among(
     let n = says(tokens, "differently named")?;
     let (of, used) = things(&tokens[n..], ctx, scope)?;
     Some((Amount::DistinctNamesCount { of }, n + used))
+}
+
+/// "The life they lost this turn".
+pub(super) fn life_lost(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    let the = says(tokens, "the life").or_else(|| says(tokens, "the amount of life"))?;
+    let rest = &tokens[the..];
+    let (player, n) = match says(rest, "you|you've lost this turn") {
+        Some(n) => (PlayerRef::You, n),
+        None => {
+            let they = says(rest, "they|they've lost this turn");
+            let n = they.or_else(|| says(rest, "that player lost this turn"))?;
+            (scope.last_player_ref()?, n)
+        }
+    };
+    Some((Amount::LifeLostThisTurn { player }, the + n))
 }
 
 /// "Basic land type(s) among lands they control", "card(s) they've drawn this turn".

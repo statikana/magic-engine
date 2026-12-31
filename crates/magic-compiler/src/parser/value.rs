@@ -775,6 +775,10 @@ fn parse_amount_term(
         return Some((Amount::OpponentsLifeLostThisTurn, cur.pos()));
     }
 
+    if let Some((amt, used)) = super::counted::life_lost(cur.remaining(), scope) {
+        return Some((amt, cur.pos() + used));
+    }
+
     // "the number of ..." / "for each ..."
     if cur.eat_words(&["the", "number", "of"]) {
         let cp = ctx.interner.checkpoint();
@@ -1252,7 +1256,9 @@ fn parse_cards_in_zone(
         ));
     }
     let rem = cur.remaining();
-    let (player, after_p_pos) = if let Some((p, used)) = parse_player_ref(rem, scope) {
+    let (player, after_p_pos) = if rem.first().is_some_and(|t| t.eq_ci("their")) {
+        (scope.last_player_ref()?, cur.pos() + 1)
+    } else if let Some((p, used)) = parse_player_ref(rem, scope) {
         let mut c2 = TokenCursor::new(&rem[used..]);
         if !c2.eat_possessive_s() {
             return None;

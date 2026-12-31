@@ -239,6 +239,7 @@ pub(crate) fn exec_for_each_player_loop(
         LoopPlayersKind::EachPlayer
         | LoopPlayersKind::EachOpponent
         | LoopPlayersKind::WithoutVotes
+        | LoopPlayersKind::Subject
         | LoopPlayersKind::WhoDid { .. }
         | LoopPlayersKind::EachOtherPlayer => state.active_player(),
         _ => ctrl,
@@ -278,6 +279,11 @@ pub(crate) fn exec_for_each_player_loop(
             let none = |p: &PlayerId| ctx.done.votes(i32::from(p.0)) == 0;
             ordered_alive.into_iter().filter(none).collect()
         }),
+        LoopPlayersKind::Subject => {
+            let those = super::vm::resolve_target_players(state, step);
+            ordered_alive.retain(|p| those.contains(p));
+            ordered_alive
+        }
         LoopPlayersKind::OpponentsVoted { alike } => super::votes::opponents(state, ctrl, alike),
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent => {
             let opps: Vec<PlayerId> = ordered_alive
@@ -370,6 +376,7 @@ fn run_player_loop(
         }
         vm.each_loop_player = Some(first);
         vm.subframes.push(ControlFlowFrame::ForEachPlayer {
+            began: vm.step,
             players,
             next_player_idx: 0,
             steps: steps.to_vec(),

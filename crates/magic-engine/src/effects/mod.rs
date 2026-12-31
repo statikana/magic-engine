@@ -290,6 +290,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         next_player_idx,
                         steps,
                         step_pc,
+                        ..
                     } => {
                         if *next_player_idx >= players.len() {
                             SubAction::PopAndAdvanceParent

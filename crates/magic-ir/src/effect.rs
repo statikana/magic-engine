@@ -676,6 +676,15 @@ pub enum ExileUntilHitAction {
 /// After the name of a `TurnOver`: every card that was turned over, not only what it went on for.
 pub const ALL_TURNED: char = '*';
 
+/// After the name in a step of a `ForEachPlayerLoop`: what it was for each of the players, all of it
+/// together. The bare name is what it was for the last of them.
+pub const ALL_PLAYERS: char = '+';
+
+/// The name a step gave, without one of those.
+pub fn given_name(name: &str) -> &str {
+    name.trim_end_matches([ALL_TURNED, ALL_PLAYERS])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LeftTo {
@@ -988,6 +997,8 @@ pub enum LoopPlayersKind {
     },
     /// "Each player who received no votes".
     WithoutVotes,
+    /// "Any number of target players each mill half their library": the subject of the step.
+    Subject,
     /// "Each opponent who didn't": did, or didn't, what everybody was just told to do.
     WhoDid {
         did: bool,

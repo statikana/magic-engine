@@ -5757,10 +5757,18 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             })
         }
         Condition::VoteWon { n, or_tied } => child_ctx.done.vote_won(i32::from(*n), *or_tied),
-        Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
-            let was = d.was.as_ref();
-            d.to == Some(Zone::Graveyard) && was.is_some_and(|w| w.last_zone == Zone::Battlefield)
-        }),
+        Condition::DiedThisWay { of } => {
+            let one = of.as_ref().map(|r| {
+                let was = resolve_ref_lki(state, r, true, &child_ctx);
+                was.map(|w| w.object_id)
+            });
+            child_ctx.done.all.iter().any(|d| {
+                let was = d.was.as_ref();
+                let that = |w: &Arc<LkiSnapshot>| one.is_none_or(|id| id == Some(w.object_id));
+                d.to == Some(Zone::Graveyard)
+                    && was.is_some_and(|w| w.last_zone == Zone::Battlefield && that(w))
+            })
+        }
         Condition::NotPutOntoBattlefieldByThisAbility
         | Condition::DidntPutOntoBattlefieldThisWay => child_ctx.done.any(What::LeftWhereItWas),
         Condition::PlayerDidntDiscardNonlandThisWay => {

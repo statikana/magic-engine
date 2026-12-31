@@ -691,6 +691,9 @@ impl Words<'_> {
     }
 
     pub(super) fn it(&self, name: &str) -> String {
+        if let Some(one) = name.strip_suffix(magic_ir::ALL_PLAYERS) {
+            return format!("all of {}", self.it(one));
+        }
         let bound = self.bound.borrow();
         match bound.iter().rev().find(|(n, _)| n == name) {
             Some((_, what)) => format!("it⟨{what}⟩"),

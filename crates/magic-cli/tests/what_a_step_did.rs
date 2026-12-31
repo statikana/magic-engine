@@ -255,3 +255,28 @@ fn counters_for_players_keep_their_kind() {
         assert_eq!((me.poison, me.experience), have, "{kind}");
     }
 }
+
+/// "If that creature dies this way": it, and not anything else that did.
+#[test]
+fn if_that_one_died() {
+    let text = "Destroy target creature. If that creature dies this way, its controller creates two tokens that \
+                are copies of that creature, except their power is half that creature's power and their toughness \
+                is half that creature's toughness. Round up each time.";
+    for (keywords, tokens) in [("", 2), ("Indestructible", 0)] {
+        let mut big = creature("t_big", "Test Big", "5", keywords);
+        big.toughness = Some("3".into());
+        let half = card("t_half", "Test Half", "{0}", "Sorcery", text);
+        let mut t = Table::new(&[half, big], &[&["t_half"], &["t_big"]]);
+        t.main(2);
+        t.play(THEM, "t_big", vec![]);
+        t.main(3);
+        let it = t.on_table(THEM, "t_big").unwrap();
+        t.play(ME, "t_half", vec![object(it)]);
+        let theirs = t.all(THEM, "t_big");
+        let sizes: Vec<_> = theirs.iter().map(|&id| t.size(id)).collect();
+        match tokens {
+            0 => assert_eq!(sizes, [(5, 3)]),
+            _ => assert_eq!(sizes, [(3, 2), (3, 2)]),
+        }
+    }
+}
