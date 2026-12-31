@@ -520,6 +520,7 @@ fn op_is_fast_path_safe(layer: Layer, op: &LayerOpKind<'_>) -> bool {
             | LayerMod::AddTypes { .. }
             | LayerMod::SetTypes { .. }
             | LayerMod::RemoveTypes { .. }
+            | LayerMod::AddSupertypes { .. }
             | LayerMod::SetSubtypes { .. }
             | LayerMod::AllCreatureTypes
             | LayerMod::AddChosenSubtype
@@ -556,7 +557,9 @@ fn writes_for_effect(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
         Some(LayerOpKind::Mod(m)) => match m {
             LayerMod::SetController { .. } => BoardFieldsMask::CONTROLLER,
             LayerMod::SetName { .. } => BoardFieldsMask::NAME,
-            LayerMod::AllCreatureTypes => BoardFieldsMask::TYPES_SUBTYPES,
+            LayerMod::AllCreatureTypes | LayerMod::AddSupertypes { .. } => {
+                BoardFieldsMask::TYPES_SUBTYPES
+            }
             LayerMod::AddTypes { .. }
             | LayerMod::SetTypes { .. }
             | LayerMod::RemoveTypes { .. }
@@ -658,6 +661,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::DealtDamageByAttachedThisTurn
         | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn
+        | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::NotYetChosenInStep => BoardFieldsMask::empty(),
 
         ObjectPredicate::OwnerRef { player } => reads_for_player_ref(player),
@@ -760,6 +764,8 @@ fn reads_for_filter(filter: &ObjectFilter) -> BoardFieldsMask {
     if !filter.types_any.is_empty()
         || !filter.types_all.is_empty()
         || !filter.types_none.is_empty()
+        || !filter.supertypes_any.is_empty()
+        || !filter.supertypes_none.is_empty()
         || !filter.subtypes_any.is_empty()
         || !filter.subtypes_all.is_empty()
         || !filter.subtypes_none.is_empty()
@@ -868,6 +874,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::PlayerCounterDifference { player: of, .. }
         | Amount::DungeonsCompleted { player: of }
         | Amount::PlayerSpeed { player: of }
+        | Amount::RingTempted { player: of }
         | Amount::FractionalLifeLoss { player: of, .. }
         | Amount::DamageDealtToSelfByPlayerThisTurn { player: of } => reads_for_player_ref(of),
 
@@ -1000,12 +1007,6 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         }
         Amount::SameNameInGraveyardAsSpell => BoardFieldsMask::NAME,
         Amount::TargetPower => BoardFieldsMask::PT,
-        Amount::RingBearerPower { player } => {
-            BoardFieldsMask::PT
-                | player
-                    .as_ref()
-                    .map_or(BoardFieldsMask::empty(), reads_for_player_ref)
-        }
         Amount::SpellsCastThisTurnCount { filter, .. } => filter
             .as_deref()
             .map_or(BoardFieldsMask::empty(), reads_for_filter),
@@ -1026,8 +1027,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
-        | Amount::LastRollResult
-        | Amount::CoinHeadsCount
+        | Amount::Rolled { .. }
         | Amount::DevouredCount { .. }
         | Amount::OpponentCount
         | Amount::ExcessDamage
@@ -1215,7 +1215,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::IsImpending
         | Condition::IsDay
         | Condition::IsNight
-        | Condition::HasCompletedDungeon
+        | Condition::HasCompletedDungeon { .. }
         | Condition::HasInitiative
         | Condition::HasCitysBlessing
         | Condition::HasMaxSpeed
@@ -1270,7 +1270,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::DiedThisWay { .. }
         | Condition::NoSpellCastFromHandThisTurn
         | Condition::NoSpellCastThisTurn
-        | Condition::ChoseOtherRingBearer
         | Condition::PaidNamedAltCost { .. }
         | Condition::AltCostPaid { .. }
         | Condition::AdditionalCostPaid { .. }
@@ -1326,7 +1325,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::TargetHasFewerCountersThan { .. }
         | Condition::SpellCastFromZone { .. }
         | Condition::DidRevealThisWay
-        | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::WonClashThisWay
         | Condition::DidntPutOntoBattlefieldThisWay
         | Condition::CastTriggerCreatureSpell
@@ -1442,6 +1440,7 @@ fn reads_of_the_board(item: &LayerEffectItem<'_>) -> BoardFieldsMask {
                 LayerMod::SetName { .. }
                 | LayerMod::SetTypes { .. }
                 | LayerMod::RemoveTypes { .. }
+                | LayerMod::AddSupertypes { .. }
                 | LayerMod::SetColors { .. }
                 | LayerMod::AddColors { .. }
                 | LayerMod::SetChosenColor
@@ -1643,6 +1642,10 @@ fn effect_signature(
                     v.push((tid, is_land_bit, sts));
                 }
                 SignaturePayload::Types(v)
+            }
+            LayerMod::AddSupertypes { supertypes } => {
+                let v = targets.iter().map(|&tid| (tid, supertypes.bits()));
+                SignaturePayload::Colors(v.collect())
             }
             LayerMod::SetColors { colors } | LayerMod::AddColors { colors } => {
                 let mut v = SmallVec::new();
@@ -2066,6 +2069,16 @@ pub fn apply_layer_effect<'a>(
                         perm.eval.name_override = Some(name.clone());
                         perm.push_note(collect_notes, || {
                             format!("Layer 3: {label} set name to {name}")
+                        });
+                    }
+                }
+            }
+            LayerMod::AddSupertypes { supertypes } => {
+                for tid in targets {
+                    if let Some(perm) = board.perm_mut(tid) {
+                        perm.eval.supertypes |= *supertypes;
+                        perm.push_note(collect_notes, || {
+                            format!("Layer 4: {label} added supertypes")
                         });
                     }
                 }

@@ -19,8 +19,9 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
-    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags, RareObjectState,
-    TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
+    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
+    PlayableFromExileState, RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup,
+    UntilSourceLeavesReturn,
 };
 use crate::triggers::apnap_player_order;
 use crate::zones::{
@@ -108,6 +109,9 @@ fn after_move(state: &mut GameState, step: &EffectStep, what: What, raw: &MoveRa
                 }
             }
             state.mark_dirty(DirtyMask::EXILE);
+            if matches!(op, EffectOp::Airbend) {
+                cast_for_two(state, id);
+            }
             if let EffectOp::Exile {
                 exile_with_counters: Some((counter, n)),
                 ..
@@ -167,7 +171,7 @@ fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &Move
     };
     let ctrl = vm_controller(state);
     if *unearth && let Some(o) = state.object_mut(id) {
-        o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
+        o.flags.insert(ObjectFlags::EXILED_IF_IT_LEAVES);
     }
     if let Some((counter, n)) = *with_counters {
         crate::events::put_counters(state, id, counter, u32::from(n), Some(ctrl));
@@ -604,6 +608,29 @@ fn how_many<'a>(step: &EffectStep, select: &'a SelectionMod) -> Cow<'a, Selectio
         }
     }
     select
+}
+
+/// CR 701.65a: for as long as it's exiled, its owner may cast it for {2}.
+fn cast_for_two(state: &mut GameState, id: ObjectId) {
+    let turn = state.turn_number();
+    let Some(player) = state.object(id).map(|o| o.owner) else {
+        return;
+    };
+    if let Some(r) = state.rare_or_default(id) {
+        let may = PlayableFromExileState {
+            player,
+            expires_turn: None,
+            until: None,
+            one_of: None,
+            cast_with_mana_cost: Some(magic_ir::ManaCost::parse("{2}")),
+            spells_only: true,
+            for_life: false,
+            after_turn: None,
+            any_mana: false,
+            exile_after: false,
+        };
+        r.let_play(may, turn);
+    }
 }
 
 /// What to exile. Everyone chooses their own, before any of it goes.
@@ -1433,6 +1460,12 @@ pub(crate) fn exec_create_emblem(
     abilities: &[String],
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
+    let oid = emblem(state, ctrl, abilities);
+    append_step_binding(state, step.bind_as.as_deref(), oid, None);
+    Ok(StepExecOutcome::Done)
+}
+
+pub(crate) fn emblem(state: &mut GameState, ctrl: PlayerId, abilities: &[String]) -> ObjectId {
     let ts = state.allocate_timestamp();
     let spec = TokenSpec {
         name: "Emblem".into(),
@@ -1466,8 +1499,7 @@ pub(crate) fn exec_create_emblem(
         p.command.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    append_step_binding(state, step.bind_as.as_deref(), oid, None);
-    Ok(StepExecOutcome::Done)
+    oid
 }
 
 /// "Each player sacrifices a creature": they all choose, and then it all goes at once (CR 101.4).

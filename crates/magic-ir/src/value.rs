@@ -74,6 +74,24 @@ pub enum PlayerCounterScope {
     DefendingPlayer,
 }
 
+/// What's asked of dice that were rolled, or of coins that were flipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RollOutcome {
+    Total,
+    /// From here on: how many of them.
+    Between {
+        min: i32,
+        max: i32,
+    },
+    Even,
+    Odd,
+    Different,
+    /// Or heads.
+    Won,
+    Lost,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CountedThisWayKind {
@@ -261,8 +279,10 @@ pub enum Amount {
         zone: Zone,
         whose: ZoneScopeWhose,
     },
-    LastRollResult,
-    CoinHeadsCount,
+    /// Of the dice or the coins of the last step that rolled or flipped any.
+    Rolled {
+        outcome: RollOutcome,
+    },
     /// How many of these it devoured.
     DevouredCount {
         #[serde(default)]
@@ -453,9 +473,9 @@ pub enum Amount {
         player: PlayerRef,
     },
     PlayersLostLifeThisTurnCount,
-    RingBearerPower {
-        #[serde(default)]
-        player: Option<PlayerRef>,
+    /// How many times the Ring has tempted them this game.
+    RingTempted {
+        player: PlayerRef,
     },
     SacrificedPermsThisTurn,
     GreatestOpponentCardsDrawnThisTurn,
@@ -588,7 +608,11 @@ pub enum Condition {
     IsImpending,
     IsDay,
     IsNight,
-    HasCompletedDungeon,
+    /// Any dungeon, or the one with this name.
+    HasCompletedDungeon {
+        #[serde(default)]
+        named: Option<String>,
+    },
     HasInitiative,
     HasCitysBlessing,
     HasMaxSpeed,
@@ -820,7 +844,6 @@ pub enum Condition {
     /// By you, from your hand.
     NoSpellCastFromHandThisTurn,
     NoSpellCastThisTurn,
-    ChoseOtherRingBearer,
     EnteredUnderYourControlThisTurn {
         filter: Box<ObjectFilter>,
         #[serde(default)]
@@ -1023,9 +1046,6 @@ pub enum Condition {
         zone: Zone,
     },
     DidRevealThisWay,
-    RingBearerAndTemptedAtLeast {
-        min: u8,
-    },
     WonClashThisWay,
     DidntPutOntoBattlefieldThisWay,
     CastTriggerCreatureSpell,

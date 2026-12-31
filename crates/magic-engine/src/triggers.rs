@@ -458,6 +458,7 @@ struct MatchedSubEvent {
     saga_is_final: bool,
     clash_won: bool,
     blocker_attacker: Option<ObjectId>,
+    crewed: Option<ObjectId>,
     attack_count: usize,
     event_phase: Option<GamePhase>,
 }
@@ -505,6 +506,7 @@ impl Default for MatchedSubEvent {
             saga_is_final: false,
             clash_won: false,
             blocker_attacker: None,
+            crewed: None,
             attack_count: 0,
             event_phase: None,
         }
@@ -749,6 +751,10 @@ fn occurrences(
         if by_a_creature {
             // "Destroy that creature": the other one.
             s.event_object = s.blocker_attacker;
+        }
+        // "Whenever this creature crews a Vehicle, that Vehicle ...".
+        if s.crewed.is_some() {
+            s.event_object = s.crewed;
         }
         out.push(s);
     }
@@ -2242,11 +2248,12 @@ fn extract_matching_subevents(
             if let AE::CrewedVehicle {
                 player,
                 creature,
-                vehicle: _,
+                vehicle,
             } = ev
             {
                 out.push(MatchedSubEvent {
                     event_object: Some(*creature),
+                    crewed: Some(*vehicle),
                     event_player: Some(*player),
                     ..Default::default()
                 });
@@ -2271,11 +2278,12 @@ fn extract_matching_subevents(
             if let AE::SaddledMount {
                 player,
                 creature,
-                mount: _,
+                mount,
             } = ev
             {
                 out.push(MatchedSubEvent {
                     event_object: Some(*creature),
+                    crewed: Some(*mount),
                     event_player: Some(*player),
                     ..Default::default()
                 });
@@ -2539,7 +2547,10 @@ fn extract_matching_subevents(
             }
         }
         EventKind::DungeonRoomEntered => {
-            if let AE::DungeonRoomEntered { player, room_index } = ev {
+            if let AE::DungeonRoomEntered {
+                player, room_index, ..
+            } = ev
+            {
                 out.push(MatchedSubEvent {
                     event_player: Some(*player),
                     event_amount: Some(i32::from(*room_index)),
@@ -2548,7 +2559,7 @@ fn extract_matching_subevents(
             }
         }
         EventKind::DungeonCompleted => {
-            if let AE::DungeonCompleted { player } = ev {
+            if let AE::DungeonCompleted { player, .. } = ev {
                 out.push(MatchedSubEvent {
                     event_player: Some(*player),
                     ..Default::default()
@@ -3152,6 +3163,11 @@ fn is_first_time(
         (Some(TriggerSubject::SelfObj), AE::AttackDeclared { .. }, Some(it)) => {
             let attacks = turn.creatures_attacked_this_turn.iter();
             attacks.filter(|(_, o)| *o == it).count() == 1
+        }
+        (_, AE::BecomesCrewed { .. } | AE::BecomesSaddled { .. }, Some(it)) => {
+            let all = state.rare_turn_state().map(|r| r.became_crewed.as_slice());
+            let all = all.unwrap_or_default().iter();
+            all.filter(|o| **o == it).count() == 1
         }
         // "One or more land cards": `record_pending_trigger` knows whether it was one of those.
         (Some(TriggerSubject::Filter { .. }), ..) => true,
@@ -4099,7 +4115,7 @@ fn matches_event_detail(
             {
                 return false;
             }
-            if *won_coin_flip && !sub.won_coin_flip {
+            if won_coin_flip.is_some_and(|won| won != sub.won_coin_flip) {
                 return false;
             }
             true
@@ -4113,7 +4129,11 @@ fn matches_event_detail(
             day_night_direction,
             final_chapter,
             won,
+            room,
         } => {
+            if room.is_some_and(|n| sub.event_amount != Some(i32::from(n))) {
+                return false;
+            }
             if let Some(req_st) = amass_subtype
                 && sub.amass_subtype != Some(*req_st)
             {

@@ -190,13 +190,15 @@ bitflags! {
         const FORETOLD               = 1 << 20;
         const BLITZED                = 1 << 21;
         const DASHED                 = 1 << 22;
-        const UNEARTH_LEAVE_EXILE    = 1 << 23;
+        /// "If it would leave the battlefield, exile it instead of putting it anywhere else."
+        const EXILED_IF_IT_LEAVES    = 1 << 23;
         const IS_SUSPENDED           = 1 << 24;
         const CAST_VIA_SUSPEND       = 1 << 25;
         const WAS_CAST               = 1 << 26;
         const HARNESSED              = 1 << 27;
         const IS_EMBLEM              = 1 << 28;
-        const IS_DUNGEON             = 1 << 29;
+        /// CR 701.54a: of whoever controls it.
+        const RING_BEARER            = 1 << 29;
         const ENTERED_THIS_TURN      = 1 << 30;
         /// It was dealt some.
         const DEALT_DAMAGE_THIS_TURN = 1 << 31;
@@ -1909,8 +1911,24 @@ pub struct TimedCopiableBackup {
     pub expires_on_player: Option<PlayerId>,
 }
 
+/// "Target creature blocks this creature this turn if able", or can't block it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldToBlock {
+    pub blocker: ObjectId,
+    pub attacker: ObjectId,
+    pub must: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RareTurnState {
+    #[serde(default)]
+    pub told_to_block: Vec<ToldToBlock>,
+    /// Which creature crewed or saddled what.
+    #[serde(default)]
+    pub crewed_this_turn: Vec<(ObjectId, ObjectId)>,
+    /// Once for every time it became crewed or saddled.
+    #[serde(default)]
+    pub became_crewed: Vec<ObjectId>,
     pub extra_turn_queue: Vec<PlayerId>,
     pub skip_next_combat_phases: Vec<(PlayerId, u8)>,
     pub skip_next_turns: Vec<(PlayerId, u8)>,
@@ -1936,6 +1954,9 @@ impl RareTurnState {
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
             && self.shielded_now.is_empty()
+            && self.told_to_block.is_empty()
+            && self.crewed_this_turn.is_empty()
+            && self.became_crewed.is_empty()
     }
 }
 
@@ -2117,6 +2138,16 @@ pub struct PlayerState {
     pub energy: u16,
     pub experience: u16,
     pub rad: u16,
+    /// How many times the Ring has tempted them (CR 701.54c).
+    pub ring_tempted: u8,
+    /// From 1 to 4, or 0 for none (CR 702.179).
+    pub speed: u8,
+    pub sped_up_this_turn: bool,
+    /// Where they are in the dungeon they own.
+    pub room: u8,
+    /// A bit for each of `magic_ir::dungeon::DUNGEONS`.
+    pub dungeons_completed: u8,
+    pub ventured_this_turn: bool,
     pub library: Vec<ObjectId>,
     pub hand: Vec<ObjectId>,
     pub battlefield: Vec<ObjectId>,
@@ -2145,12 +2176,12 @@ pub struct PlayerState {
     pub cards_drawn_this_turn: u32,
     pub cards_discarded_this_turn: u32,
     pub spells_cast_this_turn: u32,
-    pub noncreature_spells_cast_this_turn: u32,
+    pub noncreature_spells_cast_this_turn: u16,
     pub creatures_died_this_turn: u32,
-    pub nontoken_creatures_died_this_turn: u32,
-    pub permanents_left_bf_this_turn: u32,
+    pub nontoken_creatures_died_this_turn: u16,
+    pub permanents_left_bf_this_turn: u16,
     pub committed_crime_this_turn: bool,
-    pub descended_this_turn: u32,
+    pub descended_this_turn: u8,
     pub mana_expended_this_turn: u32,
     pub damage_dealt_to_this_turn: u32,
     pub targeted_by_this_turn: SmallVec<[PlayerId; 4]>,
@@ -2170,6 +2201,12 @@ impl PlayerState {
             energy: 0,
             experience: 0,
             rad: 0,
+            ring_tempted: 0,
+            speed: 0,
+            sped_up_this_turn: false,
+            room: 0,
+            dungeons_completed: 0,
+            ventured_this_turn: false,
             library: Vec::with_capacity(100),
             hand: Vec::with_capacity(10),
             battlefield: Vec::with_capacity(24),
@@ -2296,6 +2333,8 @@ impl PlayerState {
         self.nontoken_creatures_died_this_turn = 0;
         self.permanents_left_bf_this_turn = 0;
         self.committed_crime_this_turn = false;
+        self.sped_up_this_turn = false;
+        self.ventured_this_turn = false;
         self.descended_this_turn = 0;
         self.mana_expended_this_turn = 0;
         self.damage_dealt_to_this_turn = 0;

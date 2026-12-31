@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use magic_ir::{
     AbilityDef, COUNTER_RULES, CardDef, FACE_DOWN_WARD, HANDED_RULES, KeywordId, LayerMod,
-    NAMED_TOKENS, Quoted, StaticBody, UnsupportedReason,
+    NAMED_TOKENS, Quoted, StaticBody, THE_RING, UnsupportedReason,
 };
 use serde_json::Value;
 
@@ -20,6 +20,8 @@ use crate::intern::Interner;
 use crate::parser::card::{compile_quoted, unsupported_ability};
 use crate::parser::shorthand::{Handed, handed, is_a_name};
 use crate::parts;
+use magic_ir::EventDetail;
+use magic_ir::dungeon::{DUNGEONS, Dungeon, Room};
 
 /// What the card language can say and the engine never looks at. `tests/engine_reads_all.rs` finds
 /// these in the engine's source and keeps the list true.
@@ -30,9 +32,11 @@ static UNREAD: LazyLock<BTreeSet<&str>> =
 /// nobody can carry out.
 pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quoted {
     let mut table = std::collections::BTreeMap::new();
-    let mut emblems: Vec<CardDef> = Vec::new();
+    let mut emblems: Vec<CardDef> = vec![emblem_card(THE_RING, interner)];
+    let mut into_dungeons = false;
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
-    for text in named.chain(&HANDED_RULES).chain([&FACE_DOWN_WARD]) {
+    let all = named.chain(&HANDED_RULES).chain(&magic_ir::JACE);
+    for text in all.chain([&FACE_DOWN_WARD]) {
         table.insert((*text).to_string(), compile_quoted(text, interner));
     }
     for (_, text) in COUNTER_RULES {
@@ -74,6 +78,7 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 }
                 walk(&all, &mut found);
                 found.left_out |= says_something_unread(&*ab);
+                into_dungeons |= found.into_dungeons;
                 let mut missing = found.left_out;
                 for (text, itself, names_giver) in found.texts_of_statics {
                     let itself = serde_json::from_value(itself).ok();
@@ -152,6 +157,9 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
             }
             face.abilities.extend(also);
         }
+    }
+    if into_dungeons {
+        emblems.extend(DUNGEONS.iter().map(|d| dungeon_card(d, interner)));
     }
     table.retain(|_, abilities| {
         !abilities.is_empty()
@@ -274,6 +282,42 @@ fn emblem_card(text: &str, interner: &mut Interner) -> CardDef {
     // It has no types, colors or cost (CR 114.3).
     for f in &mut card.faces {
         f.characteristics.types = magic_ir::CardTypeMask::EMBLEM;
+    }
+    card
+}
+
+/// Its rooms are its abilities, in order: "When you move your venture marker into this room, ..."
+/// (CR 309.4c).
+fn dungeon_card(dungeon: &Dungeon, interner: &mut Interner) -> CardDef {
+    let line = |room: &Room| {
+        let (first, rest) = room.does.split_at(1);
+        let does = first.to_lowercase() + rest;
+        format!("Whenever you venture into the dungeon, {does}")
+    };
+    let lines: Vec<String> = dungeon.rooms.iter().map(line).collect();
+    let mut card = emblem_card(&lines.join("\n"), interner);
+    card.oracle_id = dungeon.text();
+    card.name = dungeon.name.to_string();
+    for face in &mut card.faces {
+        face.characteristics.types = magic_ir::CardTypeMask::DUNGEON;
+        face.name = dungeon.name.to_string();
+        let rooms = dungeon.rooms.iter().zip(0..);
+        for (ability, (room, n)) in face.abilities.iter_mut().zip(rooms) {
+            if let AbilityDef::Triggered(t) = ability {
+                t.text = Some(room.printed());
+                t.trigger.from_zones = Some(magic_ir::ZoneMask::COMMAND);
+                t.trigger.filter.detail = Some(EventDetail::Misc {
+                    amass_subtype: None,
+                    expend_threshold: None,
+                    class_level: None,
+                    this_door_face_index: None,
+                    day_night_direction: None,
+                    final_chapter: false,
+                    won: None,
+                    room: Some(n),
+                });
+            }
+        }
     }
     card
 }
@@ -409,13 +453,20 @@ struct Found {
     /// Whether they point at what gives them, too.
     texts_of_statics: Vec<(String, Value, bool)>,
     emblems: Vec<Vec<String>>,
+    /// It ventures or takes the initiative, or gives something that does.
+    into_dungeons: bool,
     left_out: bool,
+}
+
+fn is_about_dungeons(text: &str) -> bool {
+    text.contains("ungeon") || text.contains("nitiative")
 }
 
 fn walk(v: &Value, found: &mut Found) {
     match v {
         Value::Object(m) => {
             for (key, x) in m {
+                found.into_dungeons |= is_about_dungeons(key);
                 let texts = |v: &Value| -> Vec<String> {
                     let all = v.as_array().into_iter().flatten();
                     all.filter_map(|t| t.as_str().map(str::to_string)).collect()
@@ -455,6 +506,7 @@ fn walk(v: &Value, found: &mut Found) {
             }
         }
         Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
+        Value::String(text) => found.into_dungeons |= is_about_dungeons(text),
         _ => {}
     }
 }

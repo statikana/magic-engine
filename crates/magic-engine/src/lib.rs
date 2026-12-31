@@ -18,6 +18,7 @@ pub mod costs;
 pub mod determinize;
 pub mod did;
 pub mod dividing;
+mod dungeons;
 pub mod effects;
 pub mod eval;
 pub mod events;

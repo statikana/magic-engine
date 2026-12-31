@@ -185,6 +185,14 @@ impl Ability<'_> {
         if outside_a_loop(effect) || outside_a_loop(modal) {
             return Some("\"they\", after everybody had their turn");
         }
+        let rolls = |v: &Value| {
+            any(v, &|v| {
+                ["rollDie", "flipCoin"].contains(&variant(&v["op"]).0)
+            })
+        };
+        if self.body.iter().any(|v| uses(v, "rolled")) && !self.body.iter().any(|v| rolls(v)) {
+            return Some("the result of a roll or a flip that nothing before it makes");
+        }
         let speaks_of_x = |v: &Value| any(v, &|v| v == "x");
         if (speaks_of_x(effect) || speaks_of_x(modal)) && !self.has_x() {
             return Some("X, and nothing says what X is");

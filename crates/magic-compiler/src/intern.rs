@@ -2086,6 +2086,7 @@ fn remap_effect_op_ids(
         | EffectOp::Untap { select }
         | EffectOp::TurnFace { select, .. }
         | EffectOp::Reveal { select, .. }
+        | EffectOp::CopyCards { select }
         | EffectOp::PhaseOut { select, .. } => remap_selection_mod_ids(select, remapper),
 
         EffectOp::Exile {
@@ -2380,6 +2381,7 @@ fn remap_effect_op_ids(
         }
         EffectOp::Dig { spec, .. } => {
             let DigSpec {
+                keep_with_counters,
                 keep_filter,
                 until_filter,
                 keep_max_mana_value,
@@ -2388,6 +2390,9 @@ fn remap_effect_op_ids(
                 one_of_each,
                 ..
             } = spec.as_mut();
+            if let Some((c, _)) = keep_with_counters {
+                *c = remapper.remap_counter(*c)?;
+            }
             for f in one_of_each {
                 remap_object_filter_ids(f, remapper)?;
             }
@@ -2525,19 +2530,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::FlipCoin {
-            win_effect,
-            lose_effect,
-            ..
-        } => {
-            for s in win_effect {
-                remap_effect_step_ids(s, remapper)?;
-            }
-            for s in lose_effect {
-                remap_effect_step_ids(s, remapper)?;
-            }
-            Ok(())
-        }
+        EffectOp::FlipCoin { .. } => Ok(()),
         EffectOp::RollDie { bonus, table, .. } => {
             if let Some(amt) = bonus {
                 remap_amount_ids(amt, remapper)?;
@@ -2596,14 +2589,14 @@ fn remap_effect_op_ids(
         }
         EffectOp::ForEachPlayerLoop {
             steps,
-            choose_object_to_bind,
+            each_chooses,
             ..
         } => {
             for s in steps {
                 remap_effect_step_ids(s, remapper)?;
             }
-            if let Some((f, _)) = choose_object_to_bind {
-                remap_object_filter_ids(f, remapper)?;
+            if let Some(each) = each_chooses {
+                remap_object_filter_ids(&mut each.filter, remapper)?;
             }
             Ok(())
         }
@@ -2719,7 +2712,6 @@ fn remap_effect_op_ids(
         | EffectOp::Forage
         | EffectOp::Endure
         | EffectOp::TimeTravel
-        | EffectOp::Blight
         | EffectOp::Fateseal
         | EffectOp::CreateEmblem { .. }
         | EffectOp::CreateRoleToken { .. }
@@ -2727,19 +2719,17 @@ fn remap_effect_op_ids(
         | EffectOp::VentureIntoDungeon { .. }
         | EffectOp::TakeInitiative
         | EffectOp::TemptWithRing
-        | EffectOp::Earthbend
         | EffectOp::Airbend
-        | EffectOp::Learn
         | EffectOp::Prepare
         | EffectOp::Unprepare
         | EffectOp::IncreaseSpeed
         | EffectOp::Meld { .. }
         | EffectOp::Harness
+        | EffectOp::BecomeCrewed
         | EffectOp::RemoveFromCombat
         | EffectOp::ReselectAttackTarget
         | EffectOp::EmpowerJace
         | EffectOp::Assimilate
-        | EffectOp::Recruit
         | EffectOp::Heal
         | EffectOp::SetClassLevel { .. }
         | EffectOp::SolveCase => Ok(()),

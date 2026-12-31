@@ -121,6 +121,17 @@ impl SelectionMod {
     }
 }
 
+/// "For each player, choose a creature that player controls", or "each player chooses a creature".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EachChooses {
+    pub filter: Box<ObjectFilter>,
+    #[serde(default)]
+    pub may: bool,
+    #[serde(default)]
+    pub you_choose: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectStep {
@@ -443,13 +454,6 @@ pub enum LibraryPosition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LibraryChoiceBy {
-    Controller,
-    Owner,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum PlayFromExileDuration {
     ThisTurn,
     UntilEndOfYourNextTurn,
@@ -536,6 +540,8 @@ pub enum DigRestOrder {
 #[serde(deny_unknown_fields)]
 pub struct DigSpec {
     pub keep: u16,
+    #[serde(default)]
+    pub keep_with_counters: Option<(CounterId, u16)>,
     #[serde(default)]
     pub up_to: bool,
     #[serde(default)]
@@ -723,8 +729,6 @@ pub struct PileSplitSpec {
 #[serde(deny_unknown_fields)]
 pub struct CastFreeSpec {
     #[serde(default)]
-    pub copy_card_first: bool,
-    #[serde(default)]
     pub without_paying_mana_cost: bool,
     #[serde(default)]
     pub filter: Option<Box<ObjectFilter>>,
@@ -871,6 +875,14 @@ pub struct ReflexiveTriggerSpec {
     pub event_filter: Option<ReflexiveEventFilter>,
     #[serde(default)]
     pub object_filter: Option<Box<ObjectFilter>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiceKept {
+    #[default]
+    All,
+    Highest,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1107,8 +1119,6 @@ pub enum EffectOp {
         position: Option<LibraryPosition>,
         #[serde(default)]
         from_top: Option<u16>,
-        #[serde(default)]
-        library_choice_by: Option<LibraryChoiceBy>,
         #[serde(default)]
         random_order: bool,
         #[serde(default)]
@@ -1560,8 +1570,6 @@ pub enum EffectOp {
         #[serde(default)]
         spec: Option<Box<CastFreeSpec>>,
         #[serde(default)]
-        at_random: bool,
-        #[serde(default)]
         cast_any_number_from_exiled: bool,
     },
     Goad {
@@ -1630,6 +1638,8 @@ pub enum EffectOp {
     GainEnergy,
     BecomeMonarch,
     Saddle,
+    /// The crew ability of this Vehicle has resolved (CR 702.122e).
+    BecomeCrewed,
     CumulativeUpkeep {
         cost: Vec<CostDef>,
         /// What there is to do instead of a price: "Cumulative upkeep—Add {R}".
@@ -1666,18 +1676,17 @@ pub enum EffectOp {
     Forage,
     Endure,
     TimeTravel,
-    Blight,
     Fateseal,
+    /// As many as the step's amount.
     FlipCoin {
         #[serde(default)]
         until_lose: bool,
-        #[serde(default)]
-        win_effect: Vec<EffectStep>,
-        #[serde(default)]
-        lose_effect: Vec<EffectStep>,
     },
+    /// As many as the step's amount.
     RollDie {
         sides: u16,
+        #[serde(default)]
+        keep: DiceKept,
         #[serde(default)]
         bonus: Option<Box<Amount>>,
         #[serde(default)]
@@ -1702,10 +1711,13 @@ pub enum EffectOp {
         undercity: bool,
     },
     TakeInitiative,
+    /// Copies of cards that can be cast (CR 707.12), `amount` of each.
+    CopyCards {
+        #[serde(default)]
+        select: SelectionMod,
+    },
     TemptWithRing,
-    Earthbend,
     Airbend,
-    Learn,
     VillainousChoice {
         options: [Vec<EffectStep>; 2],
         labels: [String; 2],
@@ -1729,7 +1741,6 @@ pub enum EffectOp {
     ReselectAttackTarget,
     EmpowerJace,
     Assimilate,
-    Recruit,
     Heal,
     SolveCase,
     /// "This Class's level becomes N" (CR 717.2a).
@@ -1748,7 +1759,7 @@ pub enum EffectOp {
         #[serde(default)]
         exclude_event_player: bool,
         #[serde(default)]
-        choose_object_to_bind: Option<(Box<ObjectFilter>, bool)>,
+        each_chooses: Option<EachChooses>,
     },
     PunisherChoice {
         spec: PunisherSpec,

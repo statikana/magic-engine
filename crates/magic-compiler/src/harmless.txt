@@ -296,6 +296,7 @@ number of [stun] counters removed this way
 cards named [N dwarves]
 cards named [cid timeless artificer]
 cards named [hare apparent]
+cards named [nazgûl]
 cards named [persistent petitioners]
 cards named [rat colony]
 cards named [relentless rats]
@@ -315,3 +316,8 @@ until they reveal a land card [then puts those cards] into their graveyard
 
 == "One that hasn't been": the rest of it says which
 choose one [that] hasn't been chosen
+
+== Everything that was chosen, and only that kind could be
+[each creature] chosen this way
+[each permanent] chosen this way
+[each card] chosen this way

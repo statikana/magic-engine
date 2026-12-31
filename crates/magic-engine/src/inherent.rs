@@ -1,5 +1,6 @@
 //! Abilities of the game itself. They have no source, and the rules say who controls them (CR 113.8):
-//! what being the monarch does, and what rad counters do.
+//! what being the monarch and having the initiative does, what rad counters do, and how a player gets
+//! faster.
 
 use std::sync::Arc;
 
@@ -7,6 +8,8 @@ use magic_ir::{
     Amount, CardTypeMask, CountedThisWayKind, EffectOp, EffectStep, GamePhase, ObjectFilter,
     PlayerCounterKind, PlayerRef, ReflexiveTriggerSpec, Selector,
 };
+
+use smallvec::SmallVec;
 
 use crate::action::TargetRef;
 use crate::events::AtomicEventKind;
@@ -55,8 +58,61 @@ pub(crate) fn hear(state: &mut GameState, event: &AtomicEventKind) {
             let text = "Mill a card for each rad counter you have. For each nonland card milled this way, you lose 1 life and a rad counter.";
             put_up(state, active_player, None, text, radiation());
         }
+        AtomicEventKind::PhaseStepEntered {
+            phase: GamePhase::Upkeep,
+            active_player,
+        } if state.initiative() == Some(active_player) => into_undercity(state, active_player),
+        AtomicEventKind::TookInitiative { player } => into_undercity(state, player),
+        AtomicEventKind::CombatDamageBatchPlayer {
+            damaged_player,
+            ref attackers,
+        } if state.initiative() == Some(damaged_player) => {
+            take_it_from(state, damaged_player, attackers);
+        }
+        AtomicEventKind::LifeChange { player, delta } if delta < 0 => speed_up(state, player),
         _ => {}
     }
+}
+
+fn into_undercity(state: &mut GameState, player: PlayerId) {
+    let venture = step(EffectOp::VentureIntoDungeon { undercity: true });
+    let text = "The initiative: venture into Undercity.";
+    put_up(state, player, None, text, vec![venture]);
+}
+
+/// Once for each player whose creatures they were, not for each creature (CR 726.2).
+fn take_it_from(state: &mut GameState, from: PlayerId, attackers: &[(ObjectId, u32)]) {
+    let mut takers: SmallVec<[PlayerId; 2]> = SmallVec::new();
+    for &(id, _) in attackers.iter().filter(|(id, _)| is_creature(state, *id)) {
+        let now = state.evaluate_board().get(id).map(|e| e.controller);
+        let whose = now.or_else(|| state.lki(id).map(|l| l.controller));
+        takers.extend(whose.filter(|p| !takers.contains(p)));
+    }
+    for taker in takers {
+        let take = EffectStep {
+            subject: Selector::PlayerRef {
+                player: PlayerRef::EventPlayer,
+            },
+            ..step(EffectOp::TakeInitiative)
+        };
+        let text = "Creatures dealt combat damage to the player who has the initiative: their controller takes it.";
+        put_up(state, from, Some(taker), text, vec![take]);
+    }
+}
+
+/// CR 702.179d: "Whenever one or more opponents lose life during your turn, if your speed is less than
+/// 4, your speed increases by 1. This ability triggers only once each turn."
+fn speed_up(state: &mut GameState, loser: PlayerId) {
+    let you = state.active_player();
+    let faster = |p: &crate::state::PlayerState| (1..4).contains(&p.speed) && !p.sped_up_this_turn;
+    if loser == you || !state.player(you).is_some_and(faster) {
+        return;
+    }
+    if let Some(p) = state.player_mut(you) {
+        p.sped_up_this_turn = true;
+    }
+    let text = "An opponent lost life during your turn: your speed increases by 1.";
+    put_up(state, you, None, text, vec![step(EffectOp::IncreaseSpeed)]);
 }
 
 fn is_creature(state: &GameState, id: ObjectId) -> bool {

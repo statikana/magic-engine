@@ -182,6 +182,10 @@ pub struct ActiveRuleModEntry {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EvaluatedPlayerState {
     pub no_max_hand_size: bool,
+    pub more_dice: u8,
+    /// How many times the number of coins doubles.
+    pub more_coins: u8,
+    pub ventures_once: bool,
     pub max_hand_size_delta: i32,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,
@@ -807,7 +811,8 @@ pub fn dirty_mask_for_filter_flags(flags: FilterFlags) -> DirtyMask {
             | FilterFlags::PREPARED
             | FilterFlags::NOT_PREPARED
             | FilterFlags::RENOWNED
-            | FilterFlags::NOT_RENOWNED,
+            | FilterFlags::NOT_RENOWNED
+            | FilterFlags::RING_BEARER,
     ) {
         out |= DirtyMask::DESIGNATIONS;
     }
@@ -943,6 +948,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::OfChosenColor
         | ObjectPredicate::OfChosenName
         | ObjectPredicate::ManaValueEqualsChosenNumber
+        | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
 
         ObjectPredicate::ManaValueParity { parity } => match parity {
@@ -985,8 +991,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
         | Amount::ManaSpentToCast { .. }
-        | Amount::LastRollResult
-        | Amount::CoinHeadsCount
+        | Amount::Rolled { .. }
         | Amount::ExcessDamage
         | Amount::LastEffectAmount
         | Amount::TargetsBeyondFirst
@@ -1064,8 +1069,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::DistinctLandNamesControlled
         | Amount::DistinctColorsAmongControlled
         | Amount::DistinctPowersControlled
-        | Amount::LandsOpponentControlsProducingColorless
-        | Amount::RingBearerPower { .. } => DirtyMask::TOPOLOGY,
+        | Amount::LandsOpponentControlsProducingColorless => DirtyMask::TOPOLOGY,
 
         Amount::CardsIn { zone, .. } | Amount::DistinctCardTypesInZone { zone, .. } => {
             zone_dirty_mask(*zone)
@@ -1095,6 +1099,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::UnlockedDoorsCount { .. }
         | Amount::DungeonsCompleted { .. }
         | Amount::PlayerSpeed { .. }
+        | Amount::RingTempted { .. }
         | Amount::CommanderColorIdentityCount
         | Amount::OpponentsWithHandMaxCount { .. }
         | Amount::HandSizeDifference { .. }
@@ -1224,7 +1229,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
 
         Condition::IsDay
         | Condition::IsNight
-        | Condition::HasCompletedDungeon
+        | Condition::HasCompletedDungeon { .. }
         | Condition::HasInitiative
         | Condition::HasCitysBlessing
         | Condition::HasMaxSpeed
@@ -1235,7 +1240,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::TargetHasFewerCountersThan { .. }
         | Condition::MoreCardsInHandThanEachOpponent
         | Condition::PlayersLostGameAtLeast { .. }
-        | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::EventPlayerHandCount { .. } => DirtyMask::PLAYER_STATE,
 
         // What it's attached to can change.
@@ -1437,7 +1441,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
 
         Condition::LkiToughnessLessThan { .. }
         | Condition::ControlledTargetAtResolution { .. }
-        | Condition::ChoseOtherRingBearer
         | Condition::AllPlayersCantCastCheck
         | Condition::DiedThisWay { .. }
         | Condition::NotPutOntoBattlefieldByThisAbility

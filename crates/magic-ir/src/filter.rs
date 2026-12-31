@@ -121,6 +121,7 @@ bitflags! {
         const CAST_OUTSIDE_HAND            = 1 << 50;
         const WITH_CYCLING_ABILITY         = 1 << 51;
         const ARTIFACT_ENCHANTMENT_OR_TOKEN = 1 << 52;
+        const RING_BEARER                  = 1 << 53;
     }
 }
 
@@ -275,6 +276,8 @@ pub enum ObjectPredicate {
     EnteredGraveyardFromBattlefieldThisTurn,
     PutIntoGraveyardFromNonBattlefieldThisTurn,
     NotYetChosenInStep,
+    /// "That crewed it this turn", "that saddled it this turn" (CR 702.122c, 702.171c).
+    CrewedSourceThisTurn,
 
     AnyOf {
         filters: Vec<ObjectFilter>,

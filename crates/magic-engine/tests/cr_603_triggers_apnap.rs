@@ -1156,7 +1156,6 @@ fn synth_cr603_7_delayed_trigger_preserves_bind_as_bindings() {
                                         may_shuffle: false,
                                         position: None,
                                         from_top: None,
-                                        library_choice_by: None,
                                         random_order: false,
                                         entered_transformed: false,
                                         entered_flipped: false,

@@ -246,10 +246,7 @@ pub fn move_object_raw(
             obj.attached_to = None;
             obj.active_face_index = 0;
             let persistent = obj.flags
-                & (ObjectFlags::IS_TOKEN
-                    | ObjectFlags::IS_COMMANDER
-                    | ObjectFlags::IS_EMBLEM
-                    | ObjectFlags::IS_DUNGEON);
+                & (ObjectFlags::IS_TOKEN | ObjectFlags::IS_COMMANDER | ObjectFlags::IS_EMBLEM);
             obj.flags = persistent;
         }
         if let Some(rare) = state.rare_mut(id) {
@@ -292,7 +289,7 @@ pub fn move_object_raw(
             obj.flags.remove(
                 ObjectFlags::IS_SUSPENDED
                     | ObjectFlags::FORETOLD
-                    | ObjectFlags::UNEARTH_LEAVE_EXILE,
+                    | ObjectFlags::EXILED_IF_IT_LEAVES,
             );
             if clear_face_down {
                 obj.flags.remove(ObjectFlags::FACE_DOWN);
@@ -1438,6 +1435,7 @@ pub fn transfer_control_raw(
     if let Some(obj) = state.object_mut(id) {
         obj.controller = new_controller;
         obj.flags.insert(ObjectFlags::SUMMONING_SICK);
+        obj.flags.remove(ObjectFlags::RING_BEARER);
     }
     if let Some(rare) = state.rare_or_default(id) {
         rare.came_under_control_at = Some(ts);
@@ -1484,6 +1482,8 @@ pub(crate) fn settle_control(state: &mut GameState) {
         if let Some(o) = state.object_mut(id) {
             o.controller = now;
             o.flags.insert(ObjectFlags::SUMMONING_SICK);
+            // CR 701.54a.
+            o.flags.remove(ObjectFlags::RING_BEARER);
         }
         if let Some(rare) = state.rare_or_default(id) {
             rare.came_under_control_at = Some(ts);

@@ -75,6 +75,33 @@ fn ascend(state: &mut GameState) {
     }
 }
 
+/// CR 704.5z.
+fn start_engines(state: &mut GameState) {
+    let none =
+        |p: &&crate::state::PlayerState| p.speed == 0 && !p.lost && !p.battlefield.is_empty();
+    let still: SmallVec<[PlayerId; 4]> =
+        state.players().iter().filter(none).map(|p| p.id).collect();
+    let engines = crate::keywords::keyword_id_ci(state.db(), "start your engines!");
+    let Some(engines) = engines.filter(|_| !still.is_empty()) else {
+        return;
+    };
+    for player in still {
+        let board = state.evaluate_board();
+        let has = |id: &ObjectId| {
+            board
+                .get(*id)
+                .is_some_and(|e| e.keywords.contains(&engines))
+        };
+        let mine = state.player(player).map_or(&[][..], |p| &p.battlefield);
+        if mine.iter().any(has)
+            && let Some(p) = state.player_mut(player)
+        {
+            p.speed = 1;
+            state.mark_dirty(DirtyMask::PLAYER_STATE);
+        }
+    }
+}
+
 const CITY: usize = 10;
 
 /// If they control ten or more permanents.
@@ -105,6 +132,7 @@ pub(crate) fn check_sbas_with_cleanup(
 
     crate::zones::settle_control(state);
     ascend(state);
+    start_engines(state);
 
     // Triggers wait until every state-based action is done (CR 704.3). Otherwise "which trigger
     // first?" could be asked while the commander's owner is still choosing where it goes.
@@ -197,6 +225,7 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
         if annihilate_plus_minus_counters(state) {
             any_taken = true;
         }
+        any_taken |= crate::dungeons::complete_finished(state);
 
         // Step 3: Check attachments (Aura / Equipment / Fortification, CR 704.5m-n, 702.103f)
         // and permanent destruction SBAs (CR 704.5f-i, 704.5s, 704.5v-y).

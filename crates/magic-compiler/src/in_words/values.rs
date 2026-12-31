@@ -2,8 +2,8 @@
 
 use magic_ir::{
     Amount, CompareOp, Condition, CostPaidCountKind, CountedThisWayKind, LifeCompareWho,
-    OpponentComparisonMetric, OpponentMetricKind, PlayerCounterScope, RelativeControl, RoundMode,
-    SpellsCastWho, SpellsLastTurnMode, ZoneScopeWhose,
+    OpponentComparisonMetric, OpponentMetricKind, PlayerCounterScope, RelativeControl, RollOutcome,
+    RoundMode, SpellsCastWho, SpellsLastTurnMode, ZoneScopeWhose,
 };
 
 use super::things::{a, of, relative, stat_name, zone};
@@ -135,8 +135,17 @@ impl Words<'_> {
                     zone(*z)
                 )
             }
-            Amount::LastRollResult => "the result of the roll".into(),
-            Amount::CoinHeadsCount => "the number of flips won".into(),
+            Amount::Rolled { outcome } => match outcome {
+                RollOutcome::Total => "the result".into(),
+                RollOutcome::Between { min, max } => {
+                    format!("the number of results {}", in_a_table(*min, *max))
+                }
+                RollOutcome::Even => "the number of even results".into(),
+                RollOutcome::Odd => "the number of odd results".into(),
+                RollOutcome::Different => "the number of different results".into(),
+                RollOutcome::Won => "the number of flips won".into(),
+                RollOutcome::Lost => "the number of flips lost".into(),
+            },
             Amount::OpponentCount => "the number of opponents you have".into(),
             Amount::Domain { player } => {
                 let who = self.player(player);
@@ -340,6 +349,13 @@ impl Words<'_> {
             Amount::DamageDealtToSelfByPlayerThisTurn { player } => {
                 format!(
                     "the damage dealt to you this turn by {}",
+                    self.player(player)
+                )
+            }
+            Amount::PlayerSpeed { player } => format!("{} speed", self.whose(player)),
+            Amount::RingTempted { player } => {
+                format!(
+                    "the number of times the Ring has tempted {}",
                     self.player(player)
                 )
             }
@@ -573,7 +589,10 @@ impl Words<'_> {
             C::HasInitiative => "you have the initiative".into(),
             C::HasCitysBlessing => "you have the city's blessing".into(),
             C::HasMaxSpeed => "you have max speed".into(),
-            C::HasCompletedDungeon => "you've completed a dungeon".into(),
+            C::HasCompletedDungeon { named } => {
+                let which = named.as_deref().unwrap_or("a dungeon");
+                format!("you've completed {which}")
+            }
             C::IsMonarch {
                 player: Some(p), ..
             } => format!("{} is the monarch", self.player(p)),
@@ -972,4 +991,14 @@ fn this_way(kind: CountedThisWayKind) -> String {
         K::ExcessDamageThisWay => "dealt excess damage this way",
     }
     .into()
+}
+
+/// A row of a results table: "10—19", "20", "15+".
+pub(super) fn in_a_table(min: i32, max: i32) -> String {
+    match (min, max) {
+        (i32::MIN, max) => format!("{max} or less"),
+        (min, i32::MAX) => format!("{min}+"),
+        (min, max) if min == max => min.to_string(),
+        (min, max) => format!("{min}—{max}"),
+    }
 }

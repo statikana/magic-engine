@@ -2027,7 +2027,8 @@ fn try_parse_tap_untap(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Option<C
     cur.restore(1);
 
     // TapSubsetSum: "tap any number of untapped <phrase> with total power <N|X> or (greater|more)"
-    if is_tap && cur.eat_words(&["any", "number", "of", "untapped"]) {
+    let others = is_tap && cur.eat_words(&["any", "number", "of", "other", "untapped"]);
+    if others || (is_tap && cur.eat_words(&["any", "number", "of", "untapped"])) {
         let rem = cur.remaining();
         if let Some(w_pos) = rem.iter().position(|t| t.eq_ci("with"))
             && rem.get(w_pos + 1).is_some_and(|t| t.eq_ci("total"))
@@ -2051,13 +2052,13 @@ fn try_parse_tap_untap(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Option<C
                 if let Some(idx) = not_self_idx {
                     filter.extra.remove(idx);
                 }
-                let exclude_self = had_other || had_not_self;
+                let exclude_self = others || had_other || had_not_self;
                 filter.flags |= FilterFlags::UNTAPPED;
                 return Some(CostDef::TapSubsetSum {
                     min_total: Box::new(amt),
                     filter: Box::new(filter),
                     exclude_self,
-                    restriction_tag: None,
+                    crews: None,
                 });
             }
         }

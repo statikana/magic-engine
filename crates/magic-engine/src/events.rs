@@ -327,10 +327,13 @@ pub enum AtomicEventKind {
     },
     DungeonRoomEntered {
         player: PlayerId,
+        /// Its place in `magic_ir::dungeon::DUNGEONS`.
+        dungeon: u8,
         room_index: u8,
     },
     DungeonCompleted {
         player: PlayerId,
+        dungeon: u8,
     },
     TookInitiative {
         player: PlayerId,
@@ -1019,7 +1022,7 @@ pub(crate) fn event_count_tag(kind: &AtomicEventKind) -> (u16, PlayerId) {
         AtomicEventKind::RoomFullyUnlocked { player, .. } => (66, *player),
         AtomicEventKind::RingTempted { player, .. } => (67, *player),
         AtomicEventKind::DungeonRoomEntered { player, .. } => (68, *player),
-        AtomicEventKind::DungeonCompleted { player } => (69, *player),
+        AtomicEventKind::DungeonCompleted { player, .. } => (69, *player),
         AtomicEventKind::TookInitiative { player } => (70, *player),
         AtomicEventKind::Mutates { player, .. } => (71, *player),
         AtomicEventKind::SoulbondPaired { player, .. } => (72, *player),

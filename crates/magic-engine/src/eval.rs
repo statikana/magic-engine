@@ -2975,9 +2975,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             mask.color_count() as i32
         }
-        Amount::DungeonsCompleted { .. } | Amount::PlayerSpeed { .. } => {
+        // Differently named ones: nothing asks for more than that.
+        Amount::DungeonsCompleted { player } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
-            0
+            let who = resolve_player_ref(state, player, &child_ctx);
+            let who = who.and_then(|p| state.player(p));
+            who.map_or(0, |p| p.dungeons_completed.count_ones() as i32)
         }
         Amount::GreatestStatAmong { filter, stat } => {
             let ids = find_objects(state, filter, &child_ctx);
@@ -3829,13 +3832,15 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .max()
                 .unwrap_or(0)
         }
-        Amount::LastRollResult | Amount::CoinHeadsCount => {
-            crate::pointing::at_nothing("a die or a coin");
-            0
-        }
-        Amount::RingBearerPower { .. } => {
-            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
-            0
+        Amount::Rolled { outcome } => child_ctx.done.rolled(*outcome),
+        Amount::RingTempted { player } | Amount::PlayerSpeed { player } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let who = resolve_player_ref(state, player, &child_ctx);
+            let who = who.and_then(|p| state.player(p));
+            who.map_or(0, |p| match amount {
+                Amount::RingTempted { .. } => i32::from(p.ring_tempted),
+                _ => i32::from(p.speed),
+            })
         }
     }
 }
@@ -5720,7 +5725,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::PLAYER_STATE);
             state.player(child_ctx.controller).is_some_and(|p| {
                 p.noncreature_spells_cast_this_turn > 0
-                    && p.spells_cast_this_turn > p.noncreature_spells_cast_this_turn
+                    && p.spells_cast_this_turn > u32::from(p.noncreature_spells_cast_this_turn)
             })
         }
         Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
@@ -5758,17 +5763,28 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let rare = child_ctx.source.and_then(|id| state.rare(id));
             rare.is_some_and(|r| r.tribute_paid)
         }
+        // CR 702.179e.
+        Condition::HasMaxSpeed => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let you = state.player(child_ctx.controller);
+            you.is_some_and(|p| p.speed >= 4)
+        }
+        Condition::HasCompletedDungeon { named } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let you = state.player(child_ctx.controller);
+            you.is_some_and(|p| match named {
+                Some(name) => crate::dungeons::completed(p, name),
+                None => p.dungeons_completed != 0,
+            })
+        }
         Condition::IsPaired
         | Condition::HasEnduringStory
-        | Condition::HasCompletedDungeon
-        | Condition::HasMaxSpeed
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
         | Condition::TreasureManaSpentToCast
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
-        | Condition::ChoseOtherRingBearer
         | Condition::OpponentCardsPutIntoGraveyardAtLeastThisTurn { .. }
         | Condition::OpponentSearchedLibraryThisTurn
         | Condition::YourCreatureSpellCounteredByOpponentThisTurn
@@ -5785,7 +5801,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::CounterPutOnSelfThisTurn
         | Condition::PlayerHadAnotherLandEnterThisTurn
         | Condition::WasDealtCombatDamageBySelfNameThisGame { .. }
-        | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::WonClashThisWay
         | Condition::CastTriggerCreatureSpell
         | Condition::AllPlayersCantCastCheck

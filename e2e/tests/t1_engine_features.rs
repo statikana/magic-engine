@@ -7036,7 +7036,6 @@ fn t1_f14_03_iterative_sba_fixpoint_cr704_3() {
                         may_shuffle: false,
                         position: None,
                         from_top: None,
-                        library_choice_by: None,
                         random_order: false,
                         entered_transformed: false,
                         entered_flipped: false,

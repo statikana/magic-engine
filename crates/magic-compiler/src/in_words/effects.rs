@@ -2,7 +2,7 @@
 
 use magic_ir::{
     Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamagePreventionSpec,
-    DelayedInlineDuration, DelayedTriggerPayload, DigKeepTo, DigRestTo, DigSpec,
+    DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo, DigRestTo, DigSpec,
     DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
     ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
     ManaProduction, ManaSpendingRestriction, OptionalMode, PlainManaFilter, PlayFromExileDuration,
@@ -13,7 +13,7 @@ use magic_ir::{
 
 use super::costs::mana;
 use super::things::{a, colors, does, list, supertypes, types, zone, zones};
-use super::values::round;
+use super::values::{in_a_table, round};
 use super::{Words, name_of, raw, rest, rest_of};
 
 pub(super) fn until(d: Option<Duration>) -> &'static str {
@@ -641,9 +641,25 @@ impl Words<'_> {
             EffectOp::GrantPlayFromExile { spec, .. } => {
                 self.may_play(spec, who, it) + &extra("spec select")
             }
+            EffectOp::CopyCards { select } => {
+                let one = match (&select.choice_count, select.at_random) {
+                    (_, true) => " ⟨one at random⟩",
+                    (Some(_), _) => " ⟨one of your choice⟩",
+                    (None, _) => "",
+                };
+                let kind = select.filter.as_deref();
+                let kind = kind.map_or(String::new(), |f| format!(" ⟨{}⟩", self.kind(f, true)));
+                format!("make copies of {it}{kind}{one}, to cast") + &extra("select")
+            }
+            EffectOp::EmpowerJace => {
+                format!(
+                    "{who} empower Jace {}",
+                    n.map_or("1".into(), |n| self.amount(n))
+                ) + &extra("amount")
+            }
+            EffectOp::Harness => format!("harness {it}") + &extra(""),
             EffectOp::CastFree {
                 spec,
-                at_random,
                 cast_any_number_from_exiled,
             } => {
                 let Some(c) = spec else {
@@ -654,7 +670,9 @@ impl Words<'_> {
                     out += "any number of ";
                 }
                 let most = c.up_to_count.filter(|k| *k > 1);
-                if let Some(k) = most {
+                if most == Some(u16::MAX) {
+                    out += "any number of ";
+                } else if let Some(k) = most {
                     out += &format!("up to {k} ");
                 }
                 out += &match &c.filter {
@@ -669,7 +687,6 @@ impl Words<'_> {
                         format!("{what} ⟨from {it}⟩")
                     }
                 };
-                out += &mark(c.copy_card_first, " ⟨a copy of it⟩");
                 out += &mark(c.exiled_with_self, " from among cards exiled with ~");
                 out += &mark(c.play, " ⟨or play it, as a land⟩");
                 out += &mark(c.without_paying_mana_cost, " without paying its mana cost");
@@ -678,7 +695,6 @@ impl Words<'_> {
                     " by paying life equal to its mana value",
                 );
                 out += &mark(c.transformed, " transformed");
-                out += &mark(*at_random, " at random");
                 if let Some(m) = &c.alternative_mana_cost {
                     out += &format!(" by paying {}", mana(m));
                 }
@@ -780,33 +796,32 @@ impl Words<'_> {
                 };
                 format!("{it} {verb}")
             }
-            EffectOp::FlipCoin {
-                until_lose,
-                win_effect,
-                lose_effect,
-            } => {
-                let mut out = does(who, "flip a coin");
-                out += &mark(*until_lose, " until you lose a flip");
-                if !win_effect.is_empty() {
-                    out += &format!(". if you win the flip, {}", self.steps(win_effect));
-                }
-                if !lose_effect.is_empty() {
-                    out += &format!(" if you lose the flip, {}", self.steps(lose_effect));
-                }
-                out
+            EffectOp::FlipCoin { until_lose } => {
+                let coins = match &s.amount {
+                    Some(n) => format!("flip {} coins", self.amount(n)),
+                    None => "flip a coin".into(),
+                };
+                does(who, &coins) + &mark(*until_lose, " until you lose a flip")
             }
             EffectOp::RollDie {
                 sides,
+                keep,
                 bonus,
                 table,
             } => {
-                let mut out = does(who, &format!("roll a d{sides}"));
+                let dice = match &s.amount {
+                    Some(n) => format!("roll {} d{sides}", self.amount(n)),
+                    None => format!("roll a d{sides}"),
+                };
+                let mut out = does(who, &dice);
+                let highest = *keep == DiceKept::Highest;
+                out += &mark(highest, " and ignore all but the highest roll");
                 if let Some(b) = bonus {
-                    out += &format!(" plus {}", self.amount(b));
+                    out += &format!(" and add {}", self.amount(b));
                 }
                 for row in table {
                     let what = self.steps(&row.effect);
-                    out += &format!(" | {}—{}: {what}", row.min, row.max);
+                    out += &format!(" | {}: {what}", in_a_table(row.min, row.max));
                 }
                 out
             }
@@ -819,7 +834,7 @@ impl Words<'_> {
             EffectOp::ForEachPlayerLoop {
                 players,
                 steps,
-                choose_object_to_bind,
+                each_chooses,
                 ..
             } => {
                 let each = match players {
@@ -828,7 +843,7 @@ impl Words<'_> {
                     LoopPlayersKind::EachOtherPlayer => "each other player",
                     LoopPlayersKind::TurnOrderStartingWithYou => "each player, starting with you",
                     LoopPlayersKind::TurnOrderStartingWithNextOpponent => {
-                        "each opponent, in turn order"
+                        "each player, starting with the next opponent"
                     }
                     LoopPlayersKind::ChooseOpponent => "an opponent of your choice",
                     LoopPlayersKind::ChooseRandomOpponent => "an opponent chosen at random",
@@ -840,18 +855,24 @@ impl Words<'_> {
                     } => each.replace("each ", "each other "),
                     _ => each.to_string(),
                 };
+                if let Some(c) = each_chooses {
+                    let up_to = mark(c.may, "up to one ");
+                    let what = a(&self.kind(&c.filter, false));
+                    let who = if c.you_choose {
+                        "you choose"
+                    } else {
+                        "that player chooses"
+                    };
+                    return format!("for {each}: {who} {up_to}{what}")
+                        + &extra("players each_chooses");
+                }
                 if steps.is_empty() {
                     return each
                         .replace(" of your choice", "")
                         .replacen("an ", "choose an ", 1);
                 }
-                let mut out = format!("for {each}: ");
-                if let Some((f, up_to)) = choose_object_to_bind {
-                    let up_to = mark(*up_to, "up to ");
-                    out += &format!("choose {up_to}{}. ", a(&self.kind(f, false)));
-                }
-                out + &self.steps(steps)
-                    + &extra("players steps choose_object_to_bind exclude_event_player")
+                let out = format!("for {each}: ");
+                out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
             EffectOp::RepeatSequence { steps, times } => {
@@ -1773,6 +1794,9 @@ impl Words<'_> {
                 DigKeepTo::Exile => "into exile",
                 DigKeepTo::CastFree => "⟨cast it without paying its mana cost⟩",
             };
+            if let Some((counter, n)) = d.keep_with_counters {
+                out += &format!(" with {n} {} counters", self.counter_name(counter));
+            }
             if d.keep_tapped {
                 out += " tapped";
             }
@@ -1818,7 +1842,7 @@ impl Words<'_> {
         *it = "the card chosen from among them".into();
         out + &rest(
             d,
-            "keep up_to keep_filter keep_all_matching keep_label keep_to \
+            "keep keep_with_counters up_to keep_filter keep_all_matching keep_label keep_to \
             keep_tapped keep_face_down keep_attacking reveal_all reveal_kept rest rest_random \
             rest_order until_filter rest_to_hand shuffle_rest \
             keep_max_mana_value keep_max_mv_strict_lt play_from_exile \

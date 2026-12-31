@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, ColorMask, CompareOp, CostDef, CostDelta, CostDeltaMode,
-    CostObjectTarget, CounterId, CounterTarget, FirstActivationZeroKind, KeywordId, LoyaltySign,
-    ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind, ManaSpendScope, PlayerFilter,
-    RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter, StaticBody, Zone, ZoneMask,
+    CostObjectTarget, CounterId, CounterTarget, CrewSaddleScope, FirstActivationZeroKind,
+    KeywordId, LoyaltySign, ManaColor, ManaCost, ManaPip, ManaSourceRestrictionKind,
+    ManaSpendScope, PlayerFilter, RestrictionKind, RoundMode, RuleMod, SpellOrAbilityFilter,
+    StaticBody, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -1553,6 +1554,69 @@ pub(crate) fn cant_sacrifice_object_cached(
     false
 }
 
+/// What it counts for when it's tapped for its power. For crewing and saddling that can be "as though its
+/// power were 2 greater", or "using its toughness rather than its power".
+fn crewing_power(
+    state: &GameState,
+    id: ObjectId,
+    crews: Option<CrewSaddleScope>,
+    cache: &LayerCache,
+) -> i32 {
+    let Some(pt) = cache.get(id).and_then(|e| e.pt) else {
+        return 0;
+    };
+    let mut power = pt.power;
+    let Some(crews) = crews else {
+        return power.max(0);
+    };
+    let mut more = 0;
+    crate::combat::for_each_combat_static(state, cache, |source, controller, st| {
+        if let StaticBody::CombatRule {
+            affected,
+            rule:
+                magic_ir::CombatRuleSpec::CrewSaddlePowerMod {
+                    applies_to,
+                    delta,
+                    use_toughness,
+                },
+        } = &st.body
+            && (*applies_to == CrewSaddleScope::Both || *applies_to == crews)
+            && crate::combat::affected_matches(state, cache, source, controller, affected, id)
+        {
+            more += delta.unwrap_or(0);
+            if *use_toughness {
+                power = pt.toughness;
+            }
+        }
+    });
+    (power + more).max(0)
+}
+
+/// It was tapped to crew or saddle this (CR 702.122b, 702.171c).
+fn has_crewed(
+    state: &mut GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    it: ObjectId,
+    how: CrewSaddleScope,
+) {
+    let all = &mut state.rare_turn_state_mut().crewed_this_turn;
+    all.push((creature, it));
+    let event = match how {
+        CrewSaddleScope::Saddle => AtomicEventKind::SaddledMount {
+            player,
+            creature,
+            mount: it,
+        },
+        _ => AtomicEventKind::CrewedVehicle {
+            player,
+            creature,
+            vehicle: it,
+        },
+    };
+    emit_event(state, event);
+}
+
 fn cant_crew_vehicle_cached(state: &GameState, creature: ObjectId, cache: &LayerCache) -> bool {
     for p in state.players() {
         if p.lost {
@@ -2627,6 +2691,7 @@ pub(crate) fn max_x_for_cost_list_with_ctx_cached(
                 min_total,
                 filter,
                 exclude_self,
+                crews,
                 ..
             } => {
                 if amount_uses_x(min_total) {
@@ -2642,11 +2707,10 @@ pub(crate) fn max_x_for_cost_list_with_ctx_cached(
                                 && state
                                     .object(id)
                                     .is_some_and(|o| !o.flags.contains(ObjectFlags::TAPPED))
-                                && !cant_crew_vehicle_cached(state, id, cache)
+                                && !(*crews == Some(CrewSaddleScope::Crew)
+                                    && cant_crew_vehicle_cached(state, id, cache))
                         })
-                        .filter_map(|id| {
-                            crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0))
-                        })
+                        .map(|id| crewing_power(state, id, *crews, cache))
                         .sum();
                     best = best.min(invert_amount_x_bound(
                         state,
@@ -3870,6 +3934,7 @@ fn can_pay_single_cost_with_ctx_cached(
             min_total,
             filter,
             exclude_self,
+            crews,
             ..
         } => {
             let req = evaluate_amount(state, min_total, &ctx).max(0);
@@ -3885,9 +3950,10 @@ fn can_pay_single_cost_with_ctx_cached(
                         && state
                             .object(id)
                             .is_some_and(|o| !o.flags.contains(ObjectFlags::TAPPED))
-                        && !cant_crew_vehicle_cached(state, id, cache)
+                        && !(*crews == Some(CrewSaddleScope::Crew)
+                            && cant_crew_vehicle_cached(state, id, cache))
                 })
-                .filter_map(|id| crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0)))
+                .map(|id| crewing_power(state, id, *crews, cache))
                 .sum();
             total_avail >= req
         }
@@ -3986,11 +4052,11 @@ fn can_pay_single_cost_with_ctx_cached(
         CostDef::UnattachGiver { id } => state
             .object(ObjectId::unpacked(*id))
             .is_some_and(|o| o.attached_to.is_some()),
-        CostDef::ChooseCreatureType
-        | CostDef::ChooseNumberBetween { .. }
-        | CostDef::ChooseFromKeywordList { .. } => true,
+        CostDef::ChooseNumberBetween { .. } => true,
         // Rare Phase-2-only CostDefs
         CostDef::DiscardLastDrawnThisTurn
+        | CostDef::ChooseCreatureType
+        | CostDef::ChooseFromKeywordList { .. }
         | CostDef::Behold { .. }
         | CostDef::BeholdOrChoose { .. }
         | CostDef::ProcessOpponentExile { .. }
@@ -4270,6 +4336,7 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                 min_total,
                 filter,
                 exclude_self,
+                crews,
                 ..
             } => {
                 let req = evaluate_amount(state, min_total, &ctx).max(0);
@@ -4286,11 +4353,11 @@ pub(crate) fn auto_tap_constraints_for_costs_with_ctx_cached(
                                 && state
                                     .object(id)
                                     .is_some_and(|o| !o.flags.contains(ObjectFlags::TAPPED))
-                                && !cant_crew_vehicle_cached(state, id, cache)
+                                && !(*crews == Some(CrewSaddleScope::Crew)
+                                    && cant_crew_vehicle_cached(state, id, cache))
                         })
                         .map(|id| {
-                            let pwr = crate::eval::object_pt(state, id, &ctx)
-                                .map_or(0, |pt| pt.power.max(0));
+                            let pwr = crewing_power(state, id, *crews, cache);
                             (id, pwr)
                         })
                         .collect();
@@ -5056,6 +5123,7 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
         CostDef::TapSubsetSum {
             filter,
             exclude_self,
+            crews,
             ..
         } => {
             let mut f = (**filter).clone();
@@ -5070,7 +5138,8 @@ pub(crate) fn non_mana_cost_candidates_in_list_with_ctx_cached(
                         && state
                             .object(id)
                             .is_some_and(|o| !o.flags.contains(ObjectFlags::TAPPED))
-                        && !cant_crew_vehicle_cached(state, id, cache)
+                        && !(*crews == Some(CrewSaddleScope::Crew)
+                            && cant_crew_vehicle_cached(state, id, cache))
                 })
                 .collect();
             let max = cands.len() as u16;
@@ -5470,11 +5539,15 @@ pub(crate) fn picked_enough(state: &GameState, cost_index: usize, picked: &[Obje
         let need = evaluate_amount(state, count, &ctx).max(0) as u32;
         return picked.iter().map(on).sum::<u32>() >= need;
     }
-    let Some(CostDef::TapSubsetSum { min_total, .. }) = cost else {
+    let Some(CostDef::TapSubsetSum {
+        min_total, crews, ..
+    }) = cost
+    else {
         return true;
     };
-    let power = |&id: &ObjectId| crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0));
-    picked.iter().filter_map(power).sum::<i32>() >= evaluate_amount(state, min_total, &ctx)
+    let cache = state.evaluate_board();
+    let power = |&id: &ObjectId| crewing_power(state, id, *crews, cache);
+    picked.iter().map(power).sum::<i32>() >= evaluate_amount(state, min_total, &ctx)
 }
 
 /// What a cost takes when nobody was asked: only right if there was nothing to choose. The engine
@@ -6772,6 +6845,7 @@ pub fn execute_non_mana_cost_step(
             min_total,
             filter,
             exclude_self,
+            crews,
             ..
         } => {
             let self_ctx = plan
@@ -6807,11 +6881,12 @@ pub fn execute_non_mana_cost_step(
                         {
                             continue;
                         }
-                        if cant_crew_vehicle_cached(state, id, cache) {
+                        if *crews == Some(CrewSaddleScope::Crew)
+                            && cant_crew_vehicle_cached(state, id, cache)
+                        {
                             continue;
                         }
-                        let pow =
-                            crate::eval::object_pt(state, id, &ctx).map_or(0, |pt| pt.power.max(0));
+                        let pow = crewing_power(state, id, *crews, cache);
                         picked.push(id);
                         acc += pow;
                         if acc >= req {
@@ -6822,9 +6897,7 @@ pub fn execute_non_mana_cost_step(
                 };
                 let sum_pow: i32 = chosen
                     .iter()
-                    .filter_map(|&id| {
-                        crate::eval::object_pt(state, id, &ctx).map(|pt| pt.power.max(0))
-                    })
+                    .map(|&id| crewing_power(state, id, *crews, cache))
                     .sum();
                 (req, chosen, sum_pow)
             };
@@ -6846,6 +6919,9 @@ pub fn execute_non_mana_cost_step(
                         actor: Some(payer),
                     },
                 );
+                if let Some(crews) = crews {
+                    has_crewed(state, payer, id, source, *crews);
+                }
             }
             Ok(CostStepOutcome::Paid)
         }
@@ -7156,19 +7232,6 @@ pub fn execute_non_mana_cost_step(
             );
             Ok(CostStepOutcome::Paid)
         }
-        CostDef::ChooseCreatureType => {
-            let default_st = state
-                .db()
-                .tables
-                .subtypes
-                .first()
-                .map(|_| magic_ir::SubtypeId(0));
-            if let Some(r) = state.rare_or_default(source) {
-                r.chosen_subtype = default_st;
-            }
-            state.mark_dirty(DirtyMask::DESIGNATIONS);
-            Ok(CostStepOutcome::Paid)
-        }
         CostDef::ChooseNumberBetween { min, max } => {
             let prompt_id = state.allocate_prompt_id();
             let resume_decision = state.decision().clone();
@@ -7201,18 +7264,10 @@ pub fn execute_non_mana_cost_step(
                 chooser: payer,
             })
         }
-        CostDef::ChooseFromKeywordList { keywords } => {
-            if let Some(&kw) = keywords.first()
-                && let Some(r) = state.rare_or_default(source)
-                && !r.granted_keywords.contains(&kw)
-            {
-                r.granted_keywords.push(kw);
-            }
-            state.mark_dirty(DirtyMask::DESIGNATIONS);
-            Ok(CostStepOutcome::Paid)
-        }
         // Rare Phase-2-only CostDefs
         CostDef::DiscardLastDrawnThisTurn
+        | CostDef::ChooseCreatureType
+        | CostDef::ChooseFromKeywordList { .. }
         | CostDef::Behold { .. }
         | CostDef::BeholdOrChoose { .. }
         | CostDef::ProcessOpponentExile { .. }

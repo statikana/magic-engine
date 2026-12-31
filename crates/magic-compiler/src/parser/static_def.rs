@@ -191,7 +191,7 @@ pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     }
 }
 
-fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+pub(super) fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -344,7 +344,7 @@ fn normalize_and_strip(s: &str) -> Cow<'_, str> {
 }
 
 #[inline]
-fn trim_sentence(s: &str) -> &str {
+pub(super) fn trim_sentence(s: &str) -> &str {
     s.trim().trim_end_matches('.').trim()
 }
 
@@ -548,7 +548,7 @@ fn wrap_layer_mod(layer: Layer, affected: Affected, modifier: LayerMod) -> Stati
     }
 }
 
-fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
+pub(super) fn make_static(body: StaticBody, condition: Option<Condition>) -> StaticDef {
     StaticDef {
         body,
         condition: condition.map(Box::new),
@@ -1210,6 +1210,10 @@ fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
     }
     if is_self_phrase(t) || eq_ci(t, "self") {
         return Some(Affected::SelfObj);
+    }
+    if eq_ci(t, "your ring-bearer") {
+        let filter = Box::new(super::effect::your_ring_bearer());
+        return Some(Affected::Filter { filter });
     }
     if eq_ci(t, "equipped creature")
         || eq_ci(t, "equipped permanent")
@@ -2098,7 +2102,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                 ..Default::default()
             }),
             exclude_self: true,
-            restriction_tag: Some("crew".to_string()),
+            crews: Some(CrewSaddleScope::Crew),
         };
         let anim_step = EffectStep {
             op: EffectOp::Animate {
@@ -2136,7 +2140,14 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
             id: String::new(),
             cost: vec![crew_cost],
             targets: Vec::new(),
-            effect: vec![anim_step],
+            effect: vec![
+                anim_step,
+                super::effect::make_step(
+                    EffectOp::BecomeCrewed,
+                    Selector::SelfObj,
+                    Span::default(),
+                ),
+            ],
             modal: None,
             timing: Timing::Instant,
             is_mana: false,
@@ -5613,18 +5624,27 @@ fn tokens_besides(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
 /// "If a triggered ability of another Elemental you control triggers, it triggers an additional
 /// time": whatever makes it trigger.
 fn triggers_again(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
-    let rest = strip_prefix_ci(t, "if a triggered ability of ")?;
-    let (whose, again) = split_once_ci(rest, " triggers, ")?;
-    let again = ["it", "that ability"]
-        .iter()
-        .find_map(|w| strip_prefix_ci(again, w))?;
-    if !eq_ci(again.trim(), "triggers an additional time") {
-        return None;
-    }
-    let attached = eq_ci(whose, "equipped creature") || eq_ci(whose, "enchanted creature");
-    let filter = match attached {
-        true => None,
-        false => Some(Box::new(either_of(whose, ctx)?)),
+    let rooms = "room abilities of dungeons you own trigger an additional time";
+    let (attached, filter) = if eq_ci(t, rooms) {
+        let dungeons = ObjectFilter {
+            types_any: CardTypeMask::DUNGEON,
+            controller: Some(RelativeControl::You),
+            ..Default::default()
+        };
+        (false, Some(Box::new(dungeons)))
+    } else {
+        let rest = strip_prefix_ci(t, "if a triggered ability of ")?;
+        let (whose, again) = split_once_ci(rest, " triggers, ")?;
+        let again = ["it", "that ability"]
+            .iter()
+            .find_map(|w| strip_prefix_ci(again, w))?;
+        if !eq_ci(again.trim(), "triggers an additional time") {
+            return None;
+        }
+        match eq_ci(whose, "equipped creature") || eq_ci(whose, "enchanted creature") {
+            true => (true, None),
+            false => (false, Some(Box::new(either_of(whose, ctx)?))),
+        }
     };
     Some(StaticBody::Multiplier {
         what: MultiplierTarget::Triggers,
@@ -6439,6 +6459,9 @@ fn parse_rule_modifier_sentence(
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
+    if let Some(luck) = super::rolls::luck(t, condition.clone()) {
+        return Some(luck);
+    }
     if eq_ci(t, "you have no maximum hand size") {
         return Some(make_static(
             StaticBody::RuleModifier {
@@ -8307,6 +8330,21 @@ fn parse_cda_sentence(
     Some(make_static(
         wrap_layer_mod(Layer::Layer7a, Affected::SelfObj, layer_mod),
         condition,
+    ))
+}
+
+/// "Your Ring-bearer is legendary and can't be blocked by ...": what's legendary, and what else is
+/// said of it, as a sentence of its own.
+fn is_legendary(t: &str, ctx: &mut ParseCtx<'_>) -> Option<(Affected, Option<String>)> {
+    let t = trim_sentence(t);
+    let (who, rest) =
+        split_once_ci(t, " is legendary").or_else(|| split_once_ci(t, " are legendary"))?;
+    let rest = rest.trim_start_matches(',').trim_start();
+    let rest = strip_prefix_ci(rest, "and ").unwrap_or(rest);
+    let affected = parse_affected(who, ctx)?;
+    Some((
+        affected,
+        (!rest.is_empty()).then(|| format!("{who} {rest}.")),
     ))
 }
 
@@ -10445,6 +10483,22 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         )
     {
         return Some(grants.into_iter().map(StaticItem::Static).collect());
+    }
+
+    if let Some((affected, rest)) = is_legendary(body_str, ctx) {
+        let legend = LayerMod::AddSupertypes {
+            supertypes: SupertypeMask::LEGENDARY,
+        };
+        let body = wrap_layer_mod(Layer::Layer4, affected, legend);
+        let mut all = vec![StaticItem::Static(make_static(body, condition.clone()))];
+        if let Some(rest) = rest {
+            let rest = match &condition {
+                None => rest,
+                Some(_) => return None,
+            };
+            all.extend(parse_sentence(&rest, ctx)?);
+        }
+        return Some(all);
     }
 
     if let Some(body) = super::given::by_a_permanent(body_str, ctx) {

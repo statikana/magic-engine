@@ -198,7 +198,6 @@ pub(super) fn parse(
     };
     let op = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: most.is_none(),
     };
     Some(make_step(op, subject, span))
@@ -310,7 +309,6 @@ pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) 
         may_shuffle: false,
         position: Some(LibraryPosition::Bottom),
         from_top: None,
-        library_choice_by: None,
         random_order: true,
         entered_transformed: false,
         entered_flipped: false,

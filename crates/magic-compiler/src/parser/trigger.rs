@@ -545,7 +545,7 @@ struct EventFilterBuilder {
     // DieOrCoin
     die_roll_min: Option<u16>,
     die_roll_values: SmallVec<[u16; 4]>,
-    won_coin_flip: bool,
+    won_coin_flip: Option<bool>,
 
     // State
     state_condition: Option<Box<Condition>>,
@@ -830,7 +830,7 @@ impl EventFilterBuilder {
             EventKind::DieRolled | EventKind::CoinFlipped => {
                 if self.die_roll_min.is_some()
                     || !self.die_roll_values.is_empty()
-                    || self.won_coin_flip
+                    || self.won_coin_flip.is_some()
                 {
                     Some(EventDetail::DieOrCoin {
                         die_roll_min: self.die_roll_min,
@@ -861,6 +861,7 @@ impl EventFilterBuilder {
                         day_night_direction: self.day_night_direction,
                         final_chapter: self.final_chapter,
                         won: self.won,
+                        room: None,
                     })
                 } else {
                     None
@@ -1893,11 +1894,15 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
             is_card_noun: false,
         });
     }
-    if t.eq_ignore_ascii_case("your commander") {
+    let yours = [
+        ("your commander", FilterFlags::IS_COMMANDER),
+        ("your ring-bearer", FilterFlags::RING_BEARER),
+    ];
+    if let Some(&(_, flags)) = yours.iter().find(|(name, _)| t.eq_ignore_ascii_case(name)) {
         return Some(TriggerSubjectParsed {
             object: TriggerSubject::Filter {
                 filter: Box::new(ObjectFilter {
-                    flags: FilterFlags::IS_COMMANDER,
+                    flags,
                     controller: Some(RelativeControl::You),
                     ..Default::default()
                 }),
@@ -3032,6 +3037,17 @@ fn object_event(
             return (!subject.one_or_more).then(|| {
                 def(
                     EventKind::BecomesCrewed,
+                    EventFilterBuilder {
+                        first_time_each_turn: true,
+                        ..Default::default()
+                    },
+                )
+            });
+        }
+        "becomes saddled for the first time each turn" => {
+            return (!subject.one_or_more).then(|| {
+                def(
+                    EventKind::BecomesSaddled,
                     EventFilterBuilder {
                         first_time_each_turn: true,
                         ..Default::default()
@@ -5979,6 +5995,7 @@ fn player_event(
             EventKind::DieRolled,
             EventFilterBuilder {
                 player: Some(player),
+                one_or_more: rest_low.ends_with("dice"),
                 ..Default::default()
             },
         ));
@@ -6036,7 +6053,7 @@ fn player_event(
             EventKind::CoinFlipped,
             EventFilterBuilder {
                 player: Some(player),
-                won_coin_flip: true,
+                won_coin_flip: Some(true),
                 ..Default::default()
             },
         ));
@@ -6046,7 +6063,7 @@ fn player_event(
             EventKind::CoinFlipped,
             EventFilterBuilder {
                 player: Some(player),
-                won_coin_flip: false,
+                won_coin_flip: Some(false),
                 ..Default::default()
             },
         ));
@@ -7299,6 +7316,24 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
 
     if let Some(counter) = counter_event(body, ctx) {
         return Some(counter);
+    }
+
+    if body_low == "you choose a creature as your ring-bearer" {
+        return Some(make_trigger(
+            EventKind::RingTempted,
+            EventFilterBuilder {
+                object: Some(TriggerSubject::Filter {
+                    filter: Box::new(ObjectFilter {
+                        types_any: CardTypeMask::CREATURE,
+                        ..Default::default()
+                    }),
+                }),
+                player: Some(PlayerFilter {
+                    relation: PlayerRelation::You,
+                }),
+                ..Default::default()
+            },
+        ));
     }
 
     if body_low == "the ring tempts you" {
@@ -9527,13 +9562,13 @@ fn parse_trigger_condition_core(
     }
     if allow_dungeon_completion {
         if low == "if you've completed a dungeon" || low == "if you have completed a dungeon" {
-            return Some(Condition::HasCompletedDungeon);
+            return Some(Condition::HasCompletedDungeon { named: None });
         }
         if low == "if you haven't completed a dungeon"
             || low == "if you have not completed a dungeon"
         {
             return Some(Condition::Not {
-                of: Box::new(Condition::HasCompletedDungeon),
+                of: Box::new(Condition::HasCompletedDungeon { named: None }),
             });
         }
     }
@@ -10396,7 +10431,11 @@ fn parse_trigger_condition_core(
         });
     }
     if low == "if you chose a creature other than ~ as your ring-bearer" {
-        return Some(Condition::ChoseOtherRingBearer);
+        return Some(it_matches(ObjectFilter {
+            types_any: CardTypeMask::CREATURE,
+            flags: FilterFlags::OTHER,
+            ..Default::default()
+        }));
     }
     if let Some((paid, kind)) = named_price_paid(&low) {
         let base = Condition::PaidNamedAltCost { kind };
@@ -10729,7 +10768,7 @@ fn parse_trigger_condition_core(
 
 fn cond_uses_dungeon_completion(c: &Condition) -> bool {
     match c {
-        Condition::HasCompletedDungeon => true,
+        Condition::HasCompletedDungeon { .. } => true,
         Condition::Not { of } => cond_uses_dungeon_completion(of),
         Condition::And { of } | Condition::Or { of } => of.iter().any(cond_uses_dungeon_completion),
         _ => false,
@@ -11764,7 +11803,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Expended
                 | EventKind::Discover
                 | EventKind::Forage
-                | EventKind::RingTempted
                 | EventKind::DungeonRoomEntered
                 | EventKind::DungeonCompleted
                 | EventKind::TookInitiative
@@ -11953,6 +11991,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::BecomesTarget
                 | EventKind::GainLife
                 | EventKind::BecomesCrewed
+                | EventKind::BecomesSaddled
                 | EventKind::LoseLife
         )
     {
@@ -12240,7 +12279,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                     if ev != EventKind::DieRolled {
                         return Some("unsupported die roll detail");
                     }
-                } else if *won_coin_flip && ev != EventKind::CoinFlipped {
+                } else if (*won_coin_flip).is_some() && ev != EventKind::CoinFlipped {
                     return Some("unsupported coin flip detail");
                 }
             }
@@ -12257,6 +12296,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 day_night_direction,
                 final_chapter,
                 won,
+                room: _,
             } => {
                 if amass_subtype.is_some() && ev != EventKind::Amass {
                     return Some("unsupported amassSubtype");

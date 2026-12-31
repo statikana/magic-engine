@@ -279,8 +279,16 @@ impl MatchSession {
                 object,
                 ability_index,
                 preferred_color,
-            } => activate_mana_ability(state, player, *object, *ability_index, *preferred_color)
-                .map(|_| ()),
+            } => {
+                let made = activate_mana_ability(
+                    state,
+                    player,
+                    *object,
+                    *ability_index,
+                    *preferred_color,
+                )?;
+                crate::choices::after_mana(state, made)
+            }
             Action::SpecialAction { kind } => apply_special_action(state, player, *kind),
             _ => Ok(()),
         }
@@ -935,7 +943,7 @@ impl MatchSession {
                     is_token: obj.is_token(),
                     is_commander,
                     is_emblem: obj.flags.contains(ObjectFlags::IS_EMBLEM),
-                    is_dungeon: obj.flags.contains(ObjectFlags::IS_DUNGEON),
+                    is_dungeon: types.contains(CardTypeMask::DUNGEON),
                     has_lost_all_abilities,
                     face_down: is_face_down,
                     face_down_kind,
@@ -1092,6 +1100,15 @@ impl MatchSession {
                 experience: p.experience,
                 rad: p.rad,
                 citys_blessing: self.state.has_citys_blessing(p.id),
+                ring_tempted: p.ring_tempted,
+                ring_bearer: p.battlefield.iter().copied().find(|&id| {
+                    let bears = |o: &GameObject| o.flags.contains(ObjectFlags::RING_BEARER);
+                    self.state.object(id).is_some_and(bears)
+                }),
+                speed: p.speed,
+                dungeon: crate::dungeons::entered(&self.state, p.id)
+                    .map(|(_, which)| (which as u8, p.room)),
+                dungeons_completed: p.dungeons_completed,
                 mana_pool: p.mana_pool,
                 snow_mana_pool: p.snow_mana_pool(),
                 restricted_mana_count,
@@ -3284,7 +3301,7 @@ mod tests {
                 choose_random_opponent: false,
                 exclude_event_player: false,
                 exclude_attacked_last_combat: false,
-                choose_object_to_bind: None,
+                each_chooses: None,
             },
             Selector::None,
         );

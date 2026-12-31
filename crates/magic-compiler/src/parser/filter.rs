@@ -756,6 +756,30 @@ fn said_after_the_controller(
     }
 }
 
+/// "Rat card" or "Rat creature": what they are is the last word, and Rat only says which.
+fn ends_with_a_type(noun: &[Token<'_>]) -> bool {
+    let types = [
+        "card",
+        "creature",
+        "permanent",
+        "spell",
+        "artifact",
+        "enchantment",
+        "land",
+        "planeswalker",
+    ];
+    let is_type = |t: &Token<'_>| {
+        types
+            .iter()
+            .any(|w| t.eq_ci(w) || t.eq_ci(&format!("{w}s")))
+    };
+    let Some(at) = noun.iter().rposition(is_type) else {
+        return false;
+    };
+    let next = noun.get(at + 1);
+    !next.is_some_and(|t| t.raw.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 fn try_parse_top_level_disjunction(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
@@ -985,10 +1009,14 @@ fn try_parse_top_level_disjunction(
         || !last_branch.subtypes_any.is_empty()
         || !last_branch.subtypes_all.is_empty();
     if last_has_head_noun && branch_has_noun.iter().any(|&b| !b) {
+        let only_the_type = ends_with_a_type(&tail_tokens[..last_used]);
         for (bf, has_noun) in parsed_branches.iter_mut().zip(&branch_has_noun) {
             if !*has_noun {
                 bf.types_any |= last_branch.types_any;
                 bf.types_all |= last_branch.types_all;
+                if only_the_type {
+                    continue;
+                }
                 for &st in &last_branch.subtypes_any {
                     if !bf.subtypes_any.contains(&st) {
                         bf.subtypes_any.push(st);
@@ -1979,6 +2007,15 @@ pub fn parse_single_object_filter(
             saw_head_noun = true;
             continue;
         }
+        if cur.eat_ci("ring-bearer")
+            || cur.eat_ci("ring-bearers")
+            || cur.eat_words(&["ring", "-", "bearer"])
+            || cur.eat_words(&["ring", "-", "bearers"])
+        {
+            filter.flags |= FilterFlags::RING_BEARER;
+            saw_head_noun = true;
+            continue;
+        }
         if tok.eq_ci("outlaw") || tok.eq_ci("outlaws") {
             cur.bump();
             if opts.expand_outlaw_subtypes {
@@ -2915,6 +2952,13 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::NOT_ENTERED_THIS_TURN;
             continue;
         }
+        if ["crewed", "saddled"]
+            .iter()
+            .any(|how| cur.eat_words(&["that", how, "it", "this", "turn"]))
+        {
+            filter.extra.push(ObjectPredicate::CrewedSourceThisTurn);
+            continue;
+        }
         if cur.eat_words(&["that", "was", "dealt", "damage", "this", "turn"])
             || cur.eat_words(&["that", "were", "dealt", "damage", "this", "turn"])
         {
@@ -3774,14 +3818,37 @@ pub fn parse_target_spec(
     };
     let mut spec_zones = ZoneMask::empty();
 
-    if cur.eat_words(&["spell", "or", "permanent"])
-        || cur.eat_words(&["spell", "or", "nonland", "permanent"])
+    let on_the_table = FilterOpts {
+        default_zone: ZoneMask::BATTLEFIELD,
+        allow_plural_and_disjunction: true,
+        allow_spell_noun: false,
+        strip_trailing_card: false,
+        expand_outlaw_subtypes: false,
+    };
+    // "Creature or spell" is any spell.
+    let or_spell = (1..=2).find(|&n| cur.peek_n_ci(n, "or") && cur.peek_n_ci(n + 1, "spell"));
+    let or_spell = or_spell.filter(|_| !cur.peek_ci("spell"));
+    if cur.peek_ci("spell")
+        && cur.peek_n_ci(1, "or")
+        && let mark = cur.pos() + 2
+        && let Some((of, used)) = parse_object_filter(&tokens[mark..], ctx, on_the_table, scope)
+        && of.zones == ZoneMask::BATTLEFIELD
     {
-        let nonland = tokens[..cur.pos()].iter().any(|t| t.eq_ci("nonland"));
         also_spells = true;
-        filter.zones = ZoneMask::BATTLEFIELD;
-        if nonland {
-            filter.types_none |= CardTypeMask::LAND;
+        filter = of;
+        for _ in 0..used + 2 {
+            cur.bump();
+        }
+    } else if let Some(n) = or_spell
+        && let Some((of, used)) =
+            parse_object_filter(&tokens[cur.pos()..cur.pos() + n], ctx, on_the_table, scope)
+        && used == n
+        && of.zones == ZoneMask::BATTLEFIELD
+    {
+        also_spells = true;
+        filter = of;
+        for _ in 0..n + 2 {
+            cur.bump();
         }
     } else if cur.eat_words(&[
         "spell",
@@ -3798,7 +3865,19 @@ pub fn parse_target_spec(
         also_spells = true;
         spec_zones = ZoneMask::BATTLEFIELD | ZoneMask::GRAVEYARD | ZoneMask::STACK;
         filter.zones = spec_zones;
-        filter.types_none |= CardTypeMask::LAND;
+        // In a graveyard a land will do.
+        let elsewhere = ObjectFilter {
+            zones: ZoneMask::GRAVEYARD | ZoneMask::STACK,
+            ..Default::default()
+        };
+        let on_the_table = ObjectFilter {
+            zones: ZoneMask::BATTLEFIELD,
+            types_none: CardTypeMask::LAND,
+            ..Default::default()
+        };
+        filter.extra.push(ObjectPredicate::AnyOf {
+            filters: vec![elsewhere, on_the_table],
+        });
     } else if cur.eat_words(&[
         "spell",
         ",",
@@ -3916,14 +3995,8 @@ pub fn parse_target_spec(
             relation: PlayerRelation::Opponent,
         });
     } else {
-        let obj_opts = FilterOpts {
-            default_zone: ZoneMask::BATTLEFIELD,
-            allow_plural_and_disjunction: true,
-            allow_spell_noun: false,
-            strip_trailing_card: false,
-            expand_outlaw_subtypes: false,
-        };
-        let (mut parsed_f, used) = parse_object_filter(&tokens[cur.pos()..], ctx, obj_opts, scope)?;
+        let (mut parsed_f, used) =
+            parse_object_filter(&tokens[cur.pos()..], ctx, on_the_table, scope)?;
         for _ in 0..used {
             cur.bump();
         }

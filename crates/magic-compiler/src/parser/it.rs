@@ -37,7 +37,7 @@ impl Noun {
     pub(super) fn of(word: &str) -> Self {
         let one = word.to_ascii_lowercase();
         match one.trim_end_matches('s') {
-            "creature" => Noun::Type(CardTypeMask::CREATURE),
+            "creature" | "mount" | "wall" => Noun::Type(CardTypeMask::CREATURE),
             "land" => Noun::Type(CardTypeMask::LAND),
             "artifact" | "equipment" | "vehicle" => Noun::Type(CardTypeMask::ARTIFACT),
             "enchantment" | "aura" | "saga" => Noun::Type(CardTypeMask::ENCHANTMENT),

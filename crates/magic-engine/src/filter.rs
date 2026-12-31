@@ -403,6 +403,7 @@ const KNOWN_WHEN_GONE: FilterFlags = FilterFlags::from_bits_truncate(
         | FilterFlags::SUSPECTED.bits()
         | FilterFlags::PREPARED.bits()
         | FilterFlags::RENOWNED.bits()
+        | FilterFlags::RING_BEARER.bits()
         | FilterFlags::GOADED.bits(),
 );
 
@@ -918,6 +919,12 @@ pub fn matches_lki_filter(
                 };
                 let rhs = evaluate_amount(state, &cmp.value, &child_ctx);
                 if !compare_i32(pt.power, cmp.op, rhs) && !compare_i32(pt.toughness, cmp.op, rhs) {
+                    return false;
+                }
+            }
+            // Only what's still there.
+            ObjectPredicate::CrewedSourceThisTurn => {
+                if !crewed_it(state, lki.object_id, child_ctx.source) {
                     return false;
                 }
             }
@@ -1574,9 +1581,14 @@ fn check_simple_object_flags(
             | FilterFlags::NOT_PREPARED
             | FilterFlags::RENOWNED
             | FilterFlags::NOT_RENOWNED
+            | FilterFlags::RING_BEARER
             | FilterFlags::GOADED,
     ) {
         ctx.board.record_read(DirtyMask::DESIGNATIONS);
+        if flags.contains(FilterFlags::RING_BEARER) && !obj.flags.contains(ObjectFlags::RING_BEARER)
+        {
+            return false;
+        }
         if flags.contains(FilterFlags::SADDLED)
             && (eff_zone != Zone::Battlefield || !obj.flags.contains(ObjectFlags::SADDLED))
         {
@@ -2270,6 +2282,7 @@ fn matches_object_predicate(
             false
         }
         ObjectPredicate::NotYetChosenInStep => !ctx.step_acted_ids.contains(&id),
+        ObjectPredicate::CrewedSourceThisTurn => crewed_it(state, id, ctx.source),
         ObjectPredicate::AnyOf { filters } => filters
             .iter()
             .any(|sub| matches_object_filter(state, id, sub, ctx)),
@@ -2395,6 +2408,13 @@ fn shares_creature_type_with_commander(
         }
     }
     false
+}
+
+fn crewed_it(state: &GameState, creature: ObjectId, it: Option<ObjectId>) -> bool {
+    let all = state
+        .rare_turn_state()
+        .map(|r| r.crewed_this_turn.as_slice());
+    it.is_some_and(|it| all.unwrap_or_default().contains(&(creature, it)))
 }
 
 #[cfg(test)]

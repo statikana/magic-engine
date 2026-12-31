@@ -183,7 +183,7 @@ pub enum CostDef {
         #[serde(default)]
         exclude_self: bool,
         #[serde(default)]
-        restriction_tag: Option<String>,
+        crews: Option<crate::CrewSaddleScope>,
     },
     PayEnergy {
         count: Box<Amount>,

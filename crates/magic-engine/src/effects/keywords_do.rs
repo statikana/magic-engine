@@ -1,9 +1,10 @@
 //! What keywords do that no sentence on a card says.
 
 use magic_ir::{
-    Amount, CastFreeSpec, Condition, CostDef, CostObjectTarget, EffectOp, EffectStep, EventDetail,
-    EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration, PlayFromExileSpec,
-    PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope, Zone, ZoneMask,
+    Amount, CardTypeMask, CastFreeSpec, ColorMask, Condition, CostDef, CostObjectTarget, EffectOp,
+    EffectStep, EventDetail, EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerRef, Ref, SelectionMod, Selector, Span, TokenSpec, TriggerDef,
+    TriggerScope, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -162,6 +163,127 @@ pub(crate) fn become_renowned(
     Ok(StepExecOutcome::Done)
 }
 
+/// Its infinity ability works from now on.
+pub(crate) fn harness(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
+    for object in vm::resolve_selector_objects(state, &step.subject) {
+        if let Some(o) = state.object_mut(object)
+            && o.zone == Zone::Battlefield
+        {
+            o.flags.insert(ObjectFlags::HARNESSED);
+        }
+    }
+    state.mark_dirty(DirtyMask::DESIGNATIONS);
+    Ok(StepExecOutcome::Done)
+}
+
+/// "Put two loyalty counters on a Jace token you control. If you don't control one, first create a blue
+/// Jace planeswalker token."
+pub(crate) fn empower_jace(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let who = vm::resolve_step_actor(state, step);
+    let n = vm::resolve_step_amount(state, step, 1).max(0) as u32;
+    let subtype = state.db().subtype_id("Jace");
+    let all = |state: &GameState| -> Vec<ObjectId> {
+        let board = state.evaluate_board();
+        let is_one = |id: &ObjectId| {
+            let is = board.get(*id).is_some_and(|e| {
+                e.types.contains(CardTypeMask::PLANESWALKER)
+                    && subtype.is_some_and(|jace| e.subtypes.contains(&jace))
+            });
+            is && state.object(*id).is_some_and(|o| o.is_token())
+        };
+        let mine = state.player(who).map_or(&[][..], |p| &p.battlefield);
+        mine.iter().copied().filter(is_one).collect()
+    };
+    if all(state).is_empty() {
+        let spec = TokenSpec {
+            type_line: "Planeswalker — Jace".into(),
+            name: "Jace".into(),
+            power: 0,
+            toughness: 0,
+            colors: ColorMask::U,
+            types: CardTypeMask::PLANESWALKER,
+            supertypes: Default::default(),
+            subtypes: subtype.into_iter().collect(),
+            keywords: SmallVec::new(),
+            tapped: false,
+            quoted_abilities: magic_ir::JACE.map(str::to_string).to_vec(),
+            legendary: false,
+            other_side: None,
+        };
+        super::library_hand::make_tokens(state, step, who, spec, 1)?;
+    }
+    let one = ask::which(state, who, About::CountersOn, all(state), 1..=1)?;
+    let loyalty = state.db().counter_id("loyalty");
+    if let (Some(&jace), Some(loyalty), true) = (one.first(), loyalty, n > 0) {
+        super::counters_mods::add_counters(state, jace, loyalty, n, who)?;
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 701.54a, c and d.
+pub(crate) fn tempt_with_ring(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    for player in vm::resolve_target_players(state, step) {
+        let first = state.player(player).is_some_and(|p| p.ring_tempted == 0);
+        if first {
+            zones_tokens::emblem(state, player, &[magic_ir::THE_RING.to_string()]);
+        }
+        let mut ring_level = 0;
+        if let Some(p) = state.player_mut(player) {
+            p.ring_tempted = p.ring_tempted.saturating_add(1);
+            ring_level = p.ring_tempted;
+        }
+        let creatures: Vec<ObjectId> = {
+            let board = state.evaluate_board();
+            let theirs = state.player(player).map_or(&[][..], |p| &p.battlefield);
+            let is_creature = |id: &&ObjectId| {
+                let e = board.get(**id);
+                e.is_some_and(|e| e.types.contains(CardTypeMask::CREATURE))
+            };
+            theirs.iter().filter(is_creature).copied().collect()
+        };
+        let one = ask::which(state, player, About::RingBearer, creatures, 1..=1)?;
+        let ring_bearer = one.first().copied();
+        if ring_bearer.is_some() {
+            let theirs = state.player(player).map(|p| p.battlefield.clone());
+            for id in theirs.unwrap_or_default() {
+                if let Some(o) = state.object_mut(id) {
+                    o.flags
+                        .set(ObjectFlags::RING_BEARER, Some(id) == ring_bearer);
+                }
+            }
+        }
+        state.mark_dirty(DirtyMask::DESIGNATIONS | DirtyMask::PLAYER_STATE);
+        let tempted = AtomicEventKind::RingTempted {
+            player,
+            ring_level,
+            ring_bearer,
+        };
+        emit_event(state, tempted);
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 702.179c: without a speed it becomes that much.
+pub(crate) fn increase_speed(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let by = vm::resolve_step_amount(state, step, 1).max(0) as u8;
+    for player in vm::resolve_target_players(state, step) {
+        if let Some(p) = state.player_mut(player) {
+            p.speed = p.speed.saturating_add(by).min(4);
+        }
+    }
+    state.mark_dirty(DirtyMask::PLAYER_STATE);
+    Ok(StepExecOutcome::Done)
+}
+
 /// "At the beginning of ...", on somebody's turn or on anybody's.
 pub(crate) fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) -> TriggerDef {
     TriggerDef {
@@ -257,7 +379,6 @@ pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
     };
     let cast = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: false,
     };
     let trigger = at_the_beginning(GamePhase::Upkeep, Some(TriggerScope::ControllerTurn));

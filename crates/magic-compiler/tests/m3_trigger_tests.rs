@@ -840,7 +840,7 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
     assert!(parse_trigger_condition("if you've completed a dungeon", false, &mut ctx).is_none());
     assert_eq!(
         parse_trigger_condition("if you've completed a dungeon", true, &mut ctx),
-        Some(Condition::HasCompletedDungeon)
+        Some(Condition::HasCompletedDungeon { named: None })
     );
 
     // CountersAmongFilterAtLeast (Lux Artillery)
@@ -942,18 +942,17 @@ fn test_graveyard_above_and_event_detail_sparsity() {
     let (coin_flip, _, _) = must_trigger("Whenever you flip a coin, draw a card.");
     assert!(coin_flip.filter.detail.is_none());
 
-    let (coin_lose, _, _) = must_trigger("Whenever you lose a coin flip, draw a card.");
-    assert!(coin_lose.filter.detail.is_none());
-
-    let (coin_win, _, _) = must_trigger("Whenever you win a coin flip, draw a card.");
-    assert_eq!(
-        coin_win.filter.detail,
-        Some(EventDetail::DieOrCoin {
-            die_roll_min: None,
-            die_roll_values: Default::default(),
-            won_coin_flip: true,
-        })
-    );
+    for (text, won) in [("win", true), ("lose", false)] {
+        let (coin, _, _) = must_trigger(&format!("Whenever you {text} a coin flip, draw a card."));
+        assert_eq!(
+            coin.filter.detail,
+            Some(EventDetail::DieOrCoin {
+                die_roll_min: None,
+                die_roll_values: Default::default(),
+                won_coin_flip: Some(won),
+            })
+        );
+    }
 }
 
 #[test]

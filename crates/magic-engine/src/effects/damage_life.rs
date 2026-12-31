@@ -760,10 +760,17 @@ pub(crate) fn exec_cant_regenerate(
 pub(crate) fn exec_exile_instead_of_dying(
     state: &mut GameState,
     step: &EffectStep,
+    duration: Option<magic_ir::Duration>,
 ) -> Result<StepExecOutcome, Stop> {
     let objs = resolve_selector_objects(state, &step.subject);
     for id in objs {
-        if let Some(r) = state.rare_or_default(id) {
+        // "If it would leave the battlefield, exile it instead of putting it anywhere else."
+        if duration == Some(magic_ir::Duration::Permanent) {
+            if let Some(o) = state.object_mut(id) {
+                o.flags
+                    .insert(crate::state::ObjectFlags::EXILED_IF_IT_LEAVES);
+            }
+        } else if let Some(r) = state.rare_or_default(id) {
             r.exile_instead_of_dying_this_turn = true;
         }
     }

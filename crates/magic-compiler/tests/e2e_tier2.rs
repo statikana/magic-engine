@@ -731,11 +731,11 @@ fn t2_codec_02_invalid_magic_and_version_rejected() {
 }
 
 #[test]
-fn t2_codec_03_deny_unknown_fields_and_filter_flags_bit53_rejected() {
+fn t2_codec_03_deny_unknown_fields_and_filter_flags_rejected() {
     let bad_json = r#"{"oracle_id":"x","compiler_version":46,"text_hash":"00000000","name":"X","layout":"normal","faces":[],"fully_supported":true,"unexpected_extra":1}"#;
     assert!(serde_json::from_str::<magic_ir::CardDef>(bad_json).is_err());
 
-    let bad_flags = (1u64 << 53).to_string();
+    let bad_flags = (FilterFlags::all().bits() + 1).to_string();
     assert!(serde_json::from_str::<FilterFlags>(&bad_flags).is_err());
 }
 

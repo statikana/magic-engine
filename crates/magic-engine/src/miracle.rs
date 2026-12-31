@@ -100,7 +100,6 @@ pub(crate) fn answered(state: &mut GameState, reveals: bool) -> Result<(), Engin
     };
     let cast = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: false,
     };
     let trigger = PendingReflexiveTrigger {

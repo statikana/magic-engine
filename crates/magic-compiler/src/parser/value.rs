@@ -671,6 +671,21 @@ fn parse_amount_term(
         return Some((Amount::ExcessDamage, cur.pos()));
     }
 
+    let results = [
+        &["the", "result"][..],
+        &["the", "total", "of", "those", "results"],
+        &["the", "total", "of", "the", "results"],
+    ];
+    if results.iter().any(|r| cur.eat_words(r)) {
+        let told = scope.in_trigger_context() && !scope.has_prior_step();
+        let outcome = magic_ir::RollOutcome::Total;
+        let result = match told {
+            true => Amount::EventAmount,
+            false => Amount::Rolled { outcome },
+        };
+        return Some((result, cur.pos()));
+    }
+
     // "that much" / "that many" / "that amount [of]" / "the [amount of] life lost this way" / "the [amount of] damage dealt this way"
     if cur.eat_words(&["that", "much"])
         || cur.eat_words(&["that", "many"])
@@ -1771,6 +1786,12 @@ fn parse_this_way_metric(
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
     let mut cur = TokenCursor::new(tokens);
+    for n in (2..=tokens.len().min(8)).rev() {
+        let words: Vec<&str> = tokens[..n].iter().map(|t| t.raw).collect();
+        if let Some(rolled) = super::rolls::counted(&words.join(" ")) {
+            return Some((rolled, n));
+        }
+    }
     // "<counter> counter(s) removed this way" / "counters removed this way"
     if cur.eat_words(&["counters", "removed", "this", "way"])
         || cur.eat_words(&["counter", "removed", "this", "way"])
@@ -1951,12 +1972,6 @@ fn parse_this_way_metric(
             return None;
         }
         Some((Amount::OpponentsWithHandMaxCount { max: n as u16 }, c.pos()))
-    }) {
-        return Some(res);
-    }
-    if let Some(res) = cur.try_parse(|c| {
-        c.eat_words(&["coins", "that", "came", "up", "heads"])
-            .then(|| (Amount::CoinHeadsCount, c.pos()))
     }) {
         return Some(res);
     }
@@ -2239,7 +2254,27 @@ fn parse_leaf_condition(
         return Some((Condition::HasInitiative, cur.pos()));
     }
     if cur.eat_words(&["you've", "completed", "a", "dungeon"]) {
-        return Some((Condition::HasCompletedDungeon, cur.pos()));
+        return Some((Condition::HasCompletedDungeon { named: None }, cur.pos()));
+    }
+    for (words, not) in [
+        (["you've", "completed"], false),
+        (["you", "completed"], false),
+        (["you", "haven't"], true),
+    ] {
+        let start = cur.save();
+        if cur.eat_words(&words) && (!not || cur.eat_words(&["completed"])) {
+            for d in &magic_ir::dungeon::DUNGEONS {
+                let name = d.name.to_ascii_lowercase();
+                let name: Vec<&str> = name.split(' ').collect();
+                if cur.eat_words(&name) {
+                    let named = Some(d.name.to_string());
+                    let done = Condition::HasCompletedDungeon { named };
+                    let of = Box::new(done.clone());
+                    return Some((if not { Condition::Not { of } } else { done }, cur.pos()));
+                }
+            }
+        }
+        cur.restore(start);
     }
     if cur.eat_words(&["you", "are", "the", "monarch"])
         || cur.eat_words(&["you're", "the", "monarch"])
@@ -2646,51 +2681,8 @@ fn parse_leaf_condition(
     }) {
         return Some((cond, used));
     }
-    if let Some((cond, used)) = cur.try_parse(|c| {
-        if !(c
-            .peek()
-            .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-            && {
-                c.bump();
-                true
-            }
-            || c.eat_ci("it"))
-        {
-            return None;
-        }
-        if !c.eat_words(&["is", "your"]) {
-            return None;
-        }
-        if !(c.eat_words(&["ring-bearer"]) || c.eat_words(&["ring", "-", "bearer"])) {
-            return None;
-        }
-        if !c.eat_words(&["and", "the", "ring", "has", "tempted", "you"]) {
-            return None;
-        }
-        let cp = ctx.interner.checkpoint();
-        let (cmp, c_used) = parse_compare(c.remaining(), ctx, scope)?;
-        if cmp.op != CompareOp::Ge {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        let Amount::Const { n } = *cmp.value else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        let Ok(min) = u8::try_from(n) else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        for _ in 0..c_used {
-            c.bump();
-        }
-        if !(c.eat_words(&["times", "this", "game"]) || c.eat_words(&["time", "this", "game"])) {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        Some((Condition::RingBearerAndTemptedAtLeast { min }, c.pos()))
-    }) {
-        return Some((cond, used));
+    if let Some(found) = the_ring(&cur, ctx, scope) {
+        return Some(found);
     }
     if cur.eat_words(&[
         "who", "didn't", "discard", "a", "nonland", "card", "this", "way",
@@ -3610,4 +3602,61 @@ fn _keep_unused_imports_referenced() {
         ZoneScopeWhose::You,
         parse_mana_color_word("white"),
     );
+}
+
+/// "~ is your Ring-bearer", "the Ring has tempted you two or more times this game", or both.
+fn the_ring(
+    cur: &TokenCursor<'_>,
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(Condition, usize)> {
+    let mut c = *cur;
+    let itself = c
+        .peek()
+        .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef));
+    let mut all = Vec::new();
+    if itself || c.peek_ci("it") {
+        c.bump();
+        if !c.eat_words(&["is", "your"])
+            || !(c.eat_ci("ring-bearer") || c.eat_words(&["ring", "-", "bearer"]))
+        {
+            return None;
+        }
+        all.push(Condition::MatchesFilter {
+            target: Some(Ref::SelfObj),
+            filter: Box::new(ObjectFilter {
+                zones: ZoneMask::BATTLEFIELD,
+                flags: magic_ir::FilterFlags::RING_BEARER,
+                controller: Some(RelativeControl::You),
+                ..Default::default()
+            }),
+            any: false,
+        });
+        if !c.eat_ci("and") {
+            return all.pop().map(|one| (one, c.pos()));
+        }
+    }
+    if !c.eat_words(&["the", "ring", "has", "tempted", "you"]) {
+        return None;
+    }
+    let (times, used) = parse_compare(c.remaining(), ctx, scope)?;
+    for _ in 0..used {
+        c.bump();
+    }
+    if !(c.eat_ci("times") || c.eat_ci("time")) {
+        return None;
+    }
+    c.eat_words(&["this", "game"]);
+    all.push(Condition::Compare {
+        left: Box::new(Amount::RingTempted {
+            player: PlayerRef::You,
+        }),
+        op: times.op,
+        right: times.value,
+    });
+    let said = match all.len() {
+        1 => all.pop()?,
+        _ => Condition::And { of: all },
+    };
+    Some((said, c.pos()))
 }

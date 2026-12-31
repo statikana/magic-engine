@@ -817,6 +817,9 @@ pub(crate) fn exec_dig(
                     ..wherever(state, id, to, player)
                 };
                 let now = put(state, step, id, to, opts)?;
+                if let (Some(now), Some((counter, n))) = (now, spec.keep_with_counters) {
+                    crate::events::put_counters(state, now, counter, u32::from(n), Some(player));
+                }
                 attack.extend(now.filter(|_| spec.keep_attacking));
                 if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
                     let cost = play.alternative_mana_cost.clone();
@@ -1319,7 +1322,7 @@ pub(crate) fn exec_investigate(
     Ok(StepExecOutcome::Done)
 }
 
-fn make_tokens(
+pub(crate) fn make_tokens(
     state: &mut GameState,
     step: &EffectStep,
     player: PlayerId,
@@ -1398,6 +1401,44 @@ pub(crate) fn exec_explore(
                 revealed_land: land.is_some(),
             },
         );
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 701.63a
+pub(crate) fn exec_endure(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let actor = resolve_step_actor(state, step);
+    let n = resolve_step_amount(state, step, 1).max(0);
+    if n == 0 {
+        return Ok(StepExecOutcome::Done);
+    }
+    for object in resolve_selector_objects(state, &step.subject) {
+        let player = controller_of(state, object).unwrap_or(actor);
+        let there = state.object(object);
+        let there = there.is_some_and(|o| o.zone == Zone::Battlefield);
+        if there && ask::yes(state, player, About::Endure(object, n))? {
+            plus_one_counters(state, object, n as u32, player)?;
+            continue;
+        }
+        let spirit = TokenSpec {
+            type_line: "Creature — Spirit".into(),
+            name: "Spirit".into(),
+            power: n,
+            toughness: n,
+            colors: ColorMask::W,
+            types: CardTypeMask::CREATURE,
+            supertypes: Default::default(),
+            subtypes: state.db().subtype_id("Spirit").into_iter().collect(),
+            keywords: SmallVec::new(),
+            tapped: false,
+            quoted_abilities: Vec::new(),
+            legendary: false,
+            other_side: None,
+        };
+        make_tokens(state, step, player, spirit, 1)?;
     }
     Ok(StepExecOutcome::Done)
 }

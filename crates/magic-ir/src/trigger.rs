@@ -219,7 +219,6 @@ impl EventKind {
                 | Discover
                 | Forage
                 | CollectEvidence
-                | RingTempted
                 | DungeonRoomEntered
                 | DungeonCompleted
                 | TookInitiative
@@ -503,7 +502,7 @@ pub enum EventDetail {
         #[serde(default)]
         die_roll_values: SmallVec<[u16; 4]>,
         #[serde(default)]
-        won_coin_flip: bool,
+        won_coin_flip: Option<bool>,
     },
     State {
         condition: Box<Condition>,
@@ -523,6 +522,9 @@ pub enum EventDetail {
         final_chapter: bool,
         #[serde(default)]
         won: Option<bool>,
+        /// The room of a dungeon that has this ability, by its place.
+        #[serde(default)]
+        room: Option<u8>,
     },
 }
 

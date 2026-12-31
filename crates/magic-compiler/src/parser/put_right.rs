@@ -133,7 +133,7 @@ fn for_each(step: &mut EffectStep, players: LoopPlayersKind) {
         choose_random_opponent: false,
         exclude_attacked_last_combat: false,
         exclude_event_player: false,
-        choose_object_to_bind: None,
+        each_chooses: None,
     };
     step.subject = Selector::None;
     step.amount = None;

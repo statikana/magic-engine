@@ -229,7 +229,7 @@ impl Words<'_> {
                 let what = self.kind(filter, true);
                 let n = self.amount(min_total);
                 format!("tap any number of {other}{what} with total power {n} or greater")
-                    + &extra("min_total filter exclude_self")
+                    + &extra("min_total filter exclude_self crews")
             }
             CostDef::PayEnergy { count } => match &**count {
                 Amount::Const { n } => format!("pay {}", "{E}".repeat(*n as usize)),

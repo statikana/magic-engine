@@ -9,7 +9,7 @@ use magic_ir::{
 
 use super::costs::mana;
 use super::effects::gets;
-use super::things::{a, colors, list, relative, types, zone, zones};
+use super::things::{a, colors, list, relative, supertypes, types, zone, zones};
 use super::{Words, name_of, raw, rest, rest_of};
 
 /// "If a creature dying causes".
@@ -559,6 +559,9 @@ impl Words<'_> {
                 format!("{it} is {}", a(&is.join(" ")))
             }
             LayerMod::AllCreatureTypes => format!("{it} is every creature type"),
+            LayerMod::AddSupertypes { supertypes: s } => {
+                format!("{it} is {}", list(&supertypes(*s), "and"))
+            }
             LayerMod::AddChosenSubtype => {
                 format!("{it} is the chosen type in addition to its other types")
             }
@@ -631,7 +634,7 @@ impl Words<'_> {
                 format!("{it} can't be blocked by creatures with power less than ~'s power")
             }
             R::CantBeBlockedByPowerGreaterThanSelf => {
-                format!("{it} can't be blocked by creatures with power greater than ~'s power")
+                format!("{it} can't be blocked by creatures with greater power")
             }
             R::CantBeBlockedExceptBy { filter, or_filter } => {
                 let or = or_filter.as_ref();
@@ -692,7 +695,7 @@ impl Words<'_> {
                 format!("{it} can't block {}", self.kind(filter, true))
             }
             R::CantBlockPowerGreaterThanSelf => {
-                format!("{it} can't block creatures with power greater than ~'s power")
+                format!("{it} can't block creatures with greater power")
             }
             R::CantBlockPowerLessThanSelf => {
                 format!("{it} can't block creatures with power less than ~'s power")
@@ -713,6 +716,9 @@ impl Words<'_> {
         };
         match r {
             RuleMod::NoMaxHandSize => "no maximum hand size".into(),
+            RuleMod::VentureOnce => "venture into the dungeon only once each turn".into(),
+            RuleMod::OneMoreDie => "one more die, and the lowest roll ignored".into(),
+            RuleMod::TwoCoins => "two coins for each, and one of them ignored".into(),
             RuleMod::MaxHandSizeDelta { delta } => {
                 format!("maximum hand size changes by {delta:+}")
             }

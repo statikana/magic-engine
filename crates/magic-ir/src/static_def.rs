@@ -7,8 +7,8 @@ use crate::effect::TokenSpec;
 use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl, TargetSpec};
 use crate::trigger::EventPattern;
 use crate::types::{
-    CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId, Zone,
-    ZoneMask,
+    CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId,
+    SupertypeMask, Zone, ZoneMask,
 };
 use crate::value::{Amount, Condition, PlayerRef};
 
@@ -121,6 +121,10 @@ pub enum LayerMod {
     RemoveTypes {
         types: CardTypeMask,
     },
+    /// "Is legendary."
+    AddSupertypes {
+        supertypes: SupertypeMask,
+    },
     SetSubtypes {
         subtypes: SmallVec<[SubtypeId; 2]>,
     },
@@ -213,6 +217,12 @@ pub enum SpellOrAbilityFilter {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum RuleMod {
     NoMaxHandSize,
+    /// "Roll that many dice plus one and ignore the lowest roll".
+    OneMoreDie,
+    /// "Flip two coins and ignore one".
+    TwoCoins,
+    /// "Can't venture into the dungeon more than once each turn".
+    VentureOnce,
     MaxHandSizeDelta {
         delta: i32,
     },
