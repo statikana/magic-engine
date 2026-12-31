@@ -71,12 +71,18 @@ pub enum About {
     Attach,
     TurnOver,
     Copy,
+    /// What a copy of a spell targets. What the original does comes first.
+    NewTarget,
     PhaseOut,
     Reveal,
     Play,
     /// "You may cast it": which card, and then in which way.
     CastNow,
     CastHow,
+    /// "For each opponent, you may create a token that's attacking them".
+    AttackToo,
+    /// This creature enters attacking: this player, or a planeswalker of theirs.
+    Attacked(ObjectId),
     /// What this token goes on (CR 303.4f).
     Enchant(ObjectId),
     /// What goes on the first of two piles.
@@ -98,6 +104,8 @@ pub enum About {
     Pay(Vec<CostDef>),
     /// What stands after "unless", so that something doesn't happen.
     Unless(Vec<CostDef>),
+    /// "Cumulative upkeep": this price for all its age counters, or it's sacrificed.
+    Upkeep(Vec<CostDef>),
     EndTurn,
     /// What the players do themselves, because the compiler couldn't read it.
     ByHand,
@@ -222,6 +230,9 @@ impl About {
             Self::RemoveCounter => "Remove a counter from what?",
             Self::CountersFrom(_) => "Move counters onto what, and how many?",
             Self::Enchant(_) => "Choose what it goes on.",
+            Self::AttackToo => "Choose the other opponents a copy attacks.",
+            Self::Attacked(_) => "Choose what it attacks.",
+            Self::NewTarget => "Choose a target for the copy. The first one is what it has now.",
             Self::Piles(..) => "Choose a pile.",
             Self::Opponent => "Choose an opponent.",
             Self::Mode | Self::PowerToughness => "Choose one.",
@@ -235,6 +246,7 @@ impl About {
             Self::May => "Do it?",
             Self::Pay(_) => "Pay?",
             Self::Unless(_) => "Do it, so the other thing doesn't happen?",
+            Self::Upkeep(_) => "Pay its cumulative upkeep? If you don't, you sacrifice it.",
             Self::EndTurn => "End the turn?",
             Self::Replacement => "Choose what changes it first.",
             _ => "Choose.",
@@ -280,9 +292,13 @@ impl Question {
                 },
                 _,
             ) => candidates,
-            (_, About::Explored(id) | About::CountersFrom(id) | About::Counters(Some(id), _)) => {
-                std::slice::from_ref(id)
-            }
+            (
+                _,
+                About::Explored(id)
+                | About::Attacked(id)
+                | About::CountersFrom(id)
+                | About::Counters(Some(id), _),
+            ) => std::slice::from_ref(id),
             _ => &[],
         }
     }

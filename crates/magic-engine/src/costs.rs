@@ -774,6 +774,12 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         }
     }
 
+    if !chosen_optional.is_empty() {
+        let extras = crate::casting::extra_prices(state, caster, object, face, cache);
+        for (extra, index) in extras.into_iter().zip(opt_idx_counter..) {
+            optional_costs.push((index, extra.price));
+        }
+    }
     for id in chosen_optional {
         let mut all = optional_costs.iter();
         if let Some((_, costs)) = all.find(|(of, _)| of == id) {

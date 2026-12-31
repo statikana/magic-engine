@@ -353,7 +353,10 @@ impl Payment {
             if worth.is_some() {
                 (min, max) = (1, 1);
             }
-            candidates.retain(|id| !self.chosen.iter().any(|(_, ids)| ids.contains(id)));
+            // Something can get a counter twice, but it can't be sacrificed twice.
+            if !matches!(cost, CostDef::PutCounters { .. }) {
+                candidates.retain(|id| !self.chosen.iter().any(|(_, ids)| ids.contains(id)));
+            }
             if max == 0 {
                 continue;
             }

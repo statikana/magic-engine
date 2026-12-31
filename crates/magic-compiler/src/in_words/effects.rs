@@ -668,6 +668,7 @@ impl Words<'_> {
                 };
                 out += &mark(c.copy_card_first, " ⟨a copy of it⟩");
                 out += &mark(c.exiled_with_self, " from among cards exiled with ~");
+                out += &mark(c.play, " ⟨or play it, as a land⟩");
                 out += &mark(c.without_paying_mana_cost, " without paying its mana cost");
                 out += &mark(
                     c.pay_life_equal_mana_value,
@@ -1759,6 +1760,9 @@ impl Words<'_> {
             if d.keep_tapped {
                 out += " tapped";
             }
+            if d.keep_face_down {
+                out += " face down";
+            }
             if d.keep_attacking {
                 out += " attacking";
             }
@@ -1799,7 +1803,7 @@ impl Words<'_> {
         out + &rest(
             d,
             "keep up_to keep_filter keep_all_matching keep_label keep_to \
-            keep_tapped keep_attacking reveal_all reveal_kept rest rest_random \
+            keep_tapped keep_face_down keep_attacking reveal_all reveal_kept rest rest_random \
             rest_order until_filter rest_to_hand shuffle_rest \
             keep_max_mana_value keep_max_mv_strict_lt play_from_exile \
             partitions destination_buckets one_of_each",

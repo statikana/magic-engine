@@ -238,14 +238,21 @@ pub enum Amount {
 
     TappedCostPower,
     ColorsOfManaSpentToCast,
-    ManaSpentToCast,
+    ManaSpentToCast {
+        #[serde(default)]
+        of: Option<Ref>,
+    },
     DistinctCardTypesInZone {
         zone: Zone,
         whose: ZoneScopeWhose,
     },
     LastRollResult,
     CoinHeadsCount,
-    DevouredCount,
+    /// How many of these it devoured.
+    DevouredCount {
+        #[serde(default)]
+        of: Option<Box<ObjectFilter>>,
+    },
     OpponentCount,
     Domain {
         player: PlayerRef,
@@ -295,6 +302,17 @@ pub enum Amount {
         filter: Box<ObjectFilter>,
     },
     TargetsBeyondFirst,
+    /// How often the `ExtraPrice` with this number on the card was paid for it. For another spell or
+    /// what it became, it's what this card let its caster pay.
+    ExtraPaid {
+        nth: u16,
+        of: Ref,
+    },
+    CreaturesBlocking {
+        of: Ref,
+    },
+    /// By you, as attackers were declared. Who leaves combat afterwards doesn't matter.
+    PlayersAttackedThisCombat,
     ColorsOfObject {
         of: Ref,
     },
@@ -372,6 +390,9 @@ pub enum Amount {
         filter: Option<Box<ObjectFilter>>,
         #[serde(default)]
         who: Option<SpellsCastWho>,
+        /// Only those cast before the spell the event is about.
+        #[serde(default)]
+        before_it: bool,
     },
     OpponentsLifeLostThisTurn,
     CardsDiscardedThisTurn,
@@ -636,6 +657,9 @@ pub enum Condition {
         min: i32,
         #[serde(default)]
         opponent_only: bool,
+        /// Only what damage did, and all of that.
+        #[serde(default)]
+        by_damage: bool,
     },
     PlayerLostLifeLastTurn,
     DescendedThisTurn,
@@ -651,7 +675,6 @@ pub enum Condition {
         color: Option<ManaColor>,
     },
     TreasureManaSpentToCast,
-    ManaSpentGreaterThanSelfPower,
     OpponentComparison {
         metric: OpponentComparisonMetric,
     },

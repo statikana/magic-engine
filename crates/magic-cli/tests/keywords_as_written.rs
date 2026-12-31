@@ -441,14 +441,14 @@ fn evoked_creatures_go() {
 
 #[test]
 fn a_keyword_nobody_plays_is_not_called_automatic() {
-    let storm = card(
-        "t_storm",
-        "Test Storm",
+    let epic = card(
+        "t_epic",
+        "Test Epic",
         "{0}",
         "Sorcery",
-        "Draw a card.\nStorm",
+        "Draw a card.\nEpic",
     );
-    let bundle = magic_compiler::compile_bundle(&[storm], vec![]).unwrap();
+    let bundle = magic_compiler::compile_bundle(&[epic], vec![]).unwrap();
     assert!(!bundle.cards[0].fully_supported);
 }
 

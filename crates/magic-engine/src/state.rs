@@ -373,6 +373,16 @@ pub enum AltCastKind {
     ExternalPermission(u16),
 }
 
+/// What a keyword let a player pay on top for this spell (CR 702.157, 702.175 and others).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraPaid {
+    /// What gives the spell the keyword, if it isn't its own.
+    pub giver: Option<ObjectId>,
+    /// Which of the prices of that card.
+    pub nth: u16,
+    pub times: u16,
+}
+
 /// Rare per-object overlay allocated only when an object has non-default/special characteristics.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RareObjectState {
@@ -434,6 +444,13 @@ pub struct RareObjectState {
     pub additional_cost_paid: bool,
     pub alt_cast_kind: AltCastKind,
     pub kicked_tags: SmallVec<[String; 2]>,
+    #[serde(default)]
+    pub extras_paid: Vec<ExtraPaid>,
+    /// What was sacrificed for it as it entered (CR 702.82b), as it was.
+    #[serde(default, with = "vec_arc_serde")]
+    pub devoured: Vec<Arc<LkiSnapshot>>,
+    #[serde(default)]
+    pub tribute_paid: bool,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
     /// When it last transformed: the ids the next thing on the stack and the next delayed trigger got
@@ -495,6 +512,9 @@ impl RareObjectState {
             && !self.additional_cost_paid
             && self.alt_cast_kind == AltCastKind::Normal
             && self.kicked_tags.is_empty()
+            && self.extras_paid.is_empty()
+            && self.devoured.is_empty()
+            && !self.tribute_paid
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
             && self.transformed_before.is_none()
@@ -1156,6 +1176,13 @@ pub enum EtbInteractiveStep {
         multiplier: u16,
         picked: Vec<ObjectId>,
     },
+    /// What's sacrificed or revealed for its counters, or whether they're put on it at all.
+    CountersFor {
+        counter: CounterId,
+        what: magic_ir::CountersFor,
+        candidates: Vec<ObjectId>,
+        picked: Vec<ObjectId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1186,6 +1213,8 @@ pub enum PendingReplacementPrompt {
     },
     /// *Abundance* draw choice (Yes = land, No = nonland).
     AbundanceChoice { source_id: ReplacementSourceId },
+    /// CR 702.52a: which card comes back instead of the draw, if one does.
+    Dredge { candidates: Vec<ObjectId> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1211,6 +1240,8 @@ pub struct ReplacementAccumulatedMods {
     pub damage_to_self_as_counter: Option<CounterId>,
     pub draw_stealer: Option<PlayerId>,
     pub abundance_land: Option<bool>,
+    #[serde(default)]
+    pub dredge_asked: bool,
     pub reanimate_on_empty_draw: Option<(Box<magic_ir::ObjectFilter>, bool)>,
     pub regenerate_instead: bool,
     pub exile_and_extra_turn_on_bf_to_gy: bool,
@@ -1454,6 +1485,8 @@ pub struct CastingState {
     pub x_value: Option<u32>,
     pub optional_costs: SmallVec<[u16; 2]>,
     pub optional_cost_cursor: usize,
+    #[serde(default)]
+    pub extras_paid: Vec<ExtraPaid>,
     pub targets: Vec<TargetRef>,
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     pub locked_cost: ManaCost,
@@ -1592,9 +1625,12 @@ pub enum CastingPromptKind {
     CastKicks {
         max: u16,
     },
+    /// Yes or no, or how many times if `most` is more than nothing.
     CastOptionalCost {
         cost_index: u16,
         label: String,
+        #[serde(default)]
+        most: u16,
     },
     CostObjectSelection {
         cost_index: u16,
@@ -1748,6 +1784,10 @@ pub struct CombatState {
     /// What stopped attacking in this combat, and which player it was attacking (CR 508.5).
     pub no_longer_attacking: Vec<(ObjectId, PlayerId)>,
     pub attackers_declared: bool,
+    /// Which players creatures were declared to attack, themselves and not a planeswalker of theirs
+    /// (CR 508.6): a bit for each seat.
+    #[serde(default)]
+    pub attacked_players: u32,
     pub declared_blockers_players: Vec<PlayerId>,
     pub blocked_attackers: Vec<ObjectId>,
     pub dealt_first_strike_ids: Vec<ObjectId>,
@@ -4297,6 +4337,9 @@ impl GameState {
                             candidates,
                             picked,
                             ..
+                        }
+                        | EtbInteractiveStep::CountersFor {
+                            candidates, picked, ..
                         } => {
                             for &id in candidates.iter().chain(picked.iter()) {
                                 push_oid(&mut keep, id);
@@ -4314,6 +4357,11 @@ impl GameState {
                 PendingReplacementPrompt::EnterOn { candidates } => {
                     for t in candidates {
                         push_tref(&mut keep, t);
+                    }
+                }
+                PendingReplacementPrompt::Dredge { candidates } => {
+                    for &id in candidates {
+                        push_oid(&mut keep, id);
                     }
                 }
                 PendingReplacementPrompt::ChooseReplacement
@@ -5360,6 +5408,7 @@ mod tests {
             x_value: None,
             optional_costs: SmallVec::new(),
             optional_cost_cursor: 1,
+            extras_paid: Vec::new(),
             targets: vec![],
             divisions: SmallVec::new(),
             locked_cost: ManaCost::default(),
@@ -5554,6 +5603,7 @@ mod tests {
             combat_damage_dealt: false,
             no_longer_attacking: vec![(obj_id, PlayerId(1))],
             attackers_declared: true,
+            attacked_players: 1 << 1,
             declared_blockers_players: vec![PlayerId(1)],
             blocked_attackers: Vec::new(),
             dealt_first_strike_ids: vec![obj_id],

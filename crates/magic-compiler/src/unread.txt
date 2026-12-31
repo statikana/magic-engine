@@ -1,4 +1,3 @@
-Amount::devouredCount
 Amount::dungeonsCompleted
 Amount::playerSpeed
 Amount::ringBearerPower
@@ -40,7 +39,6 @@ Condition::sacrificedFilterThisTurn
 Condition::selfHaventAddedManaThisTurn
 Condition::sourcesDealtDamageThisTurn
 Condition::treasureManaSpentToCast
-Condition::tributePaid
 Condition::wasDealtCombatDamageBySelfNameThisGame
 Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn
@@ -104,13 +102,10 @@ EffectOp::copySpell.copy_all_controlled_spells_and_other_abilities
 EffectOp::copySpell.copy_event_ability
 EffectOp::copySpell.copy_per_sacrificed_cost
 EffectOp::copySpell.except_colors
-EffectOp::copySpell.may_choose_new_targets
 EffectOp::copySpell.non_legendary
 EffectOp::counterSpell.on_countered_steal_filter
 EffectOp::createRoleToken
 EffectOp::createToken.benthic_anomaly_clone
-EffectOp::cumulativeUpkeep
-EffectOp::cumulativeUpkeep.text
 EffectOp::damage.soulfire_exile_damage_per_target
 EffectOp::delayedNextSpellCopy.may_choose_new_targets
 EffectOp::delayedTrigger.return_target_and_sacrificed_at_upkeep
@@ -188,7 +183,6 @@ EffectOp::villainousChoice
 EffectOp::villainousChoice.labels
 EffectOp::vote
 EventKind::attackTriggered
-EventKind::becameRenowned
 EventKind::becomesCrewed
 EventKind::clash
 EventKind::coinFlipped
@@ -198,7 +192,6 @@ EventKind::dungeonCompleted
 EventKind::dungeonRoomEntered
 EventKind::evolved
 EventKind::exhaustActivated
-EventKind::exploited
 EventKind::facedDilemma
 EventKind::giftGiven
 EventKind::graveyardLeaveBatch

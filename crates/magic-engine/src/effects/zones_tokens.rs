@@ -69,7 +69,7 @@ fn try_regenerate_permanent(state: &mut GameState, id: ObjectId) -> bool {
     true
 }
 
-fn can_be_sacrificed(state: &GameState, id: ObjectId, forced_by_opponent: bool) -> bool {
+pub(crate) fn can_be_sacrificed(state: &GameState, id: ObjectId, forced_by_opponent: bool) -> bool {
     let Some(obj) = state.object(id) else {
         return false;
     };
@@ -199,6 +199,62 @@ fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &Move
     if *enters_tapped_and_attacking {
         attacks_too(state, id, ctrl);
     }
+}
+
+/// Whom "for each opponent, a token that's tapped and attacking that player" is about.
+fn attacked_each(
+    state: &mut GameState,
+    player: PlayerId,
+    mode: PerOpponentAttackMode,
+) -> Result<Vec<PlayerId>, Stop> {
+    let defending = state.resolution_vms().last();
+    let defending = defending.and_then(|vm| vm.defending_player);
+    let but = defending.filter(|_| mode != PerOpponentAttackMode::All);
+    let players = state.players().iter();
+    let others = players.filter(|p| !p.lost && p.id != player && Some(p.id) != but);
+    let others: Vec<PlayerId> = others.map(|p| p.id).collect();
+    match mode {
+        PerOpponentAttackMode::OthersYouLike => {
+            let all = others.len();
+            ask::players(state, player, About::AttackToo, others, 0..=all)
+        }
+        PerOpponentAttackMode::All | PerOpponentAttackMode::Other => Ok(others),
+    }
+}
+
+/// These enter attacking these players in turn, or a planeswalker of theirs (CR 508.4).
+fn attack_each(
+    state: &mut GameState,
+    player: PlayerId,
+    tokens: &[ObjectId],
+    attacked: &[PlayerId],
+) -> Result<(), Stop> {
+    if !state.combat().active || attacked.is_empty() {
+        return Ok(());
+    }
+    for (&attacker, &who) in tokens.iter().zip(attacked.iter().cycle()) {
+        let board = state.evaluate_board();
+        let theirs = state.player(who).map_or(&[][..], |p| &p.battlefield);
+        let walks = |id: &&ObjectId| {
+            let e = board.get(**id);
+            e.is_some_and(|e| e.types.contains(CardTypeMask::PLANESWALKER))
+        };
+        let mut could = vec![TargetRef::Player { id: who }];
+        could.extend(
+            theirs
+                .iter()
+                .filter(walks)
+                .map(|&id| TargetRef::Object { id }),
+        );
+        let target = match ask::one_of(state, player, About::Attacked(attacker), could)? {
+            Some(TargetRef::Object { id }) => AttackTarget::Planeswalker { id },
+            _ => AttackTarget::Player { id: who },
+        };
+        let attackers = &mut state.combat_mut().attackers;
+        attackers.push(crate::state::AttackerEntry { attacker, target });
+        state.mark_dirty(DirtyMask::COMBAT);
+    }
+    Ok(())
 }
 
 /// It enters attacking.
@@ -644,7 +700,7 @@ pub(crate) fn sacrifice_these(
     sacrifice(state, step, &ids)
 }
 
-fn choose_sacrifice(
+pub(super) fn choose_sacrifice(
     state: &mut GameState,
     step: &EffectStep,
     select: &SelectionMod,
@@ -1017,31 +1073,26 @@ pub(crate) fn exec_create_token(
         spec.toughness = t;
     }
 
-    let eff_count = if let Some(mode) = per_opponent_tapped_attacking {
-        let opp_count = state
-            .players()
-            .iter()
-            .filter(|p| !p.lost && p.id != ctrl)
-            .count() as u32;
-        match mode {
-            PerOpponentAttackMode::All => opp_count,
-            PerOpponentAttackMode::Other => opp_count.saturating_sub(1),
-        }
-    } else {
-        count
+    let attacked = match per_opponent_tapped_attacking {
+        Some(mode) => Some(attacked_each(state, ctrl, mode)?),
+        None => None,
     };
+    let eff_count = attacked.as_ref().map_or(count, |a| a.len() as u32);
     if eff_count == 0 {
         return Ok(StepExecOutcome::Done);
     }
     let tapped = tapped_and_attacking || per_opponent_tapped_attacking.is_some();
     let opts = CreateTokenOptions {
         tapped,
-        attacking: tapped,
+        attacking: tapped && attacked.is_none(),
         created_by_source: src,
         owner: Some(ctrl),
     };
     let bind_as = step.bind_as.as_deref();
-    create_tokens(state, ctrl, eff_spec, eff_count, opts, bind_as)?;
+    let made = create_tokens(state, ctrl, eff_spec, eff_count, opts, bind_as)?;
+    if let Some(attacked) = attacked {
+        attack_each(state, ctrl, &made, &attacked)?;
+    }
     Ok(StepExecOutcome::Done)
 }
 
@@ -1215,12 +1266,19 @@ pub(crate) fn exec_copy_permanent(
     let all = resolve_selector_objects(state, &step.subject);
     let who = (ctrl, About::Copy);
     let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
-    let each = if per_opponent_tapped_attacking.is_some() {
-        let players = state.players().iter();
-        players.filter(|p| !p.lost && p.id != ctrl).count()
-    } else {
-        resolve_step_amount(state, step, 1).max(0) as usize
+    let attacked = match per_opponent_tapped_attacking {
+        Some(mode) => Some(attacked_each(state, ctrl, *mode)?),
+        None => None,
     };
+    let each = match &attacked {
+        Some(attacked) => attacked.len(),
+        None => resolve_step_amount(state, step, 1).max(0) as usize,
+    };
+    if each == 0 {
+        // "Exile those tokens": none, and not what would have been copied.
+        record_step_bindings(state, step.bind_as.as_deref(), &[]);
+        return Ok(StepExecOutcome::Declined);
+    }
     let mut made = Vec::new();
     let mut changes = copy_mod.as_deref().cloned();
     if *not_legendary {
@@ -1285,12 +1343,15 @@ pub(crate) fn exec_copy_permanent(
             };
             crate::stack::attach_as_it_enters(state, token, Some(host));
         }
-        if *tapped_and_attacking {
+        if *tapped_and_attacking && attacked.is_none() {
             attacks_too(state, token, ctrl);
         }
         made.push(token);
     }
     let made = tokens_enter(state, ctrl, made)?;
+    if let Some(attacked) = &attacked {
+        attack_each(state, ctrl, &made, attacked)?;
+    }
     let made: Vec<_> = made.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &made);
     Ok(StepExecOutcome::Done)

@@ -430,6 +430,18 @@ pub(crate) fn spells_this_turn(
     filter: Option<&ObjectFilter>,
     but: Option<ObjectId>,
 ) -> usize {
+    spells_before(state, ctx, who, filter, but, None)
+}
+
+/// The same, of those cast before `it`.
+fn spells_before(
+    state: &GameState,
+    ctx: &EvalContext<'_>,
+    who: impl Fn(PlayerId) -> bool,
+    filter: Option<&ObjectFilter>,
+    but: Option<ObjectId>,
+    it: Option<ObjectId>,
+) -> usize {
     ctx.board.record_read(DirtyMask::TURN_HISTORY);
     // They were on the stack.
     let filter = filter.map(|f| ObjectFilter {
@@ -443,6 +455,7 @@ pub(crate) fn spells_this_turn(
         })
     };
     let all = state.turn_history().spells_this_turn.iter();
+    let all = all.take_while(|spell| it.is_none_or(|it| spell.id != it));
     all.filter(|spell| who(spell.who) && Some(spell.id) != but && is(spell))
         .count()
 }
@@ -2820,18 +2833,32 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let mask = paid_mana_colors_for_ctx(state, &child_ctx);
             mask.color_count() as i32
         }
-        Amount::ManaSpentToCast => {
-            child_ctx
-                .source
+        Amount::ManaSpentToCast { of } => {
+            let spell = match of {
+                Some(of) => resolve_ref(state, of, &child_ctx),
+                None => child_ctx.source,
+            };
+            spell
                 .and_then(|id| state.rare(id).map(|r| r.mana_spent_count as i32))
                 .unwrap_or(0)
         }
         Amount::DistinctCardTypesInZone { zone, whose } => {
             count_distinct_card_types_in_zone(state, *zone, *whose, &child_ctx)
         }
-        Amount::DevouredCount => {
-            child_ctx.board.record_read(DirtyMask::TURN_HISTORY);
-            0
+        Amount::DevouredCount { of } => {
+            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
+            let rare = child_ctx.source.and_then(|id| state.rare(id));
+            let devoured = rare.map_or(&[][..], |r| &r.devoured).iter();
+            // They were on the battlefield.
+            let of = of.as_ref().map(|f| ObjectFilter {
+                zones: ZoneMask::empty(),
+                ..(**f).clone()
+            });
+            let fits = |was: &&Arc<LkiSnapshot>| {
+                of.as_ref()
+                    .is_none_or(|f| crate::filter::matches_lki_filter(state, was, f, &child_ctx))
+            };
+            devoured.filter(fits).count() as i32
         }
         Amount::OpponentCount => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
@@ -3033,6 +3060,32 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 }
             }
             best
+        }
+        Amount::ExtraPaid { nth, of } => {
+            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
+            let spell = resolve_ref(state, of, &child_ctx);
+            let giver = child_ctx.source.filter(|_| *of != Ref::SelfObj);
+            let there = spell.filter(|id| state.object(*id).is_some());
+            let paid = match there {
+                Some(id) => state.rare(id),
+                None => spell.and_then(|id| crate::stack::gone_spell(state, id)),
+            };
+            let paid = paid.map_or(&[][..], |r| &r.extras_paid);
+            let this = |e: &&crate::state::ExtraPaid| e.giver == giver && e.nth == *nth;
+            paid.iter().find(this).map_or(0, |e| i32::from(e.times))
+        }
+        Amount::CreaturesBlocking { of } => {
+            child_ctx.board.record_read(DirtyMask::COMBAT);
+            let attacker = resolve_ref(state, of, &child_ctx);
+            let blockers = state.combat().blockers.iter();
+            blockers.filter(|b| Some(b.attacker) == attacker).count() as i32
+        }
+        Amount::PlayersAttackedThisCombat => {
+            child_ctx.board.record_read(DirtyMask::COMBAT);
+            if state.active_player() != child_ctx.controller {
+                return 0;
+            }
+            state.combat().attacked_players.count_ones() as i32
         }
         Amount::TargetsBeyondFirst => child_ctx.effective_targets().len().saturating_sub(1) as i32,
         Amount::ColorsOfObject { of } => {
@@ -3687,13 +3740,18 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 i32::from(state.turn_history().nontoken_creatures_died_this_turn)
             }
         }
-        Amount::SpellsCastThisTurnCount { filter, who } => {
+        Amount::SpellsCastThisTurnCount {
+            filter,
+            who,
+            before_it,
+        } => {
             let theirs = |p| match who {
                 None => true,
                 Some(SpellsCastWho::You) => p == child_ctx.controller,
                 Some(SpellsCastWho::ActivePlayer) => p == state.active_player(),
             };
-            let cast = spells_this_turn(state, &child_ctx, theirs, filter.as_deref(), None);
+            let it = child_ctx.event_object.filter(|_| *before_it);
+            let cast = spells_before(state, &child_ctx, theirs, filter.as_deref(), None, it);
             cast as i32
         }
         Amount::CardsDiscardedThisTurn => {
@@ -4143,16 +4201,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 None => spent[..5].iter().copied().max().unwrap_or(0),
             };
             most >= u32::from(*min)
-        }
-        Condition::ManaSpentGreaterThanSelfPower => {
-            let Some(src_id) = child_ctx.source else {
-                return false;
-            };
-            let spent = state
-                .rare(src_id)
-                .map_or(0, |r| r.mana_spent_count as i32);
-            let pow = object_pt(state, src_id, &child_ctx).map_or(0, |pt| pt.power);
-            spent > pow
         }
         Condition::OpponentComparison { metric } => {
             child_ctx
@@ -5386,15 +5434,22 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 TurnEventHistory::get_u32(&state.turn_history().life_lost_this_turn, pid) > 0
             })
         }
-        Condition::PlayerLostLifeAtLeastThisTurn { min, opponent_only } => {
+        Condition::PlayerLostLifeAtLeastThisTurn {
+            min,
+            opponent_only,
+            by_damage,
+        } => {
             child_ctx
                 .board
                 .record_read(DirtyMask::LIFE | DirtyMask::TURN_HISTORY);
-            state
-                .turn_history()
-                .life_lost_this_turn
-                .iter()
-                .any(|&(pid, amt)| (!*opponent_only || pid != child_ctx.controller) && (amt as i32) >= *min)
+            let lost = &state.turn_history().life_lost_this_turn;
+            state.players().iter().any(|p| {
+                let n = match by_damage {
+                    true => p.damage_dealt_to_this_turn,
+                    false => lost.iter().find(|l| l.0 == p.id).map_or(0, |l| l.1),
+                };
+                (!*opponent_only || p.id != child_ctx.controller) && n as i32 >= *min
+            })
         }
         Condition::PlayerLostLifeLastTurn => {
             child_ctx
@@ -5719,8 +5774,12 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
 
         // Remaining Phase 2 / specialized conditions
-        Condition::TributePaid
-        | Condition::IsPaired
+        Condition::TributePaid => {
+            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
+            let rare = child_ctx.source.and_then(|id| state.rare(id));
+            rare.is_some_and(|r| r.tribute_paid)
+        }
+        Condition::IsPaired
         | Condition::HasEnduringStory
         | Condition::HasCompletedDungeon
         | Condition::HasMaxSpeed

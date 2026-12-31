@@ -149,6 +149,23 @@ pub enum OpponentDiscardToBattlefield {
     WithCounters { counter: CounterId, count: u16 },
 }
 
+/// What somebody may do as it enters, so that it enters with counters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum CountersFor {
+    /// Sacrifice any number of these (CR 702.82). `each`: for each of them, or as many as there were
+    /// ("devour X, where X is the number of creatures devoured this way").
+    Devour {
+        filter: Box<ObjectFilter>,
+        #[serde(default)]
+        each: Option<u16>,
+    },
+    /// Reveal any number of cards that share a creature type with it (CR 702.38).
+    Amplify { each: u16 },
+    /// The chosen player may (CR 702.104).
+    Tribute { n: u16 },
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneChangeMod {
@@ -203,6 +220,8 @@ pub struct ZoneChangeMod {
     pub etb_discard_for_keyword_counters: SmallVec<[KeywordId; 4]>,
     #[serde(default)]
     pub etb_remove_counters_for_plus_counters: Option<(u16, Option<Box<ObjectFilter>>)>,
+    #[serde(default)]
+    pub counters_for: Option<(CounterId, CountersFor)>,
 }
 
 /// Strongly-typed replacement outcome (CR 614–616), eliminating TS's 55-field `modify` bag.

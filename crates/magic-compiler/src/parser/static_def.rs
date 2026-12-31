@@ -2696,6 +2696,11 @@ fn parse_granted_abilities(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Gran
                     for kw in kws {
                         grants.push(GrantedItem::Keyword(kw));
                     }
+                } else if starts_with_ci(q_clean, "cumulative upkeep")
+                    && let Some(all) = super::shorthand::said_by(ctx, q_clean)
+                {
+                    let all = all.into_iter().map(Box::new);
+                    grants.extend(all.map(GrantedItem::Ability));
                 } else {
                     ctx.interner.rollback(cp);
                     return None;
@@ -8016,6 +8021,8 @@ fn parse_zone_play_and_visibility_sentence(
                         },
                         condition,
                     )]);
+                } else if let Some(body) = super::shorthand::on_top_of_spells(ctx, kw_clean, &f) {
+                    return Some(vec![make_static(body, condition)]);
                 } else if let Some(rep_n_s) = strip_prefix_ci(kw_clean, "ripple ")
                     && let Some(n) = parse_num_word_or_int(rep_n_s.trim())
                 {
@@ -10990,7 +10997,13 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
             // Multi-sentence fusion 3b: Djinn Illuminatus replicate cost sentence
             if eq_ci(s_norm, "the replicate cost is equal to its mana cost")
                 && let Some(StaticItem::Static(st)) = result.items.last()
-                && matches!(&st.body, StaticBody::SpellGrantKeyword { .. })
+                && matches!(
+                    &st.body,
+                    StaticBody::ExtraPrice {
+                        its_mana_cost: true,
+                        ..
+                    }
+                )
             {
                 i += 1;
                 continue;

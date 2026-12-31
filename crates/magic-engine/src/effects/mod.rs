@@ -2,6 +2,7 @@ pub(crate) mod cast_now;
 pub mod counters_mods;
 pub mod damage_life;
 pub mod guided;
+pub mod keywords_do;
 pub mod library_hand;
 pub mod stack_control;
 pub mod vm;
@@ -995,10 +996,16 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
 
         EffectOp::Discover => library_hand::exec_discover(state, step),
 
+        EffectOp::CumulativeUpkeep { cost, doing } => {
+            keywords_do::cumulative_upkeep(state, step, cost, doing)
+        }
+
+        EffectOp::Exploit => keywords_do::exploit(state, step),
+        EffectOp::BecomeRenowned => keywords_do::become_renowned(state, step),
+
         // Nobody wrote these yet.
         EffectOp::SuspendTick
         | EffectOp::SuspendCast
-        | EffectOp::CumulativeUpkeep { .. }
         | EffectOp::Clash
         | EffectOp::Detain
         | EffectOp::Endure
@@ -5866,6 +5873,7 @@ mod tests {
             sid,
             crate::triggers::StackTriggerMeta {
                 event_item: None,
+                event_spell: None,
                 source: copier_id,
                 face_index: 0,
                 ability_idx: 0,
@@ -6334,6 +6342,7 @@ mod tests {
                     keep_label: None,
                     keep_to: magic_ir::DigKeepTo::Hand,
                     keep_tapped: false,
+                    keep_face_down: false,
                     keep_attacking: false,
                     keep_attacking_player: None,
                     reveal_all: false,
@@ -7288,6 +7297,7 @@ mod tests {
                 keep_label: None,
                 keep_to: magic_ir::DigKeepTo::Hand,
                 keep_tapped: false,
+                keep_face_down: false,
                 keep_attacking: false,
                 keep_attacking_player: None,
                 reveal_all: false,
@@ -7643,6 +7653,7 @@ mod tests {
                 keep_label: None,
                 keep_to: magic_ir::DigKeepTo::Hand,
                 keep_tapped: false,
+                keep_face_down: false,
                 keep_attacking: false,
                 keep_attacking_player: None,
                 reveal_all: false,
@@ -8113,6 +8124,7 @@ mod tests {
                     keep_label: None,
                     keep_to: magic_ir::DigKeepTo::Hand,
                     keep_tapped: false,
+                    keep_face_down: false,
                     keep_attacking: false,
                     keep_attacking_player: None,
                     reveal_all: false,

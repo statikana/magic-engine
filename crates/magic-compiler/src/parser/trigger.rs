@@ -8024,8 +8024,28 @@ fn parse_trigger_condition_wave9(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Cond
     if low == "if it wasn't put onto the battlefield with this ability" {
         return Some(Condition::NotPutOntoBattlefieldByThisAbility);
     }
-    if low == "if the amount of mana spent to cast that spell is greater than ~'s power" {
-        return Some(Condition::ManaSpentGreaterThanSelfPower);
+    if let Some(than) =
+        low.strip_prefix("if the amount of mana spent to cast that spell is greater than ")
+    {
+        let of_it = |stat| Amount::Stat {
+            of: magic_ir::Ref::SelfObj,
+            stat,
+            lki: false,
+        };
+        let than = match than {
+            "~'s power" => of_it(StatKind::Power),
+            "~'s power or ~'s toughness" => Amount::Min {
+                args: vec![of_it(StatKind::Power), of_it(StatKind::Toughness)],
+            },
+            _ => return None,
+        };
+        return Some(Condition::Compare {
+            left: Box::new(Amount::ManaSpentToCast {
+                of: Some(magic_ir::Ref::EventObject),
+            }),
+            op: CompareOp::Gt,
+            right: Box::new(than),
+        });
     }
 
     // "if there are N or more counters among <group> you control"
@@ -10205,6 +10225,7 @@ fn parse_trigger_condition_core(
         return Some(Condition::PlayerLostLifeAtLeastThisTurn {
             min,
             opponent_only: opp_only,
+            by_damage: false,
         });
     }
     if matches!(
@@ -11776,7 +11797,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
     if matches!(
         ev,
         EventKind::BecomesBlockedBy
-            | EventKind::BecameRenowned
             | EventKind::DrawReplacement
             | EventKind::DamageReplacement
             | EventKind::LifeGainReplacement

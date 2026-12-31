@@ -671,6 +671,7 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
             Condition::PlayerLostLifeAtLeastThisTurn {
                 min: 3,
                 opponent_only: true,
+                by_damage: false,
             },
         ),
         (
@@ -688,10 +689,6 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
         (
             "if it's not that player's turn",
             Condition::NotEventPlayerTurn,
-        ),
-        (
-            "if the amount of mana spent to cast that spell is greater than ~'s power",
-            Condition::ManaSpentGreaterThanSelfPower,
         ),
         (
             "if it wasn't put onto the battlefield with this ability",

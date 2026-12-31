@@ -369,6 +369,9 @@ pub struct StackTriggerMeta {
     pub event_amount: Option<i32>,
     #[serde(default)]
     pub event_item: Option<StackItemId>,
+    /// The spell the event is about, as it was, once it has left the stack.
+    #[serde(default)]
+    pub event_spell: Option<Box<crate::stack::LeftStack>>,
     pub defending_player: Option<PlayerId>,
     pub last_tapped_mana_colors: SmallVec<[ManaColor; 6]>,
     pub is_look_back: bool,
@@ -1015,6 +1018,12 @@ fn collect_trigger_candidates(
             ..
         } => Some((object, lki.as_ref())),
         crate::events::AtomicEventKind::Sacrificed { object, lki, .. } => Some((object, Some(lki))),
+        // It exploited itself.
+        crate::events::AtomicEventKind::Exploited {
+            exploiter,
+            exploited_lki,
+            ..
+        } if *exploiter == exploited_lki.object_id => Some((exploiter, Some(exploited_lki))),
         _ => None,
     };
     if let Some((object, lki)) = left {
@@ -5447,6 +5456,7 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
             event_player: t.event_player,
             event_amount: t.event_amount,
             event_item: t.event_item,
+            event_spell: None,
             defending_player: t.defending_player,
             last_tapped_mana_colors: t.last_tapped_mana_colors.clone(),
             is_look_back: t.is_look_back,
@@ -5500,6 +5510,7 @@ fn push_reflexive_trigger_to_stack(
             event_player: rt.event_player,
             event_amount: rt.event_amount,
             event_item: None,
+            event_spell: None,
             defending_player: None,
             last_tapped_mana_colors: SmallVec::new(),
             is_look_back: false,

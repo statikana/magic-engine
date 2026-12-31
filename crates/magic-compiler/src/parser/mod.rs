@@ -42,6 +42,8 @@ pub struct ParseCtx<'a> {
     /// What the ability being read is paid for with: "Sacrifice a creature: ... that creature's
     /// power".
     pub paid_with: Option<it::Mention>,
+    /// Whether a card is exiled to pay for this ability: "the exiled card" is that one.
+    pub exiles_to_pay: bool,
 }
 
 impl<'a> ParseCtx<'a> {
@@ -83,6 +85,7 @@ impl<'a> ParseCtx<'a> {
             has_gift_keyword: false,
             prototype_spec: None,
             paid_with: None,
+            exiles_to_pay: false,
         }
     }
 
@@ -118,6 +121,7 @@ impl<'a> ParseCtx<'a> {
             has_gift_keyword: self.has_gift_keyword,
             prototype_spec: self.prototype_spec.clone(),
             paid_with: self.paid_with.clone(),
+            exiles_to_pay: self.exiles_to_pay,
         }
     }
 }

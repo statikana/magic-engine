@@ -261,6 +261,27 @@ impl Words<'_> {
             StaticBody::AdditionalCastCost { costs } => {
                 format!("as an additional cost to cast ~, {}", self.costs(costs))
             }
+            StaticBody::ExtraPrice {
+                price,
+                often,
+                of_spells,
+                its_mana_cost,
+                ..
+            } => {
+                let what = of_spells.as_ref().map_or("~".into(), |f| {
+                    format!("{} you cast", self.kind_of(f, true, "spell"))
+                });
+                let mut costs = Vec::new();
+                if !price.is_empty() {
+                    costs.push(self.costs(price));
+                }
+                if *its_mana_cost {
+                    costs.push("pay its mana cost".into());
+                }
+                let often = mark(*often, " any number of times");
+                let costs = costs.join(" and ");
+                format!("as an additional cost to cast {what}, you may {costs}{often}")
+            }
             StaticBody::AltCastPermission {
                 mana_cost,
                 use_printed_mana_cost,

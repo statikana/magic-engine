@@ -22,9 +22,9 @@ use magic_ir::{
     PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, ProtectionColor,
     PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
     ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
-    SearchDestination, SearchSpec, SelectionMod, Selector, Span, StatKind, StepGate, SubtypeId,
-    SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec,
-    TokenSpec, TriggerDef, TriggerSubject, VoteSpec, Zone, ZoneMask,
+    SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate,
+    SubtypeId, SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind,
+    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -2267,6 +2267,14 @@ fn parse_object_selector(
             }
         }) {
             return Some(ParsedObj::Binding(b));
+        }
+        // By another ability of this card (CR 607.2a).
+        if !ctx.exiles_to_pay && it::exiled_card(state) == Ref::LinkedExile {
+            return Some(ParsedObj::All(ObjectFilter {
+                zones: ZoneMask::EXILE,
+                extra: vec![ObjectPredicate::ExiledWithSelf],
+                ..Default::default()
+            }));
         }
     }
     if eq_ci(t, "the token") || eq_ci(t, "the tokens") {
@@ -4574,6 +4582,12 @@ fn parse_wave_amount_str(
     let stripped = strip_prefix_word_ci(t, "the").unwrap_or(t);
     let low = stripped.to_ascii_lowercase();
 
+    if let Some(rest) = strip_prefix_word_ci(t, "twice")
+        && strip_suffix_word_ci(rest, "it devoured").is_some()
+    {
+        let of = Box::new(parse_wave_amount_str(rest, ctx, scope)?);
+        return Some(Amount::Mul { factor: 2, of });
+    }
     if eq_ci(t, "twice x") {
         return Some(Amount::Mul {
             factor: 2,
@@ -4621,6 +4635,45 @@ fn parse_wave_amount_str(
     }
     if low == "amount of life you gained this turn" {
         return Some(Amount::LifeGainedThisTurn);
+    }
+    if let Some(what) = strip_prefix_word_ci(stripped, "number of")
+        .and_then(|rest| strip_suffix_word_ci(rest, "it devoured"))
+    {
+        let of = parse_object_phrase(what, ctx, FilterOpts::default())?;
+        return Some(Amount::DevouredCount {
+            of: Some(Box::new(of)),
+        });
+    }
+    if matches!(
+        low.as_str(),
+        "number of players you attacked this combat"
+            | "number of opponents you attacked this combat"
+            | "for each opponent you attacked this combat"
+            | "for each opponent you attacked with a creature this combat"
+    ) {
+        return Some(Amount::PlayersAttackedThisCombat);
+    }
+    if let Some(who) = low.strip_prefix("for each creature blocking ") {
+        let (who, less) = match who.strip_suffix(" beyond the first") {
+            Some(who) => (who, true),
+            None => (who, false),
+        };
+        let of = match who {
+            "it" => scope.meant(Word::It, Need::Permanent)?,
+            "~" => Ref::SelfObj,
+            _ => return None,
+        };
+        let all = Amount::CreaturesBlocking { of };
+        if !less {
+            return Some(all);
+        }
+        let zero = Amount::Const { n: 0 };
+        let but_one = Amount::Sum {
+            args: vec![all, Amount::Const { n: -1 }],
+        };
+        return Some(Amount::Max {
+            args: vec![but_one, zero],
+        });
     }
     if low == "number of tokens you created this turn" {
         return Some(Amount::TokensCreatedThisTurn { player: None });
@@ -5312,6 +5365,7 @@ fn parse_wave_condition_str(
             return Some(Condition::PlayerLostLifeAtLeastThisTurn {
                 min: n,
                 opponent_only: true,
+                by_damage: true,
             });
         }
         if let Some(after) = strip_prefix_word_ci(body, "creatures you control have total power ")
@@ -13742,6 +13796,55 @@ fn parse_choose_clause(
     false
 }
 
+/// "Copy it for each other instant and sorcery spell you've cast before it this turn".
+fn how_often_copied(
+    each: &str,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<Amount> {
+    if eq_ci(
+        each,
+        "time you've cast your commander from the command zone this game",
+    ) {
+        return Some(Amount::CommanderCastCount);
+    }
+    if eq_ci(
+        each,
+        "permanent put into a graveyard from the battlefield this turn",
+    ) {
+        return Some(Amount::GravestormCount);
+    }
+    let before = strip_prefix_word_ci(each, "other")
+        .and_then(|rest| strip_suffix_word_ci(rest, "before it this turn"));
+    if let Some(rest) = before {
+        let (what, who) = match strip_suffix_word_ci(rest, "you've cast") {
+            Some(what) => (what, Some(SpellsCastWho::You)),
+            None => (strip_suffix_word_ci(rest, "cast")?, None),
+        };
+        let filter = match strip_suffix_word_ci(what.trim(), "spell")?.trim() {
+            "" => None,
+            kind => {
+                let any_of = kind.replace(" and ", " or ");
+                let spell = format!("{any_of} spell");
+                Some(Box::new(parse_object_phrase(
+                    &spell,
+                    ctx,
+                    FilterOpts {
+                        default_zone: ZoneMask::empty(),
+                        ..Default::default()
+                    },
+                )?))
+            }
+        };
+        return Some(Amount::SpellsCastThisTurnCount {
+            filter,
+            who,
+            before_it: true,
+        });
+    }
+    parse_amount_str(&format!("for each {each}"), ctx, state)
+}
+
 fn parse_copy_imperative(
     t: &str,
     span: Span,
@@ -13765,6 +13868,16 @@ fn parse_copy_imperative(
         } else {
             (false, rest)
         };
+    let (subj_raw, times) = match find_word_ci(subj_raw, " for each ") {
+        Some(pos) => {
+            let each = subj_raw[pos + " for each ".len()..].trim();
+            let Some(times) = how_often_copied(each, ctx, state) else {
+                return false;
+            };
+            (subj_raw[..pos].trim(), times)
+        }
+        None => (subj_raw, Amount::Const { n: 1 }),
+    };
     if eq_ci(subj_raw, "that ability") || eq_ci(subj_raw, "that triggered ability") {
         state.push_step(
             make_step(
@@ -13793,7 +13906,7 @@ fn parse_copy_imperative(
         state.push_step(
             make_step(
                 EffectOp::CopySpell {
-                    count: Some(Box::new(Amount::Const { n: 1 })),
+                    count: Some(Box::new(times)),
                     may_choose_new_targets: may_new,
                     non_legendary: false,
                     except_colors: ColorMask::empty(),
@@ -17464,6 +17577,7 @@ fn parse_what_a_player_does(
                         keep_label: None,
                         keep_to: DigKeepTo::Graveyard,
                         keep_tapped: false,
+                        keep_face_down: false,
                         keep_attacking: false,
                         keep_attacking_player: None,
                         reveal_all: true,
@@ -19832,6 +19946,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
                     keep_label: None,
                     keep_to: DigKeepTo::Hand,
                     keep_tapped: false,
+                    keep_face_down: false,
                     keep_attacking: false,
                     keep_attacking_player: None,
                     reveal_all: false,
@@ -19996,6 +20111,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         keep_label: None,
         keep_to,
         keep_tapped: keep_low.contains("tapped"),
+        keep_face_down: keep_low.contains("face down"),
         keep_attacking: false,
         keep_attacking_player: None,
         reveal_all: rest_low.contains("reveal all"),
@@ -20106,6 +20222,7 @@ fn try_complete_pending_dig(
                     keep_label: None,
                     keep_to: DigKeepTo::CastFree,
                     keep_tapped: false,
+                    keep_face_down: false,
                     keep_attacking: false,
                     keep_attacking_player: None,
                     reveal_all: old_reveal,
@@ -20244,6 +20361,7 @@ fn try_complete_pending_dig(
                 keep_label: None,
                 keep_to: DigKeepTo::Exile,
                 keep_tapped: false,
+                keep_face_down: false,
                 keep_attacking: false,
                 keep_attacking_player: None,
                 reveal_all: false,
@@ -21503,6 +21621,7 @@ fn parse_wave10_11_sentence(
                             pay_life_equal_mana_value: pay_life_mv,
                             total_max_mv: None,
                             exiled_with_self: false,
+                            play: false,
                             transformed: false,
                         })),
                         at_random: false,
@@ -21583,6 +21702,7 @@ fn parse_wave10_11_sentence(
                                 pay_life_equal_mana_value: pay_life_mv,
                                 total_max_mv,
                                 exiled_with_self: false,
+                                play: false,
                                 transformed: false,
                             })),
                             at_random: false,
@@ -21605,6 +21725,9 @@ fn parse_wave10_11_sentence(
             && contains_ascii_ci(main_t.as_bytes(), b"one of them");
         let is_exiled_with_self = contains_ascii_ci(main_t.as_bytes(), b"exiled with ~")
             || contains_ascii_ci(main_t.as_bytes(), b"exiled with this ")
+            || (contains_ascii_ci(main_t.as_bytes(), b"the exiled card")
+                && !ctx.exiles_to_pay
+                && it::exiled_card(state) == Ref::LinkedExile)
             || ursine_one_exiled;
         let has_prev_exile_bind = state.steps.last().is_some_and(|s| {
             matches!(s.op, EffectOp::Exile { .. } | EffectOp::Dig { .. }) && s.bind_as.is_some()
@@ -21770,11 +21893,12 @@ fn parse_wave10_11_sentence(
                             {
                                 None
                             } else {
-                                Some(if contains_ascii_ci(main_t.as_bytes(), b"any number") {
-                                    99
-                                } else {
-                                    1
-                                })
+                                // Something can have exiled a card twice, and then it's about both
+                                // (CR 607.3).
+                                let both = is_exiled_with_self
+                                    && contains_ascii_ci(main_t.as_bytes(), b"the exiled card");
+                                let any = contains_ascii_ci(main_t.as_bytes(), b"any number");
+                                Some(if any || both { 99 } else { 1 })
                             },
                             exile_if_put_into_graveyard: contains_ascii_ci(
                                 main_t.as_bytes(),
@@ -21783,7 +21907,9 @@ fn parse_wave10_11_sentence(
                             alternative_mana_cost: alt_mana,
                             pay_life_equal_mana_value: pay_life_mv,
                             total_max_mv,
-                            exiled_with_self: is_exiled_with_self,
+                            // What it's about says that already.
+                            exiled_with_self: has_exiled_total_cap,
+                            play: contains_ascii_ci(main_t.as_bytes(), b"you may play"),
                             transformed: false,
                         })),
                         at_random: false,
@@ -21795,9 +21921,7 @@ fn parse_wave10_11_sentence(
                     subj,
                     span,
                 );
-                if (has_exiled_total_cap || ursine_one_exiled)
-                    && starts_with_word_ci(main_t, "you may")
-                {
+                if has_exiled_total_cap && starts_with_word_ci(main_t, "you may") {
                     st.optional = Some(OptionalSpec {
                         chooser: PlayerRef::You,
                         cost: Vec::new(),
@@ -21931,6 +22055,7 @@ fn parse_wave10_11_sentence(
                         keep_label: None,
                         keep_to: DigKeepTo::Hand,
                         keep_tapped: false,
+                        keep_face_down: false,
                         keep_attacking: false,
                         keep_attacking_player: None,
                         reveal_all: is_reveal_top,
@@ -22060,6 +22185,7 @@ fn parse_wave10_11_sentence(
                                 keep_label: None,
                                 keep_to: DigKeepTo::Hand,
                                 keep_tapped: false,
+                                keep_face_down: false,
                                 keep_attacking: false,
                                 keep_attacking_player: None,
                                 reveal_all: true,
@@ -22816,6 +22942,24 @@ fn parse_wave10_11_sentence(
         }
         state.steps[idx].do_this_once_per_turn = true;
         return true;
+    }
+
+    // "Copy it if you control an artifact, then copy it if you control an enchantment."
+    if eq_ci(t, "you may choose new targets for the copies") {
+        let mut any = false;
+        for step in &mut state.steps {
+            if let EffectOp::CopySpell {
+                may_choose_new_targets,
+                ..
+            } = &mut step.op
+            {
+                *may_choose_new_targets = true;
+                any = true;
+            }
+        }
+        if any {
+            return true;
+        }
     }
 
     if eq_ci(t, "you may choose new targets for the copy")
@@ -23829,6 +23973,7 @@ fn parse_extra_precon_ops(
                         pay_life_equal_mana_value: false,
                         total_max_mv: None,
                         exiled_with_self: false,
+                        play: false,
                         transformed: false,
                     })),
                     at_random: false,
@@ -25466,6 +25611,7 @@ fn parse_batch3_effect_ops(
 
     // 3. Return the exiled card(s) to owner's hand / battlefield
     if eq_ci(t, "return the exiled card to its owner's hand")
+        || eq_ci(t, "put the exiled card into its owner's hand")
         || eq_ci(t, "return the exiled cards to their owners' hands")
         || eq_ci(t, "return all cards exiled with ~ to their owners' hands")
     {
@@ -25726,34 +25872,7 @@ fn parse_batch3_effect_ops(
         return true;
     }
 
-    // 10. "copy it for each time you've cast your commander from the command zone this game"
-    if eq_ci(
-        t,
-        "copy it for each time you've cast your commander from the command zone this game",
-    ) || eq_ci(
-        t,
-        "copy that spell for each time you've cast your commander from the command zone this game",
-    ) {
-        state.push_step(
-            make_step(
-                EffectOp::CopySpell {
-                    count: Some(Box::new(Amount::CommanderCastCount)),
-                    may_choose_new_targets: false,
-                    non_legendary: false,
-                    except_colors: ColorMask::empty(),
-                    copy_event_ability: false,
-                    copy_per_sacrificed_cost: false,
-                    copy_all_controlled_spells_and_other_abilities: false,
-                },
-                Selector::EventObject,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
-    // 11. Standalone "look at <player>'s hand" / "<player> reveals their hand"
+    // 10. Standalone "look at <player>'s hand" / "<player> reveals their hand"
     if let Some(after_look) = strip_prefix_word_ci(t, "look at")
         && let Some(who_s) = strip_suffix_word_ci(after_look.trim(), "'s hand")
     {
@@ -26745,6 +26864,7 @@ fn parse_sentences_into(
                             pay_life_equal_mana_value: false,
                             total_max_mv: None,
                             exiled_with_self: false,
+                            play: false,
                             transformed: false,
                         })),
                         at_random: true,
@@ -28915,9 +29035,6 @@ fn step_supported(step: &EffectStep) -> bool {
         }
         EffectOp::RetainMana { colors } => !colors.is_empty(),
         EffectOp::PayCost => step.optional.as_ref().is_some_and(|o| !o.cost.is_empty()),
-        EffectOp::CumulativeUpkeep { cost, .. } => {
-            !cost.is_empty() && cost.iter().all(is_supported_optional_cost)
-        }
         EffectOp::AddMana { .. } => mana_step_complete_impl(step),
         EffectOp::MoveCounters {
             spec: Some(spec), ..

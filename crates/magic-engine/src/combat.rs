@@ -466,6 +466,11 @@ pub fn apply_combat_action(
                     );
                 }
             }
+            let attacked = declared.iter().fold(0, |all, a| match a.target {
+                AttackTarget::Player { id } => all | (1u32 << (id.0 % 32)),
+                _ => all,
+            });
+            state.combat_mut().attacked_players = attacked;
             state.combat_mut().attackers_declared = true;
             state.mark_dirty(DirtyMask::COMBAT);
             if !declared.is_empty() {

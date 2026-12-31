@@ -980,10 +980,9 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::EventAmount
         | Amount::TappedCostPower
         | Amount::ColorsOfManaSpentToCast
-        | Amount::ManaSpentToCast
+        | Amount::ManaSpentToCast { .. }
         | Amount::LastRollResult
         | Amount::CoinHeadsCount
-        | Amount::DevouredCount
         | Amount::ExcessDamage
         | Amount::LastEffectAmount
         | Amount::TargetsBeyondFirst
@@ -993,6 +992,8 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::TargetsTotalManaValue
         | Amount::TotalManaValueOfTargetSpec { .. }
         | Amount::CostPaidCount { .. } => DirtyMask::empty(),
+
+        Amount::CreaturesBlocking { .. } | Amount::PlayersAttackedThisCombat => DirtyMask::COMBAT,
 
         Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
             dirty_mask_for_amount(of)
@@ -1095,7 +1096,9 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::HandSizeDifference { .. }
         | Amount::UnspentManaTotal { .. } => DirtyMask::PLAYER_STATE,
 
-        Amount::KickedCount { .. } => DirtyMask::TOPOLOGY,
+        Amount::KickedCount { .. } | Amount::ExtraPaid { .. } | Amount::DevouredCount { .. } => {
+            DirtyMask::TOPOLOGY
+        }
 
         Amount::CountersOn { .. }
         | Amount::CountersRemovedThisWay
@@ -1213,8 +1216,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::EnteredWithXAtLeast { .. }
         | Condition::ManaColorSpentToCast { .. }
         | Condition::SameColorManaSpentAtLeast { .. }
-        | Condition::TreasureManaSpentToCast
-        | Condition::ManaSpentGreaterThanSelfPower => DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY,
+        | Condition::TreasureManaSpentToCast => DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY,
 
         Condition::IsDay
         | Condition::IsNight

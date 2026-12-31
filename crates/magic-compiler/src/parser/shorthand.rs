@@ -5,15 +5,18 @@
 //! the engine nor a sentence here covers is in [`NOT_PLAYED`], and then the card says so.
 
 use magic_ir::{
-    AbilityDef, Amount, CardTypeMask, Compare, CompareOp, Condition, EffectOp, EffectStep,
-    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, KeywordDef, KeywordId, ObjectFilter, Ref,
-    Selector, Span, StatKind, StaticBody, TriggerSubject,
+    AbilityDef, Amount, CardTypeMask, Compare, CompareOp, Condition, CostDef, CostObjectTarget,
+    CountersFor, EffectOp, EffectStep, EtbChoiceSpec, EventDetail, ExileUntilHitAction,
+    ExileUntilRest, ExileUntilSpec, FilterFlags, KeywordDef, KeywordId, ObjectFilter, OptionalMode,
+    OptionalSpec, PerOpponentAttackMode, PlayerRef, Ref, ReplacementWith, Selector, Span, StatKind,
+    StaticBody, StepGate, TriggerSubject, TriggeredAbility,
 };
 
 use super::ParseCtx;
 use super::card::compile_permanent_group;
+use super::cost::parse_cost_list;
 use super::effect::make_step;
-use crate::normalize::normalize_face;
+use crate::normalize::{NormalizedLine, normalize_face};
 
 /// Keywords nobody carries out yet, by how many cards have them. A card with one isn't automatic.
 /// When you add one to the engine or below, play it in `magic-cli/tests/cards_as_written.rs`.
@@ -116,6 +119,272 @@ fn as_somebody_does(price: &str) -> String {
     format!("{}s {rest}", verb.to_ascii_lowercase())
 }
 
+/// CR 702.40a, 702.69a, 702.144a: what these do is said of "this spell", or of any that has them from
+/// something else ([`given_when_cast`]).
+fn when_cast(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "storm" => {
+            "copy it for each other spell cast before it this turn. You may choose new targets for the copies."
+        }
+        "gravestorm" => {
+            "copy it for each permanent put into a graveyard from the battlefield this turn. You may choose new targets for the copies."
+        }
+        // [`finish_cast`] says the rest.
+        "cascade" => "draw a card.",
+        "demonstrate" => {
+            "copy it. You may choose new targets for the copy. Choose an opponent. That player draws a card."
+        }
+        _ => return None,
+    })
+}
+
+/// The rest of [`when_cast`], where a sentence can't say it.
+fn finish_cast(name: &str, spell: Ref, t: &mut TriggeredAbility) {
+    match name {
+        "cascade" => t.effect = vec![cascade(spell)],
+        // CR 702.144a: "You may copy it. If you do, choose an opponent. That player copies it too."
+        "demonstrate" => {
+            let [yours, whose, theirs] = &mut t.effect[..] else {
+                return;
+            };
+            *theirs = yours.clone();
+            theirs.actor = Some(PlayerRef::ChosenOpponent);
+            yours.optional = Some(OptionalSpec {
+                chooser: PlayerRef::You,
+                cost: Vec::new(),
+                mode: OptionalMode::DoIfPaid,
+            });
+            for step in [whose, theirs] {
+                step.gate = Some(StepGate::IfPrecedingAccepted { step_index: 0 });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a keyword lets you pay on top, as a sentence, and what comes of it ([`priced`]). For squad,
+/// offspring and replicate the price stands after the keyword.
+fn on_top(name: &str, n: i32) -> Option<(String, &'static str)> {
+    let copy = "When you cast this spell, copy it. You may choose new targets for the copy.";
+    let (price, then) = match name {
+        // CR 702.157a
+        "squad" => (
+            "pay {1}".into(),
+            "When ~ enters, create a token that's a copy of it.",
+        ),
+        // CR 702.175a
+        "offspring" => (
+            "pay {1}".into(),
+            "When ~ enters, create a token that's a copy of it, except it's 1/1.",
+        ),
+        // CR 702.56a
+        "replicate" => ("pay {1}".into(), copy),
+        // CR 702.153a
+        "casualty" => (
+            format!("sacrifice a creature with power {n} or greater"),
+            copy,
+        ),
+        // CR 702.78a
+        "conspire" => (
+            "tap two untapped creatures you control that share a color with this spell".into(),
+            copy,
+        ),
+        _ => return None,
+    };
+    let price = format!("As an additional cost to cast this spell, you may {price}.");
+    Some((price, then))
+}
+
+fn is_often(name: &str) -> bool {
+    matches!(name, "squad" | "replicate")
+}
+
+/// If it was paid, and for each time it was. `of` is this spell, or one that has the keyword from here.
+fn priced(name: &str, of: Ref, t: &mut TriggeredAbility) {
+    let times = || {
+        Box::new(Amount::ExtraPaid {
+            nth: 0,
+            of: of.clone(),
+        })
+    };
+    t.condition = Some(Box::new(Condition::Compare {
+        left: times(),
+        op: CompareOp::Ge,
+        right: Box::new(Amount::Const { n: 1 }),
+    }));
+    if is_often(name) {
+        for step in &mut t.effect {
+            match &mut step.op {
+                EffectOp::CopySpell { count, .. } => *count = Some(times()),
+                _ => step.amount = Some(times()),
+            }
+        }
+    }
+}
+
+/// "Each noncreature spell you cast has conspire", "creature spells you cast have offspring {2}".
+pub(super) fn on_top_of_spells(
+    ctx: &mut ParseCtx<'_>,
+    text: &str,
+    spells: &ObjectFilter,
+) -> Option<StaticBody> {
+    let lower = text.to_ascii_lowercase();
+    let names = ["squad", "offspring", "replicate", "casualty", "conspire"];
+    let name = names.into_iter().find(|n| lower.starts_with(n))?;
+    let rest = text[name.len()..].trim();
+    let n = rest.parse::<i32>().ok();
+    if name == "casualty" && n.is_none() {
+        return None;
+    }
+    let (sentence, _) = on_top(name, n.unwrap_or(0))?;
+    // "Each Sliver spell you cast has replicate. The replicate cost is equal to its mana cost."
+    let its_mana_cost = name == "replicate" && rest.is_empty();
+    let priced = matches!(name, "squad" | "offspring" | "replicate");
+    let price = if its_mana_cost {
+        Vec::new()
+    } else if priced {
+        let mut sub = ctx.with_normalized_text(rest);
+        let price = parse_cost_list(rest, 0, &mut sub);
+        if price.defs.is_empty() || !price.unparsed.is_empty() {
+            return None;
+        }
+        price.defs
+    } else if n.is_some() || rest.is_empty() {
+        let said = says(ctx, &sentence);
+        said.iter().find_map(optional_price)?
+    } else {
+        return None;
+    };
+    Some(StaticBody::ExtraPrice {
+        keyword: ctx.interner.intern_keyword(name),
+        price,
+        often: is_often(name),
+        of_spells: Some(Box::new(spells.clone())),
+        its_mana_cost,
+    })
+}
+
+/// The price in "as an additional cost to cast this spell, you may ...".
+fn optional_price(ab: &AbilityDef) -> Option<Vec<CostDef>> {
+    let AbilityDef::Static(s) = ab else {
+        return None;
+    };
+    match &s.static_def.body {
+        StaticBody::AdditionalCastCost { costs } => match &costs[..] {
+            [CostDef::Optional { cost }] => Some(cost.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// CR 702.165a: "If that's another creature, it also gains the non-backup abilities of this creature
+/// printed below this one until end of turn." Says whether all of them can be given.
+pub(super) fn gives_what_is_below(
+    ctx: &mut ParseCtx<'_>,
+    lines: &[NormalizedLine],
+    abilities: &mut [AbilityDef],
+) -> bool {
+    let backup = |ctx: &ParseCtx<'_>, ab: &AbilityDef| match ab {
+        AbilityDef::Keyword(k) => {
+            (ctx.interner.keyword_name(k.keyword.keyword) == Some("backup")).then_some(k.span)
+        }
+        _ => None,
+    };
+    let within = |line: &NormalizedLine, span: Span| {
+        line.span.start <= span.start && span.end <= line.span.end
+    };
+    for at in 0..abilities.len() {
+        let Some(span) = backup(ctx, &abilities[at]) else {
+            continue;
+        };
+        let mut keywords = Vec::new();
+        let mut quotes = Vec::new();
+        for line in lines.iter().skip_while(|l| !within(l, span)).skip(1) {
+            let mut all = abilities.iter();
+            let text = line.body.trim();
+            if all.any(|a| matches!(a, AbilityDef::Keyword(k) if within(line, k.span))) {
+                let text = text.trim_end_matches('.').to_ascii_lowercase();
+                if !text.starts_with("backup ") {
+                    keywords.push(text);
+                }
+            } else {
+                quotes.push(format!("\"{text}\""));
+            }
+        }
+        let all: Vec<String> = keywords.into_iter().chain(quotes).collect();
+        let list = match &all[..] {
+            [] => continue,
+            [one] => one.clone(),
+            [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+        };
+        let text = format!(
+            "When ~ enters, put a +1/+1 counter on target creature. That creature gains {list} until end of turn."
+        );
+        let mut said = says(ctx, &text);
+        let (Some(AbilityDef::Triggered(given)), None) = (said.pop(), said.pop()) else {
+            return false;
+        };
+        let another = Condition::MatchesFilter {
+            target: Some(Ref::Target { index: 0 }),
+            filter: Box::new(ObjectFilter {
+                flags: FilterFlags::OTHER,
+                ..Default::default()
+            }),
+            any: false,
+        };
+        let Some(AbilityDef::Triggered(t)) = abilities.get_mut(at + 1) else {
+            return false;
+        };
+        let many = t.effect.first().and_then(|put| put.amount.clone());
+        t.effect = given.effect;
+        for (i, step) in t.effect.iter_mut().enumerate() {
+            step.span = span;
+            if i == 0 {
+                step.amount.clone_from(&many);
+                continue;
+            }
+            step.gate = Some(StepGate::Condition {
+                condition: Box::new(another.clone()),
+            });
+        }
+    }
+    true
+}
+
+/// Each price on a card has its own number, and what comes of it stands after it (CR 702.157b).
+pub(super) fn number_prices(abilities: &mut [AbilityDef]) {
+    let mut next = 0;
+    let mut this = None;
+    for ab in abilities {
+        match (ab, this) {
+            (AbilityDef::Static(s), _) => {
+                if matches!(s.static_def.body, StaticBody::ExtraPrice { .. }) {
+                    this = Some(next);
+                    next += 1;
+                }
+            }
+            (AbilityDef::Triggered(t), Some(of)) => {
+                let number = |a: &mut Amount| {
+                    if let Amount::ExtraPaid { nth, .. } = a {
+                        *nth = of;
+                    }
+                };
+                if let Some(Condition::Compare { left, .. }) = t.condition.as_deref_mut() {
+                    number(left);
+                }
+                for step in &mut t.effect {
+                    step.amount.as_deref_mut().into_iter().for_each(number);
+                    if let EffectOp::CopySpell { count, .. } = &mut step.op {
+                        count.as_deref_mut().into_iter().for_each(number);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// "a +1/+1 counter", "two +1/+1 counters"
 fn counters(n: i32, kind: &str) -> String {
     match n {
@@ -186,6 +455,8 @@ fn sentences(
         )),
         "evoke" => one("When ~ enters, if its evoke cost was paid, its controller sacrifices it.".into()),
         "blitz" => one("When ~ enters, if its blitz cost was paid, it gains haste and \"When this creature dies, draw a card.\" Sacrifice it at the beginning of the next end step.".into()),
+        // [`adjust`] makes the second one the price.
+        "cumulative upkeep" => one("At the beginning of your upkeep, put an age counter on ~. You gain 1 life for each age counter on ~.".into()),
         "echo" => needs_cost(format!(
             "When ~ enters, at the beginning of your next upkeep, sacrifice it unless you pay {cost}."
         )),
@@ -236,6 +507,25 @@ fn sentences(
             "~ can't block if it has a +1/+1 counter on it.".into(),
         ]),
 
+        // [`adjust`]: by a creature without flanking.
+        "flanking" => one("Whenever ~ becomes blocked by a creature, that creature gets -1/-1 until end of turn.".into()),
+        "myriad" => one("Whenever ~ attacks, for each other opponent, create a token that's a copy of ~ tapped and attacking that player or a planeswalker they control. Exile those tokens at end of combat.".into()),
+        "rampage" => one(format!(
+            "Whenever ~ becomes blocked, it gets +{n}/+{n} until end of turn for each creature blocking it beyond the first."
+        )),
+        "melee" => one("Whenever ~ attacks, it gets +1/+1 until end of turn for each opponent you attacked with a creature this combat.".into()),
+        // [`adjust`]: only while it's a creature.
+        "increment" => one("Whenever you cast a spell, if the amount of mana spent to cast that spell is greater than ~'s power or ~'s toughness, put a +1/+1 counter on ~.".into()),
+        "exploit" => one("When ~ enters, you may sacrifice a creature.".into()),
+        "renown" => one(format!(
+            "Whenever ~ deals combat damage to a player, if it's renowned, put {} on it. You gain 1 life.",
+            counters(k.n?, "+1/+1")
+        )),
+
+        "hideaway" => one(format!(
+            "When ~ enters, look at the top {} cards of your library. Exile one of them face down. Put the rest on the bottom of your library in a random order.",
+            number(k.n.unwrap_or(4))
+        )),
         "persist" => one("When ~ dies, if it had no -1/-1 counters on it, return it to the battlefield under its owner's control with a -1/-1 counter on it.".into()),
         "undying" => one("When ~ dies, if it had no +1/+1 counters on it, return it to the battlefield under its owner's control with a +1/+1 counter on it.".into()),
         "afterlife" => one(format!(
@@ -276,17 +566,77 @@ fn sentences(
             "~ enters with X +1/+1 counters on it.".into(),
             "When ~ enters, if X is 5 or more, draw a card.".into(),
         ]),
-        // [`adjust`] says the rest.
-        "cascade" => one("When you cast this spell, draw a card.".into()),
         "living weapon" => attacks_with("0/0 black Phyrexian Germ", ""),
         "for mirrodin!" => attacks_with("2/2 red Rebel", ""),
         "job select" => attacks_with("1/1 colorless Hero", ""),
-        _ => None,
+        // [`gives_what_is_below`] says the rest.
+        "backup" => one(format!(
+            "When ~ enters, put {} on target creature.",
+            counters(n, "+1/+1")
+        )),
+        // [`adjust`]: what it enters with depends on what's done as it enters.
+        "devour" | "amplify" | "tribute" => one("~ enters with a +1/+1 counter on it.".into()),
+        "living metal" => one("During your turn, ~ is an artifact creature in addition to its other types.".into()),
+        _ => match on_top(name, n) {
+            Some((price, then)) => Some(vec![price, then.into()]),
+            None => one(format!("When you cast this spell, {}", when_cast(name)?)),
+        },
+    }
+}
+
+/// These need [`adjust`]. Given to something, they go by their name.
+const ADJUSTED: &[&str] = &[
+    "training",
+    "evolve",
+    "exploit",
+    "renown",
+    "flanking",
+    "increment",
+    "myriad",
+];
+
+/// Nobody can give these: they're about how it's cast or enters, about what's printed on it, or nobody
+/// carries that out yet. For "spells you cast have storm" see [`given_when_cast`].
+const NOT_GIVEN: &[&str] = &[
+    "station",
+    "scavenge",
+    "bloodthirst",
+    "unearth",
+    "devour",
+    "amplify",
+    "tribute",
+    "backup",
+    "dredge",
+    "hideaway",
+    "storm",
+    "gravestorm",
+    "demonstrate",
+    "squad",
+    "offspring",
+    "replicate",
+    "casualty",
+    "conspire",
+];
+
+/// Whether [`handed`] wrote this instead of a sentence.
+pub(crate) fn is_a_name(text: &str) -> bool {
+    ADJUSTED.contains(&apart(text).0)
+}
+
+/// "toxic 1", "ward {2}": the keyword, its number and its price.
+fn apart(name: &str) -> (&str, Option<i32>, &str) {
+    let (name, n) = match name.rsplit_once(' ') {
+        Some((base, n)) if n.parse::<i32>().is_ok() => (base, n.parse().ok()),
+        _ => (name, None),
+    };
+    match name.split_once(' ') {
+        Some(("ward", cost)) => ("ward", n, cost),
+        _ => (name, n, ""),
     }
 }
 
 /// What a sentence can't say yet but the abilities can.
-fn adjust(name: &str, ab: &mut AbilityDef) {
+fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut AbilityDef) {
     match (name, ab) {
         ("training", AbilityDef::Triggered(t)) => {
             t.condition = Some(Box::new(Condition::TrainingGreaterAttacker));
@@ -294,6 +644,87 @@ fn adjust(name: &str, ab: &mut AbilityDef) {
         ("station", AbilityDef::Activated(a)) => {
             for step in &mut a.effect {
                 step.amount = Some(Box::new(Amount::TappedCostPower));
+            }
+        }
+        // CR 702.116a: you may, for each of them.
+        ("myriad", AbilityDef::Triggered(t)) => {
+            for step in &mut t.effect {
+                if let EffectOp::CopyPermanent {
+                    per_opponent_tapped_attacking,
+                    ..
+                } = &mut step.op
+                {
+                    *per_opponent_tapped_attacking = Some(PerOpponentAttackMode::OthersYouLike);
+                } else {
+                    step.gate = Some(StepGate::IfPrecedingAccepted { step_index: 0 });
+                }
+            }
+        }
+        ("devour" | "amplify" | "tribute", AbilityDef::Replacement(r)) => {
+            let ReplacementWith::ZoneChange { mod_spec } = &mut r.replacement.with else {
+                return;
+            };
+            let Some((counter, _)) = mod_spec.counters.take() else {
+                return;
+            };
+            let n = keyword.n.and_then(|n| u16::try_from(n).ok());
+            let what = match name {
+                "devour" => CountersFor::Devour {
+                    filter: keyword.devour_filter.clone().unwrap_or_else(|| {
+                        Box::new(ObjectFilter {
+                            types_any: CardTypeMask::CREATURE,
+                            ..Default::default()
+                        })
+                    }),
+                    each: n.filter(|_| !keyword.devour_x),
+                },
+                "amplify" => CountersFor::Amplify {
+                    each: n.unwrap_or(1),
+                },
+                _ => {
+                    let opponent_only = true;
+                    mod_spec.etb_choices = vec![EtbChoiceSpec::Player { opponent_only }];
+                    CountersFor::Tribute { n: n.unwrap_or(1) }
+                }
+            };
+            mod_spec.counters_for = Some((counter, what));
+        }
+        // CR 702.25a
+        ("flanking", AbilityDef::Triggered(t)) => {
+            if let Some(EventDetail::Combat {
+                without_flanking, ..
+            }) = &mut t.trigger.filter.detail
+            {
+                *without_flanking = true;
+            }
+        }
+        // CR 702.191a
+        ("increment", AbilityDef::Triggered(t)) => {
+            let creature = Condition::MatchesFilter {
+                target: Some(Ref::SelfObj),
+                filter: Box::new(ObjectFilter {
+                    types_any: CardTypeMask::CREATURE,
+                    ..Default::default()
+                }),
+                any: false,
+            };
+            let more = t.condition.take();
+            let of = std::iter::once(creature).chain(more.map(|c| *c)).collect();
+            t.condition = Some(Box::new(Condition::And { of }));
+        }
+        // CR 702.110b
+        ("exploit", AbilityDef::Triggered(t)) => {
+            for step in &mut t.effect {
+                step.op = EffectOp::Exploit;
+            }
+        }
+        // CR 702.112a
+        ("renown", AbilityDef::Triggered(t)) => {
+            t.condition = Some(Box::new(Condition::Not {
+                of: Box::new(Condition::IsRenowned),
+            }));
+            if let Some(last) = t.effect.last_mut() {
+                *last = make_step(EffectOp::BecomeRenowned, Selector::SelfObj, last.span);
             }
         }
         ("evolve", AbilityDef::Triggered(t)) => {
@@ -307,7 +738,37 @@ fn adjust(name: &str, ab: &mut AbilityDef) {
                 }
             }
         }
-        ("cascade", AbilityDef::Triggered(t)) => t.effect = vec![cascade(Ref::SelfObj)],
+        ("cumulative upkeep", AbilityDef::Triggered(t)) => {
+            if let Some(last) = t.effect.last_mut() {
+                last.subject = Selector::SelfObj;
+                last.op = EffectOp::CumulativeUpkeep {
+                    cost: keyword.cost_defs.clone(),
+                    doing: doing.to_vec(),
+                };
+            }
+        }
+        (_, AbilityDef::Triggered(t)) if when_cast(name).is_some() => {
+            finish_cast(name, Ref::SelfObj, t);
+        }
+        (_, AbilityDef::Triggered(t)) if on_top(name, 1).is_some() => {
+            priced(name, Ref::SelfObj, t);
+        }
+        (_, ab @ AbilityDef::Static(_)) if on_top(name, 1).is_some() => {
+            let said = optional_price(ab).unwrap_or_default();
+            if let AbilityDef::Static(s) = ab {
+                let price = match keyword.cost_defs.is_empty() {
+                    true => said,
+                    false => keyword.cost_defs.clone(),
+                };
+                s.static_def.body = StaticBody::ExtraPrice {
+                    keyword: keyword.keyword,
+                    price,
+                    often: is_often(name),
+                    of_spells: None,
+                    its_mana_cost: false,
+                };
+            }
+        }
         ("bloodthirst", AbilityDef::Replacement(r)) => {
             r.replacement.condition = Some(Box::new(Condition::Compare {
                 left: Box::new(Amount::OpponentsDealtDamageThisTurn),
@@ -327,38 +788,74 @@ fn adjust(name: &str, ab: &mut AbilityDef) {
 }
 
 /// "Sliver spells you cast have cascade": whenever you cast one, as the reminder text says.
-pub(super) fn give_cascade(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<AbilityDef>) {
-    let whenever = says(ctx, "Whenever you cast a spell, draw a card.").pop();
-    let interner = &*ctx.interner;
-    let is_cascade = |k: &KeywordId| interner.keyword_name(*k) == Some("cascade");
-    let given = |a: &AbilityDef| match a {
-        AbilityDef::Static(s) => match &s.static_def.body {
+pub(super) fn given_when_cast(ctx: &mut ParseCtx<'_>, abilities: &mut Vec<AbilityDef>) {
+    let mut out = Vec::new();
+    for ability in abilities.drain(..) {
+        let AbilityDef::Static(s) = &ability else {
+            out.push(ability);
+            continue;
+        };
+        let span = s.span;
+        let name = |k: KeywordId| ctx.interner.keyword_name(k).unwrap_or("").to_string();
+        let whenever = |t: &mut TriggeredAbility, filter: &ObjectFilter| {
+            t.trigger.filter.object = Some(TriggerSubject::Filter {
+                filter: Box::new(filter.clone()),
+            });
+            t.span = span;
+        };
+        match &s.static_def.body {
             StaticBody::SpellGrantKeyword {
                 filter,
                 keywords,
                 cascade_count,
                 ..
-            } if keywords.iter().all(is_cascade) && s.static_def.condition.is_none() => {
-                Some((filter.clone(), cascade_count.unwrap_or(1), s.span))
+            } if s.static_def.condition.is_none() => {
+                let names: Vec<String> = keywords.iter().map(|k| name(*k)).collect();
+                if !names.iter().all(|name| when_cast(name).is_some()) {
+                    out.push(ability);
+                    continue;
+                }
+                for name in &names {
+                    let what = when_cast(name).unwrap_or_default();
+                    let times = match name.as_str() {
+                        "cascade" => cascade_count.unwrap_or(1),
+                        _ => 1,
+                    };
+                    for mut ab in says(ctx, &format!("Whenever you cast a spell, {what}")) {
+                        if let AbilityDef::Triggered(one) = &mut ab {
+                            finish_cast(name, Ref::EventObject, one);
+                            whenever(one, filter);
+                        }
+                        out.extend(std::iter::repeat_n(ab, times.into()));
+                    }
+                }
             }
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut out = Vec::new();
-    for ability in abilities.drain(..) {
-        let Some((filter, times, span)) = given(&ability) else {
-            out.push(ability);
-            continue;
-        };
-        let Some(AbilityDef::Triggered(mut one)) = whenever.clone() else {
-            continue;
-        };
-        one.trigger.filter.object = Some(TriggerSubject::Filter { filter });
-        one.effect = vec![cascade(Ref::EventObject)];
-        one.span = span;
-        let one = AbilityDef::Triggered(one);
-        out.extend(std::iter::repeat_n(one, times.into()));
+            StaticBody::ExtraPrice {
+                keyword,
+                of_spells: Some(filter),
+                ..
+            } => {
+                let name = name(*keyword);
+                let then = on_top(&name, 1).map_or("", |(_, then)| then);
+                let copies = then.starts_with("When you cast");
+                let then = then
+                    .replace("When you cast this spell", "Whenever you cast a spell")
+                    .replace("When ~ enters", "Whenever a creature you control enters");
+                let filter = filter.clone();
+                out.push(ability);
+                for mut ab in says(ctx, &then) {
+                    if let AbilityDef::Triggered(one) = &mut ab {
+                        priced(&name, Ref::EventObject, one);
+                        if copies {
+                            whenever(one, &filter);
+                        }
+                        one.span = span;
+                    }
+                    out.push(ab);
+                }
+            }
+            _ => out.push(ability),
+        }
     }
     *abilities = out;
 }
@@ -437,16 +934,9 @@ pub(crate) enum Handed {
 
 /// `name` is as interned: "prowess", "toxic 1".
 pub(crate) fn handed(name: &str) -> Handed {
-    let (name, n) = match name.rsplit_once(' ') {
-        Some((base, n)) if n.parse::<i32>().is_ok() => (base, n.parse().ok()),
-        _ => (name, None),
-    };
-    // "ward {2}"
-    let (name, cost) = match name.split_once(' ') {
-        Some(("ward", cost)) => ("ward", cost),
-        _ => (name, ""),
-    };
-    if !is_played(name) {
+    let whole = name;
+    let (name, n, cost) = apart(name);
+    if !is_played(name) || NOT_GIVEN.contains(&name) {
         return Handed::NotPlayed;
     }
     let Ok(mut keyword) = serde_json::from_str::<KeywordDef>(r#"{"keyword": 0}"#) else {
@@ -455,15 +945,7 @@ pub(crate) fn handed(name: &str) -> Handed {
     keyword.n = n;
     match sentences(name, &keyword, cost, CardTypeMask::CREATURE, 0) {
         None => Handed::Known,
-        // [`adjust`] says the rest of these.
-        Some(_)
-            if matches!(
-                name,
-                "training" | "station" | "evolve" | "scavenge" | "bloodthirst" | "unearth"
-            ) =>
-        {
-            Handed::NotPlayed
-        }
+        Some(_) if ADJUSTED.contains(&name) => Handed::Says(vec![whole.to_string()]),
         Some(lines) => Handed::Says(lines),
     }
 }
@@ -477,6 +959,13 @@ pub(super) fn siege(ctx: &mut ParseCtx<'_>) -> Vec<AbilityDef> {
     both.iter().flat_map(|text| says(ctx, text)).collect()
 }
 
+/// A keyword with a price in quotes, and what it stands for.
+pub(super) fn said_by(ctx: &mut ParseCtx<'_>, text: &str) -> Option<Vec<AbilityDef>> {
+    let all = says(ctx, text);
+    let unread = |a: &AbilityDef| matches!(a, AbilityDef::Unsupported(_));
+    (!all.is_empty() && !all.iter().any(unread)).then_some(all)
+}
+
 /// The abilities of a sentence that isn't in the card's text.
 fn says(ctx: &mut ParseCtx<'_>, text: &str) -> Vec<AbilityDef> {
     let face = normalize_face(ctx.face_name, text, false);
@@ -486,6 +975,55 @@ fn says(ctx: &mut ParseCtx<'_>, text: &str) -> Vec<AbilityDef> {
     all.iter()
         .filter_map(|ab| at(ab, Span::default()))
         .collect()
+}
+
+/// "Put a +1/+1 counter on a creature an opponent controls": a price, as it can't be paid when there's
+/// no such creature.
+fn as_a_price(steps: &[EffectStep]) -> Option<CostDef> {
+    let [
+        EffectStep {
+            op: EffectOp::PutCounters {
+                counter, select, ..
+            },
+            subject: Selector::All { filter },
+            amount: Some(count),
+            ..
+        },
+    ] = steps
+    else {
+        return None;
+    };
+    select.choice_count.as_ref()?;
+    Some(CostDef::PutCounters {
+        count: count.clone(),
+        counter: (*counter)?,
+        on: CostObjectTarget::Filter {
+            filter: filter.clone(),
+        },
+    })
+}
+
+/// The steps of a sentence that tells you to do something.
+fn what_to_do(ctx: &mut ParseCtx<'_>, text: &str) -> Option<Vec<EffectStep>> {
+    let text = text.trim().trim_end_matches('.');
+    // "An opponent gains 1 life", "have an opponent create a token".
+    let lower = text.to_ascii_lowercase();
+    let text = if let Some(does) = lower.strip_prefix("an opponent ") {
+        let does = &text[text.len() - does.len()..];
+        format!("choose an opponent. That player {does}")
+    } else if let Some(does) = lower.strip_prefix("have an opponent ") {
+        let does = &text[text.len() - does.len()..];
+        format!("choose an opponent. That player {}", as_somebody_does(does))
+    } else {
+        text.to_string()
+    };
+    let mut said = says(ctx, &format!("At the beginning of your upkeep, {text}."));
+    match (said.pop(), said.pop()) {
+        (Some(AbilityDef::Triggered(t)), None) if t.targets.is_empty() && !t.effect.is_empty() => {
+            Some(t.effect)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn abilities_for(
@@ -515,13 +1053,25 @@ pub(super) fn abilities_for(
         );
         return known.is_none().then(Vec::new);
     };
+    // "Cumulative upkeep—Add {R}": no price, but something to do.
+    let mut doing = if name == "cumulative upkeep" && keyword.cost_defs.is_empty() {
+        what_to_do(ctx, cost)?
+    } else {
+        Vec::new()
+    };
+    let mut keyword = keyword.clone();
+    if let Some(price) = as_a_price(&doing) {
+        keyword.cost_defs = vec![price];
+        doing.clear();
+    }
+    let keyword = &keyword;
     let mut out = Vec::new();
     for (i, text) in lines.iter().enumerate() {
         let face = normalize_face(ctx.face_name, text, false);
         let mut sub = ctx.with_normalized_text(&face.text);
         sub.is_spell = false;
         for mut ab in compile_permanent_group(&mut sub, &face.lines) {
-            adjust(name, &mut ab);
+            adjust(name, keyword, &doing, &mut ab);
             let mut ab = at(&ab, span)?;
             match &mut ab {
                 AbilityDef::Unsupported(_) => return None,
