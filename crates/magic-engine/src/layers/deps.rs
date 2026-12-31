@@ -1214,7 +1214,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::IsImpending
         | Condition::IsDay
         | Condition::IsNight
-        | Condition::HasCompletedDungeon
+        | Condition::HasCompletedDungeon { .. }
         | Condition::HasInitiative
         | Condition::HasCitysBlessing
         | Condition::HasMaxSpeed

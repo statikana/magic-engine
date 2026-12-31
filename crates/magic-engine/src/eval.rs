@@ -2975,9 +2975,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             mask.color_count() as i32
         }
-        Amount::DungeonsCompleted { .. } => {
+        // Differently named ones: nothing asks for more than that.
+        Amount::DungeonsCompleted { player } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
-            0
+            let who = resolve_player_ref(state, player, &child_ctx);
+            let who = who.and_then(|p| state.player(p));
+            who.map_or(0, |p| p.dungeons_completed.count_ones() as i32)
         }
         Amount::GreatestStatAmong { filter, stat } => {
             let ids = find_objects(state, filter, &child_ctx);
@@ -5722,7 +5725,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::PLAYER_STATE);
             state.player(child_ctx.controller).is_some_and(|p| {
                 p.noncreature_spells_cast_this_turn > 0
-                    && p.spells_cast_this_turn > p.noncreature_spells_cast_this_turn
+                    && p.spells_cast_this_turn > u32::from(p.noncreature_spells_cast_this_turn)
             })
         }
         Condition::DiedThisWay { .. } => child_ctx.done.all.iter().any(|d| {
@@ -5766,9 +5769,16 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let you = state.player(child_ctx.controller);
             you.is_some_and(|p| p.speed >= 4)
         }
+        Condition::HasCompletedDungeon { named } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let you = state.player(child_ctx.controller);
+            you.is_some_and(|p| match named {
+                Some(name) => crate::dungeons::completed(p, name),
+                None => p.dungeons_completed != 0,
+            })
+        }
         Condition::IsPaired
         | Condition::HasEnduringStory
-        | Condition::HasCompletedDungeon
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
         | Condition::TreasureManaSpentToCast

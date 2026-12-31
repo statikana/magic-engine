@@ -221,6 +221,8 @@ pub enum RuleMod {
     OneMoreDie,
     /// "Flip two coins and ignore one".
     TwoCoins,
+    /// "Can't venture into the dungeon more than once each turn".
+    VentureOnce,
     MaxHandSizeDelta {
         delta: i32,
     },

@@ -589,7 +589,10 @@ impl Words<'_> {
             C::HasInitiative => "you have the initiative".into(),
             C::HasCitysBlessing => "you have the city's blessing".into(),
             C::HasMaxSpeed => "you have max speed".into(),
-            C::HasCompletedDungeon => "you've completed a dungeon".into(),
+            C::HasCompletedDungeon { named } => {
+                let which = named.as_deref().unwrap_or("a dungeon");
+                format!("you've completed {which}")
+            }
             C::IsMonarch {
                 player: Some(p), ..
             } => format!("{} is the monarch", self.player(p)),

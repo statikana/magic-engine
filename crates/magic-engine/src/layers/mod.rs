@@ -707,6 +707,7 @@ fn apply_rule_mod(
         RuleMod::NoMaxHandSize => player_state.no_max_hand_size = true,
         RuleMod::OneMoreDie => player_state.more_dice += 1,
         RuleMod::TwoCoins => player_state.more_coins += 1,
+        RuleMod::VentureOnce => player_state.ventures_once = true,
         RuleMod::MaxHandSizeDelta { delta } => {
             player_state.max_hand_size_delta =
                 player_state.max_hand_size_delta.saturating_add(*delta);

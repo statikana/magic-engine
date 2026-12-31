@@ -530,6 +530,8 @@ pub enum DigRestOrder {
 pub struct DigSpec {
     pub keep: u16,
     #[serde(default)]
+    pub keep_with_counters: Option<(CounterId, u16)>,
+    #[serde(default)]
     pub up_to: bool,
     #[serde(default)]
     pub keep_filter: Option<Box<ObjectFilter>>,

@@ -225,6 +225,7 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
         if annihilate_plus_minus_counters(state) {
             any_taken = true;
         }
+        any_taken |= crate::dungeons::complete_finished(state);
 
         // Step 3: Check attachments (Aura / Equipment / Fortification, CR 704.5m-n, 702.103f)
         // and permanent destruction SBAs (CR 704.5f-i, 704.5s, 704.5v-y).

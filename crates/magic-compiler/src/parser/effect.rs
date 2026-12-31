@@ -4064,6 +4064,35 @@ fn says_when(text: &str) -> bool {
     times.iter().any(|time| contains_word_ci(text, time))
 }
 
+/// "Exile the top two cards of your library. You may play them." Without a time that never ends
+/// (CR 611.2a), and it's said here in so many words.
+fn no_end(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
+    let short = |(i, s): (usize, &NormalizedSentence)| {
+        let play = strip_prefix_ci(trim_trailing_period(s.text.trim()), "you may play ")?;
+        let known = ["it", "them", "that card", "those cards"].iter();
+        let exiled = i > 0 && contains_word_ci(&sentences[i - 1].text, "exile");
+        (exiled && known.into_iter().any(|w| eq_ci(play, w))).then_some(i)
+    };
+    let i = sentences.iter().enumerate().find_map(short)?;
+    let mut all = sentences.to_vec();
+    let text = trim_trailing_period(all[i].text.trim());
+    all[i].text = format!("{text} for as long as they remain exiled.");
+    Some(all)
+}
+
+/// "A creature, an artifact, and a land", if there are several and it's all of them.
+fn each_with_its_article(list: &str) -> Option<Vec<&str>> {
+    let (before, last) = list.rsplit_once(" and ")?;
+    let mut all: Vec<&str> = before.trim_end_matches(',').split(", ").collect();
+    all.push(last);
+    let counted = |one: &&str| {
+        let first = one.split(' ').next().unwrap_or_default();
+        let number = parse_small_number(first).is_some();
+        (number || eq_ci(first, "a") || eq_ci(first, "an")) && !contains_word_ci(one, "or")
+    };
+    all.iter().all(counted).then_some(all)
+}
+
 /// "a 1/1 Snake token, a 2/2 Wolf token, and create a Food token": each of them.
 fn each_token(body: &str) -> Vec<&str> {
     let counted = |s: &str| {
@@ -7346,7 +7375,9 @@ fn parse_draw_clause(
     } else {
         (false, rest)
     };
-    let (reveal_drawn, body) = if let Some(r) = strip_suffix_word_ci(after_up_to, "and reveal it") {
+    let (reveal_drawn, body) = if let Some(r) = strip_suffix_word_ci(after_up_to, "and reveal it")
+        .or_else(|| strip_suffix_word_ci(after_up_to, "and reveal them"))
+    {
         (true, r)
     } else {
         (false, after_up_to)
@@ -7371,7 +7402,7 @@ fn parse_draw_clause(
             return true;
         }
     }
-    let amt = if eq_ci(body, "an additional card") {
+    let amt = if eq_ci(body, "an additional card") || eq_ci(body, "another card") {
         Some(Amount::Const { n: 1 })
     } else if let Some(plus_s) = strip_prefix_word_ci(body, "that many cards plus")
         .or_else(|| strip_prefix_word_ci(body, "that many card plus"))
@@ -9590,6 +9621,21 @@ fn parse_sacrifice_clause(
         (rest, None)
     };
     let clean = strip_suffix_word_ci(rest_no_unless, "of their choice").unwrap_or(rest_no_unless);
+
+    // "Sacrifice a creature, an artifact, and a land": one of each.
+    if unless_opt.is_none()
+        && let Some(all) = each_with_its_article(clean)
+    {
+        let mark = state.mark(ctx);
+        let mut one = |what: &&str| {
+            let text = format!("sacrifice {what}");
+            parse_sacrifice_clause(&text, actor_sel.clone(), actor.clone(), span, ctx, state)
+        };
+        if all.iter().all(&mut one) {
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
 
     let each_loop_kind = match &actor_sel {
         Selector::Player { filter: pf } if pf.relation == PlayerRelation::EachOpponent => Some((
@@ -17804,6 +17850,7 @@ fn parse_what_a_player_does(
                 EffectOp::Dig {
                     spec: Box::new(DigSpec {
                         keep: 0,
+                        keep_with_counters: None,
                         up_to: false,
                         keep_filter: None,
                         keep_all_matching: false,
@@ -20182,6 +20229,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
                     .map_or(partitions[0].count, |p| p.count);
                 return DigSpec {
                     keep: keep_n,
+                    keep_with_counters: None,
                     up_to: false,
                     keep_filter: None,
                     keep_all_matching: false,
@@ -20346,8 +20394,26 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         None
     };
 
+    // "Onto the battlefield with three +1/+1 counters on it".
+    let with = find_word_ci(keep_raw, "onto the battlefield with ")
+        .map(|at| &keep_raw[at + "onto the battlefield with ".len()..])
+        .and_then(|t| {
+            strip_suffix_word_ci(t, "on it").or_else(|| strip_suffix_word_ci(t, "on them"))
+        });
+    let keep_with_counters = with.and_then(|t| {
+        let (many, kind) = t.split_once(' ')?;
+        let kind = strip_suffix_word_ci(kind, "counters")
+            .or_else(|| strip_suffix_word_ci(kind, "counter"))?;
+        let n = match eq_ci(many, "a") || eq_ci(many, "an") {
+            true => 1,
+            false => u16::try_from(parse_small_number(many)?).ok()?,
+        };
+        Some((ctx.interner.intern_counter(kind), n))
+    });
+
     DigSpec {
         keep: keep_n,
+        keep_with_counters,
         up_to,
         keep_filter,
         keep_all_matching: false,
@@ -20483,6 +20549,7 @@ fn try_complete_pending_dig(
                 };
                 let mut spec = DigSpec {
                     keep: 1,
+                    keep_with_counters: None,
                     up_to: true,
                     keep_filter: None,
                     keep_all_matching: false,
@@ -20544,7 +20611,7 @@ fn try_complete_pending_dig(
         let is_face_down_dig = contains_word_ci(clean_dig, "face down");
         let preserve_plural_keep = contains_word_ci(clean_dig, "those cards")
             || contains_word_ci(clean_dig, "those creature cards");
-        let apply_dig_spec = |st: &mut EffectStep, base: &DigSpec| -> bool {
+        let apply_dig_spec = |st: &mut EffectStep, base: &DigSpec| -> Option<&'static str> {
             let mut s = base.clone();
             if let EffectOp::Dig { spec: old_spec, .. } = &st.op {
                 if old_spec.reveal_all {
@@ -20560,17 +20627,17 @@ fn try_complete_pending_dig(
                     s.keep = old_spec.keep;
                 }
             }
-            let keep_exile_bind = s.keep_to == DigKeepTo::Exile;
+            let name = match s.keep_to {
+                DigKeepTo::Exile => Some("exiled"),
+                DigKeepTo::Battlefield => Some("kept"),
+                _ => None,
+            };
             st.op = EffectOp::Dig {
                 spec: Box::new(s),
                 look_only: false,
             };
-            st.bind_as = if keep_exile_bind {
-                Some("exiled".to_string())
-            } else {
-                None
-            };
-            keep_exile_bind
+            st.bind_as = name.map(str::to_string);
+            name
         };
         if let Some(alt_idx) = state.alt_pending_dig.take()
             && let Some(alt_st) = state.steps.get_mut(alt_idx)
@@ -20578,13 +20645,9 @@ fn try_complete_pending_dig(
             apply_dig_spec(alt_st, &spec);
         }
         if let Some(st) = state.steps.get_mut(idx) {
-            if apply_dig_spec(st, &spec) {
-                state.set_last(Some((
-                    Ref::Binding {
-                        name: "exiled".to_string(),
-                    },
-                    idx,
-                )));
+            if let Some(name) = apply_dig_spec(st, &spec) {
+                let name = name.to_string();
+                state.set_last(Some((Ref::Binding { name }, idx)));
             }
             return true;
         }
@@ -20612,6 +20675,26 @@ fn try_complete_pending_dig(
         }
     }
 
+    // The rest of what was looked at stays in the library, so in no order.
+    if eq_ci(clean, "then shuffle") || eq_ci(clean, "shuffle") {
+        let dig = state.steps.iter_mut().rev().find_map(|s| match &mut s.op {
+            EffectOp::Dig {
+                spec,
+                look_only: false,
+            } => Some(spec),
+            _ => None,
+        });
+        if let Some(spec) = dig
+            && spec.rest == DigRestTo::LibraryBottom
+            && spec.rest_order.is_none()
+            && !spec.rest_to_hand
+        {
+            spec.shuffle_rest = true;
+            spec.rest_order = Some(DigRestOrder::Random);
+            return true;
+        }
+    }
+
     if eq_ci(clean, "you may shuffle")
         && let Some(last_step) = state.steps.last_mut()
         && let EffectOp::LookAndReorder { may_shuffle } = &mut last_step.op
@@ -20630,6 +20713,7 @@ fn try_complete_pending_dig(
         last_step.op = EffectOp::Dig {
             spec: Box::new(DigSpec {
                 keep: 1,
+                keep_with_counters: None,
                 up_to: false,
                 keep_filter: None,
                 keep_all_matching: false,
@@ -22124,6 +22208,7 @@ fn parse_wave10_11_sentence(
                     || contains_ascii_ci(main_t.as_bytes(), b"the exiled card")
                     || contains_ascii_ci(main_t.as_bytes(), b"the copy")
                     || contains_ascii_ci(main_t.as_bytes(), b"any number of")
+                    || contains_word_ci(main_t, "one of them")
                     || ursine_one_exiled)
             {
                 let total_max_mv = if let Some(tmv_pos) =
@@ -22307,6 +22392,7 @@ fn parse_wave10_11_sentence(
                 EffectOp::Dig {
                     spec: Box::new(DigSpec {
                         keep: 1,
+                        keep_with_counters: None,
                         up_to: false,
                         keep_filter: None,
                         keep_all_matching: false,
@@ -22437,6 +22523,7 @@ fn parse_wave10_11_sentence(
                         EffectOp::Dig {
                             spec: Box::new(DigSpec {
                                 keep: keep_n,
+                                keep_with_counters: None,
                                 up_to: false,
                                 keep_filter: None,
                                 keep_all_matching: false,
@@ -26286,6 +26373,8 @@ fn parse_sentences_into(
 ) {
     let apart = cast::any_mana_apart(sentences);
     let sentences = apart.as_deref().unwrap_or(sentences);
+    let said = no_end(sentences);
+    let sentences = said.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {

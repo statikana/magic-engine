@@ -840,7 +840,7 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
     assert!(parse_trigger_condition("if you've completed a dungeon", false, &mut ctx).is_none());
     assert_eq!(
         parse_trigger_condition("if you've completed a dungeon", true, &mut ctx),
-        Some(Condition::HasCompletedDungeon)
+        Some(Condition::HasCompletedDungeon { named: None })
     );
 
     // CountersAmongFilterAtLeast (Lux Artillery)

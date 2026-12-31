@@ -2254,7 +2254,27 @@ fn parse_leaf_condition(
         return Some((Condition::HasInitiative, cur.pos()));
     }
     if cur.eat_words(&["you've", "completed", "a", "dungeon"]) {
-        return Some((Condition::HasCompletedDungeon, cur.pos()));
+        return Some((Condition::HasCompletedDungeon { named: None }, cur.pos()));
+    }
+    for (words, not) in [
+        (["you've", "completed"], false),
+        (["you", "completed"], false),
+        (["you", "haven't"], true),
+    ] {
+        let start = cur.save();
+        if cur.eat_words(&words) && (!not || cur.eat_words(&["completed"])) {
+            for d in &magic_ir::dungeon::DUNGEONS {
+                let name = d.name.to_ascii_lowercase();
+                let name: Vec<&str> = name.split(' ').collect();
+                if cur.eat_words(&name) {
+                    let named = Some(d.name.to_string());
+                    let done = Condition::HasCompletedDungeon { named };
+                    let of = Box::new(done.clone());
+                    return Some((if not { Condition::Not { of } } else { done }, cur.pos()));
+                }
+            }
+        }
+        cur.restore(start);
     }
     if cur.eat_words(&["you", "are", "the", "monarch"])
         || cur.eat_words(&["you're", "the", "monarch"])

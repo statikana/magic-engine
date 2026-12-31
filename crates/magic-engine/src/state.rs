@@ -2123,6 +2123,11 @@ pub struct PlayerState {
     /// From 1 to 4, or 0 for none (CR 702.179).
     pub speed: u8,
     pub sped_up_this_turn: bool,
+    /// Where they are in the dungeon they own.
+    pub room: u8,
+    /// A bit for each of `magic_ir::dungeon::DUNGEONS`.
+    pub dungeons_completed: u8,
+    pub ventured_this_turn: bool,
     pub library: Vec<ObjectId>,
     pub hand: Vec<ObjectId>,
     pub battlefield: Vec<ObjectId>,
@@ -2151,10 +2156,10 @@ pub struct PlayerState {
     pub cards_drawn_this_turn: u32,
     pub cards_discarded_this_turn: u32,
     pub spells_cast_this_turn: u32,
-    pub noncreature_spells_cast_this_turn: u32,
+    pub noncreature_spells_cast_this_turn: u16,
     pub creatures_died_this_turn: u32,
     pub nontoken_creatures_died_this_turn: u16,
-    pub permanents_left_bf_this_turn: u32,
+    pub permanents_left_bf_this_turn: u16,
     pub committed_crime_this_turn: bool,
     pub descended_this_turn: u8,
     pub mana_expended_this_turn: u32,
@@ -2179,6 +2184,9 @@ impl PlayerState {
             ring_tempted: 0,
             speed: 0,
             sped_up_this_turn: false,
+            room: 0,
+            dungeons_completed: 0,
+            ventured_this_turn: false,
             library: Vec::with_capacity(100),
             hand: Vec::with_capacity(10),
             battlefield: Vec::with_capacity(24),
@@ -2306,6 +2314,7 @@ impl PlayerState {
         self.permanents_left_bf_this_turn = 0;
         self.committed_crime_this_turn = false;
         self.sped_up_this_turn = false;
+        self.ventured_this_turn = false;
         self.descended_this_turn = 0;
         self.mana_expended_this_turn = 0;
         self.damage_dealt_to_this_turn = 0;

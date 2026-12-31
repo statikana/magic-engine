@@ -817,6 +817,9 @@ pub(crate) fn exec_dig(
                     ..wherever(state, id, to, player)
                 };
                 let now = put(state, step, id, to, opts)?;
+                if let (Some(now), Some((counter, n))) = (now, spec.keep_with_counters) {
+                    crate::events::put_counters(state, now, counter, u32::from(n), Some(player));
+                }
                 attack.extend(now.filter(|_| spec.keep_attacking));
                 if let (Some(now), Some(play)) = (now, &spec.play_from_exile) {
                     let cost = play.alternative_mana_cost.clone();

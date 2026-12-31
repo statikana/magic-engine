@@ -263,21 +263,24 @@ pub(super) fn without_its_name(row: &str) -> &str {
 }
 
 /// "If you would roll one or more dice, instead roll that many dice plus one and ignore the lowest
-/// roll", and the same for a coin.
+/// roll", the same for a coin, and what dungeons have like it.
 pub(super) fn luck(t: &str, condition: Option<Condition>) -> Option<StaticDef> {
     let t = trim_sentence(t);
     let dice = "if you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll";
     let coin = "if you would flip a coin, instead flip two coins and ignore one";
+    let once = "each opponent can't venture into the dungeon more than once each turn";
+    let mut relation = PlayerRelation::You;
     let rule = if eq_ci(t, dice) {
         RuleMod::OneMoreDie
+    } else if eq_ci(t, once) {
+        relation = PlayerRelation::EachOpponent;
+        RuleMod::VentureOnce
     } else if eq_ci(t, coin) {
         RuleMod::TwoCoins
     } else {
         return None;
     };
-    let who = PlayerFilter {
-        relation: PlayerRelation::You,
-    };
+    let who = PlayerFilter { relation };
     Some(make_static(
         StaticBody::RuleModifier { rule, who },
         condition,

@@ -6,6 +6,7 @@
 
 pub mod card;
 pub mod cost;
+pub mod dungeon;
 pub mod effect;
 pub mod filter;
 pub mod replace;

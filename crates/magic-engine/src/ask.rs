@@ -51,6 +51,10 @@ pub enum About {
     Explored(ObjectId),
     /// Which creature becomes their Ring-bearer.
     RingBearer,
+    /// Which dungeon they go into.
+    Dungeon,
+    /// Which room comes next: the words are what stands on the card.
+    Room,
     /// Which of the coins counts: they came up differently, and one of them is ignored.
     Coin,
     /// This many +1/+1 counters on it, instead of a Spirit of that size.
@@ -240,6 +244,8 @@ impl About {
             Self::Shuffle => "Shuffle your library?",
             Self::Explored(_) => "Put it into your graveyard?",
             Self::RingBearer => "Choose your Ring-bearer.",
+            Self::Dungeon => "Venture into which dungeon?",
+            Self::Room => "Go to which room?",
             Self::Endure(..) => {
                 "Put the counters on it? If you don't, you create a Spirit of that size."
             }

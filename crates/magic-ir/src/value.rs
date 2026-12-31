@@ -608,7 +608,11 @@ pub enum Condition {
     IsImpending,
     IsDay,
     IsNight,
-    HasCompletedDungeon,
+    /// Any dungeon, or the one with this name.
+    HasCompletedDungeon {
+        #[serde(default)]
+        named: Option<String>,
+    },
     HasInitiative,
     HasCitysBlessing,
     HasMaxSpeed,

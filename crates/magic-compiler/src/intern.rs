@@ -2380,6 +2380,7 @@ fn remap_effect_op_ids(
         }
         EffectOp::Dig { spec, .. } => {
             let DigSpec {
+                keep_with_counters,
                 keep_filter,
                 until_filter,
                 keep_max_mana_value,
@@ -2388,6 +2389,9 @@ fn remap_effect_op_ids(
                 one_of_each,
                 ..
             } = spec.as_mut();
+            if let Some((c, _)) = keep_with_counters {
+                *c = remapper.remap_counter(*c)?;
+            }
             for f in one_of_each {
                 remap_object_filter_ids(f, remapper)?;
             }

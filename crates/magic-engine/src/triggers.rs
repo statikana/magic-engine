@@ -4113,7 +4113,11 @@ fn matches_event_detail(
             day_night_direction,
             final_chapter,
             won,
+            room,
         } => {
+            if room.is_some_and(|n| sub.event_amount != Some(i32::from(n))) {
+                return false;
+            }
             if let Some(req_st) = amass_subtype
                 && sub.amass_subtype != Some(*req_st)
             {

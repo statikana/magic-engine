@@ -185,6 +185,7 @@ pub struct EvaluatedPlayerState {
     pub more_dice: u8,
     /// How many times the number of coins doubles.
     pub more_coins: u8,
+    pub ventures_once: bool,
     pub max_hand_size_delta: i32,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,
@@ -1227,7 +1228,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
 
         Condition::IsDay
         | Condition::IsNight
-        | Condition::HasCompletedDungeon
+        | Condition::HasCompletedDungeon { .. }
         | Condition::HasInitiative
         | Condition::HasCitysBlessing
         | Condition::HasMaxSpeed

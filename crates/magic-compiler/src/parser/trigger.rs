@@ -861,6 +861,7 @@ impl EventFilterBuilder {
                         day_night_direction: self.day_night_direction,
                         final_chapter: self.final_chapter,
                         won: self.won,
+                        room: None,
                     })
                 } else {
                     None
@@ -9550,13 +9551,13 @@ fn parse_trigger_condition_core(
     }
     if allow_dungeon_completion {
         if low == "if you've completed a dungeon" || low == "if you have completed a dungeon" {
-            return Some(Condition::HasCompletedDungeon);
+            return Some(Condition::HasCompletedDungeon { named: None });
         }
         if low == "if you haven't completed a dungeon"
             || low == "if you have not completed a dungeon"
         {
             return Some(Condition::Not {
-                of: Box::new(Condition::HasCompletedDungeon),
+                of: Box::new(Condition::HasCompletedDungeon { named: None }),
             });
         }
     }
@@ -10756,7 +10757,7 @@ fn parse_trigger_condition_core(
 
 fn cond_uses_dungeon_completion(c: &Condition) -> bool {
     match c {
-        Condition::HasCompletedDungeon => true,
+        Condition::HasCompletedDungeon { .. } => true,
         Condition::Not { of } => cond_uses_dungeon_completion(of),
         Condition::And { of } | Condition::Or { of } => of.iter().any(cond_uses_dungeon_completion),
         _ => false,
@@ -12283,6 +12284,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 day_night_direction,
                 final_chapter,
                 won,
+                room: _,
             } => {
                 if amass_subtype.is_some() && ev != EventKind::Amass {
                     return Some("unsupported amassSubtype");

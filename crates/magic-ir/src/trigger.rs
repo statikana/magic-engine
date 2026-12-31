@@ -522,6 +522,9 @@ pub enum EventDetail {
         final_chapter: bool,
         #[serde(default)]
         won: Option<bool>,
+        /// The room of a dungeon that has this ability, by its place.
+        #[serde(default)]
+        room: Option<u8>,
     },
 }
 

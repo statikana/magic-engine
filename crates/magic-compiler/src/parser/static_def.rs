@@ -5617,18 +5617,27 @@ fn tokens_besides(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
 /// "If a triggered ability of another Elemental you control triggers, it triggers an additional
 /// time": whatever makes it trigger.
 fn triggers_again(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
-    let rest = strip_prefix_ci(t, "if a triggered ability of ")?;
-    let (whose, again) = split_once_ci(rest, " triggers, ")?;
-    let again = ["it", "that ability"]
-        .iter()
-        .find_map(|w| strip_prefix_ci(again, w))?;
-    if !eq_ci(again.trim(), "triggers an additional time") {
-        return None;
-    }
-    let attached = eq_ci(whose, "equipped creature") || eq_ci(whose, "enchanted creature");
-    let filter = match attached {
-        true => None,
-        false => Some(Box::new(either_of(whose, ctx)?)),
+    let rooms = "room abilities of dungeons you own trigger an additional time";
+    let (attached, filter) = if eq_ci(t, rooms) {
+        let dungeons = ObjectFilter {
+            types_any: CardTypeMask::DUNGEON,
+            controller: Some(RelativeControl::You),
+            ..Default::default()
+        };
+        (false, Some(Box::new(dungeons)))
+    } else {
+        let rest = strip_prefix_ci(t, "if a triggered ability of ")?;
+        let (whose, again) = split_once_ci(rest, " triggers, ")?;
+        let again = ["it", "that ability"]
+            .iter()
+            .find_map(|w| strip_prefix_ci(again, w))?;
+        if !eq_ci(again.trim(), "triggers an additional time") {
+            return None;
+        }
+        match eq_ci(whose, "equipped creature") || eq_ci(whose, "enchanted creature") {
+            true => (true, None),
+            false => (false, Some(Box::new(either_of(whose, ctx)?))),
+        }
     };
     Some(StaticBody::Multiplier {
         what: MultiplierTarget::Triggers,

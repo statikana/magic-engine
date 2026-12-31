@@ -1772,6 +1772,9 @@ impl Words<'_> {
                 DigKeepTo::Exile => "into exile",
                 DigKeepTo::CastFree => "⟨cast it without paying its mana cost⟩",
             };
+            if let Some((counter, n)) = d.keep_with_counters {
+                out += &format!(" with {n} {} counters", self.counter_name(counter));
+            }
             if d.keep_tapped {
                 out += " tapped";
             }
@@ -1817,7 +1820,7 @@ impl Words<'_> {
         *it = "the card chosen from among them".into();
         out + &rest(
             d,
-            "keep up_to keep_filter keep_all_matching keep_label keep_to \
+            "keep keep_with_counters up_to keep_filter keep_all_matching keep_label keep_to \
             keep_tapped keep_face_down keep_attacking reveal_all reveal_kept rest rest_random \
             rest_order until_filter rest_to_hand shuffle_rest \
             keep_max_mana_value keep_max_mv_strict_lt play_from_exile \

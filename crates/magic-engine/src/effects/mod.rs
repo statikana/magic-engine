@@ -1011,6 +1011,10 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Endure => library_hand::exec_endure(state, step),
         EffectOp::TemptWithRing => keywords_do::tempt_with_ring(state, step),
         EffectOp::IncreaseSpeed => keywords_do::increase_speed(state, step),
+        EffectOp::VentureIntoDungeon { undercity } => {
+            crate::dungeons::venture(state, step, *undercity)
+        }
+        EffectOp::TakeInitiative => crate::dungeons::take_initiative(state, step),
         EffectOp::Airbend => zones_tokens::exec_exile(state, step, &Default::default()),
 
         // Nobody wrote these yet.
@@ -1022,8 +1026,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Fateseal
         | EffectOp::CreateRoleToken { .. }
         | EffectOp::Exchange { .. }
-        | EffectOp::VentureIntoDungeon { .. }
-        | EffectOp::TakeInitiative
         | EffectOp::VillainousChoice { .. }
         | EffectOp::Vote { .. }
         | EffectOp::Meld { .. }
@@ -6319,6 +6321,7 @@ mod tests {
             make_step(EffectOp::Dig {
                 spec: Box::new(magic_ir::DigSpec {
                     keep: 1,
+                    keep_with_counters: None,
                     up_to: false,
                     keep_filter: None,
                     keep_all_matching: false,
@@ -7270,6 +7273,7 @@ mod tests {
         let mut dig_step = make_step(EffectOp::Dig {
             spec: Box::new(magic_ir::DigSpec {
                 keep: 1,
+                keep_with_counters: None,
                 up_to: false,
                 keep_filter: None,
                 keep_all_matching: false,
@@ -7626,6 +7630,7 @@ mod tests {
         let mut dig_step = make_step(EffectOp::Dig {
             spec: Box::new(magic_ir::DigSpec {
                 keep: 1,
+                keep_with_counters: None,
                 up_to: false,
                 keep_filter: None,
                 keep_all_matching: false,
@@ -8097,6 +8102,7 @@ mod tests {
             let mut dig_step = make_step(EffectOp::Dig {
                 spec: Box::new(magic_ir::DigSpec {
                     keep: 1,
+                    keep_with_counters: None,
                     up_to: false,
                     keep_filter: None,
                     keep_all_matching: false,

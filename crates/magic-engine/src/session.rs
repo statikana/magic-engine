@@ -943,7 +943,7 @@ impl MatchSession {
                     is_token: obj.is_token(),
                     is_commander,
                     is_emblem: obj.flags.contains(ObjectFlags::IS_EMBLEM),
-                    is_dungeon: false,
+                    is_dungeon: types.contains(CardTypeMask::DUNGEON),
                     has_lost_all_abilities,
                     face_down: is_face_down,
                     face_down_kind,
