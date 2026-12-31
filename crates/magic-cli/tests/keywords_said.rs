@@ -310,6 +310,107 @@ fn cumulative_upkeep_from_an_aura() {
 
 // ---- Exploit, renown, backup ----
 
+/// CR 702.110b: also when it's the one that's sacrificed, and not when nothing is.
+#[test]
+fn exploit() {
+    let text = "Exploit\nWhen this creature exploits a creature, you gain 3 life.";
+    for (which, life) in [(Some("t_it"), 23), (Some("t_bear"), 23), (None, 20)] {
+        let it = being("t_it", "2", text);
+        let mut t = Table::new(&[it, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_it", vec![]);
+        t.say(yes(which.is_some()));
+        if let Some(id) = which {
+            let id = t.on_table(ME, id).unwrap();
+            t.say(picks(id));
+            assert_eq!(t.drv.session.state().object(id).map(|o| o.zone), None);
+        }
+        t.settle();
+        assert_eq!(t.life(ME), life, "{which:?}");
+    }
+}
+
+/// From another card, and "whenever a creature you control exploits a creature".
+#[test]
+fn exploit_from_something_else() {
+    let text = "Other creatures you control have exploit.\nWhenever a creature you control exploits a \
+                creature, you gain 3 life.";
+    let gives = being("t_gives", "2", text);
+    let mut t = Table::new(&[gives, bear()], &[&["t_gives", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_gives", vec![]);
+    assert!(!asked(&t), "it doesn't have it itself");
+    t.play(ME, "t_bear", vec![]);
+    t.say(yes(true));
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.say(picks(bear));
+    t.settle();
+    assert_eq!(t.life(ME), 23);
+}
+
+/// CR 702.112a: once, and it stays renowned.
+#[test]
+fn renown() {
+    let text = "Renown 2\nWhenever this creature attacks, if it's renowned, you gain 1 life.";
+    let it = being("t_it", "2", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    for (turn, size, life) in [(3, 4, 20), (5, 4, 21)] {
+        hits(&mut t, turn, &[it]);
+        unblocked(&mut t);
+        assert_eq!((t.size(it), t.life(ME)), ((size, size), life));
+    }
+}
+
+#[test]
+fn renown_from_something_else() {
+    let text = "Attacking creatures you control have renown 1.";
+    let gives = being("t_gives", "2", text);
+    let mut t = Table::new(&[gives, bear()], &[&["t_gives", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_gives", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    hits(&mut t, 3, &[it]);
+    unblocked(&mut t);
+    assert_eq!(t.size(it), (3, 3));
+}
+
+/// CR 702.165a: what's below it, to another creature and until end of turn.
+#[test]
+fn backup() {
+    let text = "Vigilance\nBackup 1\nFlying\nWhen this creature dies, you gain 3 life.";
+    for on_itself in [false, true] {
+        let it = being("t_it", "2", text);
+        let hand = ["t_it", "t_bear", "t_kill"];
+        let mut t = Table::new(&[it, bear(), kill()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.cast(ME, "t_it", vec![]);
+        while !matches!(t.drv.decision(), DecisionState::CastingSequence) {
+            t.drv.pass_priority();
+        }
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        let it = t.on_table(ME, "t_it").unwrap();
+        let target = if on_itself { it } else { bear };
+        let aim = Action::SelectTarget {
+            target: object(target),
+        };
+        t.drv.step(ME, aim).unwrap();
+        t.settle();
+        assert_eq!(t.size(target), (3, 3));
+        let has = (has(&t, bear, "flying"), has(&t, bear, "vigilance"));
+        assert_eq!(has, (!on_itself, false));
+        t.play(ME, "t_kill", vec![object(target)]);
+        assert_eq!(t.life(ME), 23);
+    }
+}
+
+// ---- What's done as it enters ----
+
 fn attack_both(t: &mut Table, who: &[(ObjectId, PlayerId)]) {
     while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
         t.drv.pass_priority();
