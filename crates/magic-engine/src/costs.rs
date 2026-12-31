@@ -4052,11 +4052,11 @@ fn can_pay_single_cost_with_ctx_cached(
         CostDef::UnattachGiver { id } => state
             .object(ObjectId::unpacked(*id))
             .is_some_and(|o| o.attached_to.is_some()),
-        CostDef::ChooseCreatureType
-        | CostDef::ChooseNumberBetween { .. }
-        | CostDef::ChooseFromKeywordList { .. } => true,
+        CostDef::ChooseNumberBetween { .. } => true,
         // Rare Phase-2-only CostDefs
         CostDef::DiscardLastDrawnThisTurn
+        | CostDef::ChooseCreatureType
+        | CostDef::ChooseFromKeywordList { .. }
         | CostDef::Behold { .. }
         | CostDef::BeholdOrChoose { .. }
         | CostDef::ProcessOpponentExile { .. }
@@ -7232,19 +7232,6 @@ pub fn execute_non_mana_cost_step(
             );
             Ok(CostStepOutcome::Paid)
         }
-        CostDef::ChooseCreatureType => {
-            let default_st = state
-                .db()
-                .tables
-                .subtypes
-                .first()
-                .map(|_| magic_ir::SubtypeId(0));
-            if let Some(r) = state.rare_or_default(source) {
-                r.chosen_subtype = default_st;
-            }
-            state.mark_dirty(DirtyMask::DESIGNATIONS);
-            Ok(CostStepOutcome::Paid)
-        }
         CostDef::ChooseNumberBetween { min, max } => {
             let prompt_id = state.allocate_prompt_id();
             let resume_decision = state.decision().clone();
@@ -7277,18 +7264,10 @@ pub fn execute_non_mana_cost_step(
                 chooser: payer,
             })
         }
-        CostDef::ChooseFromKeywordList { keywords } => {
-            if let Some(&kw) = keywords.first()
-                && let Some(r) = state.rare_or_default(source)
-                && !r.granted_keywords.contains(&kw)
-            {
-                r.granted_keywords.push(kw);
-            }
-            state.mark_dirty(DirtyMask::DESIGNATIONS);
-            Ok(CostStepOutcome::Paid)
-        }
         // Rare Phase-2-only CostDefs
         CostDef::DiscardLastDrawnThisTurn
+        | CostDef::ChooseCreatureType
+        | CostDef::ChooseFromKeywordList { .. }
         | CostDef::Behold { .. }
         | CostDef::BeholdOrChoose { .. }
         | CostDef::ProcessOpponentExile { .. }

@@ -37,6 +37,8 @@ Condition::zoneChangeFromToThisTurn
 CopyModificationSpec.keep_this_ability
 CostDef::behold
 CostDef::beholdOrChoose
+CostDef::chooseCreatureType
+CostDef::chooseFromKeywordList
 CostDef::discard.different_names
 CostDef::discard.same_name_as_controlled
 CostDef::discard.same_name_pair
