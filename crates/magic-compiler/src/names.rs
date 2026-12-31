@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use magic_ir::EffectStep;
+use magic_ir::{ALL_TURNED, EffectStep};
 use serde_json::{Map, Value};
 
 /// Every place in a step can hold such a name, so this looks at a step as data instead of knowing
@@ -16,7 +16,7 @@ pub(crate) fn tidy(steps: &mut Vec<EffectStep>) {
     let (mut given, mut asked) = (false, BTreeSet::new());
     each(&mut all, &mut |m| {
         given |= m.get("bind_as").is_some_and(Value::is_string);
-        asked.extend(asked_for(m).map(|name| name.clone()));
+        asked.extend(asked_for(m).map(|name| name.trim_end_matches(ALL_TURNED).to_string()));
     });
     if !given {
         return;
@@ -36,10 +36,12 @@ pub(crate) fn tidy(steps: &mut Vec<EffectStep>) {
         }
     });
     each(&mut all, &mut |m| {
-        if let Some(name) = asked_for(m)
-            && let Some(new) = new.get(name)
-        {
-            name.clone_from(new);
+        if let Some(name) = asked_for(m) {
+            let one = name.trim_end_matches(ALL_TURNED);
+            let all = &name[one.len()..];
+            if let Some(new) = new.get(one) {
+                *name = format!("{new}{all}");
+            }
         }
     });
     match serde_json::from_value(all) {

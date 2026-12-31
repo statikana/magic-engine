@@ -24,6 +24,14 @@ use magic_ir::{AbilityDef, CardTypeMask, Characteristics, PrototypeSpec};
 
 use crate::intern::Interner;
 
+/// What "those cards" are after "until you reveal two land cards".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Those {
+    /// The lands: something else happens to the rest.
+    Found,
+    All,
+}
+
 /// Shared parser context passed across grammar modules.
 ///
 /// NOTE: Existing public fields are intentionally preserved verbatim so all M1/M2 unit tests
@@ -49,6 +57,8 @@ pub struct ParseCtx<'a> {
     pub paid_with: Option<it::Mention>,
     /// Whether a card is exiled to pay for this ability: "the exiled card" is that one.
     pub exiles_to_pay: bool,
+    /// Whether "until you reveal a land card" is read as a step of its own (`effect/until.rs`).
+    pub turns_over: Option<Those>,
     /// What the last vote was between, when it was words.
     pub vote_words: Vec<String>,
 }
@@ -93,6 +103,7 @@ impl<'a> ParseCtx<'a> {
             prototype_spec: None,
             paid_with: None,
             exiles_to_pay: false,
+            turns_over: None,
             vote_words: Vec::new(),
         }
     }
@@ -130,6 +141,7 @@ impl<'a> ParseCtx<'a> {
             prototype_spec: self.prototype_spec.clone(),
             paid_with: self.paid_with.clone(),
             exiles_to_pay: self.exiles_to_pay,
+            turns_over: self.turns_over,
             vote_words: self.vote_words.clone(),
         }
     }

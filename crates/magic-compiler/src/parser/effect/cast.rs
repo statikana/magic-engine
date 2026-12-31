@@ -40,11 +40,14 @@ fn price(text: &str) -> (Price, &str) {
         "without paying their mana cost",
         "without paying their mana costs",
     ];
-    let life = "by paying life equal to its mana value rather than paying its mana cost";
+    let life = [
+        "by paying life equal to its mana value rather than paying its mana cost",
+        "by paying life equal to the spell's mana value rather than paying its mana cost",
+    ];
     if let Some(rest) = free.iter().find_map(|f| strip_suffix_word_ci(text, f)) {
         return (Price::Nothing, rest);
     }
-    match strip_suffix_word_ci(text, life) {
+    match life.iter().find_map(|l| strip_suffix_word_ci(text, l)) {
         Some(rest) => (Price::Life, rest),
         None => (Price::ItsOwn, text),
     }
@@ -212,7 +215,10 @@ pub(super) fn for_a_while(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> Option<EffectStep> {
-    let text = strip_prefix_word_ci(text, "you may cast")?;
+    let (text, spells_only) = match strip_prefix_word_ci(text, "you may play") {
+        Some(text) => (text, false),
+        None => (strip_prefix_word_ci(text, "you may cast")?, true),
+    };
     let (price, text) = price(text.trim());
     let mut one_of_them = false;
     let those = [
@@ -225,6 +231,16 @@ pub(super) fn for_a_while(
     let (subject, filter) = if those.iter().any(|w| eq_ci(text.trim(), w)) {
         let them = parse_object_selector("them", ZoneMask::EXILE, ctx, state)?;
         (them.into_selector(), None)
+    } else if eq_ci(text.trim(), "a card exiled with ~") {
+        one_of_them = true;
+        let filter = Box::new(ObjectFilter {
+            zones: ZoneMask::EXILE,
+            extra: vec![ObjectPredicate::ExiledWithSelf],
+            ..Default::default()
+        });
+        (Selector::All { filter }, None)
+    } else if !spells_only {
+        return None;
     } else {
         let (HowMany(most), text) = how_many(text.trim());
         if most.is_some_and(|n| n > 1) {
@@ -251,7 +267,9 @@ pub(super) fn for_a_while(
     let exiled = |s: &EffectStep| {
         matches!(
             s.op,
-            EffectOp::Exile { .. } | EffectOp::ExileUntil { .. } | EffectOp::Search { .. }
+            EffectOp::Exile { .. }
+                | EffectOp::Search { .. }
+                | EffectOp::TurnOver { exile: true, .. }
         )
     };
     let there = match &subject {
@@ -268,7 +286,7 @@ pub(super) fn for_a_while(
     let spec = PlayFromExileSpec {
         duration: until,
         spend_mana_as_any_color: false,
-        spells_only: true,
+        spells_only,
         one_of_them,
         without_paying_mana_cost: matches!(price, Price::Nothing),
         alternative_mana_cost: None,
@@ -293,6 +311,10 @@ pub(super) fn for_a_while(
 pub(super) fn the_rest(sentence: &str, span: Span, state: &mut ParserState<'_>) -> bool {
     let last = state.steps.last();
     let from = last.filter(|s| matches!(s.op, EffectOp::CastFree { .. }));
+    let by_itself = |s: &EffectStep| matches!(s.op, EffectOp::TurnOver { .. });
+    if state.steps.iter().any(by_itself) {
+        return false;
+    }
     let Some(Selector::Binding { name }) = from.map(|s| s.subject.clone()) else {
         return false;
     };
@@ -398,7 +420,6 @@ pub(super) fn with_any_mana(steps: &mut [EffectStep]) -> bool {
     steps.iter_mut().rev().any(|step| {
         let any = match &mut step.op {
             EffectOp::GrantPlayFromExile { spec, .. } => &mut spec.spend_mana_as_any_color,
-            EffectOp::ExileUntil { spec } => &mut spec.spend_mana_as_any_color,
             EffectOp::CastFree {
                 spec: Some(spec), ..
             } => &mut spec.spend_mana_as_any_color,

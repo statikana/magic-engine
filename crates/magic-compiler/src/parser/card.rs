@@ -1386,6 +1386,7 @@ fn compile_single_face_with_quoted(
         prototype_spec: None,
         paid_with: None,
         exiles_to_pay: false,
+        turns_over: None,
         vote_words: Vec::new(),
     };
 

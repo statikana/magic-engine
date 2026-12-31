@@ -188,7 +188,7 @@ pub struct EvaluatedPlayerState {
     pub ventures_once: bool,
     pub more_votes: u8,
     pub more_villainous_choices: u8,
-    pub max_hand_size_delta: i32,
+    pub max_hand_size_delta: i16,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,
     pub dont_lose_at_zero_life: bool,
@@ -232,7 +232,7 @@ impl EvaluatedPlayerState {
             return None;
         }
         let base_val = i32::from(self.max_hand_size_set.unwrap_or(base));
-        Some((base_val + self.max_hand_size_delta).max(0) as u32)
+        Some((base_val + i32::from(self.max_hand_size_delta)).max(0) as u32)
     }
 }
 

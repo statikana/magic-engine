@@ -673,6 +673,19 @@ pub enum ExileUntilHitAction {
     None,
 }
 
+/// After the name of a `TurnOver`: every card that was turned over, not only what it went on for.
+pub const ALL_TURNED: char = '*';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LeftTo {
+    LibraryBottom { random: bool },
+    Shuffled,
+    Graveyard,
+    Hand,
+    Exile,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExileUntilRest {
@@ -1745,6 +1758,21 @@ pub enum EffectOp {
     },
     TemptWithRing,
     Airbend,
+    /// "Reveal cards from the top of your library until you reveal a land card", `amount` of them. The
+    /// step's name is for what it went on for.
+    TurnOver {
+        until: Box<ObjectFilter>,
+        /// They're exiled, one after the other, instead of only revealed.
+        exile: bool,
+        /// Each player does it, and the name is for what all of them stopped at.
+        #[serde(default)]
+        together: bool,
+    },
+    /// "Put the rest on the bottom of your library": as many of them as are still where they were when
+    /// they were turned over.
+    PutLeft {
+        to: LeftTo,
+    },
     /// "This ability still resolves if its target becomes illegal."
     ResolvesAnyway,
     /// CR 701.55. The step's actor chooses.

@@ -114,13 +114,7 @@ fn two_cards_and_no_targets() {
     t.activate(ME, back, &[]);
     t.settle();
     let state = t.drv.session.state();
-    let bears: Vec<ObjectId> = state
-        .player(ME)
-        .unwrap()
-        .graveyard
-        .iter()
-        .copied()
-        .collect();
+    let bears: Vec<ObjectId> = state.player(ME).unwrap().graveyard.to_vec();
     let bears: Vec<ObjectId> = bears
         .into_iter()
         .filter(|&id| state.object(id).unwrap().card_def == t.def("t_bear"))

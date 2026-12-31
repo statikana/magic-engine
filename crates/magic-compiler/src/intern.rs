@@ -2559,6 +2559,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
+        EffectOp::TurnOver { until, .. } => remap_object_filter_ids(until, remapper),
         EffectOp::VillainousChoice { options, .. } => {
             for opt in options {
                 for s in opt {
@@ -2645,6 +2646,7 @@ fn remap_effect_op_ids(
         | EffectOp::LookAndReorder { .. }
         | EffectOp::Investigate
         | EffectOp::Mill
+        | EffectOp::PutLeft { .. }
         | EffectOp::GainLife { .. }
         | EffectOp::LoseLife
         | EffectOp::PutPlayerCounters { .. }

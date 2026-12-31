@@ -899,9 +899,8 @@ fn test_precon_batch_p4e_waves_1_to_4_parity() {
         "Instant",
         "Reveal cards from the top of your library until you reveal a permanent card. Put that card into your hand and the rest on the bottom of your library in a random order. When you reveal a permanent card this way, you gain X life, where X is that card's mana value.",
     );
-    // "That card's mana value": nothing says yet which card, so it isn't automatic.
     let wdef = compile_card(&whistle_like, &mut Interner::new()).unwrap();
-    assert!(!wdef.fully_supported);
+    assert!(wdef.fully_supported);
 
     // 5. Matter Reshaper pattern: reveal top card + Put onto BF with pre-gate binding & permanent card guard
     let reshaper_like = synth_creature(

@@ -1974,7 +1974,7 @@ pub fn parse_single_object_filter(
             }
             // A permanent spell becomes a permanent (CR 110.4b): no instant, no sorcery.
             let spell = |n: &Token<'_>| n.eq_ci("spell") || n.eq_ci("spells");
-            if cur.peek().is_some_and(|n| spell(n)) && filter.types_any.is_empty() {
+            if cur.peek().is_some_and(spell) && filter.types_any.is_empty() {
                 filter.types_none |= CardTypeMask::INSTANT | CardTypeMask::SORCERY;
             }
             continue;

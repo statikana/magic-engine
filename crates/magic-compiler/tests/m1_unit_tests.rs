@@ -365,7 +365,7 @@ fn test_lexer_tokens_and_byte_spans() {
 
 #[test]
 fn test_all_overrides_validate_and_remap() {
-    assert_eq!(OVERRIDES.len(), 35);
+    assert_eq!(OVERRIDES.len(), 34);
     let mut seen_oids = HashSet::new();
 
     for slot in &OVERRIDES {

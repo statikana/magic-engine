@@ -7555,12 +7555,8 @@ fn parse_zone_play_and_visibility_sentence(
                 .unwrap_or(what_s.trim());
             let clean_what = strip_leading_article(clean_what.trim());
             let allow_spells = !allow_lands || contains_ci(what_s, "spell");
-            let spell_filter = if !allow_spells {
-                None
-            } else if eq_ci(clean_what, "spells")
-                || eq_ci(clean_what, "cards")
-                || clean_what.is_empty()
-            {
+            let any = ["spells", "cards", ""];
+            let spell_filter = if !allow_spells || any.iter().any(|w| eq_ci(clean_what, w)) {
                 None
             } else {
                 let mut what =

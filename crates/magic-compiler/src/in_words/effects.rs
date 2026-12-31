@@ -903,6 +903,35 @@ impl Words<'_> {
                 out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
+            EffectOp::TurnOver { until, exile, .. } => {
+                let verb = if *exile { "exile" } else { "reveal" };
+                let whose = match &s.subject {
+                    Selector::PlayerRef { player } => self.whose(player),
+                    other => self.selector(other),
+                };
+                let many = n.map_or("1".into(), |n| self.amount(n));
+                let what = match many.as_str() {
+                    "1" => a(&self.kind_of(until, false, "card")),
+                    _ => format!("{many} {}", self.kind_of(until, true, "card")),
+                };
+                *it = "what it stopped at".into();
+                format!("{verb} cards from the top of {whose} library until {what} is there")
+            }
+            EffectOp::PutLeft { to } => {
+                let to = match to {
+                    magic_ir::LeftTo::LibraryBottom { random: true } => {
+                        "put on the bottom of the library in a random order"
+                    }
+                    magic_ir::LeftTo::LibraryBottom { random: false } => {
+                        "put on the bottom of the library in any order"
+                    }
+                    magic_ir::LeftTo::Shuffled => "shuffled into the library",
+                    magic_ir::LeftTo::Graveyard => "put into the graveyard",
+                    magic_ir::LeftTo::Hand => "put into the hand",
+                    magic_ir::LeftTo::Exile => "exiled",
+                };
+                format!("the cards still there are {to}")
+            }
             EffectOp::ResolvesAnyway => "even without a legal target".into(),
             EffectOp::Exchange { spec } => {
                 let one = self.selector(&s.subject);

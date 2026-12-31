@@ -933,6 +933,12 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         }
         EffectOp::RepeatThis { times } => stack_control::exec_repeat_this(state, times.as_deref()),
         EffectOp::PunisherChoice { spec } => stack_control::exec_punisher_choice(state, step, spec),
+        EffectOp::TurnOver {
+            until,
+            exile,
+            together,
+        } => library_hand::exec_turn_over(state, step, until, *exile, *together),
+        EffectOp::PutLeft { to } => library_hand::exec_put_left(state, step, *to),
         EffectOp::VillainousChoice {
             options,
             labels,
