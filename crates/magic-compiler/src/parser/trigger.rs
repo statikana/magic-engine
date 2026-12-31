@@ -1893,11 +1893,15 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
             is_card_noun: false,
         });
     }
-    if t.eq_ignore_ascii_case("your commander") {
+    let yours = [
+        ("your commander", FilterFlags::IS_COMMANDER),
+        ("your ring-bearer", FilterFlags::RING_BEARER),
+    ];
+    if let Some(&(_, flags)) = yours.iter().find(|(name, _)| t.eq_ignore_ascii_case(name)) {
         return Some(TriggerSubjectParsed {
             object: TriggerSubject::Filter {
                 filter: Box::new(ObjectFilter {
-                    flags: FilterFlags::IS_COMMANDER,
+                    flags,
                     controller: Some(RelativeControl::You),
                     ..Default::default()
                 }),
@@ -7301,6 +7305,24 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         return Some(counter);
     }
 
+    if body_low == "you choose a creature as your ring-bearer" {
+        return Some(make_trigger(
+            EventKind::RingTempted,
+            EventFilterBuilder {
+                object: Some(TriggerSubject::Filter {
+                    filter: Box::new(ObjectFilter {
+                        types_any: CardTypeMask::CREATURE,
+                        ..Default::default()
+                    }),
+                }),
+                player: Some(PlayerFilter {
+                    relation: PlayerRelation::You,
+                }),
+                ..Default::default()
+            },
+        ));
+    }
+
     if body_low == "the ring tempts you" {
         return Some(make_trigger(
             EventKind::RingTempted,
@@ -10396,7 +10418,11 @@ fn parse_trigger_condition_core(
         });
     }
     if low == "if you chose a creature other than ~ as your ring-bearer" {
-        return Some(Condition::ChoseOtherRingBearer);
+        return Some(it_matches(ObjectFilter {
+            types_any: CardTypeMask::CREATURE,
+            flags: FilterFlags::OTHER,
+            ..Default::default()
+        }));
     }
     if let Some((paid, kind)) = named_price_paid(&low) {
         let base = Condition::PaidNamedAltCost { kind };
@@ -11764,7 +11790,6 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::Expended
                 | EventKind::Discover
                 | EventKind::Forage
-                | EventKind::RingTempted
                 | EventKind::DungeonRoomEntered
                 | EventKind::DungeonCompleted
                 | EventKind::TookInitiative

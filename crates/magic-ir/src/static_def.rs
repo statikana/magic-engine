@@ -7,8 +7,8 @@ use crate::effect::TokenSpec;
 use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl, TargetSpec};
 use crate::trigger::EventPattern;
 use crate::types::{
-    CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId, Zone,
-    ZoneMask,
+    CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId,
+    SupertypeMask, Zone, ZoneMask,
 };
 use crate::value::{Amount, Condition, PlayerRef};
 
@@ -120,6 +120,10 @@ pub enum LayerMod {
     },
     RemoveTypes {
         types: CardTypeMask,
+    },
+    /// "Is legendary."
+    AddSupertypes {
+        supertypes: SupertypeMask,
     },
     SetSubtypes {
         subtypes: SmallVec<[SubtypeId; 2]>,

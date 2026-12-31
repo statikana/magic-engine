@@ -1000,6 +1000,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Exploit => keywords_do::exploit(state, step),
         EffectOp::BecomeRenowned => keywords_do::become_renowned(state, step),
         EffectOp::Endure => library_hand::exec_endure(state, step),
+        EffectOp::TemptWithRing => keywords_do::tempt_with_ring(state, step),
+        EffectOp::IncreaseSpeed => keywords_do::increase_speed(state, step),
         EffectOp::Airbend => zones_tokens::exec_exile(state, step, &Default::default()),
 
         // Nobody wrote these yet.
@@ -1015,10 +1017,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Exchange { .. }
         | EffectOp::VentureIntoDungeon { .. }
         | EffectOp::TakeInitiative
-        | EffectOp::TemptWithRing
         | EffectOp::VillainousChoice { .. }
         | EffectOp::Vote { .. }
-        | EffectOp::IncreaseSpeed
         | EffectOp::Meld { .. }
         | EffectOp::Harness
         | EffectOp::ReselectAttackTarget

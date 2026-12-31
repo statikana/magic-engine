@@ -1,9 +1,10 @@
 //! What keywords do that no sentence on a card says.
 
 use magic_ir::{
-    Amount, CastFreeSpec, Condition, CostDef, CostObjectTarget, EffectOp, EffectStep, EventDetail,
-    EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration, PlayFromExileSpec,
-    PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope, Zone, ZoneMask,
+    Amount, CardTypeMask, CastFreeSpec, Condition, CostDef, CostObjectTarget, EffectOp, EffectStep,
+    EventDetail, EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope,
+    Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -159,6 +160,67 @@ pub(crate) fn become_renowned(
         };
         emit_event(state, renowned);
     }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 701.54a, c and d.
+pub(crate) fn tempt_with_ring(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    for player in vm::resolve_target_players(state, step) {
+        let first = state.player(player).is_some_and(|p| p.ring_tempted == 0);
+        if first {
+            zones_tokens::emblem(state, player, &[magic_ir::THE_RING.to_string()]);
+        }
+        let mut ring_level = 0;
+        if let Some(p) = state.player_mut(player) {
+            p.ring_tempted = p.ring_tempted.saturating_add(1);
+            ring_level = p.ring_tempted;
+        }
+        let creatures: Vec<ObjectId> = {
+            let board = state.evaluate_board();
+            let theirs = state.player(player).map_or(&[][..], |p| &p.battlefield);
+            let is_creature = |id: &&ObjectId| {
+                let e = board.get(**id);
+                e.is_some_and(|e| e.types.contains(CardTypeMask::CREATURE))
+            };
+            theirs.iter().filter(is_creature).copied().collect()
+        };
+        let one = ask::which(state, player, About::RingBearer, creatures, 1..=1)?;
+        let ring_bearer = one.first().copied();
+        if ring_bearer.is_some() {
+            let theirs = state.player(player).map(|p| p.battlefield.clone());
+            for id in theirs.unwrap_or_default() {
+                if let Some(o) = state.object_mut(id) {
+                    o.flags
+                        .set(ObjectFlags::RING_BEARER, Some(id) == ring_bearer);
+                }
+            }
+        }
+        state.mark_dirty(DirtyMask::DESIGNATIONS | DirtyMask::PLAYER_STATE);
+        let tempted = AtomicEventKind::RingTempted {
+            player,
+            ring_level,
+            ring_bearer,
+        };
+        emit_event(state, tempted);
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// CR 702.179c: without a speed it becomes that much.
+pub(crate) fn increase_speed(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let by = vm::resolve_step_amount(state, step, 1).max(0) as u8;
+    for player in vm::resolve_target_players(state, step) {
+        if let Some(p) = state.player_mut(player) {
+            p.speed = p.speed.saturating_add(by).min(4);
+        }
+    }
+    state.mark_dirty(DirtyMask::PLAYER_STATE);
     Ok(StepExecOutcome::Done)
 }
 

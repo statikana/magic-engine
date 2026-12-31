@@ -2730,6 +2730,10 @@ fn parse_object_selector(
         ctx.interner.rollback(cp2);
     }
 
+    if eq_ci(t, "your ring-bearer") {
+        return Some(ParsedObj::All(your_ring_bearer()));
+    }
+
     if eq_ci(t, "your commander") {
         return Some(ParsedObj::All(ObjectFilter {
             zones: default_zone,
@@ -4996,7 +5000,10 @@ fn parse_wave_amount_str(
         return Some(Amount::ColorsOfManaSpentToCast);
     }
     if low == "your ring-bearer's power" {
-        return Some(Amount::RingBearerPower { player: None });
+        return Some(Amount::GreatestStatAmong {
+            filter: Box::new(your_ring_bearer()),
+            stat: StatKind::Power,
+        });
     }
     if low == "sacrificed creature's power" {
         return Some(Amount::Stat {
@@ -6249,6 +6256,15 @@ fn parse_imperative(
         }
     }
     false
+}
+
+pub(super) fn your_ring_bearer() -> ObjectFilter {
+    ObjectFilter {
+        zones: ZoneMask::BATTLEFIELD,
+        flags: FilterFlags::RING_BEARER,
+        controller: Some(RelativeControl::You),
+        ..Default::default()
+    }
 }
 
 /// "2", "X", "two".

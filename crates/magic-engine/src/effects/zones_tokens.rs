@@ -1460,6 +1460,12 @@ pub(crate) fn exec_create_emblem(
     abilities: &[String],
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
+    let oid = emblem(state, ctrl, abilities);
+    append_step_binding(state, step.bind_as.as_deref(), oid, None);
+    Ok(StepExecOutcome::Done)
+}
+
+pub(crate) fn emblem(state: &mut GameState, ctrl: PlayerId, abilities: &[String]) -> ObjectId {
     let ts = state.allocate_timestamp();
     let spec = TokenSpec {
         name: "Emblem".into(),
@@ -1493,8 +1499,7 @@ pub(crate) fn exec_create_emblem(
         p.command.push(oid);
     }
     state.mark_dirty(DirtyMask::TOPOLOGY);
-    append_step_binding(state, step.bind_as.as_deref(), oid, None);
-    Ok(StepExecOutcome::Done)
+    oid
 }
 
 /// "Each player sacrifices a creature": they all choose, and then it all goes at once (CR 101.4).

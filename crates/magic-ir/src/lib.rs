@@ -261,6 +261,13 @@ pub const HANDED_RULES: [&str; 4] = [
     MUST_BE_BLOCKED,
 ];
 
+/// The emblem named The Ring (CR 701.54c). How often it has tempted you never goes down, so asking for
+/// that each time is the same as having the ability or not.
+pub const THE_RING: &str = "Your Ring-bearer is legendary and can't be blocked by creatures with greater power.\n\
+    Whenever your Ring-bearer attacks, if the Ring has tempted you two or more times, draw a card, then discard a card.\n\
+    Whenever your Ring-bearer becomes blocked by a creature, if the Ring has tempted you three or more times, that creature's controller sacrifices it at end of combat.\n\
+    Whenever your Ring-bearer deals combat damage to a player, if the Ring has tempted you four or more times, each opponent loses 3 life.";
+
 /// What a face-down creature has if it was cloaked or cast with disguise (CR 701.58a, 702.168a).
 pub const FACE_DOWN_WARD: &str = "Ward {2}";
 
@@ -1535,7 +1542,10 @@ mod tests {
 
         // String bitflags in JSON and out-of-range bits (bit 53) must fail.
         assert!(serde_json::from_str::<ColorMask>("\"W\"").is_err());
-        assert!(serde_json::from_str::<FilterFlags>(&(1u64 << 53).to_string()).is_err());
+        assert!(
+            serde_json::from_str::<FilterFlags>(&(FilterFlags::all().bits() + 1).to_string())
+                .is_err()
+        );
         assert!(serde_json::from_str::<CardTypeMask>(&(1u16 << 15).to_string()).is_err());
 
         // Postcard round-trip preserves exact bits.

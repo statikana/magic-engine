@@ -343,6 +343,13 @@ impl Words<'_> {
                     self.player(player)
                 )
             }
+            Amount::PlayerSpeed { player } => format!("{} speed", self.whose(player)),
+            Amount::RingTempted { player } => {
+                format!(
+                    "the number of times the Ring has tempted {}",
+                    self.player(player)
+                )
+            }
             Amount::PlayersLostLifeThisTurnCount => {
                 "the number of players who lost life this turn".into()
             }

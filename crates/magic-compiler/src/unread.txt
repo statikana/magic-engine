@@ -1,6 +1,4 @@
 Amount::dungeonsCompleted
-Amount::playerSpeed
-Amount::ringBearerPower
 AnimateColorChoice::oneOrMore
 AnimateColorChoice::single
 CastFreeSpec.copy_card_first
@@ -14,7 +12,6 @@ Condition::altCostPaid.mana_cost
 Condition::cameUnderControlSinceLastUpkeep
 Condition::cardsPutIntoGraveyardFromAnywhereThisTurn
 Condition::castTriggerCreatureSpell
-Condition::choseOtherRingBearer
 Condition::counterPutOnSelfThisTurn
 Condition::diedThisWay.of
 Condition::eventAbilityIsNotMana
@@ -26,14 +23,12 @@ Condition::exhaustUnused
 Condition::firstSpellThisTurnWithManaFrom
 Condition::hasCompletedDungeon
 Condition::hasEnduringStory
-Condition::hasMaxSpeed
 Condition::isPaired
 Condition::ninjutsuWindow
 Condition::opponentCardsPutIntoGraveyardAtLeastThisTurn
 Condition::opponentSearchedLibraryThisTurn
 Condition::playerHadAnotherLandEnterThisTurn
 Condition::putCounterOnCreatureThisTurn
-Condition::ringBearerAndTemptedAtLeast
 Condition::sacrificedFilterThisTurn
 Condition::selfHaventAddedManaThisTurn
 Condition::sourcesDealtDamageThisTurn
@@ -135,7 +130,6 @@ EffectOp::grantPlayer.spend_mana_as_any_color_top_of_library
 EffectOp::grantPlayer.steal_opponent_entering_creatures_until_eot
 EffectOp::harness
 EffectOp::heal
-EffectOp::increaseSpeed
 EffectOp::meld
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
@@ -159,7 +153,6 @@ EffectOp::rollDie.sides
 EffectOp::suspendCast
 EffectOp::suspendTick
 EffectOp::takeInitiative
-EffectOp::temptWithRing
 EffectOp::timeTravel
 EffectOp::ventureIntoDungeon
 EffectOp::villainousChoice
@@ -180,7 +173,6 @@ EventKind::giftGiven
 EventKind::hauntedCreatureDies
 EventKind::phasedIn
 EventKind::playersFinishedVoting
-EventKind::ringTempted
 EventKind::saddledMount
 EventKind::soulbondPaired
 ExchangeKind::control

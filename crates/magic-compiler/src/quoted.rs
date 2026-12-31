@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use magic_ir::{
     AbilityDef, COUNTER_RULES, CardDef, FACE_DOWN_WARD, HANDED_RULES, KeywordId, LayerMod,
-    NAMED_TOKENS, Quoted, StaticBody, UnsupportedReason,
+    NAMED_TOKENS, Quoted, StaticBody, THE_RING, UnsupportedReason,
 };
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ static UNREAD: LazyLock<BTreeSet<&str>> =
 /// nobody can carry out.
 pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quoted {
     let mut table = std::collections::BTreeMap::new();
-    let mut emblems: Vec<CardDef> = Vec::new();
+    let mut emblems: Vec<CardDef> = vec![emblem_card(THE_RING, interner)];
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
     for text in named.chain(&HANDED_RULES).chain([&FACE_DOWN_WARD]) {
         table.insert((*text).to_string(), compile_quoted(text, interner));

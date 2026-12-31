@@ -1211,6 +1211,10 @@ fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
     if is_self_phrase(t) || eq_ci(t, "self") {
         return Some(Affected::SelfObj);
     }
+    if eq_ci(t, "your ring-bearer") {
+        let filter = Box::new(super::effect::your_ring_bearer());
+        return Some(Affected::Filter { filter });
+    }
     if eq_ci(t, "equipped creature")
         || eq_ci(t, "equipped permanent")
         || eq_ci(t, "equipped artifact")
@@ -8310,6 +8314,21 @@ fn parse_cda_sentence(
     ))
 }
 
+/// "Your Ring-bearer is legendary and can't be blocked by ...": what's legendary, and what else is
+/// said of it, as a sentence of its own.
+fn is_legendary(t: &str, ctx: &mut ParseCtx<'_>) -> Option<(Affected, Option<String>)> {
+    let t = trim_sentence(t);
+    let (who, rest) =
+        split_once_ci(t, " is legendary").or_else(|| split_once_ci(t, " are legendary"))?;
+    let rest = rest.trim_start_matches(',').trim_start();
+    let rest = strip_prefix_ci(rest, "and ").unwrap_or(rest);
+    let affected = parse_affected(who, ctx)?;
+    Some((
+        affected,
+        (!rest.is_empty()).then(|| format!("{who} {rest}.")),
+    ))
+}
+
 fn parse_attached_type_change_sentence(
     raw: &str,
     condition: Option<Condition>,
@@ -10445,6 +10464,22 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
         )
     {
         return Some(grants.into_iter().map(StaticItem::Static).collect());
+    }
+
+    if let Some((affected, rest)) = is_legendary(body_str, ctx) {
+        let legend = LayerMod::AddSupertypes {
+            supertypes: SupertypeMask::LEGENDARY,
+        };
+        let body = wrap_layer_mod(Layer::Layer4, affected, legend);
+        let mut all = vec![StaticItem::Static(make_static(body, condition.clone()))];
+        if let Some(rest) = rest {
+            let rest = match &condition {
+                None => rest,
+                Some(_) => return None,
+            };
+            all.extend(parse_sentence(&rest, ctx)?);
+        }
+        return Some(all);
     }
 
     if let Some(body) = super::given::by_a_permanent(body_str, ctx) {

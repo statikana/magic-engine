@@ -219,7 +219,6 @@ impl EventKind {
                 | Discover
                 | Forage
                 | CollectEvidence
-                | RingTempted
                 | DungeonRoomEntered
                 | DungeonCompleted
                 | TookInitiative

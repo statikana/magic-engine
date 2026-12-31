@@ -2975,7 +2975,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             mask.color_count() as i32
         }
-        Amount::DungeonsCompleted { .. } | Amount::PlayerSpeed { .. } => {
+        Amount::DungeonsCompleted { .. } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             0
         }
@@ -3833,9 +3833,14 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             crate::pointing::at_nothing("a die or a coin");
             0
         }
-        Amount::RingBearerPower { .. } => {
-            child_ctx.board.record_read(DirtyMask::TOPOLOGY);
-            0
+        Amount::RingTempted { player } | Amount::PlayerSpeed { player } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let who = resolve_player_ref(state, player, &child_ctx);
+            let who = who.and_then(|p| state.player(p));
+            who.map_or(0, |p| match amount {
+                Amount::RingTempted { .. } => i32::from(p.ring_tempted),
+                _ => i32::from(p.speed),
+            })
         }
     }
 }
@@ -5758,17 +5763,21 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let rare = child_ctx.source.and_then(|id| state.rare(id));
             rare.is_some_and(|r| r.tribute_paid)
         }
+        // CR 702.179e.
+        Condition::HasMaxSpeed => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let you = state.player(child_ctx.controller);
+            you.is_some_and(|p| p.speed >= 4)
+        }
         Condition::IsPaired
         | Condition::HasEnduringStory
         | Condition::HasCompletedDungeon
-        | Condition::HasMaxSpeed
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
         | Condition::TreasureManaSpentToCast
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
-        | Condition::ChoseOtherRingBearer
         | Condition::OpponentCardsPutIntoGraveyardAtLeastThisTurn { .. }
         | Condition::OpponentSearchedLibraryThisTurn
         | Condition::YourCreatureSpellCounteredByOpponentThisTurn
@@ -5785,7 +5794,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::CounterPutOnSelfThisTurn
         | Condition::PlayerHadAnotherLandEnterThisTurn
         | Condition::WasDealtCombatDamageBySelfNameThisGame { .. }
-        | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::WonClashThisWay
         | Condition::CastTriggerCreatureSpell
         | Condition::AllPlayersCantCastCheck

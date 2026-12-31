@@ -22,7 +22,6 @@ use crate::normalize::{NormalizedLine, normalize_face};
 /// Keywords nobody carries out yet, by how many cards have them. A card with one isn't automatic.
 /// When you add one to the engine or below, play it in `magic-cli/tests/cards_as_written.rs`.
 const NOT_PLAYED: &[&str] = &[
-    "start your engines!",
     "daybound",
     "nightbound",
     "splice",

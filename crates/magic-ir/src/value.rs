@@ -453,9 +453,9 @@ pub enum Amount {
         player: PlayerRef,
     },
     PlayersLostLifeThisTurnCount,
-    RingBearerPower {
-        #[serde(default)]
-        player: Option<PlayerRef>,
+    /// How many times the Ring has tempted them this game.
+    RingTempted {
+        player: PlayerRef,
     },
     SacrificedPermsThisTurn,
     GreatestOpponentCardsDrawnThisTurn,
@@ -820,7 +820,6 @@ pub enum Condition {
     /// By you, from your hand.
     NoSpellCastFromHandThisTurn,
     NoSpellCastThisTurn,
-    ChoseOtherRingBearer,
     EnteredUnderYourControlThisTurn {
         filter: Box<ObjectFilter>,
         #[serde(default)]
@@ -1023,9 +1022,6 @@ pub enum Condition {
         zone: Zone,
     },
     DidRevealThisWay,
-    RingBearerAndTemptedAtLeast {
-        min: u8,
-    },
     WonClashThisWay,
     DidntPutOntoBattlefieldThisWay,
     CastTriggerCreatureSpell,

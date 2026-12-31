@@ -403,6 +403,7 @@ const KNOWN_WHEN_GONE: FilterFlags = FilterFlags::from_bits_truncate(
         | FilterFlags::SUSPECTED.bits()
         | FilterFlags::PREPARED.bits()
         | FilterFlags::RENOWNED.bits()
+        | FilterFlags::RING_BEARER.bits()
         | FilterFlags::GOADED.bits(),
 );
 
@@ -1574,9 +1575,14 @@ fn check_simple_object_flags(
             | FilterFlags::NOT_PREPARED
             | FilterFlags::RENOWNED
             | FilterFlags::NOT_RENOWNED
+            | FilterFlags::RING_BEARER
             | FilterFlags::GOADED,
     ) {
         ctx.board.record_read(DirtyMask::DESIGNATIONS);
+        if flags.contains(FilterFlags::RING_BEARER) && !obj.flags.contains(ObjectFlags::RING_BEARER)
+        {
+            return false;
+        }
         if flags.contains(FilterFlags::SADDLED)
             && (eff_zone != Zone::Battlefield || !obj.flags.contains(ObjectFlags::SADDLED))
         {

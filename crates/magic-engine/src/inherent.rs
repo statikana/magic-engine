@@ -1,5 +1,5 @@
 //! Abilities of the game itself. They have no source, and the rules say who controls them (CR 113.8):
-//! what being the monarch does, and what rad counters do.
+//! what being the monarch does, what rad counters do, and how a player gets faster.
 
 use std::sync::Arc;
 
@@ -55,8 +55,24 @@ pub(crate) fn hear(state: &mut GameState, event: &AtomicEventKind) {
             let text = "Mill a card for each rad counter you have. For each nonland card milled this way, you lose 1 life and a rad counter.";
             put_up(state, active_player, None, text, radiation());
         }
+        AtomicEventKind::LifeChange { player, delta } if delta < 0 => speed_up(state, player),
         _ => {}
     }
+}
+
+/// CR 702.179d: "Whenever one or more opponents lose life during your turn, if your speed is less than
+/// 4, your speed increases by 1. This ability triggers only once each turn."
+fn speed_up(state: &mut GameState, loser: PlayerId) {
+    let you = state.active_player();
+    let faster = |p: &crate::state::PlayerState| (1..4).contains(&p.speed) && !p.sped_up_this_turn;
+    if loser == you || !state.player(you).is_some_and(faster) {
+        return;
+    }
+    if let Some(p) = state.player_mut(you) {
+        p.sped_up_this_turn = true;
+    }
+    let text = "An opponent lost life during your turn: your speed increases by 1.";
+    put_up(state, you, None, text, vec![step(EffectOp::IncreaseSpeed)]);
 }
 
 fn is_creature(state: &GameState, id: ObjectId) -> bool {

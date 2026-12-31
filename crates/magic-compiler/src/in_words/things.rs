@@ -52,7 +52,7 @@ const ZONES: [(ZoneMask, &str); 7] = [
 ];
 
 /// Before the noun, or after it.
-const FLAGS: [(FilterFlags, &str, &str); 49] = [
+const FLAGS: [(FilterFlags, &str, &str); 50] = [
     (FilterFlags::TAPPED, "tapped", ""),
     (FilterFlags::UNTAPPED, "untapped", ""),
     (FilterFlags::ATTACKING, "attacking", ""),
@@ -101,6 +101,7 @@ const FLAGS: [(FilterFlags, &str, &str); 49] = [
     (FilterFlags::BARGAINED_SPELL, "bargained", ""),
     (FilterFlags::IS_COMMANDER, "", "that's a commander"),
     (FilterFlags::NOT_COMMANDER, "noncommander", ""),
+    (FilterFlags::RING_BEARER, "", "that's a Ring-bearer"),
     (FilterFlags::HAS_ANY_COUNTER, "", "with a counter on it"),
     (FilterFlags::HAS_NO_COUNTER, "", "with no counters on it"),
     (FilterFlags::ENTERED_THIS_TURN, "", "that entered this turn"),

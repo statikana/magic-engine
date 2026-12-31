@@ -49,6 +49,8 @@ pub enum About {
     Shuffle,
     /// A card that is explored: into the graveyard, or not.
     Explored(ObjectId),
+    /// Which creature becomes their Ring-bearer.
+    RingBearer,
     /// This many +1/+1 counters on it, instead of a Spirit of that size.
     Endure(ObjectId, i32),
     Search,
@@ -235,6 +237,7 @@ impl About {
             Self::OnTop => "Put them on top, the first one on top.",
             Self::Shuffle => "Shuffle your library?",
             Self::Explored(_) => "Put it into your graveyard?",
+            Self::RingBearer => "Choose your Ring-bearer.",
             Self::Endure(..) => {
                 "Put the counters on it? If you don't, you create a Spirit of that size."
             }

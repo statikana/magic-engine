@@ -308,6 +308,7 @@ fn accumulate_layer_mod_dirty_reads(modifier: &LayerMod, acc: &mut DirtyMask) {
         | LayerMod::AddTypes { .. }
         | LayerMod::SetTypes { .. }
         | LayerMod::RemoveTypes { .. }
+        | LayerMod::AddSupertypes { .. }
         | LayerMod::SetSubtypes { .. }
         | LayerMod::AllCreatureTypes
         | LayerMod::SetColors { .. }

@@ -196,7 +196,8 @@ bitflags! {
         const WAS_CAST               = 1 << 26;
         const HARNESSED              = 1 << 27;
         const IS_EMBLEM              = 1 << 28;
-        const IS_DUNGEON             = 1 << 29;
+        /// CR 701.54a: of whoever controls it.
+        const RING_BEARER            = 1 << 29;
         const ENTERED_THIS_TURN      = 1 << 30;
         /// It was dealt some.
         const DEALT_DAMAGE_THIS_TURN = 1 << 31;
@@ -2117,6 +2118,11 @@ pub struct PlayerState {
     pub energy: u16,
     pub experience: u16,
     pub rad: u16,
+    /// How many times the Ring has tempted them (CR 701.54c).
+    pub ring_tempted: u8,
+    /// From 1 to 4, or 0 for none (CR 702.179).
+    pub speed: u8,
+    pub sped_up_this_turn: bool,
     pub library: Vec<ObjectId>,
     pub hand: Vec<ObjectId>,
     pub battlefield: Vec<ObjectId>,
@@ -2147,10 +2153,10 @@ pub struct PlayerState {
     pub spells_cast_this_turn: u32,
     pub noncreature_spells_cast_this_turn: u32,
     pub creatures_died_this_turn: u32,
-    pub nontoken_creatures_died_this_turn: u32,
+    pub nontoken_creatures_died_this_turn: u16,
     pub permanents_left_bf_this_turn: u32,
     pub committed_crime_this_turn: bool,
-    pub descended_this_turn: u32,
+    pub descended_this_turn: u8,
     pub mana_expended_this_turn: u32,
     pub damage_dealt_to_this_turn: u32,
     pub targeted_by_this_turn: SmallVec<[PlayerId; 4]>,
@@ -2170,6 +2176,9 @@ impl PlayerState {
             energy: 0,
             experience: 0,
             rad: 0,
+            ring_tempted: 0,
+            speed: 0,
+            sped_up_this_turn: false,
             library: Vec::with_capacity(100),
             hand: Vec::with_capacity(10),
             battlefield: Vec::with_capacity(24),
@@ -2296,6 +2305,7 @@ impl PlayerState {
         self.nontoken_creatures_died_this_turn = 0;
         self.permanents_left_bf_this_turn = 0;
         self.committed_crime_this_turn = false;
+        self.sped_up_this_turn = false;
         self.descended_this_turn = 0;
         self.mana_expended_this_turn = 0;
         self.damage_dealt_to_this_turn = 0;

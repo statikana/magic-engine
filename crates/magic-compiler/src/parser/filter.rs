@@ -1979,6 +1979,15 @@ pub fn parse_single_object_filter(
             saw_head_noun = true;
             continue;
         }
+        if cur.eat_ci("ring-bearer")
+            || cur.eat_ci("ring-bearers")
+            || cur.eat_words(&["ring", "-", "bearer"])
+            || cur.eat_words(&["ring", "-", "bearers"])
+        {
+            filter.flags |= FilterFlags::RING_BEARER;
+            saw_head_noun = true;
+            continue;
+        }
         if tok.eq_ci("outlaw") || tok.eq_ci("outlaws") {
             cur.bump();
             if opts.expand_outlaw_subtypes {

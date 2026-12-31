@@ -296,6 +296,7 @@ number of [stun] counters removed this way
 cards named [N dwarves]
 cards named [cid timeless artificer]
 cards named [hare apparent]
+cards named [nazgûl]
 cards named [persistent petitioners]
 cards named [rat colony]
 cards named [relentless rats]

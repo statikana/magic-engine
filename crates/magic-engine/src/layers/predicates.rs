@@ -807,7 +807,8 @@ pub fn dirty_mask_for_filter_flags(flags: FilterFlags) -> DirtyMask {
             | FilterFlags::PREPARED
             | FilterFlags::NOT_PREPARED
             | FilterFlags::RENOWNED
-            | FilterFlags::NOT_RENOWNED,
+            | FilterFlags::NOT_RENOWNED
+            | FilterFlags::RING_BEARER,
     ) {
         out |= DirtyMask::DESIGNATIONS;
     }
@@ -1064,8 +1065,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::DistinctLandNamesControlled
         | Amount::DistinctColorsAmongControlled
         | Amount::DistinctPowersControlled
-        | Amount::LandsOpponentControlsProducingColorless
-        | Amount::RingBearerPower { .. } => DirtyMask::TOPOLOGY,
+        | Amount::LandsOpponentControlsProducingColorless => DirtyMask::TOPOLOGY,
 
         Amount::CardsIn { zone, .. } | Amount::DistinctCardTypesInZone { zone, .. } => {
             zone_dirty_mask(*zone)
@@ -1095,6 +1095,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::UnlockedDoorsCount { .. }
         | Amount::DungeonsCompleted { .. }
         | Amount::PlayerSpeed { .. }
+        | Amount::RingTempted { .. }
         | Amount::CommanderColorIdentityCount
         | Amount::OpponentsWithHandMaxCount { .. }
         | Amount::HandSizeDifference { .. }
@@ -1235,7 +1236,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::TargetHasFewerCountersThan { .. }
         | Condition::MoreCardsInHandThanEachOpponent
         | Condition::PlayersLostGameAtLeast { .. }
-        | Condition::RingBearerAndTemptedAtLeast { .. }
         | Condition::EventPlayerHandCount { .. } => DirtyMask::PLAYER_STATE,
 
         // What it's attached to can change.
@@ -1437,7 +1437,6 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
 
         Condition::LkiToughnessLessThan { .. }
         | Condition::ControlledTargetAtResolution { .. }
-        | Condition::ChoseOtherRingBearer
         | Condition::AllPlayersCantCastCheck
         | Condition::DiedThisWay { .. }
         | Condition::NotPutOntoBattlefieldByThisAbility
