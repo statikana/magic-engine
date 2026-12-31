@@ -57,6 +57,7 @@ pub enum About {
     Room,
     /// Which of the coins counts: they came up differently, and one of them is ignored.
     Coin,
+    Villainous,
     /// The first question, or one more vote.
     Vote {
         again: bool,
@@ -252,6 +253,7 @@ impl About {
             Self::RingBearer => "Choose your Ring-bearer.",
             Self::Dungeon => "Venture into which dungeon?",
             Self::Room => "Go to which room?",
+            Self::Villainous => "Choose which of these happens.",
             Self::Vote { again: false } => "Vote for one.",
             Self::Vote { again: true } => "Vote again, if you like.",
             Self::Endure(..) => {

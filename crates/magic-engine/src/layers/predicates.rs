@@ -187,6 +187,7 @@ pub struct EvaluatedPlayerState {
     pub more_coins: u8,
     pub ventures_once: bool,
     pub more_votes: u8,
+    pub more_villainous_choices: u8,
     pub max_hand_size_delta: i32,
     pub max_hand_size_set: Option<u16>,
     pub cant_lose: bool,

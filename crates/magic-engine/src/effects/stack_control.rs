@@ -403,6 +403,41 @@ pub(crate) fn exec_conditional_sequence(
     Ok(StepExecOutcome::EnterSubframe)
 }
 
+/// CR 701.55. Whoever faces it more than once does all of the first before the second (701.55c).
+pub(crate) fn villainous_choice(
+    state: &mut GameState,
+    step: &EffectStep,
+    options: &[Vec<EffectStep>; 2],
+    labels: &[String; 2],
+    faced: u8,
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let which = ask::word(state, player, About::Villainous, labels.to_vec())?;
+    let mut steps = options[which].clone();
+    let board = state.evaluate_board();
+    let more = board
+        .player(player)
+        .map_or(0, |p| p.more_villainous_choices);
+    if faced < more {
+        let mut again = step.clone();
+        if let EffectOp::VillainousChoice { faced, .. } = &mut again.op {
+            *faced += 1;
+        }
+        steps.push(again);
+    }
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.subframes.push(ControlFlowFrame::SubSteps {
+            steps,
+            step_pc: 0,
+            event_object: None,
+            event_player: None,
+            event_amount: None,
+            ends_step: true,
+        });
+    }
+    Ok(StepExecOutcome::EnterSubframe)
+}
+
 pub(crate) fn exec_repeat_sequence(
     state: &mut GameState,
     steps: &[EffectStep],

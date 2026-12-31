@@ -109,15 +109,24 @@ pub(super) fn voted_alike(t: &str) -> Option<(LoopPlayersKind, &str)> {
     Some((LoopPlayersKind::OpponentsVoted { alike }, rest))
 }
 
+/// "While voting, you may vote an additional time", and the same for villainous choices.
 pub(super) fn one_more(t: &str, condition: Option<Condition>) -> Option<StaticDef> {
-    let t = strip_prefix_ci(trim_sentence(t), "while voting, you ")?;
-    if !eq_ci(t, "may vote an additional time") && !eq_ci(t, "get an additional vote") {
+    let t = trim_sentence(t);
+    let vote = [
+        "while voting, you may vote an additional time",
+        "while voting, you get an additional vote",
+    ];
+    let villainous =
+        "if an opponent would face a villainous choice, they face that choice an additional time";
+    let (rule, relation) = if vote.iter().any(|v| eq_ci(t, v)) {
+        (RuleMod::OneMoreVote, PlayerRelation::You)
+    } else if eq_ci(t, villainous) {
+        let rule = RuleMod::OneMoreVillainousChoice;
+        (rule, PlayerRelation::EachOpponent)
+    } else {
         return None;
-    }
-    let who = PlayerFilter {
-        relation: PlayerRelation::You,
     };
-    let rule = RuleMod::OneMoreVote;
+    let who = PlayerFilter { relation };
     Some(make_static(
         StaticBody::RuleModifier { rule, who },
         condition,

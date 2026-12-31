@@ -5,6 +5,7 @@ mod cast;
 mod copied;
 mod distribute;
 mod own_cards;
+mod villainous;
 
 use std::collections::HashMap;
 
@@ -24082,40 +24083,6 @@ fn parse_extra_precon_ops(
         return true;
     }
 
-    // 5. VillainousChoice: "<player> faces a villainous choice — <optA>, or <optB>"
-    if let Some(vc_pos) = find_word_ci(t, " faces a villainous choice") {
-        let p_str = t[..vc_pos].trim();
-        let after = t[vc_pos + " faces a villainous choice".len()..]
-            .trim_start_matches([' ', '—', '-', ':'])
-            .trim();
-        if let Some((opt_a_s, opt_b_s)) = after
-            .split_once(", or ")
-            .or_else(|| after.split_once(" or "))
-        {
-            let mark = state.mark(ctx);
-            let subj = parse_player_selector(p_str, ctx, state).unwrap_or_else(you_sel);
-            let p_a =
-                state.parse_sub_effects(opt_a_s.trim(), span.start, AbilityContext::Triggered, ctx);
-            let p_b =
-                state.parse_sub_effects(opt_b_s.trim(), span.start, AbilityContext::Triggered, ctx);
-            if !p_a.steps.is_empty() && !p_b.steps.is_empty() {
-                state.push_step(
-                    make_step(
-                        EffectOp::VillainousChoice {
-                            options: [p_a.steps, p_b.steps],
-                            labels: [opt_a_s.trim().to_string(), opt_b_s.trim().to_string()],
-                        },
-                        subj,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-            state.rollback(mark, ctx);
-        }
-    }
-
     if (eq_ci(
         t,
         "if that spell would be put into a graveyard, exile it instead",
@@ -26320,6 +26287,9 @@ fn parse_clauses_into_depth(
         end: base_offset + text.len() as u32,
     };
     if !starts_with_word_ci(text, "for each") && parse_for_each_vote(text, whole, ctx, state) {
+        return true;
+    }
+    if villainous::choice(text, whole, ctx, state) {
         return true;
     }
     if let Some(pos) = find_word_ci(text, ", and ") {

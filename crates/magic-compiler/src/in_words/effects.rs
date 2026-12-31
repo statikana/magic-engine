@@ -903,6 +903,12 @@ impl Words<'_> {
                 out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
+            EffectOp::VillainousChoice {
+                options, faced: 0, ..
+            } => {
+                let [one, other] = options.each_ref().map(|o| self.steps(o));
+                does(who, &format!("choose: {one}, or {other}"))
+            }
             EffectOp::RepeatSequence { steps, times } => {
                 let steps = self.steps(steps);
                 match times {

@@ -225,6 +225,8 @@ pub enum RuleMod {
     VentureOnce,
     /// "While voting, you may vote an additional time."
     OneMoreVote,
+    /// "If an opponent would face a villainous choice, they face that choice an additional time."
+    OneMoreVillainousChoice,
     MaxHandSizeDelta {
         delta: i32,
     },

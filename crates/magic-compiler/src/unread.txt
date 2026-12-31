@@ -134,8 +134,6 @@ EffectOp::revealAndDiscard.discard_all_with_chosen_name
 EffectOp::suspendCast
 EffectOp::suspendTick
 EffectOp::timeTravel
-EffectOp::villainousChoice
-EffectOp::villainousChoice.labels
 EventKind::attackTriggered
 EventKind::clash
 EventKind::evolved

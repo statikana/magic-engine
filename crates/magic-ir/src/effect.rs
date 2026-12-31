@@ -1745,9 +1745,13 @@ pub enum EffectOp {
     },
     TemptWithRing,
     Airbend,
+    /// CR 701.55. The step's actor chooses.
     VillainousChoice {
         options: [Vec<EffectStep>; 2],
         labels: [String; 2],
+        /// How often they have faced it already, when they face it more than once.
+        #[serde(default)]
+        faced: u8,
     },
     Vote {
         spec: VoteSpec,

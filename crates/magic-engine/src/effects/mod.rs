@@ -932,6 +932,11 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         }
         EffectOp::RepeatThis { times } => stack_control::exec_repeat_this(state, times.as_deref()),
         EffectOp::PunisherChoice { spec } => stack_control::exec_punisher_choice(state, step, spec),
+        EffectOp::VillainousChoice {
+            options,
+            labels,
+            faced,
+        } => stack_control::villainous_choice(state, step, options, labels, *faced),
         EffectOp::PartitionKeepByTypes {
             types,
             keep_count_per_player,
@@ -1049,7 +1054,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Fateseal
         | EffectOp::CreateRoleToken { .. }
         | EffectOp::Exchange { .. }
-        | EffectOp::VillainousChoice { .. }
         | EffectOp::Meld { .. }
         | EffectOp::ReselectAttackTarget
         | EffectOp::Assimilate
