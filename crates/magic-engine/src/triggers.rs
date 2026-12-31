@@ -3851,6 +3851,7 @@ fn matches_event_detail(
         EventDetail::Phase {
             phase,
             any_main_phase,
+            second_main,
             enchanted_controller_upkeep,
             enchanted_player_upkeep,
             enchanted_opponent_end_step,
@@ -3862,6 +3863,10 @@ fn matches_event_detail(
                 && !*any_main_phase
                 && eff_phase != *req_p
             {
+                return false;
+            }
+            let over = |r: &crate::state::RareTurnState| r.second_main_over;
+            if *second_main && state.rare_turn_state().is_some_and(over) {
                 return false;
             }
             if *any_main_phase && !matches!(eff_phase, GamePhase::Main1 | GamePhase::Main2) {
@@ -4236,7 +4241,6 @@ pub fn trigger_multiplier(
     state: &GameState,
     triggered_source: ObjectId,
     triggered_lki: Option<&LkiSnapshot>,
-    triggered_ctrl: PlayerId,
     event: &crate::events::AtomicEventKind,
 ) -> i32 {
     let mut times: i32 = 1;
@@ -4292,7 +4296,6 @@ pub fn trigger_multiplier(
                     filter,
                     cause,
                     cause_or,
-                    applies_to_players,
                     trigger_source_attached_to,
                     ..
                 } = &st.static_def.body
@@ -4302,10 +4305,6 @@ pub fn trigger_multiplier(
                 if let Some(cond) = st.static_def.condition.as_deref()
                     && !evaluate_condition(state, cond, &ctx)
                 {
-                    continue;
-                }
-                if *applies_to_players && src_ctrl != triggered_ctrl {
-                    // Applies to players: check player filter / controller match.
                     continue;
                 }
                 // It's gone by then, and what was attached to it isn't any more.
@@ -4500,7 +4499,6 @@ fn record_pending_trigger(
             state,
             cand.source_id,
             Some(cand.source_lki.as_ref()),
-            cand.source_ctrl,
             ev_kind,
         )
     };
@@ -6513,7 +6511,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,
@@ -6604,7 +6602,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,
@@ -6636,6 +6634,7 @@ mod tests {
                         detail: Some(EventDetail::Phase {
                             phase: Some(GamePhase::EndStep),
                             any_main_phase: false,
+                            second_main: false,
                             enchanted_controller_upkeep: false,
                             enchanted_player_upkeep: false,
                             enchanted_opponent_end_step: false,
@@ -6990,7 +6989,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,
@@ -7018,7 +7017,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,
@@ -7040,10 +7039,10 @@ mod tests {
             active_player: PlayerId(0),
         };
         // Additive stacking: 1 + (2-1) + (2-1) = 3 (NOT 4!)
-        assert_eq!(trigger_multiplier(&state, p1, None, PlayerId(0), &ev), 3);
+        assert_eq!(trigger_multiplier(&state, p1, None, &ev), 3);
         // Adding factor <= 0 suppressor yields 0 triggers!
         let _t = add_to_bf(&mut state, PlayerId(0), CardDefId(2));
-        assert_eq!(trigger_multiplier(&state, p1, None, PlayerId(0), &ev), 0);
+        assert_eq!(trigger_multiplier(&state, p1, None, &ev), 0);
     }
 
     fn stack_source_id(entry: &StackEntry) -> ObjectId {
@@ -7262,6 +7261,7 @@ mod tests {
                         detail: Some(EventDetail::Phase {
                             phase: Some(GamePhase::Upkeep),
                             any_main_phase: false,
+                            second_main: false,
                             enchanted_controller_upkeep: false,
                             enchanted_player_upkeep: false,
                             enchanted_opponent_end_step: false,

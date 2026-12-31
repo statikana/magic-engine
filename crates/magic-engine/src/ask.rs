@@ -108,10 +108,12 @@ pub enum About {
     Attacked(ObjectId),
     /// What this token goes on (CR 303.4f).
     Enchant(ObjectId),
-    /// What goes on the first of two piles.
-    FirstPile,
-    /// One of these two.
-    Piles(Vec<ObjectId>, Vec<ObjectId>),
+    /// What goes on the first of two piles, which can be the face-down one.
+    FirstPile {
+        face_down: bool,
+    },
+    /// One of two piles, and all in them that isn't face down.
+    Piles(Vec<ObjectId>),
     Opponent,
     /// One of these, and only then something happens to it.
     Chosen,
@@ -230,7 +232,8 @@ impl Question {
             About::Reveal => "to reveal",
             About::Play => "to play",
             About::CastNow => "to cast now",
-            About::FirstPile => "for the first pile. The rest is the second one",
+            About::FirstPile { face_down: false } => "for the first pile. The rest is the second",
+            About::FirstPile { face_down: true } => "for the face-down pile. The rest is face up",
             About::Counters(_, ref kind) => return format!("Take how many {kind} counters?"),
             _ => return self.about.in_words().into(),
         };
@@ -276,7 +279,7 @@ impl About {
                 "Choose a target for the copy. The first one is what it has now."
             }
             Self::WhichTarget => "Change which of its targets?",
-            Self::Piles(..) => "Choose a pile.",
+            Self::Piles(_) => "Choose a pile.",
             Self::Opponent => "Choose an opponent.",
             Self::Mode | Self::PowerToughness => "Choose one.",
             Self::CastHow => "Cast it how?",
@@ -335,6 +338,7 @@ impl Question {
                 },
                 _,
             ) => candidates,
+            (_, About::Piles(seen)) => seen,
             (
                 _,
                 About::Explored(id)

@@ -6,8 +6,8 @@ use crate::costs;
 use crate::id::{ObjectId, PlayerId};
 use crate::legality;
 use crate::mana::{
-    self, ManaAbilityCandidate, ManaSpendContext, SimBucket, SimulatedManaPool, color_to_index,
-    colors_from_mask, solve_pool_deduction,
+    self, ManaAbilityCandidate, ManaSpendContext, ManaSpendContextKind, SimBucket,
+    SimulatedManaPool, color_to_index, colors_from_mask, solve_pool_deduction,
 };
 use crate::state::{EngineError, GameState, LayerCache};
 
@@ -876,6 +876,15 @@ pub(crate) fn plan_auto_tap_with_constraints_cached(
                     && constraints.allows_mana_candidate(state, c, player, cache)
             })
             .collect();
+    // A land that becomes a creature should still be untapped for that: it pays for itself last.
+    let own = ctx
+        .source_object
+        .filter(|_| ctx.kind == ManaSpendContextKind::ActivatedAbility);
+    for c in &mut candidates {
+        if Some(c.object) == own {
+            c.priority_tier = 4;
+        }
+    }
 
     // Sort: non-filter lands before filter lands, then by priority tier, then higher output, then deterministic ID.
     candidates.sort_by(|a, b| {

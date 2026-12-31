@@ -1956,6 +1956,9 @@ pub struct RareTurnState {
     /// What the turn goes on with once those are over.
     #[serde(default)]
     pub phase_after_extra: Option<GamePhase>,
+    /// The second main phase ended, and another one can come (CR 505.1b).
+    #[serde(default)]
+    pub second_main_over: bool,
     pub skip_next_combat_phases: Vec<(PlayerId, u8)>,
     pub skip_next_turns: Vec<(PlayerId, u8)>,
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
@@ -1974,6 +1977,7 @@ impl RareTurnState {
         self.extra_turn_queue.is_empty()
             && self.skip_next_combat_phases.is_empty()
             && self.extra_phases.is_empty()
+            && !self.second_main_over
             && self.phase_after_extra.is_none()
             && self.skip_next_turns.is_empty()
             && self.cant_be_regenerated_this_turn.is_empty()

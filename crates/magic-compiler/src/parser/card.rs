@@ -3105,6 +3105,7 @@ fn case_to_solve_line(ctx: &mut ParseCtx<'_>, group: &[NormalizedLine]) -> Optio
                 detail: Some(EventDetail::Phase {
                     phase: Some(GamePhase::EndStep),
                     any_main_phase: false,
+                    second_main: false,
                     enchanted_controller_upkeep: false,
                     enchanted_player_upkeep: false,
                     enchanted_opponent_end_step: false,

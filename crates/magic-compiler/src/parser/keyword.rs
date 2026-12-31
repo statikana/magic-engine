@@ -4001,6 +4001,7 @@ fn build_vanishing_abilities(
                 detail: Some(EventDetail::Phase {
                     phase: Some(GamePhase::Upkeep),
                     any_main_phase: false,
+                    second_main: false,
                     enchanted_controller_upkeep: false,
                     enchanted_player_upkeep: false,
                     enchanted_opponent_end_step: false,
@@ -4143,6 +4144,7 @@ fn build_fading_abilities(n: i32, span: Span, interner: &mut Interner) -> Vec<Ab
                 detail: Some(EventDetail::Phase {
                     phase: Some(GamePhase::Upkeep),
                     any_main_phase: false,
+                    second_main: false,
                     enchanted_controller_upkeep: false,
                     enchanted_player_upkeep: false,
                     enchanted_opponent_end_step: false,

@@ -2483,7 +2483,7 @@ fn collect_ability_candidate(
                     cause,
                     cause_or,
                     round,
-                    applies_to_players,
+                    on_players,
                     who_places,
                     who_creates,
                     extra_token,
@@ -2527,9 +2527,10 @@ fn collect_ability_candidate(
                             },
                         ) => {
                             let counter_ok = counter.is_none_or(|c| c == *ev_cid);
-                            let filter_ok = filter
-                                .as_deref()
-                                .is_none_or(|f| matches_object_filter(state, *object, f, &ctx));
+                            let filter_ok = match filter.as_deref() {
+                                Some(f) => matches_object_filter(state, *object, f, &ctx),
+                                None => on_players.is_none(),
+                            };
                             let placer_ok = who_places.is_none_or(|rel| {
                                 placer.is_some_and(|p| matches_relative_control(p, rel, &ctx))
                             });
@@ -2538,12 +2539,14 @@ fn collect_ability_candidate(
                         (
                             magic_ir::MultiplierTarget::Counters,
                             ReplaceableEventKind::PutPlayerCounters {
+                                player,
                                 counter: ev_cid,
                                 placer,
                                 ..
                             },
                         ) => {
-                            *applies_to_players
+                            on_players
+                                .is_some_and(|rel| matches_relative_control(*player, rel, &ctx))
                                 && counter.is_none_or(|c| is_called(state, c, *ev_cid))
                                 && who_places.is_none_or(|rel| {
                                     placer.is_some_and(|p| matches_relative_control(p, rel, &ctx))
@@ -6163,6 +6166,60 @@ fn base_types_quick(state: &GameState, id: ObjectId) -> CardTypeMask {
         .map_or(CardTypeMask::empty(), |v| v.types)
 }
 
+/// How many counters `event` comes to where nobody can be asked: damage by something with infect or
+/// wither (CR 120.3). Whoever it happens to is taken to want the fewest.
+pub(crate) fn counters_by_damage(
+    state: &mut GameState,
+    target: TargetRef,
+    amount: u32,
+    placer: PlayerId,
+    source: Option<ObjectId>,
+) -> u32 {
+    let placer = Some(placer);
+    let event = match target {
+        TargetRef::Player { id: player } => ReplaceableEventKind::PutPlayerCounters {
+            player,
+            counter: PlayerCounterKind::Poison,
+            count: amount,
+            placer,
+            source,
+        },
+        TargetRef::Object { id: object } => match state.db().counter_id("-1/-1") {
+            Some(counter) => ReplaceableEventKind::PutCounters {
+                object,
+                counter,
+                count: amount,
+                placer,
+                source,
+            },
+            None => return 0,
+        },
+        TargetRef::Stack { .. } => return 0,
+    };
+    if is_counter_placement_blocked(state, &event) {
+        return 0;
+    }
+    let mods = ReplacementAccumulatedMods::default();
+    let all = collect_applicable_candidates(state, &event, &mods, &[]);
+    let mut all: Vec<_> = all
+        .into_iter()
+        .filter_map(|c| match c.kind {
+            CandidateKind::Multiplier {
+                factor,
+                delta,
+                round,
+                ..
+            } => Some((factor, delta, round)),
+            _ => None,
+        })
+        .collect();
+    // Half of it first, then twice as many, and one more last.
+    all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    all.into_iter().fold(amount, |n, (factor, delta, round)| {
+        scale_count(n, factor, delta, round)
+    })
+}
+
 fn scale_count(count: u32, factor: f32, delta: i16, round: Option<RoundMode>) -> u32 {
     let raw = ((count as f32) + f32::from(delta)) * factor;
     let rounded = match round {
@@ -8793,7 +8850,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,
@@ -12042,7 +12099,7 @@ mod tests {
                         cause: None,
                         cause_or: vec![],
                         round: None,
-                        applies_to_players: false,
+                        on_players: None,
                         who_places: None,
                         who_creates: None,
                         extra_token: None,

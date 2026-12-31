@@ -393,3 +393,28 @@ fn instead_if_it_is_one() {
         assert_eq!(t.size(it).0, size);
     }
 }
+
+/// CR 505.1b: a third main phase isn't the second one, but it does come after combat.
+#[test]
+fn only_the_second_main_phase() {
+    let again = "After this main phase, there is an additional combat phase followed by an additional \
+                 main phase.";
+    let at = |id: &str, phase: &str| {
+        let text = format!("At the beginning of your {phase} main phase, you gain 1 life.");
+        card(id, &format!("Test {id}"), "{0}", "Enchantment", &text)
+    };
+    for (phase, times) in [("second", 1), ("postcombat", 2)] {
+        let cards = [spell("again", again), at("at", phase)];
+        let mut t = Table::new(&cards, &[&["again", "at"], &["at"]]);
+        t.main(1);
+        t.play(ME, "at", vec![]);
+        t.play(ME, "again", vec![]);
+        let before = t.life(ME);
+        t.drv.advance_to(1, GamePhase::EndStep, 64);
+        assert_eq!(t.life(ME), before + times, "{phase}");
+        t.main(2);
+        t.main(3);
+        t.drv.advance_to(3, GamePhase::EndStep, 64);
+        assert_eq!(t.life(ME), before + times + 1, "{phase}");
+    }
+}

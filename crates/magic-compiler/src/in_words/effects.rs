@@ -5,10 +5,10 @@ use magic_ir::{
     DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo, DigRestTo, DigSpec,
     DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
     ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
-    ManaProduction, ManaSpendingRestriction, OptionalMode, PlainManaFilter, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerRef, PlayerRuleKind, PreventMode, PreventScope, ProtectionColor,
-    PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate,
-    TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
+    ManaProduction, ManaSpendingRestriction, OptionalMode, PileSide, PlainManaFilter,
+    PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind, PreventMode, PreventScope,
+    ProtectionColor, PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector,
+    StepGate, TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
 };
 
 use super::costs::mana;
@@ -652,6 +652,32 @@ impl Words<'_> {
             }
             EffectOp::Dig { spec, look_only } => self.digs(spec, *look_only, s, who, it),
             EffectOp::ExileUntil { spec } => self.exiles_until(spec, it),
+            EffectOp::PileSplit { spec } => {
+                let who = |side: &PileSide| match side {
+                    PileSide::You => "you".to_string(),
+                    PileSide::Opponent => "an opponent of your choice".to_string(),
+                    PileSide::Player { player } => self.player(player),
+                };
+                let how = if spec.face_down {
+                    "a face-down pile and a face-up pile"
+                } else {
+                    "two piles"
+                };
+                let [maker, chooser] = [&spec.maker, &spec.chooser].map(who);
+                let split = does(&maker, &format!("separate {it} into {how}"));
+                let picks = match chooser.as_str() {
+                    "you" => "you choose one of them".to_string(),
+                    who => does(who, "choose one of them"),
+                };
+                *it = "the chosen pile".into();
+                if let Some(name) = &s.bind_as {
+                    let other = format!("{name}{}", magic_ir::OTHER_PILE);
+                    self.bound
+                        .borrow_mut()
+                        .push((other, "the other pile".into()));
+                }
+                format!("{split}, and {picks}")
+            }
             EffectOp::GrantPlayFromExile { spec, .. } => {
                 self.may_play(spec, who, it) + &extra("spec select")
             }
@@ -1863,11 +1889,7 @@ impl Words<'_> {
             _ if self.is_who(&s.subject) && who != "you" => format!("{who}'s"),
             _ => "your".into(),
         };
-        let verb = if d.reveal_all && !look {
-            "reveal"
-        } else {
-            "look at"
-        };
+        let verb = if d.reveal_all { "reveal" } else { "look at" };
         let mut out = match &d.until_filter {
             Some(f) => {
                 let f = a(&self.kind_of(f, false, "card"));

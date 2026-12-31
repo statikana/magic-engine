@@ -714,6 +714,7 @@ impl EventFilterBuilder {
                     Some(EventDetail::Phase {
                         phase: self.phase,
                         any_main_phase: self.any_main_phase,
+                        second_main: false,
                         enchanted_controller_upkeep: self.enchanted_controller_upkeep,
                         enchanted_player_upkeep: self.enchanted_player_upkeep,
                         enchanted_opponent_end_step: self.enchanted_opponent_end_step,
@@ -2169,6 +2170,16 @@ fn parse_step_name(s: &str) -> Option<GamePhase> {
 }
 
 fn phase_begin(rest_raw: &str) -> Option<TriggerDef> {
+    let mut t = phase_begins(rest_raw)?;
+    if rest_raw.to_ascii_lowercase().contains("second main phase")
+        && let Some(EventDetail::Phase { second_main, .. }) = &mut t.filter.detail
+    {
+        *second_main = true;
+    }
+    Some(t)
+}
+
+fn phase_begins(rest_raw: &str) -> Option<TriggerDef> {
     let rest = normalize_apostrophes(rest_raw.trim()).to_ascii_lowercase();
     let rest = rest.as_str();
 

@@ -141,6 +141,8 @@ impl Words<'_> {
                 delta,
                 filter,
                 counter,
+                on_players,
+                who_places,
                 ..
             } => {
                 let what = match what {
@@ -172,8 +174,14 @@ impl Words<'_> {
                     0 => format!("{factor} times as many"),
                     d => format!("{factor} times as many and {d} more"),
                 };
-                format!("{many} {kind}{what}{}", on.unwrap_or_default())
-                    + &extra("what factor delta filter counter")
+                let players = on_players.map(|p| match p {
+                    magic_ir::RelativeControl::You => " for you",
+                    _ => " for players",
+                });
+                let by = who_places.map(|p| format!("when {} puts them there, ", relative(p)));
+                let on = on.unwrap_or_default() + players.unwrap_or_default();
+                format!("{}{many} {kind}{what}{on}", by.unwrap_or_default())
+                    + &extra("what factor delta filter counter on_players who_places")
             }
             StaticBody::PregameBeginOnBattlefield => {
                 "if ~ is in your opening hand, you may begin the game with it on the battlefield"

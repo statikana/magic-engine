@@ -1280,6 +1280,7 @@ fn t2_f10_02_intervening_if_false_at_trigger_moment_never_queues_cr603_4() {
                         detail: Some(EventDetail::Phase {
                             phase: Some(GamePhase::Upkeep),
                             any_main_phase: false,
+                            second_main: false,
                             enchanted_controller_upkeep: false,
                             enchanted_player_upkeep: false,
                             enchanted_opponent_end_step: false,
@@ -1582,6 +1583,7 @@ fn t2_f10_05_delayed_trigger_expires_after_one_firing_cr603_7() {
                                     detail: Some(EventDetail::Phase {
                                         phase: Some(GamePhase::EndStep),
                                         any_main_phase: false,
+                                        second_main: false,
                                         enchanted_controller_upkeep: false,
                                         enchanted_player_upkeep: false,
                                         enchanted_opponent_end_step: false,

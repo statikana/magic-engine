@@ -1777,7 +1777,10 @@ fn parse_done_this_way(
             K::ReturnedToHandThisWay,
         ),
         (&["dealt", "damage"], K::CreaturesDealtDamageThisWay),
-        (&["put", "into", "your", "graveyard"], K::MilledThisWay),
+        (
+            &["put", "into", "your", "graveyard"],
+            K::PutIntoGraveyardThisWay,
+        ),
     ];
     let words = |at: usize, words: &[&str]| {
         let here = tokens.get(at..at + words.len());

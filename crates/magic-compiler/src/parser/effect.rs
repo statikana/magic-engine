@@ -11,6 +11,7 @@ mod for_a_while;
 mod mana_for;
 mod milled;
 mod own_cards;
+mod piles;
 mod said_otherwise;
 mod until;
 mod villainous;
@@ -27,15 +28,15 @@ use magic_ir::{
     EventKind, FilterFlags, GamePhase, GraveyardCastGrantSpec, KeywordId, LibraryPosition,
     LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaRestrictionTag,
     ManaSpendingRestriction, ModalDef, ModalMode, MoveCounterSpec, ObjectFilter, ObjectPredicate,
-    OpponentChoosesModal, OptionalMode, OptionalSpec, PerOpponentAttackMode, PileSide,
-    PileSplitSpec, PlayFromExileDuration, PlayFromExileSpec, PlayerCounterKind, PlayerFilter,
-    PlayerRef, PlayerRelation, PlayerRuleKind, PreventMode, PreventRedirectTo,
-    PreventReflectTarget, PreventScope, ProtectionColor, PunisherPlayersKind, PunisherSpec,
-    RedirectMode, RedirectTargetsSpec, Ref, ReflexiveEventFilter, ReflexiveTriggerSpec,
-    RelativeControl, RoleTokenKind, RoundMode, SearchDestination, SearchSpec, SelectionMod,
-    Selector, Span, SpellsCastWho, StatKind, StepGate, SubtypeId, SupertypeMask, TargetKind,
-    TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec, TokenSpec, TriggerDef,
-    TriggerSubject, VoteBetween, VoteSpec, Zone, ZoneMask,
+    OpponentChoosesModal, OptionalMode, OptionalSpec, PerOpponentAttackMode, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation, PlayerRuleKind,
+    PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, ProtectionColor,
+    PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
+    ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
+    SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate,
+    SubtypeId, SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind,
+    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteBetween, VoteSpec, Zone,
+    ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -2557,6 +2558,9 @@ fn parse_object_selector(
         || eq_ci(t, "enchanted artifact")
     {
         return Some(ParsedObj::AttachedTo);
+    }
+    if let Some(name) = piles::pile(t, state) {
+        return Some(ParsedObj::Binding(name));
     }
     // Whichever of the two the target was.
     let either = [
@@ -18404,6 +18408,31 @@ fn parse_what_a_player_does(
             return true;
         }
     }
+    // "Target opponent looks at the top four cards of your library."
+    if let Some(at) =
+        strip_prefix_word_ci(pred, "looks at").or_else(|| strip_prefix_word_ci(pred, "look at"))
+        && starts_with_word_ci(at, "the top")
+        && strip_suffix_word_ci(trim_trailing_period(at), "of your library").is_some()
+        && actor.is_some()
+    {
+        let before = state.steps.len();
+        let mark = state.mark(ctx);
+        if parse_core_imperative(&format!("look at {at}"), span, ctx, state)
+            && let [look] = &mut state.steps[before..]
+            && look.actor.is_none()
+            && matches!(
+                look.op,
+                EffectOp::Dig {
+                    look_only: true,
+                    ..
+                }
+            )
+        {
+            look.actor = actor;
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     if (starts_with_word_ci(pred, "manifest") || starts_with_word_ci(pred, "manifests"))
         && (contains_ascii_ci(pred.as_bytes(), b"the top card of their library")
             || contains_ascii_ci(pred.as_bytes(), b"the top card of your library")
@@ -20232,6 +20261,7 @@ fn parse_delayed_phase_header(hdr: &str) -> Option<(TriggerDef, bool)> {
         detail: Some(EventDetail::Phase {
             phase: Some(phase),
             any_main_phase,
+            second_main: false,
             enchanted_controller_upkeep: false,
             enchanted_player_upkeep: false,
             enchanted_opponent_end_step: false,
@@ -23785,36 +23815,7 @@ fn parse_extra_precon_ops(
         state.rollback(mark, ctx);
     }
 
-    // 4. PileSplit
-    if starts_with_word_ci(t, "separate") && find_word_ci(t, "into two piles").is_some() {
-        let opponent_chooses = find_word_ci(t, "you choose one of those piles").is_none();
-        state.push_step(
-            make_step(
-                EffectOp::PileSplit {
-                    spec: PileSplitSpec {
-                        reveal: find_word_ci(t, "reveal").is_some(),
-                        pile_maker: PileSide::You,
-                        pile_chooser: if opponent_chooses {
-                            PileSide::Opponent
-                        } else {
-                            PileSide::You
-                        },
-                        chosen_to: Zone::Hand,
-                        other_to: if find_word_ci(t, "graveyard").is_some() {
-                            DigRestTo::Graveyard
-                        } else if find_word_ci(t, "exile").is_some() {
-                            DigRestTo::Exile
-                        } else {
-                            DigRestTo::LibraryBottom
-                        },
-                        other_random_order: find_word_ci(t, "random order").is_some(),
-                    },
-                },
-                you_sel(),
-                span,
-            ),
-            true,
-        );
+    if piles::separate(t, span, ctx, state) {
         return true;
     }
 
@@ -26260,6 +26261,8 @@ fn parse_sentences_into(
     let sentences = said.as_deref().unwrap_or(sentences);
     let other_words = said_otherwise::made_plain(sentences);
     let sentences = other_words.as_deref().unwrap_or(sentences);
+    let of_piles = piles::made_plain(sentences);
+    let sentences = of_piles.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
     let rounded = each::made_plain(sentences);

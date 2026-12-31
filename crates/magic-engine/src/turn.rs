@@ -1102,6 +1102,9 @@ fn phase_after(state: &mut GameState, ended: GamePhase) -> GamePhase {
         }
         break next;
     };
+    if ended == GamePhase::Main2 && next != GamePhase::EndStep {
+        state.rare_turn_state_mut().second_main_over = true;
+    }
     state.prune_rare_turn_state_if_empty();
     next
 }
@@ -1768,6 +1771,7 @@ fn advance_to_next_turn(state: &mut GameState) -> Result<TurnAdvanceOutcome, Eng
     if state.rare_turn_state().is_some() {
         let rare = state.rare_turn_state_mut();
         rare.extra_phases.clear();
+        rare.second_main_over = false;
         rare.phase_after_extra = None;
         state.prune_rare_turn_state_if_empty();
     }
@@ -3333,6 +3337,7 @@ mod tests {
                             detail: Some(magic_ir::EventDetail::Phase {
                                 phase: Some(GamePhase::Upkeep),
                                 any_main_phase: false,
+                                second_main: false,
                                 enchanted_controller_upkeep: false,
                                 enchanted_player_upkeep: false,
                                 enchanted_opponent_end_step: false,
@@ -3772,6 +3777,7 @@ mod tests {
                             detail: Some(magic_ir::EventDetail::Phase {
                                 phase: Some(GamePhase::Upkeep),
                                 any_main_phase: false,
+                                second_main: false,
                                 enchanted_controller_upkeep: false,
                                 enchanted_player_upkeep: false,
                                 enchanted_opponent_end_step: false,

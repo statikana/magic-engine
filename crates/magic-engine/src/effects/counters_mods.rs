@@ -660,7 +660,7 @@ fn move_counters(
     Ok(())
 }
 
-fn add_player_counters(
+pub(crate) fn add_player_counters(
     state: &mut GameState,
     player: PlayerId,
     counter: PlayerCounterKind,

@@ -689,9 +689,12 @@ pub const ALL_TURNED: char = '*';
 /// together. The bare name is what it was for the last of them.
 pub const ALL_PLAYERS: char = '+';
 
+/// After the name of a `PileSplit`: what's in the pile that wasn't picked.
+pub const OTHER_PILE: char = '/';
+
 /// The name a step gave, without one of those.
 pub fn given_name(name: &str) -> &str {
-    name.trim_end_matches([ALL_TURNED, ALL_PLAYERS])
+    name.trim_end_matches([ALL_TURNED, ALL_PLAYERS, OTHER_PILE])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -736,24 +739,25 @@ pub struct ExileUntilSpec {
     pub rest_destination: ExileUntilRest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Who puts them into two piles, or picks one. An opponent is one that you choose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum PileSide {
     You,
     Opponent,
+    Player { player: PlayerRef },
 }
 
+/// CR 700.3. The step's name is for what's in the pile that was picked, and that name with
+/// `OTHER_PILE` for the other one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PileSplitSpec {
+    pub maker: PileSide,
+    pub chooser: PileSide,
+    /// One of them: who picks sees only what's in the other.
     #[serde(default)]
-    pub reveal: bool,
-    pub pile_maker: PileSide,
-    pub pile_chooser: PileSide,
-    pub chosen_to: Zone,
-    pub other_to: DigRestTo,
-    #[serde(default)]
-    pub other_random_order: bool,
+    pub face_down: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -525,3 +525,25 @@ fn harmonize_with_x() {
         t.drv.step(ME, Action::CancelCast).unwrap();
     }
 }
+
+/// Paying for a land's own ability doesn't tap that land, when another one can.
+#[test]
+fn a_land_that_wakes_up_isnt_tapped_for_it() {
+    let text = "{T}: Add {C}.\n{1}: This land becomes a 1/1 creature until end of turn. It's still a land.";
+    let wakes = card("t_wakes", "Test Wakes", "", "Land", text);
+    let other = card("t_other", "Test Other", "", "Land", "{T}: Add {C}.");
+    let hand = ["t_wakes", "t_other"];
+    let mut t = Table::new(&[wakes, other], &[&hand, &["t_other"]]);
+    for (turn, id) in [(1, "t_wakes"), (3, "t_other")] {
+        t.main(turn);
+        land(&mut t, ME, id);
+    }
+    let it = t.on_table(ME, "t_wakes").unwrap();
+    t.activate(ME, it, &[]);
+    if !matches!(t.drv.decision(), DecisionState::Priority) {
+        t.drv.step(ME, Action::AutoPayMana).unwrap();
+    }
+    t.settle();
+    assert_eq!(t.size(it), (1, 1));
+    assert!(!t.tapped(it));
+}

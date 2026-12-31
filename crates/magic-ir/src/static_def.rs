@@ -681,8 +681,9 @@ pub enum StaticBody {
         cause_or: Vec<EventPattern>,
         #[serde(default)]
         round: Option<RoundMode>,
+        /// Counters that are put on these players, too. Without a `filter` only on those.
         #[serde(default)]
-        applies_to_players: bool,
+        on_players: Option<RelativeControl>,
         #[serde(default)]
         who_places: Option<RelativeControl>,
         #[serde(default)]

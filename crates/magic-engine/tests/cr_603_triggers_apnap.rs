@@ -598,6 +598,7 @@ fn synth_cr603_7_12_delayed_reflexive_and_cascading_lifo() {
                                     detail: Some(EventDetail::Phase {
                                         phase: Some(GamePhase::EndStep),
                                         any_main_phase: false,
+                                        second_main: false,
                                         enchanted_controller_upkeep: false,
                                         enchanted_player_upkeep: false,
                                         enchanted_opponent_end_step: false,
@@ -949,7 +950,7 @@ fn synth_cr605_triggered_mana_abilities_and_multipliers() {
                     cause: None,
                     cause_or: vec![],
                     round: None,
-                    applies_to_players: false,
+                    on_players: None,
                     who_places: None,
                     who_creates: None,
                     extra_token: None,
@@ -987,7 +988,7 @@ fn synth_cr605_triggered_mana_abilities_and_multipliers() {
                     }),
                     cause_or: vec![],
                     round: None,
-                    applies_to_players: false,
+                    on_players: None,
                     who_places: None,
                     who_creates: None,
                     extra_token: None,
@@ -1136,6 +1137,7 @@ fn synth_cr603_7_delayed_trigger_preserves_bind_as_bindings() {
                                         detail: Some(EventDetail::Phase {
                                             phase: Some(GamePhase::EndStep),
                                             any_main_phase: false,
+                                            second_main: false,
                                             enchanted_controller_upkeep: false,
                                             enchanted_player_upkeep: false,
                                             enchanted_opponent_end_step: false,
