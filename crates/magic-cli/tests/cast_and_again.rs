@@ -367,3 +367,29 @@ fn rebound_that_is_given() {
     t.finish();
     assert_eq!(t.life(ME), life + 6);
 }
+
+/// CR 118.9d: what's paid on top is also paid for a spell that costs nothing otherwise.
+#[test]
+fn entwined_for_free() {
+    let mut it = charm();
+    it.mana_cost = "{9}".into();
+    let text = "You may cast spells from your hand without paying their mana costs.";
+    let all = free("t_all", "Enchantment", text);
+    let cards = [it, all, mana(), bear()];
+    let mut t = Table::new(
+        &cards,
+        &[&["t_charm", "t_all", "t_mana", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_all", vec![]);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    let card = t.in_hand(ME, "t_charm");
+    assert_eq!(ways(&t, card).len(), 1, "nothing to entwine it with");
+    let life = t.life(ME);
+    t.mana(ME);
+    cast_the_other_way(&mut t, "t_charm", &[object(bear)]);
+    t.finish();
+    assert_eq!(t.life(ME), life + 3);
+    assert!(t.on_table(ME, "t_bear").is_none());
+}

@@ -3220,6 +3220,13 @@ fn matches_subject_object_filter(
                 if let Some(nid) = sub.event_new_id
                     && !sub.ceased_to_exist
                 {
+                    // "Another card": not this one, which is a new object there (CR 400.7).
+                    if filter.flags.contains(magic_ir::FilterFlags::OTHER)
+                        && let Some(was) = sub.event_object
+                        && crate::things::is_the_same(state, filter, was, ctx)
+                    {
+                        return false;
+                    }
                     let gy_ctx = EvalContext {
                         zone_override: Some(Zone::Graveyard),
                         ..*ctx
