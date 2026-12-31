@@ -827,6 +827,160 @@ fn conspire() {
 
 // ---- Rebound, dredge, hideaway, living metal ----
 
+/// CR 702.88a: from exile in the next upkeep, once.
+#[test]
+fn rebound() {
+    let it = spell("t_it", "You gain 1 life.\nRebound");
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let state = t.drv.session.state();
+    assert_eq!(state.player(ME).unwrap().exile.len(), 1);
+    upkeep(&mut t, 3);
+    let card = t.drv.session.state().player(ME).unwrap().exile[0];
+    t.say(picks(card));
+    t.settle();
+    assert_eq!(t.life(ME), 22);
+    assert!(t.in_graveyard(ME, "t_it").is_some());
+    upkeep(&mut t, 5);
+    assert!(!asked(&t));
+}
+
+/// It isn't for a spell cast from somewhere else.
+#[test]
+fn rebound_only_from_the_hand() {
+    let it = spell("t_it", "You gain 1 life.\nRebound\nFlashback {0}");
+    let toss = spell("t_toss", "Discard your hand.");
+    let mut t = Table::new(&[it, toss, bear()], &[&["t_it", "t_toss"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_toss", vec![]);
+    let it = t.in_graveyard(ME, "t_it").unwrap();
+    let begin = t.offered(ME, it)[0].clone();
+    t.drv.step(ME, begin).unwrap();
+    while !matches!(t.drv.decision(), DecisionState::Priority) {
+        let pay = t.drv.session.legal_actions(ME);
+        let skip = |a: &&Action| !matches!(a, Action::CancelCast | Action::Concede);
+        t.drv
+            .step(ME, pay.iter().find(skip).unwrap().clone())
+            .unwrap();
+    }
+    t.settle();
+    assert_eq!(t.life(ME), 21);
+    upkeep(&mut t, 3);
+    assert!(!asked(&t));
+}
+
+/// CR 702.52a: for the draw of the turn and for one of several.
+#[test]
+fn dredge() {
+    let it = being("t_it", "2", "Dredge 2");
+    let draw = spell("t_draw", "Draw two cards.");
+    let cards = [it, draw, bear(), kill()];
+    let hand = ["t_it", "t_kill", "t_draw"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    let library = |t: &Table| t.drv.session.state().player(ME).unwrap().library.len();
+    let gone = |t: &mut Table| {
+        t.play(ME, "t_it", vec![]);
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.play(ME, "t_kill", vec![object(it)]);
+        t.in_graveyard(ME, "t_it").unwrap()
+    };
+    t.main(1);
+    let it = gone(&mut t);
+    let (had, there) = (t.hand(ME), library(&t));
+    t.play(ME, "t_draw", vec![]);
+    t.say(picks(it));
+    // Another one may have been milled.
+    if asked(&t) {
+        t.say(ChoiceAnswer::DonePicking);
+    }
+    assert_eq!((t.hand(ME), library(&t)), (had - 1 + 2, there - 3));
+}
+
+#[test]
+fn dredge_in_the_draw_step() {
+    let it = being("t_it", "2", "Dredge 1");
+    let mut t = Table::new(&[it, kill()], &[&["t_it", "t_kill"], &["t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.play(ME, "t_kill", vec![object(it)]);
+    let it = t.in_graveyard(ME, "t_it").unwrap();
+    let had = t.hand(ME);
+    while !asked(&t) {
+        match t.drv.decision() {
+            DecisionState::DeclareAttackers => {
+                let who = t.drv.session.current_actor().unwrap();
+                t.drv.step(who, Action::ConfirmAttackers).unwrap();
+            }
+            _ => {
+                t.drv.pass_priority();
+            }
+        }
+    }
+    assert_eq!(t.drv.session.state().phase(), GamePhase::Draw);
+    t.say(picks(it));
+    assert_eq!(t.hand(ME), had + 1);
+    assert!(t.drv.find_hand_object(ME, t.def("t_it")).is_some());
+    t.main(3);
+}
+
+/// CR 702.52b: not with too few cards in the library.
+#[test]
+fn dredge_needs_enough_cards() {
+    let it = being("t_it", "2", "Dredge 40");
+    let draw = spell("t_draw", "Draw a card.");
+    let hand = ["t_it", "t_kill", "t_draw"];
+    let mut t = Table::new(&[it, kill(), draw], &[&hand, &["t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.play(ME, "t_draw", vec![]);
+    assert!(!asked(&t));
+}
+
+/// CR 702.75a: face down, and played later, a land only in your own turn.
+#[test]
+fn hideaway() {
+    let text = "Hideaway 8\n{T}: You may play the exiled card without paying its mana cost.";
+    let it = card("t_it", "Test It", "{0}", "Artifact", text);
+    let swamp = card("t_swamp", "Swamp", "", "Basic Land — Swamp", "");
+    for hides in ["t_big", "t_swamp"] {
+        let mut big = being("t_big", "7", "");
+        big.mana_cost = "{7}".into();
+        let hand = ["t_it", hides];
+        let mut t = Table::new(&[it.clone(), swamp.clone(), big], &[&hand, &["t_swamp"]]);
+        t.main(1);
+        t.play(ME, "t_it", vec![]);
+        let def = t.def(hides);
+        let state = t.drv.session.state();
+        let top = state.player(ME).unwrap().library.iter().rev().take(8);
+        let one = top
+            .copied()
+            .find(|&id| state.object(id).unwrap().card_def == def);
+        // One of three is nearly always it: another seed otherwise.
+        let one = one.expect("one of them");
+        t.say(picks(one));
+        let exile = t.drv.session.state().player(ME).unwrap().exile.clone();
+        assert_eq!(exile.len(), 1);
+        assert!(
+            t.drv
+                .session
+                .state()
+                .object(exile[0])
+                .unwrap()
+                .is_face_down()
+        );
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.activate(ME, it, &[]);
+        t.settle();
+        t.say(picks(exile[0]));
+        t.settle();
+        assert_eq!(t.count(ME, hides), 1, "{hides}");
+    }
+}
+
 /// It gives the keyword to others, not to itself.
 #[test]
 fn casts_what_gives_replicate() {
@@ -839,6 +993,52 @@ fn casts_what_gives_replicate() {
     t.main(3);
     t.play(ME, "t_it", vec![]);
     assert_eq!(t.count(ME, "t_it"), 2);
+}
+
+/// CR 702.161a
+#[test]
+fn living_metal() {
+    let mut it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Artifact — Vehicle",
+        "Living metal",
+    );
+    it.power = Some("3".into());
+    it.toughness = Some("3".into());
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    let creature = |t: &Table| {
+        let board = t.drv.session.state().evaluate_board();
+        let types = board.get(it).unwrap().types;
+        types.contains(magic_ir::CardTypeMask::CREATURE)
+    };
+    assert!(creature(&t));
+    t.main(2);
+    assert!(!creature(&t));
+}
+
+/// A spell that gains it on the stack.
+#[test]
+fn rebound_from_something_else() {
+    let whenever =
+        "Whenever you cast an instant or sorcery spell from your hand, that spell gains rebound.";
+    let always = "Instant and sorcery spells you control have rebound.";
+    for text in [whenever, always] {
+        let gives = card("t_gives", "Test Giver", "{0}", "Enchantment", text);
+        let it = spell("t_it", "You gain 1 life.");
+        let mut t = Table::new(&[gives, it, bear()], &[&["t_gives", "t_it"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_gives", vec![]);
+        t.play(ME, "t_it", vec![]);
+        let exile = &t.drv.session.state().player(ME).unwrap().exile;
+        assert_eq!(exile.len(), 1, "{text}");
+        upkeep(&mut t, 3);
+        assert!(asked(&t));
+    }
 }
 
 /// CR 707.10f: a copy of a creature spell becomes a token.
@@ -873,6 +1073,26 @@ fn a_token_wasnt_paid_for() {
     let own = *all.iter().find(|id| !token(id)).unwrap();
     t.play(ME, "t_blink", vec![object(own)]);
     assert_eq!(t.tokens(ME), 1);
+}
+
+/// "The exiled card" is the one another ability of the same card exiled (CR 607.2a), from a search too.
+#[test]
+fn the_exiled_card_comes_back() {
+    let text = "When this creature enters, search your library for a creature card, exile it, then \
+                shuffle.\nWhen this creature dies, put the exiled card into its owner's hand.";
+    let it = being("t_it", "2", text);
+    let hand = ["t_it", "t_kill"];
+    let mut t = Table::new(&[it, kill()], &[&hand, &["t_kill"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.finish();
+    let it = t.on_table(ME, "t_it").unwrap();
+    let exile = |t: &Table| t.drv.session.state().player(ME).unwrap().exile.len();
+    assert_eq!(exile(&t), 1);
+    let had = t.hand(ME);
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.finish();
+    assert_eq!((exile(&t), t.hand(ME)), (0, had));
 }
 
 /// Each of two copies that are made one after the other.
