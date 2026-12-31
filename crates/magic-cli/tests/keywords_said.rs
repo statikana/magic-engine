@@ -666,6 +666,117 @@ fn increment() {
 
 // ---- Paid on top ----
 
+/// CR 702.157a: as often as there's mana for it.
+#[test]
+fn squad() {
+    for (n, tokens) in [(0, 0), (2, 2)] {
+        let it = being("t_it", "2", "Squad {2}");
+        let mut t = Table::new(&[it, mana()], &[&["t_it", "t_mana"], &["t_mana"]]);
+        t.main(1);
+        t.mana(ME);
+        cast(&mut t, ME, "t_it", &[times(n)], &[]);
+        t.settle();
+        assert_eq!((t.tokens(ME), t.count(ME, "t_it")), (tokens, 1 + tokens));
+    }
+}
+
+/// CR 702.175b: each is paid for itself.
+#[test]
+fn offspring_twice() {
+    let it = being("t_it", "3", "Offspring {1}\nOffspring {2}");
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut t = Table::new(&[it.clone(), mana()], &[&["t_it", "t_mana"], &["t_mana"]]);
+        t.main(1);
+        t.mana(ME);
+        cast(&mut t, ME, "t_it", &[yes(first), yes(second)], &[]);
+        t.settle();
+        assert_eq!(t.tokens(ME), usize::from(first) + usize::from(second));
+        let small = t
+            .all(ME, "t_it")
+            .into_iter()
+            .filter(|&id| t.size(id) == (1, 1));
+        assert_eq!(small.count(), t.tokens(ME));
+    }
+}
+
+/// From another card: only for what that is about, and only what it was paid for.
+#[test]
+fn offspring_from_something_else() {
+    let gives = card(
+        "t_gives",
+        "Test Giver",
+        "{0}",
+        "Enchantment",
+        "Creature spells you cast have offspring {2}.",
+    );
+    let hand = ["t_gives", "t_bear", "t_mana"];
+    for paid in [true, false] {
+        let mut t = Table::new(&[gives.clone(), bear(), mana()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_gives", vec![]);
+        t.mana(ME);
+        cast(&mut t, ME, "t_bear", &[yes(paid)], &[]);
+        t.settle();
+        assert_eq!(t.tokens(ME), usize::from(paid));
+    }
+}
+
+/// CR 702.56a, and each copy with its own target.
+#[test]
+fn replicate() {
+    let it = spell(
+        "t_it",
+        "Replicate {1}\nTest it deals 1 damage to any target.",
+    );
+    let mut t = Table::new(&[it, mana()], &[&["t_it", "t_mana"], &["t_mana"]]);
+    t.main(1);
+    t.mana(ME);
+    cast(&mut t, ME, "t_it", &[times(3)], &[at(THEM)]);
+    t.settle();
+    for _ in 0..3 {
+        t.say(ChoiceAnswer::PickMode { index: 0 });
+    }
+    t.settle();
+    assert_eq!(t.life(THEM), 16);
+}
+
+/// "The replicate cost is equal to its mana cost."
+#[test]
+fn replicate_for_its_mana_cost() {
+    let gives = card(
+        "t_gives",
+        "Test Giver",
+        "{0}",
+        "Enchantment",
+        "Each instant and sorcery spell you cast has replicate. The replicate cost is equal to its \
+         mana cost.",
+    );
+    let mut it = spell("t_it", "You gain 1 life.");
+    it.mana_cost = "{2}".into();
+    let hand = ["t_gives", "t_it", "t_mana"];
+    let mut t = Table::new(&[gives, it, mana()], &[&hand, &["t_mana"]]);
+    t.main(1);
+    t.play(ME, "t_gives", vec![]);
+    t.mana(ME);
+    cast(&mut t, ME, "t_it", &[times(1)], &[]);
+    t.settle();
+    assert_eq!(t.life(ME), 22);
+}
+
+/// It gives the keyword to others, not to itself.
+#[test]
+fn casts_what_gives_replicate() {
+    let text = "Flying\nEach instant and sorcery spell you cast has replicate. The replicate cost is \
+                equal to its mana cost.";
+    let it = being("t_it", "2", text);
+    let mut t = Table::new(&[it, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(3);
+    t.play(ME, "t_it", vec![]);
+    assert_eq!(t.count(ME, "t_it"), 2);
+}
+
 /// CR 707.10f: a copy of a creature spell becomes a token.
 #[test]
 fn a_creature_with_storm() {
@@ -675,6 +786,29 @@ fn a_creature_with_storm() {
     t.play(ME, "t_bear", vec![]);
     t.play(ME, "t_it", vec![]);
     assert_eq!((t.count(ME, "t_it"), t.tokens(ME)), (2, 1));
+}
+
+/// CR 400.7: what comes back is another one, and nothing was paid for it.
+#[test]
+fn a_token_wasnt_paid_for() {
+    let it = being("t_it", "2", "Squad {1}");
+    let blink = instant(
+        "t_blink",
+        "Exile target creature you control, then return it to the battlefield under your control.",
+    );
+    let hand = ["t_it", "t_mana", "t_blink"];
+    let mut t = Table::new(&[it, mana(), blink], &[&hand, &["t_mana"]]);
+    t.main(1);
+    t.mana(ME);
+    cast(&mut t, ME, "t_it", &[times(1)], &[]);
+    t.settle();
+    assert_eq!(t.tokens(ME), 1);
+    let state = t.drv.session.state();
+    let all = t.all(ME, "t_it");
+    let token = |id: &&ObjectId| state.object(**id).unwrap().is_token();
+    let own = *all.iter().find(|id| !token(id)).unwrap();
+    t.play(ME, "t_blink", vec![object(own)]);
+    assert_eq!(t.tokens(ME), 1);
 }
 
 /// Each of two copies that are made one after the other.
