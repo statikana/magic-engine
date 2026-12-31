@@ -7976,6 +7976,8 @@ mod tests {
             mana_cost_override: None,
             extra_costs: Vec::new(),
             permission_source: None,
+            slot: None,
+            flash: false,
             any_mana: false,
             exile_after: false,
             one_of: None,

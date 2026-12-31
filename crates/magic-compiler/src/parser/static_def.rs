@@ -7545,31 +7545,28 @@ fn parse_zone_play_and_visibility_sentence(
                 || contains_ci(after_gy, "once during each of your turns")
                 || contains_ci(after_gy, "once on each of your turns");
             let allow_lands = contains_ci(what_s, "play lands") || contains_ci(what_s, "play land");
+            // "Play lands and cast permanent spells": what kind is only about the spells.
+            let what_s = match split_once_ci(what_s, "play lands and cast ") {
+                Some((_, spells)) => spells,
+                None => what_s,
+            };
             let clean_what = strip_prefix_ci(what_s.trim(), "play ")
                 .or_else(|| strip_prefix_ci(what_s.trim(), "cast "))
                 .unwrap_or(what_s.trim());
-            let clean_what = strip_suffix_ci(clean_what.trim(), " spells")
-                .or_else(|| strip_suffix_ci(clean_what.trim(), " spell"))
-                .unwrap_or(clean_what.trim());
             let clean_what = strip_leading_article(clean_what.trim());
             let allow_spells = !allow_lands || contains_ci(what_s, "spell");
             let spell_filter = if !allow_spells {
                 None
-            } else if allow_lands {
-                Some(Box::new(ObjectFilter {
-                    types_any: CardTypeMask::LAND,
-                    ..Default::default()
-                }))
             } else if eq_ci(clean_what, "spells")
                 || eq_ci(clean_what, "cards")
                 || clean_what.is_empty()
             {
                 None
             } else {
-                Some(Box::new(
-                    parse_object_with_qualifiers(clean_what, ctx, FilterOpts::default())
-                        .unwrap_or_default(),
-                ))
+                let mut what =
+                    parse_object_with_qualifiers(clean_what, ctx, FilterOpts::default())?;
+                what.zones = ZoneMask::empty();
+                Some(Box::new(what))
             };
             return Some(vec![make_static(
                 StaticBody::ZonePlayPermission {

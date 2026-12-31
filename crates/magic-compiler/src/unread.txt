@@ -211,9 +211,6 @@ RuleMod::searchControl.grant_play_from_exile
 RuleMod::searchControl.spend_mana_as_any_color
 SearchSpec.cast_free
 SearchSpec.target_controller_as_actor
-SlotMode::oncePerTurn
-SlotMode::perPermanentType
-SlotMode::unlimited
 SourceKindFilter::any
 SourceKindFilter::noncreature
 SpecialRevealTag::necromancyFlashCleanup
@@ -227,15 +224,11 @@ SpellOrAbilityFilter::ability.first_matching_this_turn
 SpellOrAbilityFilter::ability.targets_attached
 SpellOrAbilityFilter::ability.targets_filter
 SpellOrAbilityFilter::ability.targets_self
-StaticBody::altCastPermission.additional_only
 StaticBody::altCastPermission.additional_per_metric
 StaticBody::altCastPermission.dynamic_mana_cost_from_mv
 StaticBody::altCastPermission.enters_with_counters
-StaticBody::altCastPermission.grant_flash
 StaticBody::altCastPermission.max_mv_by_controlled_count
 StaticBody::altCastPermission.max_mv_by_self_counters
-StaticBody::altCastPermission.once_each_turn
-StaticBody::altCastPermission.pay_life_equal_to_mv
 StaticBody::altCastPermission.slot_mode
 StaticBody::castFromLibraryWhileSearching
 StaticBody::damageNotRemovedInCleanup
@@ -250,7 +243,6 @@ StaticBody::spellGrantKeyword.param_n
 StaticBody::zonePlayPermission.enters_tapped
 StaticBody::zonePlayPermission.exile_if_put_into_graveyard
 StaticBody::zonePlayPermission.grant_haste_until_eot
-StaticBody::zonePlayPermission.slot_mode
 StaticOnPrevented::reflexiveDamageTrigger
 StaticOnPrevented::shuffleTargetIntoLibrary
 TargetSpec.chosen_by_event_player

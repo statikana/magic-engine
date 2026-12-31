@@ -362,6 +362,8 @@ fn reconstruct_cast_option_cached(
         mana_cost_override: None,
         extra_costs: Vec::new(),
         permission_source: None,
+        slot: None,
+        flash: false,
         any_mana: false,
         exile_after: false,
         one_of: None,
@@ -2758,6 +2760,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     if let Some(group) = cs.cast_option.as_ref().and_then(|o| o.one_of) {
         crate::zones::only_that_one(state, group);
     }
+    if let Some(slot) = cs.cast_option.as_ref().and_then(|o| o.slot) {
+        state.rare_turn_state_mut().slots_used.push(slot);
+    }
     let cant_be_countered_from_mana = cs.cant_be_countered_from_mana
         || cs
             .payment_plan
@@ -4911,6 +4916,11 @@ pub fn apply_play_land(
     }
     if let Some(p) = state.player_mut(player) {
         p.lands_played_this_turn = p.lands_played_this_turn.saturating_add(1);
+    }
+    if from_zone != Zone::Hand
+        && let Some(slot) = crate::legality::slot_for_land(state, player, object, from_zone)
+    {
+        state.rare_turn_state_mut().slots_used.push(slot);
     }
     let turn = state.turn_number();
     let mut may = state.rare(object).into_iter().flat_map(|r| &r.playable);
@@ -10989,6 +10999,8 @@ mod tests {
                 mana_cost_override: None,
                 extra_costs: Vec::new(),
                 permission_source: None,
+                slot: None,
+                flash: false,
                 any_mana: false,
                 exile_after: false,
                 one_of: None,
