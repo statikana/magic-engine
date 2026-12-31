@@ -88,17 +88,21 @@ fn than(steps: &mut Vec<EffectStep>, asks: fn(&ObjectFilter) -> bool) {
         };
         let sacrificed = after_a_sacrifice(step).then_some(Last::Known(Ref::Sacrificed));
         let last_here = copied.as_ref().or(sacrificed.as_ref()).or(last.as_ref());
-        // Damage is dealt to the others than what deals it, and the engine knows that.
-        let deals = matches!(
-            &step.op,
-            EffectOp::Damage {
-                source: Some(_),
-                ..
-            }
-        );
+        // Damage is dealt to the others than what deals it. The engine knows that, but not what "those
+        // creatures" are in the next step.
+        let deals = match &step.op {
+            EffectOp::Damage { source, .. } => source.as_deref(),
+            _ => None,
+        };
+        let dealer = deals.and_then(meant);
         if let Selector::All { filter } = &mut step.subject
+            && deals.is_some()
+        {
+            if let Some(of) = dealer.filter(|_| self::asks(filter)) {
+                filter.extra.push(ObjectPredicate::OtherThan { of });
+            }
+        } else if let Selector::All { filter } = &mut step.subject
             && asks(filter)
-            && !deals
         {
             match last_here {
                 Some(Last::Known(of)) => {

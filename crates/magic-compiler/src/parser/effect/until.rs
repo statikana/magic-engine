@@ -654,9 +654,10 @@ fn by_themselves(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut Parser
             return false;
         };
         if which == Which::Others {
-            // What somebody may play later stays where it is.
+            // What somebody may play later stays where it is, and "all of them" would take it along.
             let later = |s: &EffectStep| matches!(s.op, EffectOp::GrantPlayFromExile { .. });
-            if state.steps[at..].iter().any(later) {
+            let rest = ["rest", "other"].iter().any(|w| contains_word_ci(what, w));
+            if !rest && state.steps[at..].iter().any(later) {
                 return false;
             }
             let to = match there.to {

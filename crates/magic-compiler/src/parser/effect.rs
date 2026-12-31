@@ -5,6 +5,7 @@ mod cast;
 mod copied;
 mod distribute;
 mod exchange;
+mod for_a_while;
 mod milled;
 mod own_cards;
 mod until;
@@ -549,8 +550,41 @@ impl<'a> ParserState<'a> {
         self.prev_sentence_step_start = self.prev_sentence_step_start.min(self.steps.len());
     }
 
+    /// Whether that can be more than one.
+    fn several(&self, of: &Selector) -> bool {
+        match of {
+            Selector::All { .. } => true,
+            Selector::Target { index } => {
+                let target = self.targets.get(usize::from(*index));
+                target.is_some_and(|t| t.max > 1)
+            }
+            Selector::Binding { name } => {
+                let named = |s: &&EffectStep| s.bind_as.as_ref() == Some(name);
+                let step = self.steps.iter().rev().find(named);
+                step.is_some_and(|s| s.subject != *of && self.several(&s.subject))
+            }
+            _ => false,
+        }
+    }
+
+    /// "Each of those creatures deals damage equal to its power": to its own, not to all of theirs.
+    fn each_its_own(&self, step: &mut EffectStep) {
+        if let EffectOp::Damage {
+            source: Some(source),
+            ..
+        } = &step.op
+            && let Some(them) = selector_ref(source)
+            && self.several(source)
+            && let Some(amount) = &step.amount
+            && let Some(own) = instead_of(&**amount, &them, &Ref::Affected)
+        {
+            step.amount = Some(Box::new(own));
+        }
+    }
+
     fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
         self.look_again(&mut step);
+        self.each_its_own(&mut step);
         if matches!(
             step.op,
             EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
@@ -738,6 +772,10 @@ impl<'a> ParserState<'a> {
 impl ParserScope for ParserState<'_> {
     fn in_trigger_context(&self) -> bool {
         self.context == AbilityContext::Triggered || self.trigger.is_some()
+    }
+
+    fn event_has_player(&self) -> bool {
+        self.trigger.is_some_and(is_about_a_player)
     }
 
     fn has_prior_step(&self) -> bool {
@@ -5865,6 +5903,15 @@ fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition 
         Selector::AttachedTo => Ref::AttachedTo,
         _ => return cond,
     };
+    let named = Ref::Binding { name: name.into() };
+    instead_of(&cond, &named, &of).unwrap_or(cond)
+}
+
+/// The same with one thing in place of another everywhere.
+fn instead_of<T>(all: &T, old: &Ref, new: &Ref) -> Option<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
     fn put(v: &mut serde_json::Value, old: &serde_json::Value, new: &serde_json::Value) {
         match v {
             v if v == old => *v = new.clone(),
@@ -5873,17 +5920,10 @@ fn about_the_same(cond: Condition, name: &str, subject: &Selector) -> Condition 
             _ => {}
         }
     }
-    let named = Ref::Binding { name: name.into() };
-    let as_json = (
-        serde_json::to_value(&cond),
-        serde_json::to_value(named),
-        serde_json::to_value(of),
-    );
-    let (Ok(mut new), Ok(old), Ok(of)) = as_json else {
-        return cond;
-    };
-    put(&mut new, &old, &of);
-    serde_json::from_value(new).unwrap_or(cond)
+    let mut out = serde_json::to_value(all).ok()?;
+    let old = serde_json::to_value(old).ok()?;
+    put(&mut out, &old, &serde_json::to_value(new).ok()?);
+    serde_json::from_value(out).ok()
 }
 
 /// What a creature has while everybody has to block it.
@@ -14193,6 +14233,11 @@ fn parse_damage_or_object_predicate(
         }
         state.rollback(mark, ctx);
     }
+    if let Some(what) = strip_prefix_word_ci(t, "they each deal") {
+        let what = what.replace("equal to their power", "equal to its power");
+        let each = format!("each of them deals {what}");
+        return parse_damage_or_object_predicate(&each, span, ctx, state);
+    }
     if let Some(deals_pos) = find_word_ci(t, " deals ") {
         let src_raw = t[..deals_pos].trim();
         let after_deals = t[deals_pos + " deals ".len()..].trim();
@@ -19806,7 +19851,13 @@ fn parse_delayed_trigger_sentence(
         );
         return_target_and_sacrificed_at_upkeep = true;
     } else {
-        let ok = parse_clauses_into(eff_text, eff_offset, ctx, &mut sub_state);
+        let all = split_sentences(eff_text, eff_offset);
+        let ok = if all.len() > 1 {
+            parse_sentences_into(&all, ctx, &mut sub_state);
+            sub_state.unparsed.is_empty()
+        } else {
+            parse_clauses_into(eff_text, eff_offset, ctx, &mut sub_state)
+        };
         state.clause_split_budget = sub_state.clause_split_budget;
         if !ok || sub_state.steps.is_empty() {
             return false;
@@ -26054,6 +26105,8 @@ fn parse_sentences_into(
     let sentences = said.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
+    let together = for_a_while::kept_together(sentences);
+    let sentences = together.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {

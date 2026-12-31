@@ -153,6 +153,19 @@ fn a_target_chosen_once_its_there() {
 }
 
 #[test]
+fn what_may_be_cast_later_stays_in_exile() {
+    let text = "Exile cards from the top of your library until you exile a nonland card. Until end of turn, you may cast that card without paying its mana cost. Put each other card exiled this way on the bottom of your library in a random order.";
+    let mut t = cast(text, &["t_life", "t_land", "t_land"], vec![]);
+    let library = there(&t, Zone::Library);
+    t.settle();
+    assert_eq!(there(&t, Zone::Exile), 1);
+    assert_eq!(there(&t, Zone::Library), library - 1);
+    let state = t.drv.session.state();
+    let life = state.player(ME).unwrap().exile[0];
+    assert_eq!(t.offered(ME, life).len(), 1);
+}
+
+#[test]
 fn as_many_as_were_exiled_before() {
     let text = "Exile all creatures you control, then reveal cards from the top of your library until you reveal that many creature cards. Put all creature cards revealed this way onto the battlefield, then shuffle the rest of the revealed cards into your library.";
     let mut t = cast(text, &["t_elf", "t_bear", "t_land"], vec![]);

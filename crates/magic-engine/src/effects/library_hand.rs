@@ -749,7 +749,9 @@ pub(crate) fn exec_put_left(
     // What went somewhere else is another object by now (CR 400.7).
     left.retain(|&id| {
         let zone = state.object(id).map(|o| o.zone);
-        matches!(zone, Some(Zone::Library | Zone::Exile))
+        // "You may cast that card this turn. Put the rest ...": that one stays where it is.
+        let kept = state.rare(id).is_some_and(|r| !r.playable.is_empty());
+        matches!(zone, Some(Zone::Library | Zone::Exile)) && !kept
     });
     let whose = left.first().and_then(|&id| state.object(id));
     let whose = whose.map_or(vm_controller(state), |o| o.owner);
