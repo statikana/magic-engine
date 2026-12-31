@@ -684,19 +684,23 @@ fn may_play(
         return;
     }
     let (expires_turn, until) = crate::state::PlayableUntil::of(how_long, state.turn_number());
+    let turn_now = state.turn_number();
     if let Some(r) = state.rare_or_default(id) {
-        r.playable_from_exile_by = Some(PlayableFromExileState {
-            player,
-            expires_turn,
-            until,
-            one_of: None,
-            cast_with_mana_cost: cost,
-            spells_only: false,
-            for_life: false,
-            after_turn: None,
-            any_mana,
-            exile_after: false,
-        });
+        r.let_play(
+            PlayableFromExileState {
+                player,
+                expires_turn,
+                until,
+                one_of: None,
+                cast_with_mana_cost: cost,
+                spells_only: false,
+                for_life: false,
+                after_turn: None,
+                any_mana,
+                exile_after: false,
+            },
+            turn_now,
+        );
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
 }

@@ -49,8 +49,8 @@ use crate::state::{
     AltCastKind, CastKind, CastOption, CastStep, CastingPromptKind, CastingState,
     CostPaymentPromptState, CostSelectionKind, DirtyMask, EngineError, FaceDownKind, FaceDownSpec,
     GameObject, GameState, GivenAbility, LayerCache, ObjectFlags, PendingCostPaymentPlan,
-    PendingNonManaCostStep, PendingPromptContext, PreCastExileState, PromptOwner, StackChoices,
-    StackEntry, StackEntryKind,
+    PendingNonManaCostStep, PendingPromptContext, PlayableFromExileState, PreCastExileState,
+    PromptOwner, StackChoices, StackEntry, StackEntryKind,
 };
 use crate::targets::{
     EffectiveModalBounds, TargetSourceInfo, build_ability_target_source_info_cached,
@@ -364,6 +364,7 @@ fn reconstruct_cast_option_cached(
         permission_source: None,
         any_mana: false,
         exile_after: false,
+        one_of: None,
     }
 }
 
@@ -1364,7 +1365,7 @@ pub fn begin_cast_spell(
             face_down: rare.and_then(|r| r.face_down.clone()),
             known_to_players: rare.map(|r| r.known_to_players.clone()).unwrap_or_default(),
             exiled_by: rare.and_then(|r| r.exiled_by),
-            playable_from_exile_by: rare.and_then(|r| r.playable_from_exile_by.clone()),
+            playable: rare.map(|r| r.playable.clone()).unwrap_or_default(),
             given: rare.map(|r| r.given.clone()).unwrap_or_default(),
             plotted_by: rare.and_then(|r| r.plotted_by),
             plotted_turn: rare.and_then(|r| r.plotted_turn),
@@ -2754,6 +2755,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
     // CR 117.4: it only resolves once everybody has passed without doing anything in between. Whoever
     // passed before may respond to this.
     state.clear_passed_priority();
+    if let Some(group) = cs.cast_option.as_ref().and_then(|o| o.one_of) {
+        crate::zones::only_that_one(state, group);
+    }
     let cant_be_countered_from_mana = cs.cant_be_countered_from_mana
         || cs
             .payment_plan
@@ -4693,9 +4697,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             rare.kicked_count = 0;
             rare.kicked_tags.clear();
         }
-        if cs.from_zone == Zone::Exile
-            && let Some(ex) = cs.pre_cast_exile
-        {
+        if let Some(ex) = cs.pre_cast_exile {
             if let Some(o) = state.object_mut(cs.object) {
                 if ex.foretold {
                     o.flags.insert(ObjectFlags::FORETOLD);
@@ -4713,7 +4715,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
             if (ex.face_down.is_some()
                 || !ex.known_to_players.is_empty()
                 || ex.exiled_by.is_some()
-                || ex.playable_from_exile_by.is_some()
+                || !ex.playable.is_empty()
                 || !ex.given.is_empty()
                 || ex.plotted_by.is_some()
                 || ex.plotted_turn.is_some())
@@ -4722,7 +4724,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
                 rare.face_down = ex.face_down;
                 rare.known_to_players = ex.known_to_players;
                 rare.exiled_by = ex.exiled_by;
-                rare.playable_from_exile_by = ex.playable_from_exile_by;
+                rare.playable = ex.playable;
                 rare.given = ex.given;
                 rare.plotted_by = ex.plotted_by;
                 rare.plotted_turn = ex.plotted_turn;
@@ -4909,6 +4911,14 @@ pub fn apply_play_land(
     }
     if let Some(p) = state.player_mut(player) {
         p.lands_played_this_turn = p.lands_played_this_turn.saturating_add(1);
+    }
+    let turn = state.turn_number();
+    let mut may = state.rare(object).into_iter().flat_map(|r| &r.playable);
+    let alone = |p: &&PlayableFromExileState| p.lets(player, turn) && p.one_of.is_none();
+    if !may.clone().any(|p| alone(&p))
+        && let Some(group) = may.find(|p| p.lets(player, turn)).and_then(|p| p.one_of)
+    {
+        crate::zones::only_that_one(state, group);
     }
     let is_transform = state
         .object(object)
@@ -10981,6 +10991,7 @@ mod tests {
                 permission_source: None,
                 any_mana: false,
                 exile_after: false,
+                one_of: None,
             });
             state.set_casting(Some(CastingState {
                 given_ability: None,

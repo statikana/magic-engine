@@ -7923,6 +7923,7 @@ mod tests {
             permission_source: None,
             any_mana: false,
             exile_after: false,
+            one_of: None,
         }
     }
 

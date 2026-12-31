@@ -245,3 +245,23 @@ fn what_it_was_on_then() {
     t.main(2);
     assert!(t.on_table(ME, "t_bear").is_none());
 }
+
+/// Welcome to . . .: one that isn't mine is a wall for as long as I have this.
+#[test]
+fn a_wall_for_each_opponent() {
+    let text = "When Test Wall enters, for each opponent, up to one target noncreature artifact they control becomes a 0/4 Wall artifact creature with defender for as long as you control Test Wall.";
+    let it = card("t_wall", "Test Wall", "{0}", "Enchantment", text);
+    let rock = card("t_rock", "Test Rock", "{0}", "Artifact", "");
+    let mut t = Table::new(&[it, rock, bear()], &[&["t_wall", "t_bear"], &["t_rock"]]);
+    t.main(2);
+    t.play(THEM, "t_rock", vec![]);
+    t.main(3);
+    let rock = t.on_table(THEM, "t_rock").unwrap();
+    t.play(ME, "t_wall", vec![]);
+    let target = object(rock);
+    t.drv
+        .step(ME, magic_engine::Action::SelectTarget { target })
+        .unwrap();
+    t.finish();
+    assert_eq!(t.size(rock), (0, 4));
+}

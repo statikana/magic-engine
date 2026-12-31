@@ -866,12 +866,8 @@ impl MatchSession {
                         rare.map(|r| r.goaded_by.clone()).unwrap_or_default(),
                         rare.and_then(|r| r.class_level),
                         rare.map(|r| r.unlocked_faces.clone()).unwrap_or_default(),
-                        rare.and_then(|r| {
-                            r.playable_from_exile_by
-                                .as_ref()
-                                .and_then(|p| p.expires_turn)
-                        }),
-                        rare.and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                        rare.and_then(|r| r.playable.first().and_then(|p| p.expires_turn)),
+                        rare.and_then(|r| r.playable.first().map(|p| p.player)),
                         rare.and_then(|r| r.plotted_turn),
                         rare.and_then(|r| r.entered_with_x),
                         rare.and_then(|r| r.chosen_color),

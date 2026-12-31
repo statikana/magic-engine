@@ -316,3 +316,55 @@ fn cast_from_the_graveyard_this_turn() {
     assert_eq!(t.count(ME, "t_zombie"), 1);
     let _ = face(THEM);
 }
+
+/// Court of Locthwain: the card it exiled can be cast for its price from now on, and one of all it
+/// exiled for nothing this turn. One way doesn't take the other away.
+#[test]
+fn two_ways_to_cast_what_was_exiled() {
+    let it = free(
+        "t_it",
+        "Artifact",
+        "{0}: Exile the top card of your library. You may play that card for as long as it remains exiled.\n\
+         {T}: Until end of turn, you may cast a spell from among cards exiled with Test t_it without paying its mana cost.",
+    );
+    let dear = costs("t_dear", "{1}", "Sorcery", "You gain 3 life.");
+    let mut t = Table::new(
+        &[it, dear, mana()],
+        &[&["t_it", "t_mana", "t_dear"], &["t_dear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    let exiled = |t: &Table| -> Vec<ObjectId> {
+        let state = t.drv.session.state();
+        let all = state.player(ME).unwrap().exile.iter().copied();
+        all.filter(|&o| state.object(o).unwrap().card_def == t.def("t_dear"))
+            .collect()
+    };
+    for _ in 0..30 {
+        if exiled(&t).len() >= 2 {
+            break;
+        }
+        let first = t.offered(ME, it)[0].clone();
+        t.drv.step(ME, first).unwrap();
+        t.finish();
+    }
+    let [one, other] = exiled(&t)[..] else {
+        unreachable!()
+    };
+    assert!(t.offered(ME, one).is_empty(), "there's no mana");
+    let tap = t.offered(ME, it).pop().unwrap();
+    t.drv.step(ME, tap).unwrap();
+    t.finish();
+    assert_eq!(t.offered(ME, other).len(), 1);
+    begin(&mut t, one);
+    t.finish();
+    assert_eq!(t.life(ME), 23);
+    assert!(t.offered(ME, other).is_empty(), "only one for nothing");
+    t.mana(ME);
+    assert_eq!(
+        t.offered(ME, other).len(),
+        1,
+        "it's still there to be paid for"
+    );
+}

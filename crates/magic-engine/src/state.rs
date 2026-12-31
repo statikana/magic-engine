@@ -452,7 +452,9 @@ pub struct RareObjectState {
     pub counter_timestamps: SmallVec<[(CounterId, u64); 2]>,
     pub came_under_control_at: Option<u64>,
     pub goaded_by: SmallVec<[PlayerId; 2]>,
-    pub playable_from_exile_by: Option<PlayableFromExileState>,
+    /// Who may play it from exile or a graveyard, and how: also two ways at once, for mana for as long
+    /// as it's exiled and for nothing this turn.
+    pub playable: Vec<PlayableFromExileState>,
     /// What it was given in this turn (`given.rs`).
     pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     /// The turn it was discarded in, for the card it became.
@@ -492,6 +494,13 @@ pub struct RareObjectState {
 }
 
 impl RareObjectState {
+    /// `turn` is this one: what's over by then goes.
+    pub(crate) fn let_play(&mut self, may: PlayableFromExileState, turn: u32) {
+        self.playable
+            .retain(|p| p.expires_turn.is_none_or(|t| t >= turn) && *p != may);
+        self.playable.push(may);
+    }
+
     #[inline]
     pub fn is_default(&self) -> bool {
         self.unlocked_faces.is_empty()
@@ -527,7 +536,7 @@ impl RareObjectState {
             && self.counter_timestamps.is_empty()
             && self.came_under_control_at.is_none()
             && self.goaded_by.is_empty()
-            && self.playable_from_exile_by.is_none()
+            && self.playable.is_empty()
             && self.given.is_empty()
             && self.discarded_in.is_none()
             && !self.used_loyalty_this_turn
@@ -1436,6 +1445,9 @@ pub struct CastOption {
     pub any_mana: bool,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_after: bool,
+    /// "You may cast one of them": the number they share.
+    #[serde(default)]
+    pub one_of: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1514,7 +1526,7 @@ pub struct PreCastExileState {
     pub face_down: Option<Arc<FaceDownSpec>>,
     pub known_to_players: SmallVec<[PlayerId; 4]>,
     pub exiled_by: Option<ObjectId>,
-    pub playable_from_exile_by: Option<PlayableFromExileState>,
+    pub playable: Vec<PlayableFromExileState>,
     pub given: Vec<(u32, magic_ir::GivenKeyword)>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,

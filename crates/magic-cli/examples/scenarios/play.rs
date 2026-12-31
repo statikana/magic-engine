@@ -289,7 +289,14 @@ fn priority(
             }
             What::Check { expect } => {
                 way.done[i] = true;
-                way.expect(std::slice::from_ref(expect));
+                let mut expect = expect.clone();
+                // XMage's `checkExileCount` doesn't ask whose card it is.
+                if let Expect::Count { zone, who, .. } = &mut expect
+                    && zone == "exile"
+                {
+                    *who = None;
+                }
+                way.expect(&[expect]);
                 return None;
             }
             What::Cast {

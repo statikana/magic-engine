@@ -633,7 +633,7 @@ fn until_end_of_turn_i_may_cast() {
         let exile = state.player(ME).unwrap().exile.iter();
         let can = exile.filter(|id| {
             let r = state.rare(**id);
-            r.is_some_and(|r| r.playable_from_exile_by.is_some())
+            r.is_some_and(|r| !r.playable.is_empty())
         });
         can.count()
     };

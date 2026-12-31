@@ -97,7 +97,7 @@ pub struct Stage {
     pub expect: Vec<Expect>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "is", rename_all = "camelCase")]
 pub enum Expect {
     Life {

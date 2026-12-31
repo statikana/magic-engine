@@ -33,7 +33,7 @@ use crate::mana::{
 };
 use crate::state::{
     AltCastKind, CastOption, GameState, LayerCache, NONE_OBJECT_ID, ObjectFlags,
-    StaticPresenceFlags,
+    PlayableFromExileState, StaticPresenceFlags,
 };
 use crate::targets::{
     build_ability_target_source_info_cached, build_spell_target_source_info_cached,
@@ -453,6 +453,44 @@ fn enumerate_cast_options_with_perms_cached(
     object: ObjectId,
     cache: &LayerCache,
 ) -> (Vec<CastOption>, Option<(bool, bool)>) {
+    let turn = state.turn_number();
+    let may = state.rare(object).map(|r| r.playable.as_slice());
+    let may = may.unwrap_or_default().iter();
+    // One it needn't share first, so that it's taken where both are the same.
+    let (alone, shared): (Vec<_>, Vec<_>) = may
+        .filter(|p| p.lets(player, turn))
+        .partition(|p| p.one_of.is_none());
+    let mut may = alone.into_iter().chain(shared);
+    let (mut out, perms) = options_with(state, player, object, may.next(), cache);
+    if crate::effects::cast_now::allowed(state, player, object).is_none() {
+        for one in may {
+            for mut option in options_with(state, player, object, Some(one), cache).0 {
+                let there = out.iter().any(|o| {
+                    option.option_id = o.option_id;
+                    let one_of = o.one_of;
+                    *o == CastOption {
+                        one_of,
+                        ..option.clone()
+                    }
+                });
+                if !there {
+                    option.option_id = out.len() as u16;
+                    out.push(option);
+                }
+            }
+        }
+    }
+    (out, perms)
+}
+
+/// The ways to cast it if it may be played because of `playable_exile`.
+fn options_with(
+    state: &GameState,
+    player: PlayerId,
+    object: ObjectId,
+    playable_exile: Option<&PlayableFromExileState>,
+    cache: &LayerCache,
+) -> (Vec<CastOption>, Option<(bool, bool)>) {
     let mut out = Vec::new();
     let Some(obj) = state.object(object) else {
         return (out, None);
@@ -479,9 +517,6 @@ fn enumerate_cast_options_with_perms_cached(
         let grant_flash = zp.iter().any(|(_, _, gf, _)| *gf);
         (zp, Some((any_color, grant_flash)))
     };
-    let playable_exile = rare
-        .and_then(|r| r.playable_from_exile_by.as_ref())
-        .filter(|p| p.lets(player, state.turn_number()));
 
     let mut base_zone_allowed = false;
     let mut base_cost_override: Option<ManaCost> = None;
@@ -622,6 +657,7 @@ fn enumerate_cast_options_with_perms_cached(
                 permission_source: base_perm_source,
                 any_mana: false,
                 exile_after: false,
+                one_of: None,
             },
         );
         // Each half has to be what may be cast from there.
@@ -673,6 +709,7 @@ fn enumerate_cast_options_with_perms_cached(
                 permission_source: base_perm_source,
                 any_mana: false,
                 exile_after: false,
+                one_of: None,
             },
         );
     }
@@ -704,6 +741,7 @@ fn enumerate_cast_options_with_perms_cached(
             permission_source: base_perm_source,
             any_mana: false,
             exile_after: false,
+            one_of: None,
         };
         let by_permission = match zone {
             Zone::Hand | Zone::Command => false,
@@ -758,6 +796,7 @@ fn enumerate_cast_options_with_perms_cached(
                             permission_source: base_perm_source,
                             any_mana: false,
                             exile_after: false,
+                            one_of: None,
                         },
                     );
                 }
@@ -784,6 +823,7 @@ fn enumerate_cast_options_with_perms_cached(
                         permission_source: base_perm_source,
                         any_mana: false,
                         exile_after: false,
+                        one_of: None,
                     },
                 );
             }
@@ -810,6 +850,7 @@ fn enumerate_cast_options_with_perms_cached(
                             permission_source: base_perm_source,
                             any_mana: false,
                             exile_after: false,
+                            one_of: None,
                         },
                     );
                 }
@@ -852,6 +893,7 @@ fn enumerate_cast_options_with_perms_cached(
                             permission_source: base_perm_source,
                             any_mana: false,
                             exile_after: false,
+                            one_of: None,
                         },
                     );
                 }
@@ -892,6 +934,7 @@ fn enumerate_cast_options_with_perms_cached(
                     permission_source: None,
                     any_mana: false,
                     exile_after: false,
+                    one_of: None,
                 },
             );
         }
@@ -926,6 +969,7 @@ fn enumerate_cast_options_with_perms_cached(
                 permission_source: None,
                 any_mana: false,
                 exile_after: false,
+                one_of: None,
             },
         );
     }
@@ -992,6 +1036,7 @@ fn enumerate_cast_options_with_perms_cached(
                         permission_source: None,
                         any_mana: false,
                         exile_after: false,
+                        one_of: None,
                     },
                 );
             }
@@ -1017,6 +1062,7 @@ fn enumerate_cast_options_with_perms_cached(
                     permission_source: None,
                     any_mana: false,
                     exile_after: false,
+                    one_of: None,
                 },
             );
         }
@@ -1147,6 +1193,7 @@ fn enumerate_cast_options_with_perms_cached(
                                     permission_source: Some(perm_id),
                                     any_mana: false,
                                     exile_after: false,
+                                    one_of: None,
                                 },
                             );
                         }
@@ -1218,6 +1265,7 @@ fn enumerate_cast_options_with_perms_cached(
             || given.is_some_and(|g| g.any_mana)
             || option.permission_source.is_some() && any_color;
         option.exile_after = given.is_some_and(|g| g.exile_after);
+        option.one_of = given.and_then(|g| g.one_of);
     }
     (out, reused_zone_perms)
 }
@@ -2781,10 +2829,11 @@ pub(crate) fn can_play_land_cached(
     let zone_ok = match from_zone {
         Zone::Hand => obj.owner == player,
         Zone::Exile => {
+            let lets =
+                |p: &PlayableFromExileState| !p.spells_only && p.lets(player, state.turn_number());
             let pe_ok = state
                 .rare(object)
-                .and_then(|r| r.playable_from_exile_by.as_ref())
-                .is_some_and(|pe| !pe.spells_only && pe.lets(player, state.turn_number()));
+                .is_some_and(|r| r.playable.iter().any(lets));
             pe_ok
                 || !matching_zone_play_permissions_cached(
                     state,
@@ -3221,10 +3270,10 @@ fn cards_of_others(
     let any = StaticPresenceFlags::ZONE_PLAY_PERMISSION;
     let any = cache.static_presence.contains(any);
     let mine = |id: &ObjectId| {
-        let given = state
+        let given = |p: &PlayableFromExileState| p.player == player;
+        any || state
             .rare(*id)
-            .and_then(|r| r.playable_from_exile_by.as_ref());
-        any || given.is_some_and(|p| p.player == player)
+            .is_some_and(|r| r.playable.iter().any(given))
             || may_cast_prepared(state, player, *id, cache)
     };
     let others = state.players().iter().filter(|p| p.id != player && !p.lost);

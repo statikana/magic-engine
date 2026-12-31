@@ -4456,13 +4456,13 @@ mod tests {
         assert_eq!(
             state
                 .rare(ex1)
-                .and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                .and_then(|r| r.playable.first().map(|p| p.player)),
             None
         );
         assert_eq!(
             state
                 .rare(ex2)
-                .and_then(|r| r.playable_from_exile_by.as_ref().map(|p| p.player)),
+                .and_then(|r| r.playable.first().map(|p| p.player)),
             Some(PlayerId(0))
         );
 
@@ -6457,7 +6457,7 @@ mod tests {
         let exiled_id = p0.exile[0];
         let pfe = restored
             .rare(exiled_id)
-            .and_then(|r| r.playable_from_exile_by.as_ref())
+            .and_then(|r| r.playable.first())
             .expect("exiled partition should be playable this turn");
         assert_eq!(pfe.player, PlayerId(0));
         assert_eq!(pfe.expires_turn, Some(restored.turn_number()));
@@ -6520,7 +6520,7 @@ mod tests {
         assert!(
             state2
                 .rare(state2.player(PlayerId(0)).unwrap().exile[0])
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_some()
         );
 
@@ -7445,9 +7445,9 @@ mod tests {
         assert!(
             restored
                 .rare(exiled_id)
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_some(),
-            "PartitionSecond staying in Exile must grant playable_from_exile_by"
+            "PartitionSecond staying in Exile must grant playable"
         );
         // top2 moved to library bottom (index 0; same-zone Library->Library preserves ObjectId).
         let p0_lib_after = &restored.player(PlayerId(0)).unwrap().library;
@@ -7458,7 +7458,7 @@ mod tests {
                 .is_some_and(|o| o.card_def == top2_def)
         );
 
-        // Also verify redirect away from Exile (to Graveyard) does NOT grant playable_from_exile_by.
+        // Also verify redirect away from Exile (to Graveyard) does NOT grant playable.
         put_bf(&mut restored, CardDefId(4)); // rep_exile_to_gy
         let lib2 = &restored.player(PlayerId(0)).unwrap().library;
         let b0 = lib2[lib2.len() - 1];
@@ -7527,9 +7527,9 @@ mod tests {
         assert!(
             restored
                 .rare(gy_id)
-                .and_then(|r| r.playable_from_exile_by.as_ref())
+                .and_then(|r| r.playable.first())
                 .is_none(),
-            "card redirected out of Exile must NOT get playable_from_exile_by"
+            "card redirected out of Exile must NOT get playable"
         );
     }
 

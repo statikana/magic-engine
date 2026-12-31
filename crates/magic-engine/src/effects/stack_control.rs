@@ -872,18 +872,22 @@ pub(crate) fn exec_grant_play_from_exile(
         if state.object(id).is_some_and(|o| o.zone == Zone::Exile)
             && let Some(r) = state.rare_or_default(id)
         {
-            r.playable_from_exile_by = Some(PlayableFromExileState {
-                player: actor,
-                expires_turn,
-                until,
-                one_of,
-                cast_with_mana_cost: alt_cost.clone(),
-                spells_only: spec.spells_only,
-                for_life: spec.pay_life_equal_mana_value,
-                after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn).then_some(turn),
-                any_mana: spec.spend_mana_as_any_color,
-                exile_after: false,
-            });
+            r.let_play(
+                PlayableFromExileState {
+                    player: actor,
+                    expires_turn,
+                    until,
+                    one_of,
+                    cast_with_mana_cost: alt_cost.clone(),
+                    spells_only: spec.spells_only,
+                    for_life: spec.pay_life_equal_mana_value,
+                    after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn)
+                        .then_some(turn),
+                    any_mana: spec.spend_mana_as_any_color,
+                    exile_after: false,
+                },
+                turn,
+            );
         }
     }
     state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
@@ -921,7 +925,8 @@ pub(crate) fn exec_grant_graveyard_cast(
         true => PlayFromExileDuration::UntilEndOfYourNextTurn,
         false => PlayFromExileDuration::ThisTurn,
     };
-    let (exp, until) = crate::state::PlayableUntil::of(how_long, state.turn_number());
+    let turn = state.turn_number();
+    let (exp, until) = crate::state::PlayableUntil::of(how_long, turn);
     let alt = spec.and_then(|s| {
         if s.without_paying_mana_cost {
             Some(magic_ir::ManaCost::default())
@@ -933,18 +938,21 @@ pub(crate) fn exec_grant_graveyard_cast(
         if state.object(id).is_some_and(|o| o.zone == Zone::Graveyard)
             && let Some(r) = state.rare_or_default(id)
         {
-            r.playable_from_exile_by = Some(PlayableFromExileState {
-                player: actor,
-                expires_turn: exp,
-                until,
-                one_of: None,
-                cast_with_mana_cost: alt.clone(),
-                spells_only: false,
-                for_life: false,
-                after_turn: None,
-                any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
-                exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),
-            });
+            r.let_play(
+                PlayableFromExileState {
+                    player: actor,
+                    expires_turn: exp,
+                    until,
+                    one_of: None,
+                    cast_with_mana_cost: alt.clone(),
+                    spells_only: false,
+                    for_life: false,
+                    after_turn: None,
+                    any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
+                    exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),
+                },
+                turn,
+            );
         }
     }
     state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
