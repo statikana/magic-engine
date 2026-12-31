@@ -3088,6 +3088,8 @@ fn matches_replacement_def(
                     &def.with,
                     ReplacementWith::ZoneChange { mod_spec }
                         if mod_spec.opponent_discard_to_battlefield.is_some()
+                            || (*to == Zone::Graveyard
+                                && mods.move_opts.as_ref().is_some_and(|o| o.is_discard))
                 )
             {
                 return false;
@@ -5633,13 +5635,19 @@ fn finalize_etb_discard_for_keywords(
     }
 
     for &cid in picked {
-        let raw = crate::zones::move_object_raw(
-            state,
-            cid,
-            Zone::Graveyard,
-            crate::zones::MoveRawOptions::default(),
-            None,
-        )?;
+        // CR 702.35a
+        let card = state.object(cid).and_then(|o| state.db().get(o.card_def));
+        let face = card.and_then(|c| c.faces.first());
+        let mad = |f| crate::legality::find_keyword(f, state.db(), "madness").is_some();
+        let to = match face.is_some_and(mad) {
+            true => Zone::Exile,
+            false => Zone::Graveyard,
+        };
+        let opts = crate::zones::MoveRawOptions {
+            is_discard: true,
+            ..Default::default()
+        };
+        let raw = crate::zones::move_object_raw(state, cid, to, opts, None)?;
         crate::events::emit_zone_change(
             state,
             raw.old_id,

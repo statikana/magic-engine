@@ -927,6 +927,15 @@ pub enum StaticBody {
         filter: Box<ObjectFilter>,
         reduce_generic: u16,
     },
+    /// "Each enchantment card in your hand has miracle. Its miracle cost is equal to its mana cost
+    /// reduced by {4}."
+    GrantHandKeyword {
+        keyword: KeywordId,
+        filter: Box<ObjectFilter>,
+        /// None: its mana cost.
+        cost: Option<ManaCost>,
+        reduce_generic: u16,
+    },
     LandsCantEnterBattlefield,
     DynamicWardMana {
         affected: Affected,

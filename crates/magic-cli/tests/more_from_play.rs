@@ -460,3 +460,60 @@ fn convoke_that_another_card_gives() {
     assert_eq!(t.count(ME, "t_thing"), 1);
     assert!(t.tapped(chief));
 }
+
+/// "A counter" is about each of them, "one or more counters" about all that are put on it at once.
+#[test]
+fn a_trigger_for_each_counter() {
+    for (text, gained) in [
+        (
+            "Whenever a +1/+1 counter is put on this creature, you gain 1 life.",
+            3,
+        ),
+        (
+            "Whenever one or more +1/+1 counters are put on this creature, you gain 1 life.",
+            1,
+        ),
+    ] {
+        let it = creature("t_it", "Test It", "1", text);
+        let more = card(
+            "t_more",
+            "Test More",
+            "{0}",
+            "Sorcery",
+            "Put three +1/+1 counters on target creature.",
+        );
+        let mut t = Table::new(&[bear(), it, more], &[&["t_it", "t_more"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_it", vec![]);
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.play(ME, "t_more", vec![object(it)]);
+        t.finish();
+        assert_eq!(t.life(ME), 20 + gained);
+    }
+}
+
+/// "Instead that player skips that draw and you draw a card."
+#[test]
+fn stolen_draws_are_drawn() {
+    let thief = creature(
+        "t_thief",
+        "Test Thief",
+        "3",
+        "If an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.",
+    );
+    let all = card(
+        "t_all",
+        "Test All",
+        "{0}",
+        "Sorcery",
+        "Each player draws two cards.",
+    );
+    let mut t = Table::new(&[bear(), thief, all], &[&["t_thief", "t_all"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_thief", vec![]);
+    let (mine, theirs) = (t.hand(ME), t.hand(THEM));
+    t.play(ME, "t_all", vec![]);
+    t.finish();
+    assert_eq!(t.hand(ME), mine - 1 + 4);
+    assert_eq!(t.hand(THEM), theirs);
+}

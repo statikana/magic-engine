@@ -654,6 +654,31 @@ pub(crate) fn on_event_with_granted(
     }
 }
 
+/// "Whenever a +1/+1 counter is put on this creature" is about each counter, also when several are put
+/// on it at once.
+fn counter_by_counter(sub: MatchedSubEvent) -> Vec<MatchedSubEvent> {
+    /// Nobody has so many triggers put on the stack one by one.
+    const MOST: u32 = 100;
+    let (from, to) = (sub.prev_counter_count, sub.new_counter_count);
+    if sub.counter_id.is_none() || !(2..=MOST).contains(&from.abs_diff(to)) {
+        return vec![sub];
+    }
+    let one = |n: u32| {
+        let (prev, new) = if from < to {
+            (from + n, from + n + 1)
+        } else {
+            (from - n, from - n - 1)
+        };
+        MatchedSubEvent {
+            prev_counter_count: prev,
+            new_counter_count: new,
+            event_amount: Some(1),
+            ..sub.clone()
+        }
+    };
+    (0..from.abs_diff(to)).map(one).collect()
+}
+
 /// How often this event makes it trigger, with what each time was about (CR 603.2c). Attackers are
 /// declared together, and "whenever a creature you control attacks" is about each of them. "One or
 /// more creatures" is about all of them at once, and knows how many there were.
@@ -664,6 +689,9 @@ fn occurrences(
     ev_kind: &crate::events::AtomicEventKind,
 ) -> SmallVec<[MatchedSubEvent; 4]> {
     let mut all = extract_matching_subevents(state, alt, ev_kind);
+    if !alt.filter.one_or_more && !alt.is_chapter_ability {
+        all = all.into_iter().flat_map(counter_by_counter).collect();
+    }
     all.retain(|s| {
         matches_event_filter_and_detail(state, cand, alt, s, ev_kind)
             && !is_ward_suppressed(state, cand, s, ev_kind)

@@ -390,6 +390,7 @@ pub enum AltCastKind {
     WebSlinging,
     Mayhem,
     Retrace,
+    Suspend,
 }
 
 /// What a keyword let a player pay on top for this spell (CR 702.157, 702.175 and others).
@@ -666,6 +667,7 @@ bitflags! {
         const ACTIVATE_AS_THOUGH_HASTE     = 1 << 6;
         const MAY_LOOK_AT_EXILED_WITH_SELF = 1 << 7;
         const KEYWORDS_IN_GRAVEYARD        = 1 << 8;
+        const KEYWORDS_IN_HAND             = 1 << 9;
     }
 }
 
@@ -681,6 +683,7 @@ pub(crate) fn static_presence_flag_for_body(body: &magic_ir::StaticBody) -> Stat
         }
         magic_ir::StaticBody::AltCastPermission { .. } => StaticPresenceFlags::ALT_CAST_PERMISSION,
         magic_ir::StaticBody::GrantHandForetell { .. } => StaticPresenceFlags::GRANT_HAND_FORETELL,
+        magic_ir::StaticBody::GrantHandKeyword { .. } => StaticPresenceFlags::KEYWORDS_IN_HAND,
         magic_ir::StaticBody::CantActivateAbilities { .. } => {
             StaticPresenceFlags::CANT_ACTIVATE_ABILITIES
         }
@@ -1697,6 +1700,8 @@ pub enum SbaPromptKind {
         commander: ObjectId,
         from_zone: Zone,
     },
+    /// Whether to reveal it for its miracle cost.
+    Miracle { card: ObjectId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1802,6 +1807,14 @@ pub struct PendingCombatDamageState {
     pub chosen_super_trample: Vec<(ObjectId, bool)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoLongerAttacking {
+    pub attacker: ObjectId,
+    /// Who was defending then.
+    pub player: PlayerId,
+    pub target: AttackTarget,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatState {
     pub active: bool,
@@ -1812,8 +1825,8 @@ pub struct CombatState {
     pub bands: Vec<Vec<ObjectId>>,
     pub first_strike_dealt: bool,
     pub combat_damage_dealt: bool,
-    /// What stopped attacking in this combat, and which player it was attacking (CR 508.5).
-    pub no_longer_attacking: Vec<(ObjectId, PlayerId)>,
+    /// What stopped attacking in this combat, and what it was attacking (CR 508.5).
+    pub no_longer_attacking: Vec<NoLongerAttacking>,
     pub attackers_declared: bool,
     /// Which players creatures were declared to attack, themselves and not a planeswalker of theirs
     /// (CR 508.6): a bit for each seat.
@@ -2003,6 +2016,8 @@ pub struct CastNow {
     /// And life equal to its mana value.
     pub for_life: bool,
     pub transformed: bool,
+    /// The keyword that lets it be cast: madness, miracle, suspend.
+    pub cast_for: Option<AltCastKind>,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_afterwards: bool,
     /// Which of the ways to cast it.
@@ -2358,6 +2373,8 @@ pub struct GameStateSnapshot {
     pub pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
     #[serde(default)]
     pub mana_to_choose: Vec<ManaToChoose>,
+    #[serde(default)]
+    pub miracles: Vec<crate::miracle::Miracle>,
     pub stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pub pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     pub triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2440,6 +2457,7 @@ pub struct GameState {
     delayed_triggers: Vec<crate::triggers::DelayedTriggerEntry>,
     pending_reflexive_triggers: Vec<crate::triggers::PendingReflexiveTrigger>,
     mana_to_choose: Vec<ManaToChoose>,
+    miracles: Vec<crate::miracle::Miracle>,
     stack_trigger_meta: Vec<(StackItemId, crate::triggers::StackTriggerMeta)>,
     pending_trigger_order: Option<Box<crate::triggers::PendingTriggerOrder>>,
     triggered_once_this_turn: Vec<crate::triggers::OncePerTurnKey>,
@@ -2519,6 +2537,7 @@ impl Clone for GameState {
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
             mana_to_choose: self.mana_to_choose.clone(),
+            miracles: self.miracles.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -2687,6 +2706,7 @@ impl GameState {
             delayed_triggers: Vec::new(),
             pending_reflexive_triggers: Vec::new(),
             mana_to_choose: Vec::new(),
+            miracles: Vec::new(),
             stack_trigger_meta: Vec::new(),
             pending_trigger_order: None,
             triggered_once_this_turn: Vec::new(),
@@ -3478,6 +3498,14 @@ impl GameState {
         &mut self.mana_to_choose
     }
 
+    pub fn miracles(&self) -> &[crate::miracle::Miracle] {
+        &self.miracles
+    }
+
+    pub(crate) fn miracles_mut(&mut self) -> &mut Vec<crate::miracle::Miracle> {
+        &mut self.miracles
+    }
+
     pub fn pending_reflexive_triggers(&self) -> &[crate::triggers::PendingReflexiveTrigger] {
         &self.pending_reflexive_triggers
     }
@@ -4011,6 +4039,7 @@ impl GameState {
             && self.resolution_vms.is_empty()
             && self.pending_triggers.is_empty()
             && self.pending_reflexive_triggers.is_empty()
+            && self.miracles.is_empty()
             && self.pending_prompt.is_none()
             && self.pending_replacement.is_none()
             && self.pending_replacement_resume.is_none()
@@ -4263,6 +4292,7 @@ impl GameState {
                     SbaPromptKind::CommanderReturn { commander, .. } => {
                         push_oid(&mut keep, *commander);
                     }
+                    SbaPromptKind::Miracle { card } => push_oid(&mut keep, *card),
                 },
                 PromptOwner::Turn(tp) => match tp {
                     TurnPromptKind::CleanupDiscard { picked, .. } => {
@@ -4709,6 +4739,7 @@ impl GameState {
             delayed_triggers: self.delayed_triggers.clone(),
             pending_reflexive_triggers: self.pending_reflexive_triggers.clone(),
             mana_to_choose: self.mana_to_choose.clone(),
+            miracles: self.miracles.clone(),
             stack_trigger_meta: self.stack_trigger_meta.clone(),
             pending_trigger_order: self.pending_trigger_order.clone(),
             triggered_once_this_turn: self.triggered_once_this_turn.clone(),
@@ -4785,6 +4816,7 @@ impl GameState {
             delayed_triggers: snap.delayed_triggers,
             pending_reflexive_triggers: snap.pending_reflexive_triggers,
             mana_to_choose: snap.mana_to_choose,
+            miracles: snap.miracles,
             stack_trigger_meta: snap.stack_trigger_meta,
             pending_trigger_order: snap.pending_trigger_order,
             triggered_once_this_turn: snap.triggered_once_this_turn,
@@ -5345,8 +5377,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 2970,
-            "GameState size {} exceeded 2970 B",
+            std::mem::size_of::<GameState>() <= 3000,
+            "GameState size {} exceeded 3000 B",
             std::mem::size_of::<GameState>()
         );
 
@@ -5632,7 +5664,11 @@ mod tests {
             bands: Vec::new(),
             first_strike_dealt: true,
             combat_damage_dealt: false,
-            no_longer_attacking: vec![(obj_id, PlayerId(1))],
+            no_longer_attacking: vec![NoLongerAttacking {
+                attacker: obj_id,
+                player: PlayerId(1),
+                target: AttackTarget::Player { id: PlayerId(1) },
+            }],
             attackers_declared: true,
             attacked_players: 1 << 1,
             declared_blockers_players: vec![PlayerId(1)],

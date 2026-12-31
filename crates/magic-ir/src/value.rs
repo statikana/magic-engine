@@ -488,6 +488,9 @@ pub enum NamedAltCostKind {
     Freerunning,
     WebSlinging,
     Mayhem,
+    Madness,
+    Miracle,
+    Suspend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

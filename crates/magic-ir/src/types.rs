@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 /// Schema version for `magic-ir` v2 binary and JSON interchange artifacts.
-pub const IR_V2_VERSION: u32 = 23;
+pub const IR_V2_VERSION: u32 = 24;
 
 /// Dense identifier for a compiled [`crate::CardDef`] inside a [`crate::CardDatabase`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -387,6 +387,32 @@ pub struct ManaCost {
     /// Preserved raw notation when non-empty (e.g., for display or unrecognized symbols).
     #[serde(default)]
     pub raw: String,
+}
+
+/// From what's paid, not from the text it was read from.
+impl std::fmt::Display for ManaCost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.x_count == 0 && self.generic == 0 && self.pips.is_empty() {
+            return f.write_str("{0}");
+        }
+        f.write_str(&"{X}".repeat(usize::from(self.x_count)))?;
+        if self.generic > 0 {
+            write!(f, "{{{}}}", self.generic)?;
+        }
+        self.pips.iter().try_for_each(|p| f.write_str(&symbol(p)))
+    }
+}
+
+fn symbol(p: &ManaPip) -> String {
+    match p {
+        ManaPip::Colored { color } => format!("{{{color:?}}}"),
+        ManaPip::Snow => "{S}".into(),
+        ManaPip::Hybrid { a, b } => format!("{{{a:?}/{b:?}}}"),
+        ManaPip::TwoBrid { color } => format!("{{2/{color:?}}}"),
+        ManaPip::Phyrexian { color } => format!("{{{color:?}/P}}"),
+        ManaPip::HybridPhyrexian { a, b } => format!("{{{a:?}/{b:?}/P}}"),
+        ManaPip::ColorlessHybrid { color } => format!("{{C/{color:?}}}"),
+    }
 }
 
 impl ManaCost {

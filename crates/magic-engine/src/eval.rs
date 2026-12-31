@@ -4,7 +4,7 @@ use std::sync::Arc;
 use magic_ir::{
     AbilityDef, Affected, Amount, CREATURE_TYPES, CardDatabase, CardLayout, CardTypeMask,
     ColorMask, CompareOp, Condition, CounterId, CounterTarget, Duration, GamePhase, KeywordId,
-    Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, NamedAltCostKind, ObjectFilter,
+    Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, ObjectFilter,
     OpponentComparisonMetric, OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerRef,
     PrintedPt, Ref, RelativeControl, RoundMode, RuleMod, SpellsCastWho, SpellsLastTurnMode,
     StatKind, StaticBody, SubtypeId, SupertypeMask, Zone, ZoneMask, ZoneScopeWhose,
@@ -838,7 +838,7 @@ fn defending_player_for(
     let combat = state.combat();
     let Some(entry) = combat.attackers.iter().find(|a| a.attacker == attacker) else {
         let gone = &mut combat.no_longer_attacking.iter().rev();
-        return gone.find(|(a, _)| *a == attacker).map(|(_, p)| *p);
+        return gone.find(|g| g.attacker == attacker).map(|g| g.player);
     };
     let controller = |id| effective_controller_for_object(state, id, ctx);
     match entry.target {
@@ -3951,7 +3951,10 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             .is_some_and(|s| s.choices.gift_promised),
         Condition::IsRenowned => source_has_flag(state, &child_ctx, ObjectFlags::RENOWNED),
         Condition::SelfPrepared => source_has_flag(state, &child_ctx, ObjectFlags::PREPARED),
-        Condition::IsSuspended => source_has_flag(state, &child_ctx, ObjectFlags::IS_SUSPENDED),
+        Condition::IsSuspended => {
+            let card = child_ctx.source;
+            card.is_some_and(|card| crate::suspend::is_suspended(state, card))
+        }
         Condition::IsHarnessed => source_has_flag(state, &child_ctx, ObjectFlags::HARNESSED),
         Condition::IsImpending => child_ctx.source.is_some_and(|id| {
             child_ctx.board.record_read(DirtyMask::COUNTERS);
@@ -4773,7 +4776,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx.board.record_read(DirtyMask::COMBAT);
             child_ctx.source.is_some_and(|src| {
                 let gone = &state.combat().no_longer_attacking;
-                gone.iter().any(|(a, _)| *a == src)
+                gone.iter().any(|g| g.attacker == src)
                     || state.combat().attackers.iter().any(|a| a.attacker == src)
             })
         }
@@ -5290,14 +5293,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             child_ctx
                 .board
                 .record_read(DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY);
-            let paid = match kind {
-                NamedAltCostKind::Surge => AltCastKind::Surge,
-                NamedAltCostKind::Spectacle => AltCastKind::Spectacle,
-                NamedAltCostKind::Prowl => AltCastKind::Prowl,
-                NamedAltCostKind::Freerunning => AltCastKind::Freerunning,
-                NamedAltCostKind::WebSlinging => AltCastKind::WebSlinging,
-                NamedAltCostKind::Mayhem => AltCastKind::Mayhem,
-            };
+            let paid = crate::prices::named(*kind);
             // The item on the stack is the spell, or an ability of what it became.
             let spell = child_ctx.stack_item.map(|s| s.choices.alt_cast_kind);
             let source = child_ctx.source.and_then(|id| state.rare(id));

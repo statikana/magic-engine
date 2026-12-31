@@ -33,12 +33,15 @@ pub struct Payment {
     pub taps_for_mana: bool,
     /// For turning something face up or plotting it: some mana may only be spent on such things.
     pub special_action: bool,
+    /// "X can't be 0."
+    pub least_x: u32,
 }
 
 /// What the player is being asked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Question {
     X {
+        min: i32,
         max: i32,
     },
     /// Which of a cost's branches; these are the ones that can be paid.
@@ -61,9 +64,9 @@ pub enum Question {
 impl Question {
     pub(crate) fn request(&self, prompt_id: u32) -> ChoiceRequest {
         match self {
-            Self::X { max } => ChoiceRequest::ChooseNumber {
+            Self::X { min, max } => ChoiceRequest::ChooseNumber {
                 prompt_id,
-                min: 0,
+                min: *min,
                 max: *max,
             },
             Self::Branch { options, .. } => ChoiceRequest::ChooseMode {
@@ -95,14 +98,16 @@ impl Question {
 
     pub(crate) fn answered_by(&self, said: &ChoiceAnswer) -> bool {
         match (self, said) {
-            (Self::X { max }, ChoiceAnswer::PickNumber { value }) => (0..=*max).contains(value),
+            (Self::X { min, max }, ChoiceAnswer::PickNumber { value }) => {
+                (*min..=*max).contains(value)
+            }
             _ => self.answers().contains(said),
         }
     }
 
     pub(crate) fn answers(&self) -> Vec<ChoiceAnswer> {
         match self {
-            Self::X { max } => crate::ask::numbers(0, *max),
+            Self::X { min, max } => crate::ask::numbers(*min, *max),
             Self::Branch { options, .. } => (0..options.len() as u16)
                 .map(|index| ChoiceAnswer::PickMode { index })
                 .collect(),
@@ -129,6 +134,7 @@ pub enum After {
     },
     TurnFaceUp,
     Plot,
+    Suspend,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +182,7 @@ impl Payment {
             chosen: Vec::new(),
             taps_for_mana: true,
             special_action: false,
+            least_x: 0,
         }
     }
 
@@ -196,6 +203,10 @@ impl Payment {
         ctx
     }
 
+    pub(crate) fn can_be_paid(&self, state: &GameState) -> bool {
+        self.can_pay(state, &self.costs, self.x.unwrap_or(0))
+    }
+
     fn can_pay(&self, state: &GameState, costs: &[CostDef], x: u32) -> bool {
         let ctx = self.spending(state);
         crate::effects::vm::can_pay_cost_list_with(state, self.source, costs, x, &ctx)
@@ -210,8 +221,8 @@ impl Payment {
     ) -> Result<Option<Question>, EngineError> {
         let wrong = || EngineError::IllegalAction("that doesn't answer what was asked".into());
         match (&mut question, said) {
-            (Question::X { max }, ChoiceAnswer::PickNumber { value })
-                if (0..=*max).contains(&value) =>
+            (Question::X { min, max }, ChoiceAnswer::PickNumber { value })
+                if (*min..=*max).contains(&value) =>
             {
                 self.x = Some(value as u32);
             }
@@ -328,7 +339,8 @@ impl Payment {
                 false => 0,
             };
             if max > 0 {
-                return Ok(Some(Question::X { max }));
+                let min = self.least_x as i32;
+                return Ok(Some(Question::X { min, max }));
             }
             self.x = Some(0);
         }

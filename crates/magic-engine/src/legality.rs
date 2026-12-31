@@ -330,6 +330,20 @@ fn matching_zone_play_permissions_cached(
     for_land: bool,
     cache: &LayerCache,
 ) -> Vec<(ObjectId, bool, bool, Vec<CostDef>)> {
+    zone_permissions(state, state, player, object, from_zone, for_land, cache)
+}
+
+/// The same for one half of the card, which `half` has it as: "you may cast instant and sorcery
+/// spells from the top of your library" is about the spell (CR 601.3e).
+fn zone_permissions(
+    state: &GameState,
+    half: &GameState,
+    player: PlayerId,
+    object: ObjectId,
+    from_zone: Zone,
+    for_land: bool,
+    cache: &LayerCache,
+) -> Vec<(ObjectId, bool, bool, Vec<CostDef>)> {
     let mut out = Vec::new();
     let Some(obj) = state.object(object) else {
         return out;
@@ -429,7 +443,7 @@ fn matching_zone_play_permissions_cached(
                     continue;
                 }
                 if let Some(sf) = spell_filter.as_deref()
-                    && !matches_object_filter(state, object, sf, &perm_ctx)
+                    && !matches_object_filter(half, object, sf, &perm_ctx)
                 {
                     continue;
                 }
@@ -590,12 +604,16 @@ fn enumerate_cast_options_with_perms_cached(
     }
 
     // 1. Primary / secondary / aftermath / fuse options from castable_faces
+    let from_others = cache
+        .static_presence
+        .contains(StaticPresenceFlags::ZONE_PLAY_PERMISSION);
     for fopt in &face_opts {
         let is_aftermath_gy = fopt.is_aftermath && zone == Zone::Graveyard && obj.owner == player;
-        if !base_zone_allowed && !is_aftermath_gy {
+        let half = matches!(card.layout, CardLayout::Adventure | CardLayout::Omen);
+        let half = half && !matches!(zone, Zone::Hand | Zone::Command) && from_others;
+        if !base_zone_allowed && !is_aftermath_gy && !half {
             continue;
         }
-        // In Exile with on_an_adventure, only face 0 is castable (castable_faces already filters).
         let alt_kind = if zone == Zone::Command && fopt.face_index == 0 {
             AltCastKind::CommandZoneCast
         } else if fopt.is_fuse {
@@ -616,6 +634,13 @@ fn enumerate_cast_options_with_perms_cached(
             AltCastKind::Normal
         };
 
+        let other_zone = !matches!(zone, Zone::Hand | Zone::Command);
+        let by_permission = other_zone && now.is_none() && playable_exile.is_none();
+        // CR 715.3d: what's on an adventure is cast as the creature.
+        let back = rare.is_some_and(|r| r.on_an_adventure) && obj.owner == player;
+        if by_permission && back && fopt.is_adventure && zone_perms.is_empty() {
+            continue;
+        }
         push_opt(
             &mut out,
             CastOption {
@@ -638,6 +663,26 @@ fn enumerate_cast_options_with_perms_cached(
                 permission_source: base_perm_source,
             },
         );
+        // Each half has to be what may be cast from there.
+        let halves = matches!(card.layout, CardLayout::Adventure | CardLayout::Omen);
+        let allowed = back && !fopt.is_adventure || fopt.is_aftermath;
+        if by_permission && halves && !allowed && !may_cast_prepared(state, player, object, cache) {
+            let Some(option) = out.pop() else {
+                continue;
+            };
+            let half = crate::casting::as_the_spell(state, player, object, &option);
+            let half = half.as_ref().unwrap_or(state);
+            let may = zone_permissions(state, half, player, object, zone, false, cache);
+            if let Some((source, _, _, extra)) = may.into_iter().next() {
+                let extra_costs = extra;
+                let permission_source = Some(source);
+                out.push(CastOption {
+                    extra_costs,
+                    permission_source,
+                    ..option
+                });
+            }
+        }
     }
 
     // 2. Prototype (face 0)
@@ -994,6 +1039,15 @@ fn enumerate_cast_options_with_perms_cached(
                     permission_source: None,
                 },
             );
+        }
+    }
+
+    // "You may cast it for its madness cost": that's one of the names a price goes by.
+    if let Some(kind) = now.and_then(|now| now.cast_for) {
+        for option in &mut out {
+            if option.alt_kind == AltCastKind::Normal {
+                option.alt_kind = kind;
+            }
         }
     }
 
@@ -1752,6 +1806,9 @@ fn can_cast_spell_option_with_bound(
     let face = card.faces.get(usize::from(opt.face_idx))?;
     let face: &FaceDef = if obj.is_face_down() { &NO_TEXT } else { face };
 
+    if crate::suspend::split_second(state, cache) {
+        return None;
+    }
     let ep = cache.player(player);
 
     // Player rule-mod cast restrictions
@@ -2450,6 +2507,10 @@ pub(crate) fn can_activate_ability_cached<'a>(
         magic_ir::ActivatorWho::Any => {}
     }
 
+    if !act.is_mana && act.timing != Timing::Mana && crate::suspend::split_second(state, cache) {
+        return None;
+    }
+
     if cache
         .player(player)
         .is_some_and(|ep| ep.activate_only_during_own_turn)
@@ -2913,6 +2974,19 @@ pub(crate) fn legal_special_actions_cached(
                         face_index: fi_u8,
                     });
                 }
+            }
+        }
+    }
+
+    for &card in &p.hand {
+        if let Some(price) = crate::suspend::price(state, cache, player, card) {
+            let x = crate::suspend::least_x(state, card);
+            let price = crate::suspend::with_least_x(price, x);
+            let mut payment = crate::payment::Payment::new(player, card, price, Some(x));
+            payment.special_action = true;
+            if payment.can_be_paid(state) {
+                let (object, x_value) = (card, 0);
+                out.push(SpecialActionKind::Suspend { object, x_value });
             }
         }
     }

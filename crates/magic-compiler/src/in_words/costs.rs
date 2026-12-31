@@ -1,30 +1,12 @@
 //! What is paid, and what costs more or less.
 
-use magic_ir::{Amount, CostDef, CostDelta, CostDeltaMode, CostObjectTarget, ManaCost, ManaPip};
+use magic_ir::{Amount, CostDef, CostDelta, CostDeltaMode, CostObjectTarget, ManaCost};
 
 use super::things::{a, list, zone};
 use super::{GIVER, Words, raw, rest_of};
 
-fn symbol(p: &ManaPip) -> String {
-    match p {
-        ManaPip::Colored { color } => format!("{{{color:?}}}"),
-        ManaPip::Snow => "{S}".into(),
-        ManaPip::Hybrid { a, b } => format!("{{{a:?}/{b:?}}}"),
-        ManaPip::TwoBrid { color } => format!("{{2/{color:?}}}"),
-        ManaPip::Phyrexian { color } => format!("{{{color:?}/P}}"),
-        ManaPip::HybridPhyrexian { a, b } => format!("{{{a:?}/{b:?}/P}}"),
-        ManaPip::ColorlessHybrid { color } => format!("{{C/{color:?}}}"),
-    }
-}
-
-/// From what's paid, not from the text it was read from.
 pub(super) fn mana(c: &ManaCost) -> String {
-    let mut out = "{X}".repeat(usize::from(c.x_count));
-    if c.generic > 0 {
-        out += &format!("{{{}}}", c.generic);
-    }
-    out.extend(c.pips.iter().map(symbol));
-    if out.is_empty() { "{0}".into() } else { out }
+    c.to_string()
 }
 
 impl Words<'_> {

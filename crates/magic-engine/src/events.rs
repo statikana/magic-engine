@@ -405,6 +405,10 @@ pub enum AtomicEventKind {
         player: PlayerId,
         object: ObjectId,
     },
+    Suspend {
+        player: PlayerId,
+        object: ObjectId,
+    },
 }
 
 /// A spell that was cast: enough to say what it was when somebody asks (`picture::of_cast`).
@@ -788,7 +792,8 @@ pub fn dirty_mask_for_event(kind: &AtomicEventKind) -> DirtyMask {
         | AtomicEventKind::SagaChapterResolved { .. }
         | AtomicEventKind::GiftGiven { .. }
         | AtomicEventKind::Foretell { .. }
-        | AtomicEventKind::Plot { .. } => DirtyMask::empty(),
+        | AtomicEventKind::Plot { .. }
+        | AtomicEventKind::Suspend { .. } => DirtyMask::empty(),
     }
 }
 
@@ -1036,6 +1041,7 @@ pub(crate) fn event_count_tag(kind: &AtomicEventKind) -> (u16, PlayerId) {
         AtomicEventKind::GiftGiven { player, .. } => (80, *player),
         AtomicEventKind::Foretell { player, .. } => (81, *player),
         AtomicEventKind::Plot { player, .. } => (82, *player),
+        AtomicEventKind::Suspend { player, .. } => (83, *player),
     }
 }
 
@@ -1186,8 +1192,8 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
         }
         AtomicEventKind::DrawCard {
             player,
+            object,
             in_own_draw_step_ordinal,
-            ..
         } => {
             let th = state.turn_history_mut();
             TurnEventHistory::add_u16(&mut th.cards_drawn_this_turn, *player, 1);
@@ -1199,6 +1205,12 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
                 if in_own_draw_step_ordinal.is_some() {
                     p.draw_step_draws_this_turn = p.draw_step_draws_this_turn.saturating_add(1);
                 }
+            }
+            if state
+                .player(*player)
+                .is_some_and(|p| p.cards_drawn_this_turn == 1)
+            {
+                crate::miracle::drawn(state, *player, *object);
             }
         }
         AtomicEventKind::Cast {

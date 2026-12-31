@@ -169,7 +169,13 @@ pub(crate) fn stops_attacking(state: &mut GameState, id: ObjectId) {
     let player = attack_target_defender(state, target);
     let combat = state.combat_mut();
     combat.attackers.retain(|a| a.attacker != id);
-    combat.no_longer_attacking.push((id, player));
+    combat
+        .no_longer_attacking
+        .push(crate::state::NoLongerAttacking {
+            attacker: id,
+            player,
+            target,
+        });
 }
 
 pub fn remove_from_combat(state: &mut GameState, id: ObjectId) {
@@ -3617,7 +3623,7 @@ fn current_controller_with_cache(state: &GameState, cache: &LayerCache, id: Obje
 }
 
 #[inline]
-fn attack_target_to_ref(t: AttackTarget) -> TargetRef {
+pub(crate) fn attack_target_to_ref(t: AttackTarget) -> TargetRef {
     match t {
         AttackTarget::Player { id } => TargetRef::Player { id },
         AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => TargetRef::Object { id },
@@ -3659,6 +3665,11 @@ fn attack_target_defender_with_cache(
             protector(state, id, current_controller_with_cache(state, cache, id))
         }
     }
+}
+
+/// The players and permanents that this player's creatures could attack.
+pub(crate) fn could_be_attacked(state: &GameState, player: PlayerId) -> Vec<AttackTarget> {
+    valid_attack_targets_with_cache(state, state.evaluate_board(), player).to_vec()
 }
 
 fn valid_attack_targets_with_cache(

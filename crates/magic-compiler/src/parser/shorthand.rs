@@ -5,11 +5,12 @@
 //! the engine nor a sentence here covers is in [`NOT_PLAYED`], and then the card says so.
 
 use magic_ir::{
-    AbilityDef, Amount, CardTypeMask, Compare, CompareOp, Condition, CostDef, CostObjectTarget,
-    CountersFor, EffectOp, EffectStep, EtbChoiceSpec, EventDetail, ExileUntilHitAction,
-    ExileUntilRest, ExileUntilSpec, FilterFlags, KeywordDef, KeywordId, ObjectFilter, OptionalMode,
-    OptionalSpec, PerOpponentAttackMode, PlayerRef, Ref, ReplacementWith, Selector, Span, StatKind,
-    StaticBody, StepGate, TriggerSubject, TriggeredAbility,
+    AbilityDef, Amount, CardTypeMask, CastFreeSpec, Compare, CompareOp, Condition, CostDef,
+    CostObjectTarget, CountersFor, EffectOp, EffectStep, EtbChoiceSpec, EventDetail, EventKind,
+    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, KeywordDef, KeywordId,
+    NamedAltCostKind, ObjectFilter, OptionalMode, OptionalSpec, PerOpponentAttackMode, PlayerRef,
+    Ref, ReplacementWith, Selector, Span, StatKind, StaticBody, StepGate, TriggerSubject,
+    TriggeredAbility, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -21,16 +22,12 @@ use crate::normalize::{NormalizedLine, normalize_face};
 /// Keywords nobody carries out yet, by how many cards have them. A card with one isn't automatic.
 /// When you add one to the engine or below, play it in `magic-cli/tests/cards_as_written.rs`.
 const NOT_PLAYED: &[&str] = &[
-    "suspend",
     "start your engines!",
     "daybound",
     "nightbound",
-    "ninjutsu",
-    "commander ninjutsu",
     "splice",
     "sneak",
     "saddle",
-    "split second",
     "assist",
     "awaken",
     "cipher",
@@ -51,8 +48,6 @@ const NOT_PLAYED: &[&str] = &[
     "storied",
     "encore",
     "reconfigure",
-    "madness",
-    "miracle",
     "mutate",
     "impending",
 ];
@@ -432,6 +427,15 @@ fn sentences(
             let price = if cost.is_empty() { k.param.as_deref()? } else { cost };
             one(format!("{WARD} {}.", as_somebody_does(price)))
         }
+        // CR 702.49a, d. [`adjust`]: from the command zone too.
+        "ninjutsu" | "commander ninjutsu" => needs_cost(format!(
+            "{cost}, Return an unblocked attacking creature you control to its owner's hand: Put this card from your hand onto the battlefield tapped and attacking."
+        )),
+        // CR 702.35a. [`adjust`] says the rest.
+        "madness" => Some(vec![
+            "If ~ would die, exile it instead.".into(),
+            "When you discard ~, put it into your graveyard.".into(),
+        ]),
         "undaunted" => one("This spell costs {1} less to cast for each opponent you have.".into()),
         "extort" => one("Whenever you cast a spell, you may pay {W/B}. If you do, each opponent loses 1 life and you gain that much life.".into()),
 
@@ -591,6 +595,11 @@ const NOT_GIVEN: &[&str] = &[
     "freerunning",
     "web-slinging",
     "mayhem",
+    "suspend",
+    "madness",
+    "miracle",
+    "ninjutsu",
+    "commander ninjutsu",
 ];
 
 /// Whether [`handed`] wrote this instead of a sentence.
@@ -615,6 +624,40 @@ fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut Abili
     match (name, ab) {
         ("training", AbilityDef::Triggered(t)) => {
             t.condition = Some(Box::new(Condition::TrainingGreaterAttacker));
+        }
+        ("commander ninjutsu", AbilityDef::Activated(a)) => {
+            a.activation_zones |= ZoneMask::COMMAND;
+            for step in &mut a.effect {
+                if let EffectOp::Move { from, .. } = &mut step.op {
+                    *from = None;
+                }
+            }
+        }
+        ("madness", AbilityDef::Replacement(r)) => {
+            r.replacement.replaces.event = EventKind::Discard;
+            r.replacement.replaces.filter.detail = None;
+        }
+        ("madness", AbilityDef::Triggered(t)) => {
+            t.trigger.filter.detail = Some(EventDetail::Discard {
+                madness_exiled: true,
+                caused_by_opponent: false,
+            });
+            let spec = CastFreeSpec {
+                up_to_count: Some(1),
+                alternative_mana_cost: keyword.mana_price(),
+                cast_for: Some(NamedAltCostKind::Madness),
+                ..Default::default()
+            };
+            let cast = EffectOp::CastFree {
+                spec: Some(Box::new(spec)),
+                at_random: false,
+                cast_any_number_from_exiled: false,
+            };
+            for step in &mut t.effect {
+                step.gate = Some(StepGate::IfPrecedingDeclined { step_index: 0 });
+            }
+            let it = Selector::EventObject;
+            t.effect.insert(0, make_step(cast, it, Span::default()));
         }
         ("station", AbilityDef::Activated(a)) => {
             for step in &mut a.effect {

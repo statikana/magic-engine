@@ -576,6 +576,9 @@ pub fn build_characteristics(face: &RawFaceInput, interner: &mut Interner) -> Ch
     if face.defense.is_some() {
         interner.intern_counter("defense");
     }
+    if face.oracle_text.to_ascii_lowercase().contains("suspend") {
+        interner.intern_counter("time");
+    }
 
     Characteristics {
         mana_cost: ManaCost::parse(&face.mana_cost),

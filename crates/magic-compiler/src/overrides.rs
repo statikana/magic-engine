@@ -161,6 +161,11 @@ pub fn resolve_override(
     if card.faces.len() == 1 {
         card.faces[0].name = card_name.to_string();
     }
+    // Also what the card has no number for: "it enters with a flying counter on it if a card with flying
+    // was discarded" goes by the names.
+    for counter in &entry.tables.counters {
+        interner.intern_counter(counter);
+    }
     let mut remapper = TableInternRemapper {
         src: &entry.tables,
         dst: interner,

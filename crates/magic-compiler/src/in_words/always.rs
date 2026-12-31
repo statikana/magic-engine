@@ -282,6 +282,33 @@ impl Words<'_> {
                 let costs = costs.join(" and ");
                 format!("as an additional cost to cast {what}, you may {costs}{often}")
             }
+            StaticBody::GrantHandForetell {
+                filter,
+                reduce_generic,
+            } => {
+                let mut filter = filter.clone();
+                filter.zones = magic_ir::ZoneMask::empty();
+                let what = self.kind_of(&filter, true, "card");
+                format!(
+                    "{what} in your hand have foretell for its mana cost less {{{reduce_generic}}}"
+                )
+            }
+            StaticBody::GrantHandKeyword {
+                keyword,
+                filter,
+                cost,
+                reduce_generic,
+            } => {
+                let mut filter = filter.clone();
+                filter.zones = magic_ir::ZoneMask::empty();
+                let what = self.kind_of(&filter, true, "card");
+                let cost = match cost {
+                    Some(cost) => mana(cost),
+                    None => format!("its mana cost less {{{reduce_generic}}}"),
+                };
+                let name = self.keyword_name(*keyword);
+                format!("{what} in your hand have {name} for {cost}")
+            }
             StaticBody::AltCastPermission {
                 mana_cost,
                 use_printed_mana_cost,

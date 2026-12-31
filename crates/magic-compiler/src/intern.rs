@@ -1552,6 +1552,12 @@ fn remap_static_def_ids(
                 *kw = remapper.remap_keyword(*kw)?;
             }
         }
+        StaticBody::GrantHandKeyword {
+            keyword, filter, ..
+        } => {
+            remap_object_filter_ids(filter, remapper)?;
+            *keyword = remapper.remap_keyword(*keyword)?;
+        }
         StaticBody::CantBeTargetedBy {
             affected,
             source_filter,

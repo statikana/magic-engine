@@ -746,6 +746,9 @@ pub struct CastFreeSpec {
     /// Cast with its back face up (CR 712.8d).
     #[serde(default)]
     pub transformed: bool,
+    /// "For its madness cost": which keyword lets it be cast.
+    #[serde(default)]
+    pub cast_for: Option<crate::NamedAltCostKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

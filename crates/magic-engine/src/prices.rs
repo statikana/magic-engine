@@ -1,6 +1,6 @@
 //! When a keyword's price may be paid instead of the mana cost.
 
-use magic_ir::{FaceDef, Zone};
+use magic_ir::{FaceDef, NamedAltCostKind, Zone};
 
 use crate::events::HitPlayer;
 use crate::id::{ObjectId, PlayerId};
@@ -42,6 +42,20 @@ pub(crate) fn may_pay(
             hit(&|h| h.commander || h.all_creature_types || is_one(h))
         }
         _ => true,
+    }
+}
+
+pub(crate) fn named(kind: NamedAltCostKind) -> AltCastKind {
+    match kind {
+        NamedAltCostKind::Surge => AltCastKind::Surge,
+        NamedAltCostKind::Spectacle => AltCastKind::Spectacle,
+        NamedAltCostKind::Prowl => AltCastKind::Prowl,
+        NamedAltCostKind::Freerunning => AltCastKind::Freerunning,
+        NamedAltCostKind::WebSlinging => AltCastKind::WebSlinging,
+        NamedAltCostKind::Mayhem => AltCastKind::Mayhem,
+        NamedAltCostKind::Madness => AltCastKind::Madness,
+        NamedAltCostKind::Miracle => AltCastKind::Miracle,
+        NamedAltCostKind::Suspend => AltCastKind::Suspend,
     }
 }
 
