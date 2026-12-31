@@ -517,3 +517,57 @@ fn stolen_draws_are_drawn() {
     assert_eq!(t.hand(ME), mine - 1 + 4);
     assert_eq!(t.hand(THEM), theirs);
 }
+
+/// CR 107.4e: {2/W} is paid with one white or with two of anything, and an artifact is one of those.
+#[test]
+fn half_generic_mana_is_paid_by_tapping() {
+    for (keyword, helper) in [("Improvise", "t_rock"), ("Convoke", "t_bear")] {
+        let it = card("t_it", "Test It", "{2/W}", "Artifact", keyword);
+        let rock = card("t_rock", "Test Rock", "{0}", "Artifact", "");
+        let mut t = Table::new(
+            &[it, rock, bear()],
+            &[&["t_it", "t_rock", "t_bear", helper], &["t_bear"]],
+        );
+        t.main(1);
+        let it = t.in_hand(ME, "t_it");
+        t.play(ME, helper, vec![]);
+        assert!(t.offered(ME, it).is_empty(), "{keyword}: one isn't enough");
+        t.play(ME, helper, vec![]);
+        let begin = t.offered(ME, it).pop().expect(keyword);
+        t.drv.step(ME, begin).unwrap();
+        t.finish();
+        assert_eq!(t.count(ME, "t_it"), 1, "{keyword}");
+        assert!(t.all(ME, helper).iter().all(|&id| t.tapped(id)));
+    }
+}
+
+#[test]
+fn a_staff_counts_when_who_held_it_dies() {
+    let staff = card(
+        "t_staff",
+        "Test Staff",
+        "{0}",
+        "Artifact — Equipment",
+        "If a triggered ability of equipped creature triggers, that ability triggers an additional time.\nEquip {0}",
+    );
+    let it = creature(
+        "t_it",
+        "Test It",
+        "2",
+        "When Test It dies, you gain 1 life.",
+    );
+    let mut t = Table::new(
+        &[staff, it, kill(), bear()],
+        &[&["t_staff", "t_it", "t_kill"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_staff", vec![]);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    let staff = t.on_table(ME, "t_staff").unwrap();
+    t.activate(ME, staff, &[object(it)]);
+    t.finish();
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.finish();
+    assert_eq!(t.life(ME), 22);
+}

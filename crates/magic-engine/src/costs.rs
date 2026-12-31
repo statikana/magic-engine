@@ -1680,7 +1680,7 @@ pub(crate) fn convoke_can_reduce_mana(
     remaining_mana: &ManaCost,
     creature_colors: ColorMask,
 ) -> bool {
-    if remaining_mana.generic > 0 {
+    if remaining_mana.takes_generic() {
         return true;
     }
     let colors = creature_colors & ColorMask::ALL_COLORS;
@@ -2918,7 +2918,8 @@ fn can_pay_convoke_improvise_dfs(
             && state
                 .player(player)
                 .is_some_and(|p| p.life.max(0) as u32 >= constraints.reserved_life + 2);
-        if has_mana_source_or_pool || can_pay_phy_life {
+        let by_two = matches!(pip, ManaPip::TwoBrid { .. });
+        if has_mana_source_or_pool || can_pay_phy_life || by_two {
             return can_pay_convoke_improvise_dfs(
                 state,
                 player,
@@ -2943,7 +2944,7 @@ fn can_pay_convoke_improvise_dfs(
     let mut leaf_constraints = constraints.clone();
     let mut local_used: SmallVec<[usize; 16]> = SmallVec::new();
     for (idx, cand) in cands.iter().enumerate() {
-        if leaf_cost.generic == 0 {
+        if !leaf_cost.takes_generic() {
             break;
         }
         if !used[idx]
@@ -2951,7 +2952,7 @@ fn can_pay_convoke_improvise_dfs(
             && (cand.can_convoke || cand.can_improvise)
             && leaf_constraints.allows_tap(cand.id)
         {
-            leaf_cost.generic -= 1;
+            leaf_cost.pay_one_generic();
             commit_aid_tap(&mut leaf_constraints, cand.id);
             local_used.push(idx);
         }
@@ -2987,9 +2988,9 @@ fn can_pay_convoke_improvise_dfs(
         }
     }
 
-    if leaf_cost.generic > 0 {
+    if leaf_cost.takes_generic() {
         for (idx, cand) in cands.iter().enumerate() {
-            if leaf_cost.generic == 0 {
+            if !leaf_cost.takes_generic() {
                 break;
             }
             if !used[idx]
@@ -2998,7 +2999,7 @@ fn can_pay_convoke_improvise_dfs(
                 && (cand.can_convoke || cand.can_improvise)
                 && leaf_constraints.allows_tap(cand.id)
             {
-                leaf_cost.generic -= 1;
+                leaf_cost.pay_one_generic();
                 commit_aid_tap(&mut leaf_constraints, cand.id);
                 if mana_cost_is_zero(&leaf_cost) {
                     return true;
@@ -5222,13 +5223,10 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     break;
                 }
             }
-            if !reduced_pip {
-                if plan.remaining_mana.generic == 0 {
-                    return Err(EngineError::IllegalAction(
-                        "Convoke target cannot reduce remaining mana cost".into(),
-                    ));
-                }
-                plan.remaining_mana.generic -= 1;
+            if !reduced_pip && !plan.remaining_mana.pay_one_generic() {
+                return Err(EngineError::IllegalAction(
+                    "Convoke target cannot reduce remaining mana cost".into(),
+                ));
             }
             if let Some(o) = state.object_mut(target_object) {
                 o.flags.insert(ObjectFlags::TAPPED);
@@ -5251,7 +5249,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                 || obj.flags.contains(ObjectFlags::TAPPED)
                 || ev.controller != payer
                 || !ev.types.contains(CardTypeMask::ARTIFACT)
-                || plan.remaining_mana.generic == 0
+                || !plan.remaining_mana.takes_generic()
             {
                 return Err(EngineError::IllegalAction(
                     "Improvise requires an untapped artifact you control and generic mana remaining".into(),
@@ -5262,7 +5260,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     "Improvise target is reserved for pending non-mana costs".into(),
                 ));
             }
-            plan.remaining_mana.generic -= 1;
+            plan.remaining_mana.pay_one_generic();
             if let Some(o) = state.object_mut(target_object) {
                 o.flags.insert(ObjectFlags::TAPPED);
             }
@@ -5279,7 +5277,9 @@ pub(crate) fn apply_cost_aid_with_constraints(
             Ok(())
         }
         CostAidKind::Delve => {
-            if obj.zone != Zone::Graveyard || obj.owner != payer || plan.remaining_mana.generic == 0
+            if obj.zone != Zone::Graveyard
+                || obj.owner != payer
+                || !plan.remaining_mana.takes_generic()
             {
                 return Err(EngineError::IllegalAction(
                     "Delve requires a card in your graveyard and generic mana remaining".into(),
@@ -5296,7 +5296,7 @@ pub(crate) fn apply_cost_aid_with_constraints(
                     "Delve target is reserved for pending non-mana costs".into(),
                 ));
             }
-            plan.remaining_mana.generic -= 1;
+            plan.remaining_mana.pay_one_generic();
             let mv = zones::move_object(
                 state,
                 target_object,

@@ -5961,6 +5961,16 @@ fn parse_core_imperative(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    if let Some((who, given)) = super::given::this_turn(clause, ctx) {
+        let mark = state.mark(ctx);
+        if let Some(cards) = parse_object_selector(who, ZoneMask::GRAVEYARD, ctx, state) {
+            let given = Box::new(given);
+            let step = make_step(EffectOp::GiveCards { given }, cards.into_selector(), span);
+            state.push_step(step, true);
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     for when in ["until end of turn,", "until your next turn,"] {
         let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
             continue;
@@ -26067,20 +26077,6 @@ fn parse_clauses_into_depth(
         return false;
     }
     state.clause_split_budget -= 1;
-    if let Some((who, given)) = super::given::this_turn(text, ctx) {
-        let mark = state.mark(ctx);
-        if let Some(cards) = parse_object_selector(who, ZoneMask::GRAVEYARD, ctx, state) {
-            let given = Box::new(given);
-            let span = Span {
-                start: base_offset,
-                end: base_offset + text.len() as u32,
-            };
-            let step = make_step(EffectOp::GiveCards { given }, cards.into_selector(), span);
-            state.push_step(step, true);
-            return true;
-        }
-        state.rollback(mark, ctx);
-    }
     if let Some(pos) = find_word_ci(text, ", and ") {
         let left = text[..pos].trim();
         let right = text[pos + ", and ".len()..].trim();

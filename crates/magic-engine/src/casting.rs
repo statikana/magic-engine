@@ -3938,10 +3938,10 @@ fn cost_aid_enabled_cached(
         CastKind::Spell => match aid_kind {
             CostAidKind::Convoke => spell_has(state, cs, "convoke", cache),
             CostAidKind::Improvise => {
-                spell_has(state, cs, "improvise", cache) && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "improvise", cache) && plan.remaining_mana.takes_generic()
             }
             CostAidKind::Delve => {
-                spell_has(state, cs, "delve", cache) && plan.remaining_mana.generic > 0
+                spell_has(state, cs, "delve", cache) && plan.remaining_mana.takes_generic()
             }
             CostAidKind::Emerge => must_emerge(cs, plan),
             CostAidKind::Waterbend => {

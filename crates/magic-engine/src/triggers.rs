@@ -4278,7 +4278,13 @@ pub fn trigger_multiplier(
                     // Applies to players: check player filter / controller match.
                     continue;
                 }
-                if *trigger_source_attached_to && obj.attached_to != Some(triggered_source) {
+                // It's gone by then, and what was attached to it isn't any more.
+                let was_on_it =
+                    || triggered_lki.is_some_and(|lki| lki.attached_ids.contains(&src_id));
+                if *trigger_source_attached_to
+                    && obj.attached_to != Some(triggered_source)
+                    && !was_on_it()
+                {
                     continue;
                 }
                 if let Some(f) = filter.as_deref() {

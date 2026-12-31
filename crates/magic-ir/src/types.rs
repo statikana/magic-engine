@@ -532,6 +532,27 @@ impl ManaCost {
         mv
     }
 
+    /// Whether something that pays for {1} pays for a part of this: of {2/W} too, if it's paid with two
+    /// generic mana (CR 107.4e).
+    pub fn takes_generic(&self) -> bool {
+        let two = |p: &ManaPip| matches!(p, ManaPip::TwoBrid { .. });
+        self.generic > 0 || self.pips.iter().any(two)
+    }
+
+    /// One generic mana of it is paid. Whether there was any.
+    pub fn pay_one_generic(&mut self) -> bool {
+        if self.generic == 0 {
+            let two = |p: &ManaPip| matches!(p, ManaPip::TwoBrid { .. });
+            let Some(at) = self.pips.iter().position(two) else {
+                return false;
+            };
+            self.pips.remove(at);
+            self.generic = 2;
+        }
+        self.generic -= 1;
+        true
+    }
+
     pub fn is_empty(&self) -> bool {
         self.generic == 0 && self.x_count == 0 && self.pips.is_empty() && self.raw.is_empty()
     }
