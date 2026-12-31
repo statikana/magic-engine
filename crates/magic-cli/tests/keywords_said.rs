@@ -224,6 +224,27 @@ fn gravestorm() {
     assert_eq!(t.life(ME), 22);
 }
 
+/// CR 702.144a: only if you copy it does an opponent of your choice.
+#[test]
+fn demonstrate() {
+    for (copies, lives) in [(true, [22, 20, 21]), (false, [21, 20, 20])] {
+        let it = spell("t_it", "You gain 1 life.\nDemonstrate");
+        let hands: [&[&str]; 3] = [&["t_it"], &["t_bear"], &["t_bear"]];
+        let mut t = Table::new(&[it, bear()], &hands);
+        t.main(1);
+        t.cast(ME, "t_it", vec![]);
+        t.settle();
+        t.say(yes(copies));
+        if copies {
+            t.say(ChoiceAnswer::PickMode { index: 1 });
+        }
+        t.settle();
+        assert_eq!([ME, THEM, THIRD].map(|p| t.life(p)), lives);
+    }
+}
+
+// ---- Cumulative upkeep ----
+
 /// CR 702.24a: for each age counter, all of it or nothing.
 #[test]
 fn cumulative_upkeep() {
@@ -762,6 +783,49 @@ fn replicate_for_its_mana_cost() {
     t.settle();
     assert_eq!(t.life(ME), 22);
 }
+
+/// CR 702.153a: only a creature with that much power.
+#[test]
+fn casualty() {
+    for (size, asks) in [("1", false), ("2", true)] {
+        let it = spell("t_it", "Casualty 2\nYou gain 1 life.");
+        let mine = being("t_mine", size, "");
+        let mut t = Table::new(&[it, mine], &[&["t_it", "t_mine"], &["t_mine"]]);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        let answers = [yes(true)];
+        cast(&mut t, ME, "t_it", &answers[..usize::from(asks)], &[]);
+        t.settle();
+        assert_eq!(t.life(ME), 21 + i32::from(asks));
+        assert_eq!(t.count(ME, "t_mine") == 0, asks);
+    }
+}
+
+/// CR 702.78a: two creatures that share a color with the spell.
+#[test]
+fn conspire() {
+    for (color, asks) in [("B", true), ("R", false)] {
+        let mut it = spell("t_it", "Conspire\nYou gain 1 life.");
+        it.colors = vec!["B".into()];
+        let mut mine = being("t_mine", "1", "");
+        mine.colors = vec![color.into()];
+        let mut other = being("t_other", "1", "");
+        other.colors = vec!["B".into()];
+        let hand = ["t_it", "t_mine", "t_other"];
+        let mut t = Table::new(&[it, mine, other], &[&hand, &["t_mine"]]);
+        t.main(1);
+        t.play(ME, "t_mine", vec![]);
+        t.play(ME, "t_other", vec![]);
+        let answers = [yes(true)];
+        cast(&mut t, ME, "t_it", &answers[..usize::from(asks)], &[]);
+        t.settle();
+        assert_eq!(t.life(ME), 21 + i32::from(asks));
+        let mine = t.on_table(ME, "t_mine").unwrap();
+        assert_eq!(t.tapped(mine), asks);
+    }
+}
+
+// ---- Rebound, dredge, hideaway, living metal ----
 
 /// It gives the keyword to others, not to itself.
 #[test]
