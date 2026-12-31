@@ -198,7 +198,6 @@ pub(super) fn parse(
     };
     let op = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: most.is_none(),
     };
     Some(make_step(op, subject, span))

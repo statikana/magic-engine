@@ -171,7 +171,7 @@ fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &Move
     };
     let ctrl = vm_controller(state);
     if *unearth && let Some(o) = state.object_mut(id) {
-        o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
+        o.flags.insert(ObjectFlags::EXILED_IF_IT_LEAVES);
     }
     if let Some((counter, n)) = *with_counters {
         crate::events::put_counters(state, id, counter, u32::from(n), Some(ctrl));

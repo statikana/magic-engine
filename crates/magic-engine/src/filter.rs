@@ -922,6 +922,12 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            // Only what's still there.
+            ObjectPredicate::CrewedSourceThisTurn => {
+                if !crewed_it(state, lki.object_id, child_ctx.source) {
+                    return false;
+                }
+            }
             ObjectPredicate::NotYetChosenInStep => {
                 if child_ctx.step_acted_ids.contains(&lki.object_id) {
                     return false;
@@ -2276,6 +2282,7 @@ fn matches_object_predicate(
             false
         }
         ObjectPredicate::NotYetChosenInStep => !ctx.step_acted_ids.contains(&id),
+        ObjectPredicate::CrewedSourceThisTurn => crewed_it(state, id, ctx.source),
         ObjectPredicate::AnyOf { filters } => filters
             .iter()
             .any(|sub| matches_object_filter(state, id, sub, ctx)),
@@ -2401,6 +2408,13 @@ fn shares_creature_type_with_commander(
         }
     }
     false
+}
+
+fn crewed_it(state: &GameState, creature: ObjectId, it: Option<ObjectId>) -> bool {
+    let all = state
+        .rare_turn_state()
+        .map(|r| r.crewed_this_turn.as_slice());
+    it.is_some_and(|it| all.unwrap_or_default().contains(&(creature, it)))
 }
 
 #[cfg(test)]

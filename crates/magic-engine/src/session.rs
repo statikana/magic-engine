@@ -1100,6 +1100,15 @@ impl MatchSession {
                 experience: p.experience,
                 rad: p.rad,
                 citys_blessing: self.state.has_citys_blessing(p.id),
+                ring_tempted: p.ring_tempted,
+                ring_bearer: p.battlefield.iter().copied().find(|&id| {
+                    let bears = |o: &GameObject| o.flags.contains(ObjectFlags::RING_BEARER);
+                    self.state.object(id).is_some_and(bears)
+                }),
+                speed: p.speed,
+                dungeon: crate::dungeons::entered(&self.state, p.id)
+                    .map(|(_, which)| (which as u8, p.room)),
+                dungeons_completed: p.dungeons_completed,
                 mana_pool: p.mana_pool,
                 snow_mana_pool: p.snow_mana_pool(),
                 restricted_mana_count,
@@ -3292,7 +3301,7 @@ mod tests {
                 choose_random_opponent: false,
                 exclude_event_player: false,
                 exclude_attacked_last_combat: false,
-                choose_object_to_bind: None,
+                each_chooses: None,
             },
             Selector::None,
         );

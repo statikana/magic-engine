@@ -2086,6 +2086,7 @@ fn remap_effect_op_ids(
         | EffectOp::Untap { select }
         | EffectOp::TurnFace { select, .. }
         | EffectOp::Reveal { select, .. }
+        | EffectOp::CopyCards { select }
         | EffectOp::PhaseOut { select, .. } => remap_selection_mod_ids(select, remapper),
 
         EffectOp::Exile {
@@ -2588,14 +2589,14 @@ fn remap_effect_op_ids(
         }
         EffectOp::ForEachPlayerLoop {
             steps,
-            choose_object_to_bind,
+            each_chooses,
             ..
         } => {
             for s in steps {
                 remap_effect_step_ids(s, remapper)?;
             }
-            if let Some((f, _)) = choose_object_to_bind {
-                remap_object_filter_ids(f, remapper)?;
+            if let Some(each) = each_chooses {
+                remap_object_filter_ids(&mut each.filter, remapper)?;
             }
             Ok(())
         }
@@ -2724,6 +2725,7 @@ fn remap_effect_op_ids(
         | EffectOp::IncreaseSpeed
         | EffectOp::Meld { .. }
         | EffectOp::Harness
+        | EffectOp::BecomeCrewed
         | EffectOp::RemoveFromCombat
         | EffectOp::ReselectAttackTarget
         | EffectOp::EmpowerJace

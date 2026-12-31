@@ -262,6 +262,9 @@ pub const HANDED_RULES: [&str; 4] = [
     MUST_BE_BLOCKED,
 ];
 
+/// What the token has that "empower Jace" creates, with no loyalty of its own.
+pub const JACE: [&str; 2] = ["−1: Surveil 1.", "−3: Draw a card."];
+
 /// The emblem named The Ring (CR 701.54c). How often it has tempted you never goes down, so asking for
 /// that each time is the same as having the ability or not.
 pub const THE_RING: &str = "Your Ring-bearer is legendary and can't be blocked by creatures with greater power.\n\

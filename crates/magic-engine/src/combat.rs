@@ -2189,7 +2189,19 @@ fn can_creature_block_with_cache(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() || obj.flags.intersects(no) {
         return false;
     }
-    check_evasion_can_block(state, blocker, attacker).is_ok()
+    told_to_block(state, blocker, attacker) != Some(false)
+        && check_evasion_can_block(state, blocker, attacker).is_ok()
+}
+
+/// Whether it has to block this attacker this turn, or can't.
+fn told_to_block(state: &GameState, blocker: ObjectId, attacker: ObjectId) -> Option<bool> {
+    let told = &state.rare_turn_state()?.told_to_block;
+    let mut about_it = told
+        .iter()
+        .filter(|t| (t.blocker, t.attacker) == (blocker, attacker))
+        .map(|t| t.must);
+    let first = about_it.next()?;
+    Some(first && about_it.all(|must| must))
 }
 
 /// How much is taken from each creature by effects like "enchanted creature can't attack or block"
@@ -2850,7 +2862,15 @@ fn build_defender_block_context(
                     reqs.push(BlockReq::MustAllEdge { bi, ai });
                 }
             }
-        } else if ainfo.must_one
+            continue;
+        }
+        for (bi, binfo) in blk_info.iter().enumerate() {
+            let told = told_to_block(state, blockers[bi], attackers[ai]) == Some(true);
+            if told && binfo.can_block[ai] && binfo.tax_is_zero {
+                reqs.push(BlockReq::MustAllEdge { bi, ai });
+            }
+        }
+        if ainfo.must_one
             && blk_info
                 .iter()
                 .any(|binfo| binfo.can_block[ai] && binfo.tax_is_zero)
@@ -3986,7 +4006,7 @@ fn creature_count(state: &GameState, cache: &LayerCache, player: PlayerId) -> us
     })
 }
 
-fn affected_matches(
+pub(crate) fn affected_matches(
     state: &GameState,
     cache: &LayerCache,
     src_id: ObjectId,
@@ -4057,7 +4077,7 @@ fn card_has_combat_static(db: &CardDatabase, card_def: CardDefId) -> bool {
     })
 }
 
-fn for_each_combat_static<'a>(
+pub(crate) fn for_each_combat_static<'a>(
     state: &'a GameState,
     cache: &'a LayerCache,
     mut visit: impl FnMut(ObjectId, PlayerId, &'a magic_ir::StaticDef),

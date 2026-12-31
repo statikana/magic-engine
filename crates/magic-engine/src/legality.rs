@@ -2637,7 +2637,10 @@ pub(crate) fn can_activate_ability_cached<'a>(
                 }
             }
             CostDef::Loyalty { delta, is_x, sign } => {
-                let current_loyalty = cache.get(object).and_then(|e| e.loyalty).unwrap_or(0);
+                // CR 306.5b: what's on it now. What's printed is only what it comes with.
+                let loyalty = state.db().counter_id("loyalty");
+                let current_loyalty =
+                    loyalty.map_or(0, |kind| state.counter_count(object, kind) as i32);
                 if matches!(sign, Some(LoyaltySign::Minus)) && !*is_x && *delta > current_loyalty {
                     return None;
                 }

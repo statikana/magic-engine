@@ -316,3 +316,8 @@ until they reveal a land card [then puts those cards] into their graveyard
 
 == "One that hasn't been": the rest of it says which
 choose one [that] hasn't been chosen
+
+== Everything that was chosen, and only that kind could be
+[each creature] chosen this way
+[each permanent] chosen this way
+[each card] chosen this way

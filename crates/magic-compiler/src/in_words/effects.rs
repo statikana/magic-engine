@@ -641,9 +641,25 @@ impl Words<'_> {
             EffectOp::GrantPlayFromExile { spec, .. } => {
                 self.may_play(spec, who, it) + &extra("spec select")
             }
+            EffectOp::CopyCards { select } => {
+                let one = match (&select.choice_count, select.at_random) {
+                    (_, true) => " ⟨one at random⟩",
+                    (Some(_), _) => " ⟨one of your choice⟩",
+                    (None, _) => "",
+                };
+                let kind = select.filter.as_deref();
+                let kind = kind.map_or(String::new(), |f| format!(" ⟨{}⟩", self.kind(f, true)));
+                format!("make copies of {it}{kind}{one}, to cast") + &extra("select")
+            }
+            EffectOp::EmpowerJace => {
+                format!(
+                    "{who} empower Jace {}",
+                    n.map_or("1".into(), |n| self.amount(n))
+                ) + &extra("amount")
+            }
+            EffectOp::Harness => format!("harness {it}") + &extra(""),
             EffectOp::CastFree {
                 spec,
-                at_random,
                 cast_any_number_from_exiled,
             } => {
                 let Some(c) = spec else {
@@ -654,7 +670,9 @@ impl Words<'_> {
                     out += "any number of ";
                 }
                 let most = c.up_to_count.filter(|k| *k > 1);
-                if let Some(k) = most {
+                if most == Some(u16::MAX) {
+                    out += "any number of ";
+                } else if let Some(k) = most {
                     out += &format!("up to {k} ");
                 }
                 out += &match &c.filter {
@@ -669,7 +687,6 @@ impl Words<'_> {
                         format!("{what} ⟨from {it}⟩")
                     }
                 };
-                out += &mark(c.copy_card_first, " ⟨a copy of it⟩");
                 out += &mark(c.exiled_with_self, " from among cards exiled with ~");
                 out += &mark(c.play, " ⟨or play it, as a land⟩");
                 out += &mark(c.without_paying_mana_cost, " without paying its mana cost");
@@ -678,7 +695,6 @@ impl Words<'_> {
                     " by paying life equal to its mana value",
                 );
                 out += &mark(c.transformed, " transformed");
-                out += &mark(*at_random, " at random");
                 if let Some(m) = &c.alternative_mana_cost {
                     out += &format!(" by paying {}", mana(m));
                 }
@@ -818,7 +834,7 @@ impl Words<'_> {
             EffectOp::ForEachPlayerLoop {
                 players,
                 steps,
-                choose_object_to_bind,
+                each_chooses,
                 ..
             } => {
                 let each = match players {
@@ -827,7 +843,7 @@ impl Words<'_> {
                     LoopPlayersKind::EachOtherPlayer => "each other player",
                     LoopPlayersKind::TurnOrderStartingWithYou => "each player, starting with you",
                     LoopPlayersKind::TurnOrderStartingWithNextOpponent => {
-                        "each opponent, in turn order"
+                        "each player, starting with the next opponent"
                     }
                     LoopPlayersKind::ChooseOpponent => "an opponent of your choice",
                     LoopPlayersKind::ChooseRandomOpponent => "an opponent chosen at random",
@@ -839,18 +855,24 @@ impl Words<'_> {
                     } => each.replace("each ", "each other "),
                     _ => each.to_string(),
                 };
+                if let Some(c) = each_chooses {
+                    let up_to = mark(c.may, "up to one ");
+                    let what = a(&self.kind(&c.filter, false));
+                    let who = if c.you_choose {
+                        "you choose"
+                    } else {
+                        "that player chooses"
+                    };
+                    return format!("for {each}: {who} {up_to}{what}")
+                        + &extra("players each_chooses");
+                }
                 if steps.is_empty() {
                     return each
                         .replace(" of your choice", "")
                         .replacen("an ", "choose an ", 1);
                 }
-                let mut out = format!("for {each}: ");
-                if let Some((f, up_to)) = choose_object_to_bind {
-                    let up_to = mark(*up_to, "up to ");
-                    out += &format!("choose {up_to}{}. ", a(&self.kind(f, false)));
-                }
-                out + &self.steps(steps)
-                    + &extra("players steps choose_object_to_bind exclude_event_player")
+                let out = format!("for {each}: ");
+                out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
             EffectOp::RepeatSequence { steps, times } => {

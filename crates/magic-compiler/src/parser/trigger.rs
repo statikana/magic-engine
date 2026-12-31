@@ -3044,6 +3044,17 @@ fn object_event(
                 )
             });
         }
+        "becomes saddled for the first time each turn" => {
+            return (!subject.one_or_more).then(|| {
+                def(
+                    EventKind::BecomesSaddled,
+                    EventFilterBuilder {
+                        first_time_each_turn: true,
+                        ..Default::default()
+                    },
+                )
+            });
+        }
         "crews a vehicle" | "crew a vehicle" => {
             return (!subject.one_or_more)
                 .then(|| def(EventKind::CrewedVehicle, EventFilterBuilder::default()));
@@ -11980,6 +11991,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
                 | EventKind::BecomesTarget
                 | EventKind::GainLife
                 | EventKind::BecomesCrewed
+                | EventKind::BecomesSaddled
                 | EventKind::LoseLife
         )
     {

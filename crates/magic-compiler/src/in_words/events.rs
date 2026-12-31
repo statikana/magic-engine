@@ -205,6 +205,18 @@ impl Words<'_> {
                 let what = self.what(f, "something");
                 format!("a counter is removed from {what}")
             }
+            K::BecomesCrewed => format!("{} becomes crewed", self.what(f, "")),
+            K::BecomesSaddled => format!("{} becomes saddled", self.what(f, "")),
+            K::CrewedVehicle => {
+                let what = self.what(f, "");
+                self.event.replace("a Vehicle".into());
+                format!("{what} crews a Vehicle")
+            }
+            K::SaddledMount => {
+                let what = self.what(f, "");
+                self.event.replace("a Mount".into());
+                format!("{what} saddles a Mount")
+            }
             K::AttackedAndUnblocked => format!("{} attacks and isn't blocked", self.what(f, "")),
             K::BlocksOrBecomesBlocked => {
                 format!("{} blocks or becomes blocked", self.what(f, ""))

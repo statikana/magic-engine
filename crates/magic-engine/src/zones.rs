@@ -289,7 +289,7 @@ pub fn move_object_raw(
             obj.flags.remove(
                 ObjectFlags::IS_SUSPENDED
                     | ObjectFlags::FORETOLD
-                    | ObjectFlags::UNEARTH_LEAVE_EXILE,
+                    | ObjectFlags::EXILED_IF_IT_LEAVES,
             );
             if clear_face_down {
                 obj.flags.remove(ObjectFlags::FACE_DOWN);

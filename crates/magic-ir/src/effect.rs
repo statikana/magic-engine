@@ -121,6 +121,17 @@ impl SelectionMod {
     }
 }
 
+/// "For each player, choose a creature that player controls", or "each player chooses a creature".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EachChooses {
+    pub filter: Box<ObjectFilter>,
+    #[serde(default)]
+    pub may: bool,
+    #[serde(default)]
+    pub you_choose: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectStep {
@@ -717,8 +728,6 @@ pub struct PileSplitSpec {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CastFreeSpec {
-    #[serde(default)]
-    pub copy_card_first: bool,
     #[serde(default)]
     pub without_paying_mana_cost: bool,
     #[serde(default)]
@@ -1561,8 +1570,6 @@ pub enum EffectOp {
         #[serde(default)]
         spec: Option<Box<CastFreeSpec>>,
         #[serde(default)]
-        at_random: bool,
-        #[serde(default)]
         cast_any_number_from_exiled: bool,
     },
     Goad {
@@ -1631,6 +1638,8 @@ pub enum EffectOp {
     GainEnergy,
     BecomeMonarch,
     Saddle,
+    /// The crew ability of this Vehicle has resolved (CR 702.122e).
+    BecomeCrewed,
     CumulativeUpkeep {
         cost: Vec<CostDef>,
         /// What there is to do instead of a price: "Cumulative upkeep—Add {R}".
@@ -1702,6 +1711,11 @@ pub enum EffectOp {
         undercity: bool,
     },
     TakeInitiative,
+    /// Copies of cards that can be cast (CR 707.12), `amount` of each.
+    CopyCards {
+        #[serde(default)]
+        select: SelectionMod,
+    },
     TemptWithRing,
     Airbend,
     VillainousChoice {
@@ -1745,7 +1759,7 @@ pub enum EffectOp {
         #[serde(default)]
         exclude_event_player: bool,
         #[serde(default)]
-        choose_object_to_bind: Option<(Box<ObjectFilter>, bool)>,
+        each_chooses: Option<EachChooses>,
     },
     PunisherChoice {
         spec: PunisherSpec,

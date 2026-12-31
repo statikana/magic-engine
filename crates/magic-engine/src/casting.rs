@@ -1361,7 +1361,7 @@ pub fn begin_cast_spell(
             foretold: flags.contains(ObjectFlags::FORETOLD),
             was_face_down: flags.contains(ObjectFlags::FACE_DOWN),
             is_suspended: flags.contains(ObjectFlags::IS_SUSPENDED),
-            unearth_leave_exile: flags.contains(ObjectFlags::UNEARTH_LEAVE_EXILE),
+            unearth_leave_exile: flags.contains(ObjectFlags::EXILED_IF_IT_LEAVES),
             face_down: rare.and_then(|r| r.face_down.clone()),
             known_to_players: rare.map(|r| r.known_to_players.clone()).unwrap_or_default(),
             exiled_by: rare.and_then(|r| r.exiled_by),
@@ -4709,7 +4709,7 @@ pub fn cancel_active_cast(state: &mut GameState, player: PlayerId) -> Result<(),
                     o.flags.insert(ObjectFlags::IS_SUSPENDED);
                 }
                 if ex.unearth_leave_exile {
-                    o.flags.insert(ObjectFlags::UNEARTH_LEAVE_EXILE);
+                    o.flags.insert(ObjectFlags::EXILED_IF_IT_LEAVES);
                 }
             }
             if (ex.face_down.is_some()

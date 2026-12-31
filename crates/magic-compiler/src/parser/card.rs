@@ -144,7 +144,11 @@ impl QuotedAbilityCompiler for CardQuotedAbilityCompiler {
         let raw_face = RawFaceInput {
             name: card_name.to_string(),
             mana_cost: String::new(),
-            type_line: "Creature".to_string(),
+            // "−1: Surveil 1": only a planeswalker pays with loyalty.
+            type_line: match trimmed.starts_with(['+', '−']) || trimmed.starts_with("0:") {
+                true => "Planeswalker".to_string(),
+                false => "Creature".to_string(),
+            },
             oracle_text: trimmed.to_string(),
             power: None,
             toughness: None,

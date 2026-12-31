@@ -2,6 +2,7 @@
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
 mod cast;
+mod copied;
 mod distribute;
 
 use std::collections::HashMap;
@@ -12,8 +13,8 @@ use magic_ir::{
     CountedThisWayKind, CounterId, CounterReplacementZone, CounterTarget, DamagePreventionSpec,
     DelayedInlineDuration, DelayedInlineTriggerSpec, DelayedTriggerPayload, DesignationKind,
     DigKeepTo, DigRestOrder, DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget, Duration,
-    EachCreatureDealsDamage, EffectOp, EffectStep, EventDetail, EventFilter, EventKind,
-    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, GamePhase,
+    EachChooses, EachCreatureDealsDamage, EffectOp, EffectStep, EventDetail, EventFilter,
+    EventKind, ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, GamePhase,
     GraveyardCastGrantSpec, KeywordId, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
     ManaProduction, ManaRestrictionTag, ManaSpendingRestriction, ModalDef, ModalMode,
     MoveCounterSpec, ObjectFilter, ObjectPredicate, OpponentChoosesModal, OptionalMode,
@@ -2576,7 +2577,7 @@ fn parse_object_selector(
             if matches!(
                 s.op,
                 EffectOp::ForEachPlayerLoop {
-                    choose_object_to_bind: Some(_),
+                    each_chooses: Some(_),
                     ..
                 }
             ) {
@@ -2602,7 +2603,17 @@ fn parse_object_selector(
             || eq_ci(noun_raw, "enchantment")
             || eq_ci(noun_raw, "land")
             || eq_ci(noun_raw, "token")
-            || eq_ci(noun_raw, "tokens"))
+            || eq_ci(noun_raw, "tokens")
+            || [
+                "vehicle",
+                "mount",
+                "mount or vehicle",
+                "aura",
+                "equipment",
+                "wall",
+            ]
+            .iter()
+            .any(|kind| eq_ci(noun_raw, kind)))
     {
         // The ones that attacked. If two opponents were attacked it's one trigger for both here.
         let attacked = |tr: &&TriggerDef| {
@@ -6375,6 +6386,9 @@ fn parse_core_imperative_inner(
     if t.is_empty() {
         return false;
     }
+    if copied::copy(t, span, ctx, state) {
+        return true;
+    }
 
     let parse_have_clause = |have_body: &str,
                              make_optional: bool,
@@ -8045,7 +8059,7 @@ fn parse_exile_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -8131,7 +8145,11 @@ fn parse_exile_clause(
     } else {
         (false, false, rest_fd)
     };
-    let (dur_body, dur) = parse_duration_suffix(body_leaves);
+    let (dur_body, dur) = match strip_suffix_word_ci(body_leaves, "this turn") {
+        // "That crewed it this turn": nothing is exiled for a turn.
+        Some(_) => (body_leaves, None),
+        None => parse_duration_suffix(body_leaves),
+    };
     let (with_counters, dur_body) = if contains_ascii_ci(dur_body.as_bytes(), b"counter") {
         let (wc, prefix) = extract_with_counters(dur_body, ctx);
         if wc.is_some()
@@ -8402,7 +8420,7 @@ fn parse_exile_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -8553,7 +8571,7 @@ fn parse_exile_clause(
                                 choose_random_opponent: false,
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
-                                choose_object_to_bind: None,
+                                each_chooses: None,
                             },
                             Selector::None,
                             span,
@@ -8983,9 +9001,17 @@ fn parse_return_clause(
                 }
                 state.rollback(mark_sr, ctx);
             }
+            // "Any number of Swamps you control".
+            let some_of = (dz == ZoneMask::BATTLEFIELD && !contains_word_ci(clean_subj, "target"))
+                .then(|| strip_prefix_word_ci(clean_subj, "any number of"))
+                .flatten();
+            let clean_subj = some_of.unwrap_or(clean_subj);
             let Some(mut obj) = parse_object_selector(clean_subj, dz, ctx, state) else {
                 return false;
             };
+            if some_of.is_some() && !matches!(obj, ParsedObj::All(_)) {
+                return false;
+            }
             if let Some(ex_s) = except_subs_raw {
                 let ex_types = ex_s
                     .split_whitespace()
@@ -9041,7 +9067,7 @@ fn parse_return_clause(
                     choose_random_opponent: false,
                     exclude_attacked_last_combat: false,
                     exclude_event_player: false,
-                    choose_object_to_bind: None,
+                    each_chooses: None,
                 };
                 state.push_step(make_step(who, Selector::None, span), false);
             }
@@ -9089,7 +9115,11 @@ fn parse_return_clause(
             let st = make_step(
                 EffectOp::Bounce {
                     select: SelectionMod {
-                        choice_count: singular_choice.then(|| Box::new(Amount::Const { n: 1 })),
+                        choice_count: match some_of {
+                            Some(_) => Some(Box::new(Amount::Const { n: 99 })),
+                            None => singular_choice.then(|| Box::new(Amount::Const { n: 1 })),
+                        },
+                        up_to: some_of.is_some(),
                         chooser: chooser_override,
                         ..Default::default()
                     },
@@ -9737,7 +9767,7 @@ fn parse_sacrifice_clause(
                                 choose_random_opponent: false,
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
-                                choose_object_to_bind: None,
+                                each_chooses: None,
                             },
                             Selector::None,
                             span,
@@ -9872,7 +9902,7 @@ fn parse_sacrifice_clause(
                                     choose_random_opponent: false,
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
-                                    choose_object_to_bind: None,
+                                    each_chooses: None,
                                 },
                                 Selector::None,
                                 span,
@@ -11158,7 +11188,7 @@ fn parse_put_clause(
                 ParsedObj::Binding(bname) => state.steps.iter().rev().find_map(|s| {
                     if s.bind_as.as_deref() == Some(bname.as_str())
                         && let EffectOp::ForEachPlayerLoop {
-                            choose_object_to_bind: Some((f, _)),
+                            each_chooses: Some(EachChooses { filter: f, .. }),
                             ..
                         } = &s.op
                     {
@@ -13971,6 +14001,7 @@ fn parse_choose_clause(
         && !contains_word_ci(rest, " then ")
         && !contains_word_ci(rest, " from ")
         && !contains_word_ci(rest, " in ")
+        && !contains_word_ci(rest, "exiled this way")
         && let Some(filt_s) =
             strip_prefix_word_ci(rest, "a").or_else(|| strip_prefix_word_ci(rest, "an"))
         && let ftoks = tokenize(filt_s, 0)
@@ -14501,7 +14532,7 @@ fn parse_damage_or_object_predicate(
                                 choose_random_opponent: false,
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
-                                choose_object_to_bind: None,
+                                each_chooses: None,
                             },
                             Selector::None,
                             span,
@@ -14712,7 +14743,7 @@ fn parse_damage_or_object_predicate(
                                     choose_random_opponent: false,
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: true,
-                                    choose_object_to_bind: None,
+                                    each_chooses: None,
                                 },
                                 Selector::None,
                                 span,
@@ -14794,7 +14825,7 @@ fn parse_damage_or_object_predicate(
                                     choose_random_opponent: false,
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
-                                    choose_object_to_bind: None,
+                                    each_chooses: None,
                                 },
                                 Selector::None,
                                 span,
@@ -15686,10 +15717,15 @@ fn parse_object_predicate_tail(
         .or_else(|| strip_prefix_word_ci(body_no_dur, "fight"))
         && let Some(other) = parse_object_selector(after_fights, ZoneMask::BATTLEFIELD, ctx, state)
     {
+        let with = other.into_selector();
+        if let Some(of) = selector_ref(&with) {
+            let is = state.what_is(&of);
+            state.mentions.note(of, is, state.steps.len());
+        }
         state.push_step(
             make_step(
                 EffectOp::Fight {
-                    with: Box::new(other.into_selector()),
+                    with: Box::new(with),
                     excess_damage_to_mana: None,
                 },
                 subj,
@@ -16439,10 +16475,10 @@ fn parse_player_or_object_subject_clause(
             .or_else(|| strip_suffix_word_ci(t, "for as long as this permanent remains tapped"))
     {
         (p.trim(), Some(Duration::ForAsLongAsSelfRemainsTapped))
-    } else if let Some(p) = strip_suffix_word_ci(t, "for as long as you control ~")
-        .or_else(|| strip_suffix_word_ci(t, "for as long as ~ remains on the battlefield"))
-    {
+    } else if let Some(p) = strip_suffix_word_ci(t, "for as long as you control ~") {
         (p.trim(), Some(Duration::ForAsLongAsYouControlSelf))
+    } else if let Some(p) = strip_suffix_word_ci(t, "for as long as ~ remains on the battlefield") {
+        (p.trim(), Some(Duration::UntilSourceLeaves))
     } else {
         (t, None)
     };
@@ -16622,7 +16658,7 @@ fn parse_player_or_object_subject_clause(
                         choose_random_opponent: false,
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
-                        choose_object_to_bind: None,
+                        each_chooses: None,
                     },
                     Selector::None,
                     span,
@@ -16713,7 +16749,7 @@ fn parse_player_or_object_subject_clause(
                                 choose_random_opponent: false,
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
-                                choose_object_to_bind: None,
+                                each_chooses: None,
                             },
                             Selector::None,
                             span,
@@ -16794,7 +16830,7 @@ fn parse_player_or_object_subject_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -16898,7 +16934,7 @@ fn parse_player_or_object_subject_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -16999,7 +17035,7 @@ fn parse_player_or_object_subject_clause(
                                     choose_random_opponent: false,
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
-                                    choose_object_to_bind: None,
+                                    each_chooses: None,
                                 },
                                 Selector::None,
                                 span,
@@ -17018,7 +17054,7 @@ fn parse_player_or_object_subject_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -17098,7 +17134,7 @@ fn parse_player_or_object_subject_clause(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -17171,7 +17207,7 @@ fn parse_player_or_object_subject_clause(
                         choose_random_opponent: false,
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
-                        choose_object_to_bind: None,
+                        each_chooses: None,
                     },
                     Selector::None,
                     span,
@@ -17506,7 +17542,7 @@ fn parse_player_or_object_subject_clause(
                                         choose_random_opponent: false,
                                         exclude_attacked_last_combat: false,
                                         exclude_event_player: false,
-                                        choose_object_to_bind: None,
+                                        each_chooses: None,
                                     },
                                     Selector::None,
                                     span,
@@ -17612,7 +17648,7 @@ fn parse_player_predicate(
             choose_random_opponent: false,
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
-            choose_object_to_bind: None,
+            each_chooses: None,
         };
         state.push_step(make_step(each, Selector::None, span), false);
     }
@@ -18751,14 +18787,13 @@ fn parse_prefixed_or_conditional_clause(
             t,
             "starting with the next opponent in turn order, each opponent",
         )
-        .or_else(|| {
-            strip_prefix_word_ci(
-                t,
-                "starting with the next opponent in turn order, each player",
-            )
-        })
         .or_else(|| strip_prefix_word_ci(t, "each opponent in turn order,"))
         {
+            Some((LoopPlayersKind::EachOpponent, b, false, false, false))
+        } else if let Some(b) = strip_prefix_word_ci(
+            t,
+            "starting with the next opponent in turn order, each player",
+        ) {
             Some((
                 LoopPlayersKind::TurnOrderStartingWithNextOpponent,
                 b,
@@ -18843,7 +18878,11 @@ fn parse_prefixed_or_conditional_clause(
                             choose_random_opponent,
                             exclude_attacked_last_combat,
                             exclude_event_player,
-                            choose_object_to_bind: Some((Box::new(f), choose_opt)),
+                            each_chooses: Some(EachChooses {
+                                filter: Box::new(f),
+                                may: choose_opt,
+                                you_choose: starts_with_word_ci(body_trimmed, "choose"),
+                            }),
                         },
                         Selector::None,
                         span,
@@ -18999,7 +19038,7 @@ fn parse_prefixed_or_conditional_clause(
                             choose_random_opponent,
                             exclude_attacked_last_combat,
                             exclude_event_player,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -21838,7 +21877,7 @@ fn parse_wave10_11_sentence(
                             choose_random_opponent: false,
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
-                            choose_object_to_bind: None,
+                            each_chooses: None,
                         },
                         Selector::None,
                         span,
@@ -21919,6 +21958,9 @@ fn parse_wave10_11_sentence(
             PlayFromExileDuration::ThisTurn
         };
 
+        if gate_cond.is_none() && copied::cast(main_t, span, ctx, state) {
+            return true;
+        }
         let mark = state.mark(ctx);
         if let Some(mut st) = cast::parse(main_t, span, ctx, state) {
             if let Some(c) = gate_cond {
@@ -21947,7 +21989,6 @@ fn parse_wave10_11_sentence(
                         spec: Some(Box::new(CastFreeSpec {
                             spend_mana_as_any_color: false,
                             cast_for: None,
-                            copy_card_first: false,
                             without_paying_mana_cost: true,
                             filter: Some(Box::new(f)),
                             up_to_count: Some(1),
@@ -21959,7 +22000,6 @@ fn parse_wave10_11_sentence(
                             play: false,
                             transformed: false,
                         })),
-                        at_random: false,
                         cast_any_number_from_exiled: false,
                     },
                     you_sel(),
@@ -22030,7 +22070,6 @@ fn parse_wave10_11_sentence(
                             spec: Some(Box::new(CastFreeSpec {
                                 spend_mana_as_any_color: false,
                                 cast_for: None,
-                                copy_card_first: false,
                                 without_paying_mana_cost: true,
                                 filter: Some(Box::new(f)),
                                 up_to_count: Some(1),
@@ -22042,7 +22081,6 @@ fn parse_wave10_11_sentence(
                                 play: false,
                                 transformed: false,
                             })),
-                            at_random: false,
                             cast_any_number_from_exiled: false,
                         },
                         you_sel(),
@@ -22231,7 +22269,6 @@ fn parse_wave10_11_sentence(
                         spec: Some(Box::new(CastFreeSpec {
                             spend_mana_as_any_color: false,
                             cast_for: None,
-                            copy_card_first: is_copy,
                             without_paying_mana_cost: free,
                             filter: None,
                             up_to_count: if (alt_mana.is_some() && is_copy) || has_exiled_total_cap
@@ -22257,7 +22294,6 @@ fn parse_wave10_11_sentence(
                             play: contains_ascii_ci(main_t.as_bytes(), b"you may play"),
                             transformed: false,
                         })),
-                        at_random: false,
                         cast_any_number_from_exiled: contains_ascii_ci(
                             main_t.as_bytes(),
                             b"any number",
@@ -22291,7 +22327,6 @@ fn parse_wave10_11_sentence(
                 };
                 let op = EffectOp::CastFree {
                     spec: Some(Box::new(spec)),
-                    at_random: false,
                     cast_any_number_from_exiled: false,
                 };
                 let mut st = make_step(op, subj, span);
@@ -23643,6 +23678,23 @@ fn parse_extra_precon_ops(
         state.push_step(make_step(EffectOp::Saddle, Selector::SelfObj, span), false);
         return true;
     }
+    // CR 702.171b: it's until end of turn, said or not.
+    let it_does = strip_suffix_word_ci(t, "until end of turn").unwrap_or(t);
+    if let Some(subj_s) = strip_suffix_word_ci(it_does, "becomes saddled")
+        .or_else(|| strip_suffix_word_ci(it_does, "become saddled"))
+    {
+        let mark = state.mark(ctx);
+        if let Some(obj) = parse_object_selector(subj_s, ZoneMask::BATTLEFIELD, ctx, state) {
+            let saddle = make_step(EffectOp::Saddle, obj.into_selector(), span);
+            state.push_step(saddle, true);
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
+    if contains_word_ci(t, "empower jace") {
+        ctx.interner.intern_counter("loyalty");
+        ctx.interner.intern_subtype("Jace");
+    }
     if eq_ci(t, "empower jace") {
         state.push_step(make_step(EffectOp::EmpowerJace, you_sel(), span), false);
         return true;
@@ -23835,9 +23887,7 @@ fn parse_extra_precon_ops(
             return true;
         }
     }
-    if eq_ci(t, "when that creature dies this turn, exile it instead")
-        || eq_ci(t, "if that creature would die this turn, exile it instead")
-    {
+    if eq_ci(t, "when that creature dies this turn, exile it instead") {
         let subj = state
             .it()
             .map(|r| ref_to_selector(&r))
@@ -23853,6 +23903,25 @@ fn parse_extra_precon_ops(
             false,
         );
         return true;
+    }
+    let leaves = [
+        "would leave the battlefield, exile it instead of putting it anywhere else",
+        "would leave the battlefield, exile them instead of putting them anywhere else",
+    ];
+    if let Some(after_if) = strip_prefix_word_ci(t, "if")
+        && let Some(subject) = leaves
+            .iter()
+            .find_map(|l| strip_suffix_word_ci(after_if, l))
+    {
+        let mark = state.mark(ctx);
+        if let Some(it) = parse_object_selector(subject, ZoneMask::BATTLEFIELD, ctx, state) {
+            let op = EffectOp::ExileInsteadOfDying {
+                duration: Some(Duration::Permanent),
+            };
+            state.push_step(make_step(op, it.into_selector(), span), false);
+            return true;
+        }
+        state.rollback(mark, ctx);
     }
     if let Some(after_if) = strip_prefix_word_ci(t, "if")
         && let Some(subj_s) =
@@ -24250,7 +24319,6 @@ fn parse_extra_precon_ops(
                     spec: Some(Box::new(CastFreeSpec {
                         spend_mana_as_any_color: false,
                         cast_for: None,
-                        copy_card_first: false,
                         without_paying_mana_cost: gy_low.contains("without paying"),
                         filter: spec_filter,
                         up_to_count,
@@ -24262,7 +24330,6 @@ fn parse_extra_precon_ops(
                         play: false,
                         transformed: false,
                     })),
-                    at_random: false,
                     cast_any_number_from_exiled: false,
                 },
                 final_subj,
@@ -24286,7 +24353,6 @@ fn parse_extra_precon_ops(
             };
             let op = EffectOp::CastFree {
                 spec: Some(Box::new(spec)),
-                at_random: false,
                 cast_any_number_from_exiled: false,
             };
             state.push_step(make_step(op, subj, span), false);
@@ -25113,7 +25179,7 @@ fn parse_extra_precon_ops(
                         choose_random_opponent: false,
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
-                        choose_object_to_bind: None,
+                        each_chooses: None,
                     },
                     Selector::None,
                     span,
@@ -26125,7 +26191,7 @@ fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
             choose_random_opponent: false,
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
-            choose_object_to_bind: None,
+            each_chooses: None,
         };
         EffectStep {
             gate,
@@ -26375,6 +26441,8 @@ fn parse_sentences_into(
     let sentences = apart.as_deref().unwrap_or(sentences);
     let said = no_end(sentences);
     let sentences = said.as_deref().unwrap_or(sentences);
+    let of_cards = copied::made_plain(sentences);
+    let sentences = of_cards.as_deref().unwrap_or(sentences);
     let mut sent_idx = 0usize;
     let mut steps_before = state.steps.len();
     while sent_idx < sentences.len() {
@@ -26762,7 +26830,7 @@ fn parse_sentences_into(
                                     choose_random_opponent: false,
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
-                                    choose_object_to_bind: None,
+                                    each_chooses: None,
                                 },
                                 Selector::None,
                                 combined_span,
@@ -26921,7 +26989,7 @@ fn parse_sentences_into(
                                 choose_random_opponent: false,
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
-                                choose_object_to_bind: None,
+                                each_chooses: None,
                             },
                             Selector::None,
                             combined_span,
@@ -26936,55 +27004,17 @@ fn parse_sentences_into(
                     ctx.interner.rollback(cp);
                 }
             }
-            if (eq_ci(s0_clean, "if you do, copy it") || eq_ci(s0_clean, "copy it"))
-                && starts_with_word_ci(s1_clean, "you may cast the copy")
-            {
-                sent_idx += 1;
-                continue;
-            }
             if let Some(after_if) = strip_prefix_word_ci(s0_clean, "if")
                 && let Some((cond_s, body_s)) = split_at_top_level_comma(after_if)
-                && eq_ci(body_s.trim(), "choose one of them at random and copy it")
-                && eq_ci(
-                    s1_clean,
-                    "you may cast the copy without paying its mana cost",
-                )
+                && let Some(copies) =
+                    strip_prefix_word_ci(body_s, "choose one of them at random and")
+                && copied::makes_one(copies)
                 && let Some(cond) = parse_condition_str(cond_s.trim(), ctx, state)
-                && let Some((Ref::Binding { name: bname }, _)) = state.last()
+                && let Some((from, _)) = state.last()
             {
-                let mut st = make_step(
-                    EffectOp::CastFree {
-                        spec: Some(Box::new(CastFreeSpec {
-                            spend_mana_as_any_color: false,
-                            cast_for: None,
-                            copy_card_first: true,
-                            without_paying_mana_cost: true,
-                            filter: None,
-                            up_to_count: Some(1),
-                            exile_if_put_into_graveyard: false,
-                            alternative_mana_cost: None,
-                            pay_life_equal_mana_value: false,
-                            total_max_mv: None,
-                            exiled_with_self: false,
-                            play: false,
-                            transformed: false,
-                        })),
-                        at_random: true,
-                        cast_any_number_from_exiled: false,
-                    },
-                    Selector::Binding {
-                        name: bname.clone(),
-                    },
-                    Span {
-                        start: sent.span.start,
-                        end: sentences[sent_idx + 1].span.end,
-                    },
-                );
-                st.gate = Some(StepGate::Condition {
-                    condition: Box::new(cond),
-                });
-                state.push_step(st, false);
-                sent_idx += 2;
+                let from = ref_to_selector(&from);
+                copied::any_of(from, Some(cond), sent.span, state);
+                sent_idx += 1;
                 continue;
             }
             if eq_ci(s0_clean, "an opponent chooses one of the exiled cards")
@@ -28034,7 +28064,7 @@ fn parse_sentences_into(
                         choose_random_opponent: is_random,
                         exclude_attacked_last_combat: exclude_attacked,
                         exclude_event_player: false,
-                        choose_object_to_bind: None,
+                        each_chooses: None,
                     },
                     Selector::None,
                     sent.span,

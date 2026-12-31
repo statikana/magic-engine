@@ -6,11 +6,11 @@
 
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, CastFreeSpec, Compare, CompareOp, Condition, CostDef,
-    CostObjectTarget, CountersFor, EffectOp, EffectStep, EtbChoiceSpec, EventDetail, EventKind,
-    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags, GiftKind, KeywordDef,
-    KeywordId, NamedAltCostKind, ObjectFilter, OptionalMode, OptionalSpec, PerOpponentAttackMode,
-    PlayerRef, Ref, ReplacementWith, Selector, Span, SpellAbility, StatKind, StaticBody, StepGate,
-    TriggerSubject, TriggeredAbility, ZoneMask,
+    CostObjectTarget, CountersFor, CrewSaddleScope, EffectOp, EffectStep, EtbChoiceSpec,
+    EventDetail, EventKind, ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, FilterFlags,
+    GiftKind, KeywordDef, KeywordId, NamedAltCostKind, ObjectFilter, OptionalMode, OptionalSpec,
+    PerOpponentAttackMode, PlayerRef, Ref, ReplacementWith, Selector, Span, SpellAbility, StatKind,
+    StaticBody, StepGate, TriggerSubject, TriggeredAbility, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -26,7 +26,6 @@ const NOT_PLAYED: &[&str] = &[
     "nightbound",
     "splice",
     "sneak",
-    "saddle",
     "assist",
     "awaken",
     "cipher",
@@ -399,7 +398,10 @@ fn sentences(
             ))
         }
         "crew" => one(format!(
-            "Tap any number of untapped creatures you control with total power {n} or greater: ~ becomes an artifact creature until end of turn."
+            "Tap any number of other untapped creatures you control with total power {n} or greater: ~ becomes an artifact creature until end of turn."
+        )),
+        "saddle" => one(format!(
+            "Tap any number of other untapped creatures you control with total power {n} or greater: Saddle ~. {sorcery}"
         )),
         "unearth" => needs_cost(format!(
             "{cost}: Return this card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step. {sorcery}"
@@ -687,7 +689,6 @@ fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut Abili
             };
             let cast = EffectOp::CastFree {
                 spec: Some(Box::new(spec)),
-                at_random: false,
                 cast_any_number_from_exiled: false,
             };
             for step in &mut t.effect {
@@ -830,6 +831,22 @@ fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut Abili
                 op: CompareOp::Ge,
                 right: Box::new(Amount::Const { n: 1 }),
             }));
+        }
+        ("crew", AbilityDef::Activated(a)) => {
+            for cost in &mut a.cost {
+                if let CostDef::TapSubsetSum { crews, .. } = cost {
+                    *crews = Some(CrewSaddleScope::Crew);
+                }
+            }
+            let crewed = make_step(EffectOp::BecomeCrewed, Selector::SelfObj, a.span);
+            a.effect.push(crewed);
+        }
+        ("saddle", AbilityDef::Activated(a)) => {
+            for cost in &mut a.cost {
+                if let CostDef::TapSubsetSum { crews, .. } = cost {
+                    *crews = Some(CrewSaddleScope::Saddle);
+                }
+            }
         }
         ("unearth", AbilityDef::Activated(a)) => {
             for step in &mut a.effect {

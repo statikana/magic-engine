@@ -1,4 +1,5 @@
 pub(crate) mod cast_now;
+mod copied_cards;
 pub mod counters_mods;
 pub mod damage_life;
 pub mod guided;
@@ -535,8 +536,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::PreventDamage { spec } => damage_life::exec_prevent_damage(state, step, spec),
         EffectOp::Regenerate => damage_life::exec_regenerate(state, step),
         EffectOp::CantRegenerate => damage_life::exec_cant_regenerate(state, step),
-        EffectOp::ExileInsteadOfDying { duration: _ } => {
-            damage_life::exec_exile_instead_of_dying(state, step)
+        EffectOp::CopyCards { select } => copied_cards::exec(state, step, select),
+        EffectOp::ExileInsteadOfDying { duration } => {
+            damage_life::exec_exile_instead_of_dying(state, step, *duration)
         }
         EffectOp::GainEnergy => damage_life::exec_gain_energy(state, step),
 
@@ -695,8 +697,8 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             must_attack_this_turn: _,
             must_be_blocked_this_turn: _,
             must_block_this_turn: _,
-            must_block_self_this_turn: _,
-            cant_block_self_this_turn: _,
+            must_block_self_this_turn: must_block,
+            cant_block_self_this_turn: cant_block,
             cant_be_blocked_by_opponents_creatures: _,
             assigns_no_combat_damage_this_turn: _,
             grant_suspend_if_missing: false,
@@ -705,6 +707,20 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             pay_any_mana_for_damage: _,
             pay_up_to_life_gained_mana_to_draw: _,
             gambit_combat_directive: _,
+        } if *must_block || *cant_block => {
+            counters_mods::exec_pair_blocks(state, step, *must_block);
+            Ok(StepExecOutcome::Done)
+        }
+        EffectOp::Grant {
+            keywords,
+            remove_keywords,
+            cant_have_or_gain,
+            duration,
+            choose_keyword_options,
+            choose_lose_keyword_options,
+            protection_color,
+            remove_all_abilities,
+            ..
         } => counters_mods::exec_grant(
             state,
             step,
@@ -765,7 +781,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Tap { select } => counters_mods::exec_tap(state, step, select),
         EffectOp::Untap { select } => counters_mods::exec_untap(state, step, select),
         EffectOp::TapOrUntap => counters_mods::exec_tap_or_untap(state, step),
-        EffectOp::FreezeUntap { duration: _ } => counters_mods::exec_freeze_untap(state, step),
+        EffectOp::FreezeUntap { duration } => {
+            counters_mods::exec_freeze_untap(state, step, *duration)
+        }
         EffectOp::Goad { duration } => counters_mods::exec_goad(state, step, *duration),
         EffectOp::CombatRestriction {
             spec,
@@ -893,7 +911,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             choose_random_opponent,
             exclude_attacked_last_combat: _,
             exclude_event_player,
-            choose_object_to_bind: _,
+            each_chooses,
         } => stack_control::exec_for_each_player_loop(
             state,
             step,
@@ -901,6 +919,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             steps,
             *choose_random_opponent,
             *exclude_event_player,
+            each_chooses.as_ref(),
         ),
         EffectOp::ConditionalSequence {
             condition,
@@ -978,7 +997,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         } => stack_control::exec_grant_graveyard_cast(state, step, spec.as_ref()),
         EffectOp::CastFree {
             spec,
-            at_random: _,
             cast_any_number_from_exiled,
         } => cast_now::exec_cast_free(state, step, spec.as_deref(), *cast_any_number_from_exiled),
         EffectOp::ExtraTurn => stack_control::exec_extra_turn(state, step),
@@ -1014,6 +1032,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::VentureIntoDungeon { undercity } => {
             crate::dungeons::venture(state, step, *undercity)
         }
+        EffectOp::BecomeCrewed => counters_mods::exec_become_crewed(state, step),
+        EffectOp::Harness => keywords_do::harness(state, step),
+        EffectOp::EmpowerJace => keywords_do::empower_jace(state, step),
         EffectOp::TakeInitiative => crate::dungeons::take_initiative(state, step),
         EffectOp::Airbend => zones_tokens::exec_exile(state, step, &Default::default()),
 
@@ -1029,9 +1050,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::VillainousChoice { .. }
         | EffectOp::Vote { .. }
         | EffectOp::Meld { .. }
-        | EffectOp::Harness
         | EffectOp::ReselectAttackTarget
-        | EffectOp::EmpowerJace
         | EffectOp::Assimilate
         | EffectOp::Heal => not_written_yet(state, &step.op),
         EffectOp::SetClassLevel { level } => {
@@ -1712,7 +1731,7 @@ mod tests {
             choose_random_opponent: false,
             exclude_event_player: false,
             exclude_attacked_last_combat: false,
-            choose_object_to_bind: None,
+            each_chooses: None,
         });
 
         let p0_hand_before = state.player(PlayerId(0)).unwrap().hand.len();

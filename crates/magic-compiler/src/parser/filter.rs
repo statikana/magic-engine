@@ -756,6 +756,30 @@ fn said_after_the_controller(
     }
 }
 
+/// "Rat card" or "Rat creature": what they are is the last word, and Rat only says which.
+fn ends_with_a_type(noun: &[Token<'_>]) -> bool {
+    let types = [
+        "card",
+        "creature",
+        "permanent",
+        "spell",
+        "artifact",
+        "enchantment",
+        "land",
+        "planeswalker",
+    ];
+    let is_type = |t: &Token<'_>| {
+        types
+            .iter()
+            .any(|w| t.eq_ci(w) || t.eq_ci(&format!("{w}s")))
+    };
+    let Some(at) = noun.iter().rposition(is_type) else {
+        return false;
+    };
+    let next = noun.get(at + 1);
+    !next.is_some_and(|t| t.raw.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 fn try_parse_top_level_disjunction(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
@@ -985,10 +1009,14 @@ fn try_parse_top_level_disjunction(
         || !last_branch.subtypes_any.is_empty()
         || !last_branch.subtypes_all.is_empty();
     if last_has_head_noun && branch_has_noun.iter().any(|&b| !b) {
+        let only_the_type = ends_with_a_type(&tail_tokens[..last_used]);
         for (bf, has_noun) in parsed_branches.iter_mut().zip(&branch_has_noun) {
             if !*has_noun {
                 bf.types_any |= last_branch.types_any;
                 bf.types_all |= last_branch.types_all;
+                if only_the_type {
+                    continue;
+                }
                 for &st in &last_branch.subtypes_any {
                     if !bf.subtypes_any.contains(&st) {
                         bf.subtypes_any.push(st);
@@ -2924,6 +2952,13 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::NOT_ENTERED_THIS_TURN;
             continue;
         }
+        if ["crewed", "saddled"]
+            .iter()
+            .any(|how| cur.eat_words(&["that", how, "it", "this", "turn"]))
+        {
+            filter.extra.push(ObjectPredicate::CrewedSourceThisTurn);
+            continue;
+        }
         if cur.eat_words(&["that", "was", "dealt", "damage", "this", "turn"])
             || cur.eat_words(&["that", "were", "dealt", "damage", "this", "turn"])
         {
@@ -3830,7 +3865,19 @@ pub fn parse_target_spec(
         also_spells = true;
         spec_zones = ZoneMask::BATTLEFIELD | ZoneMask::GRAVEYARD | ZoneMask::STACK;
         filter.zones = spec_zones;
-        filter.types_none |= CardTypeMask::LAND;
+        // In a graveyard a land will do.
+        let elsewhere = ObjectFilter {
+            zones: ZoneMask::GRAVEYARD | ZoneMask::STACK,
+            ..Default::default()
+        };
+        let on_the_table = ObjectFilter {
+            zones: ZoneMask::BATTLEFIELD,
+            types_none: CardTypeMask::LAND,
+            ..Default::default()
+        };
+        filter.extra.push(ObjectPredicate::AnyOf {
+            filters: vec![elsewhere, on_the_table],
+        });
     } else if cur.eat_words(&[
         "spell",
         ",",

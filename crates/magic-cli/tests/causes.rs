@@ -919,7 +919,7 @@ fn a_token_with_something_unread_isnt_automatic() {
     };
     assert!(says("When this creature dies, draw a card."));
     assert!(!says(
-        "This creature crews Vehicles as though its power were 2 greater."
+        "When this creature enters, clash with an opponent. If you win, draw a card."
     ));
 }
 

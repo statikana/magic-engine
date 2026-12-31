@@ -35,7 +35,8 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     let mut emblems: Vec<CardDef> = vec![emblem_card(THE_RING, interner)];
     let mut into_dungeons = false;
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
-    for text in named.chain(&HANDED_RULES).chain([&FACE_DOWN_WARD]) {
+    let all = named.chain(&HANDED_RULES).chain(&magic_ir::JACE);
+    for text in all.chain([&FACE_DOWN_WARD]) {
         table.insert((*text).to_string(), compile_quoted(text, interner));
     }
     for (_, text) in COUNTER_RULES {

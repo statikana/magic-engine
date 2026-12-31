@@ -145,7 +145,6 @@ pub(crate) fn gains(state: &mut GameState, card: ObjectId) {
     };
     let cast = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: false,
     };
     let cast = vec![does(cast, Selector::SelfObj)];

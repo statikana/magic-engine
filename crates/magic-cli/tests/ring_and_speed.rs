@@ -66,6 +66,8 @@ fn a_ring_bearer_is_legendary_and_hard_to_block() {
     t.play(ME, "t_ring", vec![]);
     choose(&mut t, bear);
     assert!(legendary(&t, bear) && !legendary(&t, mid));
+    let seen = t.drv.session.view_model(Some(THEM)).players[usize::from(ME.0)].clone();
+    assert_eq!((seen.ring_tempted, seen.ring_bearer), (1, Some(bear)));
     t.main(2);
     t.play(THEM, "t_big", vec![]);
     t.play(THEM, "t_bear", vec![]);

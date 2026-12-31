@@ -190,7 +190,8 @@ bitflags! {
         const FORETOLD               = 1 << 20;
         const BLITZED                = 1 << 21;
         const DASHED                 = 1 << 22;
-        const UNEARTH_LEAVE_EXILE    = 1 << 23;
+        /// "If it would leave the battlefield, exile it instead of putting it anywhere else."
+        const EXILED_IF_IT_LEAVES    = 1 << 23;
         const IS_SUSPENDED           = 1 << 24;
         const CAST_VIA_SUSPEND       = 1 << 25;
         const WAS_CAST               = 1 << 26;
@@ -1910,8 +1911,24 @@ pub struct TimedCopiableBackup {
     pub expires_on_player: Option<PlayerId>,
 }
 
+/// "Target creature blocks this creature this turn if able", or can't block it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldToBlock {
+    pub blocker: ObjectId,
+    pub attacker: ObjectId,
+    pub must: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RareTurnState {
+    #[serde(default)]
+    pub told_to_block: Vec<ToldToBlock>,
+    /// Which creature crewed or saddled what.
+    #[serde(default)]
+    pub crewed_this_turn: Vec<(ObjectId, ObjectId)>,
+    /// Once for every time it became crewed or saddled.
+    #[serde(default)]
+    pub became_crewed: Vec<ObjectId>,
     pub extra_turn_queue: Vec<PlayerId>,
     pub skip_next_combat_phases: Vec<(PlayerId, u8)>,
     pub skip_next_turns: Vec<(PlayerId, u8)>,
@@ -1937,6 +1954,9 @@ impl RareTurnState {
             && self.must_attack_player_this_turn.is_empty()
             && self.timed_copiable_backups.is_empty()
             && self.shielded_now.is_empty()
+            && self.told_to_block.is_empty()
+            && self.crewed_this_turn.is_empty()
+            && self.became_crewed.is_empty()
     }
 }
 

@@ -106,6 +106,8 @@ pub enum About {
     /// One of these two.
     Piles(Vec<ObjectId>, Vec<ObjectId>),
     Opponent,
+    /// One of these, and only then something happens to it.
+    Chosen,
     Mode,
     Color,
     CreatureType,

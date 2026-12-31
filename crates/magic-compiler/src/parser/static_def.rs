@@ -191,7 +191,7 @@ pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     }
 }
 
-fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+pub(super) fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -2102,7 +2102,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                 ..Default::default()
             }),
             exclude_self: true,
-            restriction_tag: Some("crew".to_string()),
+            crews: Some(CrewSaddleScope::Crew),
         };
         let anim_step = EffectStep {
             op: EffectOp::Animate {
@@ -2140,7 +2140,14 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
             id: String::new(),
             cost: vec![crew_cost],
             targets: Vec::new(),
-            effect: vec![anim_step],
+            effect: vec![
+                anim_step,
+                super::effect::make_step(
+                    EffectOp::BecomeCrewed,
+                    Selector::SelfObj,
+                    Span::default(),
+                ),
+            ],
             modal: None,
             timing: Timing::Instant,
             is_mana: false,

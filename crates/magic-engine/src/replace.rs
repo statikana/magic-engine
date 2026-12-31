@@ -2262,6 +2262,23 @@ fn collect_candidates_on_current_board(
             }
         }
 
+        let marked = state
+            .object(*object)
+            .is_some_and(|o| o.flags.contains(ObjectFlags::EXILED_IF_IT_LEAVES));
+        if marked
+            && *from == Some(Zone::Battlefield)
+            && !matches!(to, Zone::Exile | Zone::Battlefield)
+        {
+            let kind = ReplacementSourceKind::ExileInsteadOfDyingEffect;
+            let sid = ReplacementSourceId::non_card(kind, *object, 1);
+            if !applied.contains(&sid) {
+                out.push(Candidate {
+                    source_id: sid,
+                    tier: 5,
+                    kind: CandidateKind::ExileInsteadOfDyingEffect,
+                });
+            }
+        }
         if *from == Some(Zone::Battlefield) && *to == Zone::Graveyard {
             if let Some(fin_cid) = state.db().counter_id("finality")
                 && state.counter_count(*object, fin_cid) > 0

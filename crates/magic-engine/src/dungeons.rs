@@ -55,7 +55,7 @@ fn go_on(state: &mut GameState, player: PlayerId, undercity: bool) -> Result<(),
                 [only] => *only,
                 _ => next[ask::word(state, player, About::Room, names.collect())?],
             };
-            enter(state, player, to);
+            enter(state, player, which, to);
             return Ok(());
         }
     }
@@ -69,7 +69,7 @@ fn go_on(state: &mut GameState, player: PlayerId, undercity: bool) -> Result<(),
         complete(state, player, id, done);
     }
     bring(state, player, &DUNGEONS[which]);
-    enter(state, player, 0);
+    enter(state, player, which, 0);
     Ok(())
 }
 
@@ -78,17 +78,18 @@ fn bring(state: &mut GameState, player: PlayerId, dungeon: &Dungeon) {
     zones_tokens::emblem(state, player, &[dungeon.text()]);
 }
 
-fn enter(state: &mut GameState, player: PlayerId, room: u8) {
+fn enter(state: &mut GameState, player: PlayerId, dungeon: usize, room: u8) {
     if let Some(p) = state.player_mut(player) {
         p.room = room;
         p.ventured_this_turn = true;
     }
     state.mark_dirty(DirtyMask::PLAYER_STATE);
-    let room_index = room;
-    emit_event(
-        state,
-        AtomicEventKind::DungeonRoomEntered { player, room_index },
-    );
+    let entered = AtomicEventKind::DungeonRoomEntered {
+        player,
+        dungeon: dungeon as u8,
+        room_index: room,
+    };
+    emit_event(state, entered);
 }
 
 pub(crate) fn completed(player: &PlayerState, name: &str) -> bool {
@@ -107,7 +108,8 @@ fn complete(state: &mut GameState, player: PlayerId, id: ObjectId, which: usize)
     }
     state.remove_object(id);
     state.mark_dirty(DirtyMask::PLAYER_STATE);
-    emit_event(state, AtomicEventKind::DungeonCompleted { player });
+    let dungeon = which as u8;
+    emit_event(state, AtomicEventKind::DungeonCompleted { player, dungeon });
 }
 
 /// In the last room, and none of its abilities is still to come (CR 309.6).

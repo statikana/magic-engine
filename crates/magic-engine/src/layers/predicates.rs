@@ -948,6 +948,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::OfChosenColor
         | ObjectPredicate::OfChosenName
         | ObjectPredicate::ManaValueEqualsChosenNumber
+        | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
 
         ObjectPredicate::ManaValueParity { parity } => match parity {

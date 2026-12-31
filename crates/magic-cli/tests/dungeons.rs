@@ -77,6 +77,16 @@ fn room(t: &Table, who: magic_engine::PlayerId) -> Option<String> {
     Some(dungeon.rooms[usize::from(p.room)].name.to_string())
 }
 
+/// What the other player sees of it.
+fn seen(t: &Table) -> magic_engine::view::PlayerView {
+    t.drv.session.view_model(Some(THEM)).players[usize::from(ME.0)].clone()
+}
+
+fn which(dungeon: &str) -> u8 {
+    let at = DUNGEONS.iter().position(|d| d.name.starts_with(dungeon));
+    at.unwrap() as u8
+}
+
 /// All rooms do what they say, one ability each.
 #[test]
 fn every_room_is_understood() {
@@ -112,6 +122,7 @@ fn from_the_first_room_to_the_last() {
     t.cast(ME, "t_venture", vec![]);
     go(&mut t, &["Lost Mine"]);
     assert_eq!(room(&t, ME).as_deref(), Some("Cave Entrance"));
+    assert_eq!(seen(&t).dungeon, Some((which("Lost Mine"), 0)));
     t.cast(ME, "t_venture", vec![]);
     go(&mut t, &["Mine Tunnels"]);
     assert_eq!(t.tokens(ME), 1);
@@ -124,6 +135,11 @@ fn from_the_first_room_to_the_last() {
     go(&mut t, &[]);
     assert_eq!(t.hand(ME), before);
     assert_eq!(room(&t, ME), None);
+    let done = 1 << which("Lost Mine");
+    assert_eq!(
+        (seen(&t).dungeon, seen(&t).dungeons_completed),
+        (None, done)
+    );
     assert_eq!((counters(&t, "charge"), counters(&t, "study")), (4, 1));
     // The same one again, from the top.
     t.cast(ME, "t_venture", vec![]);

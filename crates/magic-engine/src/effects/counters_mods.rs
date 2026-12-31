@@ -1283,11 +1283,52 @@ pub(crate) fn exec_tap_or_untap(
     Ok(StepExecOutcome::Done)
 }
 
+/// "It blocks this creature this turn if able", or it can't.
+pub(crate) fn exec_pair_blocks(state: &mut GameState, step: &EffectStep, must: bool) {
+    let Some(attacker) = vm_source(state) else {
+        return;
+    };
+    let blockers = resolve_selector_objects(state, &step.subject);
+    let told = blockers
+        .into_iter()
+        .map(|blocker| crate::state::ToldToBlock {
+            blocker,
+            attacker,
+            must,
+        });
+    rare_turn_state_mut(state).told_to_block.extend(told);
+    state.mark_dirty(DirtyMask::COMBAT);
+}
+
 pub(crate) fn exec_freeze_untap(
     state: &mut GameState,
     step: &EffectStep,
+    duration: Option<Duration>,
 ) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
+    // "For as long as you control this creature", and not only in the next untap step.
+    if let Some(
+        as_long_as @ (Duration::ForAsLongAsYouControlSelf
+        | Duration::ForAsLongAsSelfRemainsTapped
+        | Duration::UntilSourceLeaves),
+    ) = duration
+    {
+        let there = |id: &ObjectId| {
+            let o = state.object(*id);
+            o.is_some_and(|o| o.zone == Zone::Battlefield)
+        };
+        let held: SmallVec<[ObjectId; 4]> = targets.into_iter().filter(there).collect();
+        if !held.is_empty() {
+            let (who, source) = (vm_controller(state), vm_source(state));
+            let stays_tapped = StaticBody::Restriction {
+                affected: Affected::SelfObj,
+                restriction: RestrictionKind::DoesntUntap,
+            };
+            let held = ContinuousTarget::Objects(held);
+            register_layer6_static_effect(state, who, source, held, stays_tapped, as_long_as);
+        }
+        return Ok(StepExecOutcome::Done);
+    }
     for id in targets {
         if let Some(r) = state.rare_or_default(id) {
             r.doesnt_untap_next_untap = true;
@@ -2325,14 +2366,40 @@ pub(crate) fn exec_saddle(
             o.flags.insert(ObjectFlags::SADDLED);
         }
         state.mark_dirty(DirtyMask::DESIGNATIONS);
-        emit_event(
-            state,
-            AtomicEventKind::BecomesSaddled {
-                player: ctrl,
-                mount: id,
-                saddled_by: Vec::new(),
-            },
-        );
+        state.rare_turn_state_mut().became_crewed.push(id);
+        let saddled = AtomicEventKind::BecomesSaddled {
+            player: ctrl,
+            mount: id,
+            saddled_by: crewed_by(state, id),
+        };
+        emit_event(state, saddled);
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+fn crewed_by(state: &GameState, it: ObjectId) -> Vec<ObjectId> {
+    let all = state
+        .rare_turn_state()
+        .map(|r| r.crewed_this_turn.as_slice());
+    let all = all.unwrap_or_default().iter();
+    all.filter(|(_, what)| *what == it)
+        .map(|(by, _)| *by)
+        .collect()
+}
+
+pub(crate) fn exec_become_crewed(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let player = vm_controller(state);
+    for vehicle in resolve_selector_objects(state, &step.subject) {
+        state.rare_turn_state_mut().became_crewed.push(vehicle);
+        let crewed = AtomicEventKind::BecomesCrewed {
+            player,
+            vehicle,
+            crewed_by: crewed_by(state, vehicle),
+        };
+        emit_event(state, crewed);
     }
     Ok(StepExecOutcome::Done)
 }

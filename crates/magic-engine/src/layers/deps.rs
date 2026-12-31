@@ -661,6 +661,7 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::DealtDamageByAttachedThisTurn
         | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn
+        | ObjectPredicate::CrewedSourceThisTurn
         | ObjectPredicate::NotYetChosenInStep => BoardFieldsMask::empty(),
 
         ObjectPredicate::OwnerRef { player } => reads_for_player_ref(player),

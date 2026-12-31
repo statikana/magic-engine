@@ -1322,7 +1322,7 @@ pub(crate) fn exec_investigate(
     Ok(StepExecOutcome::Done)
 }
 
-fn make_tokens(
+pub(crate) fn make_tokens(
     state: &mut GameState,
     step: &EffectStep,
     player: PlayerId,

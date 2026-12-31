@@ -276,6 +276,8 @@ pub enum ObjectPredicate {
     EnteredGraveyardFromBattlefieldThisTurn,
     PutIntoGraveyardFromNonBattlefieldThisTurn,
     NotYetChosenInStep,
+    /// "That crewed it this turn", "that saddled it this turn" (CR 702.122c, 702.171c).
+    CrewedSourceThisTurn,
 
     AnyOf {
         filters: Vec<ObjectFilter>,

@@ -523,6 +523,7 @@ impl Words<'_> {
             }
             P::ExiledWithSelf => "exiled with ~".into(),
             P::CreatedWithSelf => "created with ~".into(),
+            P::CrewedSourceThisTurn => "that crewed or saddled ~ this turn".into(),
             P::ExiledByAnyPlayer => "exiled by anyone".into(),
             P::ChosenObject => "that was chosen".into(),
             P::AttachedToRef { host } => match host {

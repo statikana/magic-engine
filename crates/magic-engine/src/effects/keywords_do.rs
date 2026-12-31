@@ -1,10 +1,10 @@
 //! What keywords do that no sentence on a card says.
 
 use magic_ir::{
-    Amount, CardTypeMask, CastFreeSpec, Condition, CostDef, CostObjectTarget, EffectOp, EffectStep,
-    EventDetail, EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration,
-    PlayFromExileSpec, PlayerRef, Ref, SelectionMod, Selector, Span, TriggerDef, TriggerScope,
-    Zone, ZoneMask,
+    Amount, CardTypeMask, CastFreeSpec, ColorMask, Condition, CostDef, CostObjectTarget, EffectOp,
+    EffectStep, EventDetail, EventFilter, EventKind, GamePhase, ManaCost, PlayFromExileDuration,
+    PlayFromExileSpec, PlayerRef, Ref, SelectionMod, Selector, Span, TokenSpec, TriggerDef,
+    TriggerScope, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -159,6 +159,66 @@ pub(crate) fn become_renowned(
             amount: 0,
         };
         emit_event(state, renowned);
+    }
+    Ok(StepExecOutcome::Done)
+}
+
+/// Its infinity ability works from now on.
+pub(crate) fn harness(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
+    for object in vm::resolve_selector_objects(state, &step.subject) {
+        if let Some(o) = state.object_mut(object)
+            && o.zone == Zone::Battlefield
+        {
+            o.flags.insert(ObjectFlags::HARNESSED);
+        }
+    }
+    state.mark_dirty(DirtyMask::DESIGNATIONS);
+    Ok(StepExecOutcome::Done)
+}
+
+/// "Put two loyalty counters on a Jace token you control. If you don't control one, first create a blue
+/// Jace planeswalker token."
+pub(crate) fn empower_jace(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let who = vm::resolve_step_actor(state, step);
+    let n = vm::resolve_step_amount(state, step, 1).max(0) as u32;
+    let subtype = state.db().subtype_id("Jace");
+    let all = |state: &GameState| -> Vec<ObjectId> {
+        let board = state.evaluate_board();
+        let is_one = |id: &ObjectId| {
+            let is = board.get(*id).is_some_and(|e| {
+                e.types.contains(CardTypeMask::PLANESWALKER)
+                    && subtype.is_some_and(|jace| e.subtypes.contains(&jace))
+            });
+            is && state.object(*id).is_some_and(|o| o.is_token())
+        };
+        let mine = state.player(who).map_or(&[][..], |p| &p.battlefield);
+        mine.iter().copied().filter(is_one).collect()
+    };
+    if all(state).is_empty() {
+        let spec = TokenSpec {
+            type_line: "Planeswalker — Jace".into(),
+            name: "Jace".into(),
+            power: 0,
+            toughness: 0,
+            colors: ColorMask::U,
+            types: CardTypeMask::PLANESWALKER,
+            supertypes: Default::default(),
+            subtypes: subtype.into_iter().collect(),
+            keywords: SmallVec::new(),
+            tapped: false,
+            quoted_abilities: magic_ir::JACE.map(str::to_string).to_vec(),
+            legendary: false,
+            other_side: None,
+        };
+        super::library_hand::make_tokens(state, step, who, spec, 1)?;
+    }
+    let one = ask::which(state, who, About::CountersOn, all(state), 1..=1)?;
+    let loyalty = state.db().counter_id("loyalty");
+    if let (Some(&jace), Some(loyalty), true) = (one.first(), loyalty, n > 0) {
+        super::counters_mods::add_counters(state, jace, loyalty, n, who)?;
     }
     Ok(StepExecOutcome::Done)
 }
@@ -319,7 +379,6 @@ pub(crate) fn rebound(state: &mut GameState, card: ObjectId, player: PlayerId) {
     };
     let cast = EffectOp::CastFree {
         spec: Some(Box::new(spec)),
-        at_random: false,
         cast_any_number_from_exiled: false,
     };
     let trigger = at_the_beginning(GamePhase::Upkeep, Some(TriggerScope::ControllerTurn));

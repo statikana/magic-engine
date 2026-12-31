@@ -1666,8 +1666,12 @@ fn finish_cleanup_effects_and_advance_turn(
         if let Some(obj) = state.object_mut(oid) {
             obj.damage_marked = 0;
             obj.deathtouch_damage_marked = false;
-            obj.flags
-                .remove(ObjectFlags::DEALT_DAMAGE_THIS_TURN | ObjectFlags::ENTERED_THIS_TURN);
+            obj.flags.remove(
+                ObjectFlags::DEALT_DAMAGE_THIS_TURN
+                    | ObjectFlags::ENTERED_THIS_TURN
+                    // CR 702.171b.
+                    | ObjectFlags::SADDLED,
+            );
         }
         if let Some(rare) = state.rare_mut(oid) {
             rare.temp_power_mod = 0;
@@ -1688,10 +1692,11 @@ fn finish_cleanup_effects_and_advance_turn(
     clear_turn_trigger_flags_only(state);
     state.clear_eot_prevention_state();
     if state.rare_turn_state().is_some() {
-        state
-            .rare_turn_state_mut()
-            .must_attack_player_this_turn
-            .clear();
+        let this_turn = state.rare_turn_state_mut();
+        this_turn.must_attack_player_this_turn.clear();
+        this_turn.told_to_block.clear();
+        this_turn.crewed_this_turn.clear();
+        this_turn.became_crewed.clear();
         state.prune_rare_turn_state_if_empty();
     }
     let _ = end_combat_phase_immediately(state)?;

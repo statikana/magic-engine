@@ -124,6 +124,14 @@ pub struct PlayerView {
     pub experience: u16,
     pub rad: u16,
     pub citys_blessing: bool,
+    /// How often the Ring has tempted them.
+    pub ring_tempted: u8,
+    pub ring_bearer: Option<ObjectId>,
+    pub speed: u8,
+    /// The dungeon they're in, by its place in `magic_ir::dungeon::DUNGEONS`, and which of its rooms.
+    pub dungeon: Option<(u8, u8)>,
+    /// A bit for each dungeon they have completed.
+    pub dungeons_completed: u8,
     pub mana_pool: [u32; 6],
     pub snow_mana_pool: [u32; 6],
     pub restricted_mana_count: u16,

@@ -1,6 +1,6 @@
 use magic_ir::{
     Amount, CardTypeMask, ColorMask, Condition, CounterReplacementZone, DelayedInlineDuration,
-    DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EffectOp, EffectStep,
+    DelayedInlineTriggerSpec, DelayedTriggerPayload, Duration, EachChooses, EffectOp, EffectStep,
     GraveyardCastGrantSpec, LoopPlayersKind, ManaColor, ObjectFilter, PlayFromExileDuration,
     PlayFromExileSpec, PlayerFilter, PlayerRelation, PlayerRuleKind, PunisherPlayersKind,
     PunisherSpec, RedirectMode, RedirectTargetsSpec, RuleMod, SelectionMod, Selector, Zone,
@@ -219,12 +219,13 @@ pub(crate) fn exec_for_each_player_loop(
     steps: &[EffectStep],
     choose_random_opponent: bool,
     exclude_event_player: bool,
+    each_chooses: Option<&EachChooses>,
 ) -> Result<StepExecOutcome, Stop> {
     let picks_opponent = matches!(
         kind,
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent
     );
-    if steps.is_empty() && !picks_opponent {
+    if steps.is_empty() && !picks_opponent && each_chooses.is_none() {
         return Ok(StepExecOutcome::Done);
     }
     let ctrl = resolve_step_actor(state, step);
@@ -284,6 +285,9 @@ pub(crate) fn exec_for_each_player_loop(
     if exclude_event_player && let Some(ep) = ev_player {
         players.retain(|&pid| pid != ep);
     }
+    if let Some(what) = each_chooses {
+        return each_of_them_chooses(state, step, &players, what);
+    }
     if players.is_empty() {
         return Ok(StepExecOutcome::Done);
     }
@@ -294,6 +298,42 @@ pub(crate) fn exec_for_each_player_loop(
         return Ok(done);
     }
     run_player_loop(state, players, steps, picks_opponent)
+}
+
+/// One thing for each of these players, and nothing happens to it yet.
+fn each_of_them_chooses(
+    state: &mut GameState,
+    step: &EffectStep,
+    players: &[PlayerId],
+    what: &EachChooses,
+) -> Result<StepExecOutcome, Stop> {
+    let you = resolve_step_actor(state, step);
+    let mut chosen: Vec<ObjectId> = Vec::new();
+    for &player in players {
+        if let Some(vm) = state.resolution_vms_mut().last_mut() {
+            vm.each_loop_player = Some(player);
+            // What "hasn't been chosen" goes by.
+            vm.step_acted_ids = chosen.to_vec();
+        }
+        let all = with_vm_eval(state, |ctx, _| {
+            crate::filter::find_objects(state, &what.filter, ctx)
+        });
+        let who = if what.you_choose { you } else { player };
+        let least = usize::from(!what.may);
+        chosen.extend(ask::which(state, who, About::Chosen, all, least..=1)?);
+    }
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.each_loop_player = None;
+    }
+    // Two players can choose the same one.
+    let mut once: Vec<(ObjectId, Option<std::sync::Arc<crate::state::LkiSnapshot>>)> = Vec::new();
+    for id in chosen {
+        if once.iter().all(|(other, _)| *other != id) {
+            once.push((id, None));
+        }
+    }
+    super::vm::record_step_bindings(state, step.bind_as.as_deref(), &once);
+    Ok(StepExecOutcome::Done)
 }
 
 fn run_player_loop(
