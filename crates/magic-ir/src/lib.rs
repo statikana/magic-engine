@@ -321,6 +321,34 @@ pub const NAMED_TOKENS: &[(&str, &str)] = &[
     ),
     ("Heartwood", "{T}: Add {R} or {G}."),
     ("Incubator", "{2}: Transform ~."),
+    (
+        "Cursed",
+        "Enchant creature\nEnchanted creature has base power and toughness 1/1.",
+    ),
+    (
+        "Monster",
+        "Enchant creature\nEnchanted creature gets +1/+1 and has trample.",
+    ),
+    (
+        "Royal",
+        "Enchant creature\nEnchanted creature gets +1/+1 and has ward {1}.",
+    ),
+    (
+        "Sorcerer",
+        "Enchant creature\nEnchanted creature gets +1/+1 and has \"Whenever ~ attacks, scry 1.\"",
+    ),
+    (
+        "Virtuous",
+        "Enchant creature\nEnchanted creature gets +1/+1 for each enchantment you control.",
+    ),
+    (
+        "Wicked",
+        "Enchant creature\nEnchanted creature gets +1/+1.\nWhen ~ is put into a graveyard from the battlefield, each opponent loses 1 life.",
+    ),
+    (
+        "Young Hero",
+        "Enchant creature\nEnchanted creature has \"Whenever ~ attacks, if its toughness is 3 or less, put a +1/+1 counter on it.\"",
+    ),
 ];
 
 /// Runtime immutable card database shared via `Arc<CardDatabase>` across games and MCTS rollouts.
@@ -1824,6 +1852,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,
@@ -2093,6 +2122,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: i % 2 == 0,
                 not_planned: None,
@@ -2226,6 +2256,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: i.is_multiple_of(2),
             not_planned: None,

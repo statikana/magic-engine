@@ -863,6 +863,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             continue;
         }
         match &st.static_def.body {
+            StaticBody::CostModifier { active_zones, .. }
+                if !active_zones.is_empty()
+                    && !active_zones.contains(ZoneMask::from_zone(option.from_zone)) => {}
             StaticBody::CostModifier { affects, delta, .. } => {
                 if matches!(affects, SpellOrAbilityFilter::SelfObj)
                     || spell_matches_cost_mod_filter(
@@ -8029,6 +8032,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -8068,6 +8072,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -9755,6 +9760,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -10065,6 +10071,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -10376,6 +10383,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -10618,6 +10626,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

@@ -781,6 +781,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -819,6 +820,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -858,6 +860,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -897,6 +900,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -933,6 +937,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1210,6 +1215,7 @@ mod tests {
             cleaved: false,
             gift_to: None,
             additional_cost_paid: false,
+            as_cast: Vec::new(),
             bargained: false,
             target_spec_cursor: 0,
             targets_by_spec: Vec::new(),
@@ -1376,6 +1382,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ts2 = state.allocate_timestamp();
         state.add_continuous_effect(crate::layers::predicates::TimedContinuousEffect {
@@ -1409,6 +1416,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let flags = state.evaluate_board().static_presence;

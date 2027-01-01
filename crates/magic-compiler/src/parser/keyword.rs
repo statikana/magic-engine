@@ -3910,6 +3910,7 @@ pub fn parse_keyword_line(
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
+                    sharing: None,
                     zones: ZoneMask::empty(),
                 }],
                 effect: vec![EffectStep {

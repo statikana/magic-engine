@@ -2,13 +2,14 @@
 //! the ability did so far was done to something like this, and to how many.
 
 use magic_ir::{
-    Alike, Amount, CompareOp, Condition, CountedThisWayKind as Kind, PlayerRef, ZoneMask,
+    Alike, Amount, CompareOp, Condition, CountedThisWayKind as Kind, PlayerRef, StatKind, ZoneMask,
 };
 
 use super::ParseCtx;
 use super::filter::FilterOpts;
 use super::static_def::{parse_object_with_qualifiers, strip_prefix_ci, strip_suffix_ci};
 use super::value::parse_small_number;
+use crate::lexer::Token;
 
 /// What's done, as somebody does it and as it's done to something.
 const DOING: [(&[&str], &[&str], Kind); 9] = [
@@ -198,21 +199,87 @@ fn how_many(
         .iter()
         .find_map(|(words, shared)| Some((strip_suffix_ci(thing, words)?, *shared)));
     let (thing, shared) = shared.map_or((thing, None), |(thing, s)| (thing, Some(s)));
-    let anything = ["card", "cards", "permanent", "permanents"];
-    let of = if anything.iter().any(|w| thing.eq_ignore_ascii_case(w)) {
-        None
-    } else {
-        let options = FilterOpts {
-            default_zone: ZoneMask::empty(),
-            allow_plural_and_disjunction: true,
-            strip_trailing_card: true,
-            ..Default::default()
-        };
-        let mut of = parse_object_with_qualifiers(thing, ctx, options)?;
-        of.zones = ZoneMask::empty();
-        Some(Box::new(of))
-    };
+    let of = like(thing, ctx)?;
     Some(compare(kind, whose, of, shared, op, n))
+}
+
+/// What kind of thing. Cards and permanents are all the same.
+fn like(thing: &str, ctx: &mut ParseCtx<'_>) -> Option<Option<Box<magic_ir::ObjectFilter>>> {
+    let anything = ["card", "cards", "permanent", "permanents"];
+    if anything.iter().any(|w| thing.eq_ignore_ascii_case(w)) {
+        return Some(None);
+    }
+    let options = FilterOpts {
+        default_zone: ZoneMask::empty(),
+        allow_plural_and_disjunction: true,
+        strip_trailing_card: true,
+        ..Default::default()
+    };
+    let mut of = parse_object_with_qualifiers(thing, ctx, options)?;
+    of.zones = ZoneMask::empty();
+    Some(Some(Box::new(of)))
+}
+
+/// "The greatest mana value among cards discarded this way", "the total power of creatures they
+/// controlled that were exiled this way".
+pub(super) fn measured(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Option<(Amount, usize)> {
+    let end = tokens
+        .windows(2)
+        .position(|two| two[0].eq_ci("this") && two[1].eq_ci("way"))?;
+    let text = super::filter::reconstruct_tokens_text(&tokens[..end]);
+    let text = strip_prefix_ci(&text, "the ").unwrap_or(&text);
+    let how = [
+        ("greatest ", true),
+        ("highest ", true),
+        ("total ", false),
+        ("combined ", false),
+    ];
+    let (greatest, rest) = how
+        .iter()
+        .find_map(|(w, greatest)| Some((*greatest, strip_prefix_ci(text, w)?)))?;
+    let (stat, rest) = [
+        ("power ", StatKind::Power),
+        ("toughness ", StatKind::Toughness),
+        ("mana value ", StatKind::ManaValue),
+    ]
+    .into_iter()
+    .find_map(|(w, stat)| Some((stat, strip_prefix_ci(rest, w)?)))?;
+    let rest = strip_prefix_ci(rest, "among ").or(strip_prefix_ci(rest, "of "))?;
+    let rest = ["all ", "the "]
+        .iter()
+        .find_map(|w| strip_prefix_ci(rest, w))
+        .unwrap_or(rest);
+    let done = DOING
+        .iter()
+        .flat_map(|(_, done, kind)| done.iter().map(|d| (d.to_string(), *kind)));
+    let put = PLACES.iter().map(|(at, kind)| (format!("put{at}"), *kind));
+    let many = (
+        "put into graveyards".to_string(),
+        Kind::PutIntoGraveyardThisWay,
+    );
+    let (thing, kind) = done
+        .chain(put)
+        .chain([many])
+        .find_map(|(w, kind)| Some((strip_suffix_ci(rest, &w)?, kind)))?;
+    let thing = thing.trim();
+    let thing = strip_suffix_ci(thing, " that were").unwrap_or(thing);
+    let whose = [
+        (" you controlled", PlayerRef::You),
+        (" they controlled", PlayerRef::EachLoopPlayer),
+    ];
+    let whose = whose
+        .into_iter()
+        .find_map(|(w, who)| Some((strip_suffix_ci(thing, w)?, who)));
+    let (thing, whose) = whose.map_or((thing, None), |(t, who)| (t, Some(Box::new(who))));
+    let of = like(thing, ctx)?;
+    let amount = Amount::StatThisWay {
+        kind,
+        stat,
+        greatest,
+        whose,
+        of,
+    };
+    Some((amount, end + 2))
 }
 
 fn compare(

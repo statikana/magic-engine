@@ -1124,6 +1124,7 @@ fn parse_wave9_object_qualifiers(
     {
         outer.extra.push(ObjectPredicate::HasCounter {
             counter: CounterTarget::Specific(ctr_id),
+            n: 1,
         });
         return Some(left.trim().to_string());
     }
@@ -1209,8 +1210,12 @@ pub fn parse_trigger_object_phrase(
 
     let mut outer = ObjectFilter::default();
 
+    // "That doesn't share a color with a creature you control": that's who controls the creature.
+    let of_another = contains_word_ci(&rest, "share") || contains_word_ci(&rest, "shares");
+
     for _ in 0..16 {
         if outer.controller.is_none()
+            && !of_another
             && !has_extra(&outer, |p| {
                 matches!(
                     p,
@@ -1721,7 +1726,7 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
                     return Some("unsupported controllerRef");
                 }
             }
-            ObjectPredicate::AnyOf { filters } => {
+            ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
                 for branch in filters {
                     if let Some(p) = object_filter_problem(branch) {
                         return Some(p);
@@ -1731,6 +1736,7 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
             ObjectPredicate::TargetsFilter { filter }
             | ObjectPredicate::TargetsYouOrFilter { filter }
             | ObjectPredicate::HasAttached { filter }
+            | ObjectPredicate::SharesWithAny { with: filter, .. }
             | ObjectPredicate::AbilitySourceFilter { filter } => {
                 if let Some(p) = object_filter_problem(filter) {
                     return Some(p);
@@ -4241,6 +4247,12 @@ fn parse_state_trigger_body(body_raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Tr
     if let Some(noun) = strip_prefix_word_ci(body, "you control no")
         && let Some(cond) =
             parse_trigger_condition(&format!("if you control no {}", noun.trim()), false, ctx)
+    {
+        return Some(make_state(cond));
+    }
+    if strip_prefix_word_ci(body, "there are no").is_some()
+        && strip_suffix_ws_ci(body, "on the battlefield").is_some()
+        && let Some(cond) = parse_trigger_condition(&format!("if {body}"), false, ctx)
     {
         return Some(make_state(cond));
     }

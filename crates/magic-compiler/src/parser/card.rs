@@ -725,7 +725,10 @@ fn map_amount_wave4(amount: &mut Amount, opts: Wave4RewriteOpts) {
             };
         }
         Amount::Count { of } => map_filter_wave4(of, opts),
-        Amount::Mul { of, .. } | Amount::Negate { of } | Amount::Half { of, .. } => {
+        Amount::Mul { of, .. }
+        | Amount::Negate { of }
+        | Amount::AsCast { of }
+        | Amount::Half { of, .. } => {
             map_amount_wave4(of, opts);
         }
         Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
@@ -1158,6 +1161,7 @@ pub(crate) fn compile_faces_and_say(
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }]
     } else {
         let single = candidate_faces
@@ -1177,6 +1181,7 @@ pub(crate) fn compile_faces_and_say(
     let mut faces = faces;
     for f in &mut faces {
         f.counts_which_mana = counts_which_mana(f);
+        f.as_cast = as_cast(&f.abilities);
         link_what_it_exiles(&mut f.abilities);
     }
     for (i, f) in faces.iter_mut().enumerate() {
@@ -1271,6 +1276,30 @@ pub(crate) fn does_more_than_mana(steps: &[EffectStep]) -> bool {
     !steps.iter().all(mana)
 }
 
+/// "Flashback {8}{W}{W}. This spell costs {X} less to cast this way, where X is ..."
+fn flashback_for_less(ctx: &mut ParseCtx<'_>, line: &NormalizedLine) -> Option<Vec<AbilityDef>> {
+    if !starts_with_ci(&line.body, "flashback ") {
+        return None;
+    }
+    let (keyword, price) = line.body.split_once(". ~ costs ")?;
+    let before = ctx.interner.checkpoint();
+    let keyword = NormalizedLine {
+        body: keyword.into(),
+        ..line.clone()
+    };
+    let mut out = parse_keyword_line(ctx, &keyword)?;
+    let price = format!("~ costs {price}");
+    let Some(static_def) = super::cost::parse_cost_modifier_sentence(&price, ctx) else {
+        ctx.interner.rollback(before);
+        return None;
+    };
+    out.push(AbilityDef::Static(StaticAbility {
+        static_def,
+        span: line.span,
+    }));
+    Some(out)
+}
+
 /// Whether what a card does depends on which mana was spent on it, and not just on how much.
 fn counts_which_mana(face: &FaceDef) -> bool {
     fn walk(v: &serde_json::Value) -> bool {
@@ -1287,6 +1316,32 @@ fn counts_which_mana(face: &FaceDef) -> bool {
         }
     }
     serde_json::to_value(&face.abilities).is_ok_and(|v| walk(&v))
+}
+
+/// What has to be remembered of the moment it was cast.
+fn as_cast(abilities: &[AbilityDef]) -> Vec<magic_ir::AsCast> {
+    use magic_ir::AsCast;
+    use serde_json::Value;
+    fn walk(v: &Value, out: &mut Vec<AsCast>) {
+        match v {
+            Value::Array(all) => all.iter().for_each(|v| walk(v, out)),
+            Value::Object(m) => {
+                if let Some(of) = m.get("asCast").and_then(|a| a.get("of")) {
+                    let condition = serde_json::from_value(of.clone()).map(AsCast::Condition);
+                    let amount = || serde_json::from_value(of.clone()).map(AsCast::Amount);
+                    let found = condition.or_else(|_| amount());
+                    out.extend(found.ok().filter(|found| !out.contains(found)));
+                }
+                m.values().for_each(|v| walk(v, out));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(all) = serde_json::to_value(abilities) {
+        walk(&all, &mut out);
+    }
+    out
 }
 
 fn has_ci_word_pair(s: &str, w1: &str, w2: &str) -> bool {
@@ -1342,6 +1397,7 @@ fn compile_single_face_with_quoted(
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         });
     }
 
@@ -1451,7 +1507,7 @@ fn compile_single_face_with_quoted(
         let skip_spell_delayed = ctx.is_spell && starts_with_spell_delayed_trigger(&line.body);
 
         let out = if group.len() == 1 {
-            parse_keyword_line(&mut ctx, line)
+            flashback_for_less(&mut ctx, line).or_else(|| parse_keyword_line(&mut ctx, line))
         } else {
             None
         }
@@ -1931,6 +1987,7 @@ fn compile_single_face_with_quoted(
         fused_spell_spec: None,
         gift_promised_spell_spec,
         counts_which_mana: false,
+        as_cast: Vec::new(),
     })
 }
 
@@ -4586,6 +4643,28 @@ fn extract_activation_restrictions(
             parse_blank_spans.push(s.span);
             idx += 1;
             continue;
+        }
+        // "But only during their turn": of whoever does it.
+        let any = super::static_def::strip_prefix_ci(
+            s_no_dot,
+            "any player may activate this ability but only ",
+        );
+        if let Some(only) = any {
+            let their_turn = only.eq_ignore_ascii_case("during their turn");
+            if their_turn || only.eq_ignore_ascii_case("as a sorcery") {
+                activator_who = Some(ActivatorWho::Any);
+                match their_turn {
+                    true => push_unique_activation_restriction(
+                        &mut restrictions,
+                        ActivationRestriction::DuringYourTurn,
+                    ),
+                    false => sorcery = true,
+                }
+                stripped_spans.push(s.span);
+                parse_blank_spans.push(s.span);
+                idx += 1;
+                continue;
+            }
         }
         if s_no_dot.eq_ignore_ascii_case("any player may activate this ability only as a sorcery") {
             activator_who = Some(ActivatorWho::Any);

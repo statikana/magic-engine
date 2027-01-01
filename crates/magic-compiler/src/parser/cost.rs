@@ -3332,48 +3332,6 @@ fn strip_trailing_you_control<'a>(tokens: &'a [Token<'a>]) -> (&'a [Token<'a>], 
 
 fn parse_where_x_body_tokens(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Option<Amount> {
     let mut cur = TokenCursor::new(tokens);
-    if cur.eat_words(&["the", "greatest"]) {
-        let stat = if cur.eat_ci("power") {
-            StatKind::Power
-        } else if cur.eat_ci("toughness") {
-            StatKind::Toughness
-        } else if cur.eat_words(&["mana", "value"]) {
-            StatKind::ManaValue
-        } else {
-            return None;
-        };
-        if !cur.eat_ci("among") {
-            return None;
-        }
-        let (group_toks, stripped_you) = strip_trailing_you_control(cur.remaining());
-        let (mut f, used) = parse_object_filter(
-            group_toks,
-            ctx,
-            FilterOpts {
-                default_zone: ZoneMask::BATTLEFIELD,
-                allow_plural_and_disjunction: true,
-                strip_trailing_card: false,
-                ..Default::default()
-            },
-            &NullScope,
-        )?;
-        if used != group_toks.len() {
-            return None;
-        }
-        if stripped_you {
-            if f.controller.is_some() {
-                return None;
-            }
-            f.controller = Some(RelativeControl::You);
-        } else if f.controller != Some(RelativeControl::You) {
-            return None;
-        }
-        f.zones = ZoneMask::BATTLEFIELD;
-        return Some(Amount::GreatestStatAmong {
-            filter: Box::new(f),
-            stat,
-        });
-    }
 
     cur.restore(0);
     if cur.eat_words(&["the", "total"]) {
@@ -3492,6 +3450,12 @@ fn parse_where_x_body_tokens(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Op
     cur.restore(0);
     if cur.eat_words(&["the", "number", "of"]) {
         return parse_cost_metric_amount_tokens(cur.remaining(), ctx);
+    }
+
+    cur.restore(0);
+    if cur.eat_words(&["the", "greatest"]) {
+        let all = crate::parser::value::parse_amount(tokens, ctx, &mut NullScope);
+        return all.and_then(|(amount, used)| (used == tokens.len()).then_some(amount));
     }
 
     None
@@ -5283,6 +5247,7 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
     // 5. Self "{X} (less|more) to cast, where X is ..."
     {
         let saved = cur.save();
+        let mut cast_from = ZoneMask::empty();
         let is_during = cur.eat_words(&["during", "your", "turn", ","]);
         if (cur.eat_words(&["this", "spell"])
             || (cur
@@ -5303,9 +5268,15 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
                 None
             };
             if let Some(m) = mode
-                && cur.eat_words(&["to", "cast", ",", "where", "x", "is"])
+                && cur.eat_words(&["to", "cast"])
+                // With the flashback that the sentence before gives it.
+                && let Some(this_way) = Some(cur.eat_words(&["this", "way"]))
+                && cur.eat_words(&[",", "where", "x", "is"])
                 && let Some(per) = parse_where_x_body_tokens(cur.remaining(), &mut sub_ctx)
             {
+                if this_way {
+                    cast_from = ZoneMask::GRAVEYARD;
+                }
                 let delta = with_floor_and_colored(CostDelta {
                     mode: m,
                     generic: 1,
@@ -5332,7 +5303,7 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
                             relation: PlayerRelation::You,
                         },
                         who_enchanted_player: false,
-                        active_zones: ZoneMask::empty(),
+                        active_zones: cast_from,
                     },
                     condition: c.map(Box::new),
                 });
@@ -6130,10 +6101,17 @@ fn try_parse_nth_spell_mod_inner(
     }
 
     let (raw_delta, tail) = take_delta_and_mode(&post_rem[costs_pos + 1..])?;
-    if tail.len() != 2 || !tail[0].eq_ci("to") || !tail[1].eq_ci("cast") {
+    let mut delta = with_floor_and_colored(raw_delta)?;
+    let mut tail = TokenCursor::new(tail);
+    if !tail.eat_words(&["to", "cast"]) {
         return None;
     }
-    let delta = with_floor_and_colored(raw_delta)?;
+    if tail.eat_words(&["for", "each"]) {
+        let per = parse_cost_metric_amount_tokens(tail.remaining(), ctx)?;
+        delta.per = Some(Box::new(per));
+    } else if !tail.is_empty() {
+        return None;
+    }
     let has_filter = f != ObjectFilter::default();
     let nth_cond = Condition::NthMatchingSpellThisTurn {
         ordinal,

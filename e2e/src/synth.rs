@@ -255,6 +255,7 @@ impl SynthBundleBuilder {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::empty(),
                     }],
                     vec![effect_step(
@@ -410,6 +411,7 @@ impl FaceDraft {
             fused_spell_spec: None,
             gift_promised_spell_spec: self.gift_promised_spell_spec,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }
     }
 }
@@ -982,6 +984,7 @@ pub fn target_creature() -> TargetSpec {
         different_controllers: false,
         chosen_by_event_player: false,
         shares_card_type_with_target: None,
+        sharing: None,
         zones: ZoneMask::empty(),
     }
 }
@@ -1009,6 +1012,7 @@ pub fn target_player() -> TargetSpec {
         different_controllers: false,
         chosen_by_event_player: false,
         shares_card_type_with_target: None,
+        sharing: None,
         zones: ZoneMask::empty(),
     }
 }

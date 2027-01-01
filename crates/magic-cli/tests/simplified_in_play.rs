@@ -452,7 +452,7 @@ fn read_in_full() {
             "Sorcery",
             "Sacrifice a creature. If you do, you may put a creature card and/or a land card from \
              your hand onto the battlefield.",
-            "if they did⟨step 1⟩, put up to 1 land card",
+            "in your hand onto the battlefield, and put up to 1 land card",
         ),
         (
             "Instant",

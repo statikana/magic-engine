@@ -480,6 +480,8 @@ pub struct RareObjectState {
     pub on_an_adventure: bool,
     pub bargained: bool,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub alt_cast_kind: AltCastKind,
     pub kicked_tags: SmallVec<[String; 2]>,
     #[serde(default)]
@@ -561,6 +563,7 @@ impl RareObjectState {
             && !self.on_an_adventure
             && !self.bargained
             && !self.additional_cost_paid
+            && self.as_cast.is_empty()
             && self.alt_cast_kind == AltCastKind::Normal
             && self.kicked_tags.is_empty()
             && self.extras_paid.is_empty()
@@ -829,6 +832,8 @@ pub struct StackChoices {
     pub kicked_count: u16,
     pub alt_cast_kind: AltCastKind,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub bargained: bool,
     pub kicked_indices: SmallVec<[u16; 2]>,
     pub kicked_tags: SmallVec<[String; 2]>,
@@ -871,6 +876,7 @@ impl Default for StackChoices {
             kicked_count: 0,
             alt_cast_kind: AltCastKind::Normal,
             additional_cost_paid: false,
+            as_cast: Vec::new(),
             bargained: false,
             kicked_indices: SmallVec::new(),
             kicked_tags: SmallVec::new(),
@@ -1085,7 +1091,6 @@ pub struct DamagePreventionShield {
     pub next_event_only: bool,
     pub until: crate::prevention::Until,
     pub redirect_to: Option<TargetRef>,
-    pub min_life_floor: Option<i32>,
     #[serde(with = "opt_arc_serde")]
     pub then: Option<Arc<crate::prevention::Follows>>,
 }
@@ -1563,6 +1568,8 @@ pub struct CastingState {
     /// The opponent who was promised a gift for it (CR 702.174a).
     pub gift_to: Option<PlayerId>,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub bargained: bool,
     pub target_spec_cursor: usize,
     pub targets_by_spec: Vec<Vec<TargetRef>>,
@@ -2015,6 +2022,7 @@ pub enum ControlFlowFrame {
         next_player_idx: usize,
         /// Which targets were each of theirs when it began, and all of them for afterwards.
         own_targets: Vec<OwnTargets>,
+        until_one_does: bool,
         steps: Vec<EffectStep>,
         step_pc: usize,
     },
@@ -2053,6 +2061,9 @@ pub struct ResolutionVmState {
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     /// Whether each step was done, for "if you do": how deep in loops, which step, and how it went.
     pub step_results: Vec<(u8, u16, StepAcceptance)>,
+    /// What the answer was to what each step is only done for, see `asked_once`.
+    #[serde(default)]
+    pub asked: Vec<(u8, u16, bool)>,
     pub subframes: Vec<ControlFlowFrame>,
     pub step_acted_ids: Vec<ObjectId>,
     pub already_selected_controllers: SmallVec<[PlayerId; 4]>,
@@ -2080,6 +2091,9 @@ pub struct ResolutionVmState {
     pub cast_so_far: Vec<u32>,
     /// What this step has exiled so far to cast one of it: the one it stopped at, and the others.
     pub dug_up: Option<Box<DugUp>>,
+    /// What begins now lasts for as long as what it's about has such a counter on it.
+    #[serde(default)]
+    pub as_long_as_it_has: Option<CounterId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2095,6 +2109,9 @@ pub struct CastNow {
     pub card: ObjectId,
     /// Instead of its mana cost.
     pub cost: Option<ManaCost>,
+    /// And besides that.
+    #[serde(default)]
+    pub plus: Vec<CostDef>,
     /// And life equal to its mana value.
     pub for_life: bool,
     pub transformed: bool,
@@ -3120,7 +3137,8 @@ impl GameState {
         };
         let removed = list[idx].1.min(delta);
         list[idx].1 -= removed;
-        if list[idx].1 == 0 {
+        let last = list[idx].1 == 0;
+        if last {
             list.remove(idx);
         }
         if list.is_empty() {
@@ -3129,10 +3147,44 @@ impl GameState {
                 obj_mut.aux_flags &= !AUX_HAS_COUNTERS;
             }
         }
+        if last {
+            self.ends_without(id, Some(counter));
+        }
         if removed > 0 {
             self.mark_dirty(DirtyMask::COUNTERS);
         }
         removed
+    }
+
+    /// It has no such counter any more, or none at all: that's the end of what lasted as long as it did.
+    fn ends_without(&mut self, id: ObjectId, counter: Option<CounterId>) {
+        use crate::action::TargetRef;
+        use crate::layers::predicates::ContinuousTarget;
+        let over = |lasts: Option<CounterId>| {
+            lasts.is_some_and(|c| counter.is_none_or(|counter| c == counter))
+        };
+        let of_things = self.continuous_effects.iter().any(|e| over(e.while_it_has));
+        let rules = &self.player_continuous_effects;
+        if !of_things && !rules.iter().any(|e| over(e.while_it_has)) {
+            return;
+        }
+        self.continuous_effects
+            .retain_mut(|e| match &mut e.affected {
+                ContinuousTarget::Objects(on) if over(e.while_it_has) => {
+                    on.retain(|on| *on != id);
+                    !on.is_empty()
+                }
+                _ => true,
+            });
+        self.player_continuous_effects
+            .retain_mut(|e| match &mut e.about {
+                Some(about) if over(e.while_it_has) => {
+                    about.retain(|one| *one != TargetRef::Object { id });
+                    !about.is_empty()
+                }
+                _ => true,
+            });
+        self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }
 
     pub(crate) fn clear_counters(&mut self, id: ObjectId) {
@@ -3150,6 +3202,7 @@ impl GameState {
             self.object_counters.remove(pos);
             self.mark_dirty(DirtyMask::COUNTERS);
         }
+        self.ends_without(id, None);
     }
 
     pub(crate) fn insert_object(
@@ -4028,8 +4081,20 @@ impl GameState {
     #[allow(dead_code)]
     pub(crate) fn add_continuous_effect(
         &mut self,
-        effect: crate::layers::predicates::TimedContinuousEffect,
+        mut effect: crate::layers::predicates::TimedContinuousEffect,
     ) {
+        let vm = self.resolution_vms.last();
+        if let Some(counter) = vm.and_then(|vm| vm.as_long_as_it_has) {
+            effect.while_it_has = Some(counter);
+            effect.duration = magic_ir::Duration::Permanent;
+            (effect.expires_turn, effect.expires_on_player) = (None, None);
+            if let crate::layers::predicates::ContinuousTarget::Objects(on) = &mut effect.affected {
+                on.retain(|id| self.counter_count(*id, counter) > 0);
+                if on.is_empty() {
+                    return;
+                }
+            }
+        }
         self.continuous_effects.push(effect);
         self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS);
     }
@@ -4037,8 +4102,23 @@ impl GameState {
     #[allow(dead_code)]
     pub(crate) fn add_player_continuous_effect(
         &mut self,
-        effect: crate::layers::predicates::PlayerContinuousEffect,
+        mut effect: crate::layers::predicates::PlayerContinuousEffect,
     ) {
+        let vm = self.resolution_vms.last();
+        if let Some(counter) = vm.and_then(|vm| vm.as_long_as_it_has) {
+            effect.while_it_has = Some(counter);
+            effect.duration = magic_ir::Duration::Permanent;
+            (effect.expires_turn, effect.expires_on_player) = (None, None);
+            if let Some(about) = &mut effect.about {
+                about.retain(|one| match *one {
+                    crate::action::TargetRef::Object { id } => self.counter_count(id, counter) > 0,
+                    _ => true,
+                });
+                if about.is_empty() {
+                    return;
+                }
+            }
+        }
         self.player_continuous_effects.push(effect);
         self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }
@@ -5202,6 +5282,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,
@@ -5507,8 +5588,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 3000,
-            "GameState size {} exceeded 3000 B",
+            std::mem::size_of::<GameState>() <= 3016,
+            "GameState size {} exceeded 3016 B",
             std::mem::size_of::<GameState>()
         );
 
@@ -5618,6 +5699,7 @@ mod tests {
             cleaved: false,
             gift_to: None,
             additional_cost_paid: false,
+            as_cast: Vec::new(),
             bargained: false,
             target_spec_cursor: 0,
             targets_by_spec: vec![],

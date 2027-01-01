@@ -285,8 +285,6 @@ pub struct DamagePreventionSpec {
     #[serde(default)]
     pub redirect_to: Option<PreventRedirectTo>,
     #[serde(default)]
-    pub min_life_floor: Option<i32>,
-    #[serde(default)]
     pub then: Option<Box<AfterPrevented>>,
 }
 
@@ -429,6 +427,9 @@ pub struct PlayFromExileSpec {
     pub cost_reduction_generic: Option<u16>,
     #[serde(default)]
     pub plotted: bool,
+    /// "If that spell would be put into a graveyard, exile it instead".
+    #[serde(default)]
+    pub exile_after: bool,
     /// "A spell from among them": once it's cast, the others stay.
     #[serde(default)]
     pub one_of_them: bool,
@@ -526,8 +527,6 @@ pub struct DigSpec {
     #[serde(default)]
     pub keep_max_mv_strict_lt: bool,
     #[serde(default)]
-    pub choose_one_of_exiled: bool,
-    #[serde(default)]
     pub play_from_exile: Option<PlayFromExileSpec>,
     #[serde(default)]
     pub partitions: Vec<DigPartition>,
@@ -565,6 +564,8 @@ pub struct SearchSpec {
     pub up_to: bool,
     #[serde(default)]
     pub stated_quality: bool,
+    /// None: they stay where they were found until another step says what becomes of them, and when
+    /// it's shuffled.
     pub destinations: Vec<SearchDestination>,
     #[serde(default)]
     pub reveal: bool,
@@ -688,6 +689,58 @@ pub enum PileSide {
     Player { player: PlayerRef },
 }
 
+/// Who picks what each of them keeps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum WhoKeeps {
+    #[default]
+    Themselves,
+    You,
+    YouIf {
+        condition: Box<Condition>,
+    },
+    Chance,
+}
+
+/// "They" in here is the one who chooses, `PlayerRef::EachLoopPlayer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepSome {
+    pub from: Box<ObjectFilter>,
+    /// One after the other, and the same permanent can be the artifact and the creature.
+    pub which: Vec<Kept>,
+    /// "With total power 4 or less".
+    #[serde(default)]
+    pub total_power: Option<Box<Amount>>,
+    /// Each has to be another one: a Rogue Wizard is only one of them in a party.
+    #[serde(default)]
+    pub apart: bool,
+    #[serde(default)]
+    pub chosen_by: WhoKeeps,
+    /// "Starting with you", and not with whose turn it is.
+    #[serde(default)]
+    pub you_first: bool,
+    /// "All other nonland permanents": what goes, if that's more than what they chose from.
+    #[serde(default)]
+    pub rest: Option<Box<ObjectFilter>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// What it has to be, if that's only some of what there is.
+    #[serde(default)]
+    pub of: Option<Box<ObjectFilter>>,
+    /// "An artifact", said again with the question.
+    #[serde(default)]
+    pub word: String,
+    /// Any number, if nothing is said.
+    #[serde(default)]
+    pub count: Option<Box<Amount>>,
+    #[serde(default)]
+    pub up_to: bool,
+}
+
 /// CR 700.3. The step's name is for what's in the pile that was picked, and that name with
 /// `OTHER_PILE` for the other one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -698,6 +751,10 @@ pub struct PileSplitSpec {
     /// One of them: who picks sees only what's in the other.
     #[serde(default)]
     pub face_down: bool,
+    /// "An opponent chooses two of those cards": the chosen pile is that many of them, and whoever
+    /// makes it has chosen it.
+    #[serde(default)]
+    pub of: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -713,6 +770,9 @@ pub struct CastFreeSpec {
     pub exile_if_put_into_graveyard: bool,
     #[serde(default)]
     pub alternative_mana_cost: Option<ManaCost>,
+    /// What it costs besides that: "Madness—{2}{B}, Pay 8 life".
+    #[serde(default)]
+    pub plus: Vec<CostDef>,
     #[serde(default)]
     pub pay_life_equal_mana_value: bool,
     #[serde(default)]
@@ -730,18 +790,6 @@ pub struct CastFreeSpec {
     pub cast_for: Option<crate::NamedAltCostKind>,
     #[serde(default)]
     pub spend_mana_as_any_color: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleTokenKind {
-    Cursed,
-    Monster,
-    Royal,
-    Sorcerer,
-    Virtuous,
-    Wicked,
-    YoungHero,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1213,6 +1261,9 @@ pub enum EffectOp {
         multiply_by_opponents_did_this_way: bool,
         #[serde(default)]
         benthic_anomaly_clone: bool,
+        /// Each of these gets its own.
+        #[serde(default)]
+        attached_to: Option<Box<Selector>>,
     },
     CopyPermanent {
         #[serde(default)]
@@ -1489,6 +1540,12 @@ pub enum EffectOp {
     GiveRule {
         rule: Box<crate::RuleMod>,
         duration: Duration,
+        /// A rule about fighting is only about these creatures, or about those that these players control.
+        #[serde(default)]
+        about: Option<Box<Selector>>,
+        /// "During their next turn": it's their turn that it ends with, and not yours.
+        #[serde(default)]
+        until_theirs: bool,
     },
     GrantPlayer {
         #[serde(default)]
@@ -1725,9 +1782,6 @@ pub enum EffectOp {
     CreateEmblem {
         abilities: Vec<String>,
     },
-    CreateRoleToken {
-        role: RoleTokenKind,
-    },
     DoubleOrTriple {
         spec: DoubleOrTripleSpec,
     },
@@ -1762,6 +1816,12 @@ pub enum EffectOp {
     /// they were turned over.
     PutLeft {
         to: LeftTo,
+    },
+    /// "For as long as it has a flood counter on it": that's how long whatever the steps after this one
+    /// begin will last, whatever they say, up to the next of these with no counter.
+    AsLongAsItHas {
+        #[serde(default)]
+        counter: Option<CounterId>,
     },
     /// "This ability still resolves if its target becomes illegal."
     ResolvesAnyway,
@@ -1815,26 +1875,19 @@ pub enum EffectOp {
         /// each round is only about the ones that are that player's.
         #[serde(default)]
         own_targets: Vec<u16>,
+        /// "Any opponent may have you put that card into your graveyard": it can only be put there once,
+        /// so nobody is asked after the one who does.
+        #[serde(default)]
+        until_one_does: bool,
     },
     PunisherChoice {
         spec: PunisherSpec,
     },
-    PartitionKeepByTypes {
-        #[serde(default)]
-        types: CardTypeMask,
-        #[serde(default)]
-        keep_count_per_player: Option<Box<Amount>>,
-        /// "Up to two": they may keep fewer.
-        #[serde(default)]
-        up_to: bool,
-        #[serde(default)]
-        chooser_you: bool,
-        #[serde(default)]
-        all_types: bool,
-        #[serde(default)]
-        nonland_only: bool,
-        #[serde(default)]
-        put_vow_counter: bool,
+    /// "Each player chooses a creature they control", and the next step is about the rest: the step's
+    /// players, one after the other. What's kept has the name of the step, and with `OTHER_PILE` that's
+    /// what isn't.
+    ChooseToKeep {
+        keep: Box<KeepSome>,
     },
     /// These steps, as many times as it says, or once. `RepeatThis` among them has them done again.
     RepeatSequence {

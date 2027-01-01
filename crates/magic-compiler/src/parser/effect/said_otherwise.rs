@@ -3,7 +3,7 @@
 use super::*;
 
 /// What a sentence says, and the same as it's usually said.
-const SAME: [(&str, &str); 5] = [
+const SAME: [(&str, &str); 9] = [
     (
         "shuffle ~ and your graveyard into their owner's library",
         "shuffle ~ into its owner's library, then shuffle all cards from your graveyard into your library",
@@ -21,6 +21,22 @@ const SAME: [(&str, &str); 5] = [
         "each creature and planeswalker your opponents control and each opponent",
     ),
     ("sacrifice the creature at", "sacrifice that creature at"),
+    (
+        "all cards revealed this way that weren't put onto the battlefield",
+        "the rest",
+    ),
+    (
+        "look at that many cards from the top of",
+        "look at the top that many cards of",
+    ),
+    (
+        "reveal that many cards from the top of",
+        "reveal the top that many cards of",
+    ),
+    (
+        "exile that many cards from the top of",
+        "exile the top that many cards of",
+    ),
 ];
 
 /// "You gain half X life and draw half X cards. Round down each time", "draw half X cards, rounded
@@ -150,6 +166,62 @@ fn has_for_now(text: &str) -> Option<String> {
     ))
 }
 
+/// "If you control artifacts named Crown of Empires and Throne of Empires" is one of each.
+fn one_of_each(text: &str) -> Option<String> {
+    const MANY: &str = "you control artifacts named ";
+    let (before, names) = text.split_once(MANY)?;
+    let (names, after) = names.split_at(names.find([',', '.']).unwrap_or(names.len()));
+    let (one, other) = names.split_once(" and ")?;
+    Some(format!(
+        "{before}you control an artifact named {one} and an artifact named {other}{after}."
+    ))
+}
+
+/// "If you don't put the card into your hand, you may put it into your graveyard": if you don't.
+fn if_you_dont(text: &str) -> Option<String> {
+    let (did, then) = strip_prefix_word_ci(text, "if you don't")?.split_once(", ")?;
+    let did = did.trim();
+    let did = strip_suffix_word_ci(did, "this way").unwrap_or(did);
+    let (does, what) = did.split_once(' ')?;
+    let whats = match does {
+        "cast" | "play" | "reveal" => ["", "", ""],
+        "put" => [
+            "into your hand",
+            "onto the battlefield",
+            "into your graveyard",
+        ],
+        _ => return None,
+    };
+    let it = ["it", "that card", "the card", "the exiled card"];
+    let said = it.iter().any(|it| {
+        let to = strip_prefix_word_ci(what, it).map(str::trim);
+        to.is_some_and(|to| whats.contains(&to))
+    });
+    said.then(|| format!("If you don't, {then}."))
+}
+
+/// "You may cast it without paying its mana cost if its mana value is odd": the other way round.
+fn if_it_is(text: &str) -> Option<String> {
+    const FREE: &str = " without paying its mana cost if ";
+    let at = text.find(FREE)?;
+    let (does, when) = (&text[..at], &text[at + FREE.len()..]);
+    let does = strip_prefix_word_ci(does, "then").unwrap_or(does);
+    [
+        "you may cast it",
+        "you may cast that card",
+        "you may cast the exiled card",
+    ]
+    .iter()
+    .any(|d| eq_ci(does, d))
+    .then_some(())?;
+    let when = when.replace("that spell's mana value", "its mana value");
+    (when.starts_with("its mana value ") || when.starts_with("it's a")).then_some(())?;
+    Some(format!(
+        "If {when}, {} without paying its mana cost.",
+        does.to_lowercase()
+    ))
+}
+
 /// "4 damage to any target and 3 damage to each of up to two other targets": the second time.
 fn damage_twice(text: &str) -> Option<(usize, String)> {
     let at = text.find(" and ")?;
@@ -220,6 +292,10 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
                 break;
             }
         }
+        if let Some(each) = one_of_each(text) {
+            sentence.text = each;
+            any = true;
+        }
         let next = sentences
             .get(at + 1)
             .map(|s| trim_trailing_period(s.text.trim()));
@@ -254,6 +330,10 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
             first.text = "Sacrifice ~.".into();
             out.push(first);
             sentence.text = format!("Search {found}.");
+            any = true;
+        }
+        if let Some(other) = if_you_dont(text).or_else(|| if_it_is(text)) {
+            sentence.text = other;
             any = true;
         }
         if let Some(has) = has_for_now(text) {

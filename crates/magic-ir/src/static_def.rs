@@ -297,6 +297,10 @@ pub enum RuleMod {
         gets: Box<StaticBody>,
     },
     LifeTotalCantChange,
+    /// "Damage that would reduce your life total to less than 1 reduces it to 1 instead."
+    DamageLeavesLife {
+        n: u16,
+    },
     ExtraLandPlays {
         count: u16,
     },
@@ -392,6 +396,9 @@ pub struct PriceToFight {
     pub generic: Option<Box<Amount>>,
     #[serde(default)]
     pub life: u16,
+    /// They just can't, whatever anyone pays.
+    #[serde(default)]
+    pub never: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -399,6 +406,7 @@ pub struct PriceToFight {
 pub enum WhoIsAttacked {
     You,
     YouOrYourPlaneswalkers,
+    YouOrYourPermanents,
     YourPlaneswalkers,
 }
 

@@ -194,15 +194,16 @@ impl Words<'_> {
             Amount::TotalStatAmong { filter, stat } => {
                 format!("the total {} of {}", stat_name(*stat), among(filter))
             }
-            Amount::GreatestStatAmongControlledAsCast { stat, filter } => {
-                format!(
-                    "the greatest {} among {} you control",
-                    stat_name(*stat),
-                    among(filter)
-                )
-            }
+            Amount::AsCast { of } => format!("{} ⟨as it was cast⟩", self.amount(of)),
             Amount::GreatestControlledCount { filter } => {
                 format!("the greatest number of {} a player controls", among(filter))
+            }
+            Amount::MostSharing { what, filter } => {
+                let what = super::things::shared(*what);
+                format!(
+                    "the greatest number of {} with a {what} in common",
+                    among(filter)
+                )
             }
             Amount::TargetsBeyondFirst => "the number of targets beyond the first".into(),
             Amount::CreaturesBlocking { of } => {
@@ -269,6 +270,15 @@ impl Words<'_> {
             }
             Amount::LifeGainedThisTurn => "the amount of life you gained this turn".into(),
             Amount::StartingLife => "the starting life total".into(),
+            Amount::MostLife { least, opponents } => format!(
+                "the {} life total among {}",
+                if *least { "lowest" } else { "highest" },
+                if *opponents {
+                    "your opponents"
+                } else {
+                    "all players"
+                }
+            ),
             Amount::StartingLifeDifference => {
                 "how much less your life total is than your starting life total".into()
             }
@@ -300,6 +310,24 @@ impl Words<'_> {
                 CostPaidCountKind::RemovedCounters => "the number of counters removed",
             }
             .into(),
+            Amount::StatThisWay {
+                kind,
+                stat,
+                greatest,
+                whose,
+                of,
+            } => {
+                let most = if *greatest { "greatest" } else { "total" };
+                let of = of.as_ref().map_or("those".into(), |f| among(f));
+                let whose = whose
+                    .as_ref()
+                    .map_or(String::new(), |p| format!(" ⟨of {}⟩", self.player(p)));
+                format!(
+                    "the {most} {} among {of} {}{whose}",
+                    super::things::stat_name(*stat),
+                    this_way(*kind)
+                )
+            }
             Amount::CountedThisWay {
                 kind,
                 whose,
@@ -567,6 +595,7 @@ impl Words<'_> {
             (n, Some(f)) => format!("{n} or more {}", self.kind(f, true)),
         };
         match c {
+            C::AsCast { of } => format!("{} ⟨as it was cast⟩", self.condition(of)),
             C::VoteWon { n, or_tied } => {
                 let or_tied = if *or_tied { " or the vote is tied" } else { "" };
                 format!("option {} gets the most votes{or_tied}", n + 1)

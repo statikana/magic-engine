@@ -2,9 +2,9 @@
 
 use magic_ir::{
     AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget, FilterFlags,
-    KeywordId, ObjectFilter, ObjectPredicate, PlayerFilter, PlayerRef, PlayerRelation, Ref,
-    RelativeControl, SelectionMod, Selector, Shared, StackTargetKind, StatKind, SubtypeId,
-    SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone, ZoneMask,
+    KeywordId, ObjectFilter, ObjectPredicate, ParityFilter, PlayerFilter, PlayerRef,
+    PlayerRelation, Ref, RelativeControl, SelectionMod, Selector, Shared, StackTargetKind,
+    StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone, ZoneMask,
 };
 
 use super::{GIVER, Words, name_of, raw, rest};
@@ -207,7 +207,7 @@ pub(super) fn of(who: &str) -> String {
 pub(super) fn a(what: &str) -> String {
     let vowel =
         what.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) || what.starts_with("un");
-    match what.starts_with("another") {
+    match what.starts_with("another") || what == "one" || what.starts_with("one ") {
         true => what.to_string(),
         false => format!("{} {what}", if vowel { "an" } else { "a" }),
     }
@@ -231,6 +231,14 @@ pub(super) fn does(who: &str, verb: &str) -> String {
         v => format!("{v}s"),
     };
     format!("{who} {first} {tail}").trim_end().to_string()
+}
+
+pub(super) fn shared(what: Shared) -> &'static str {
+    match what {
+        Shared::Color => "color",
+        Shared::CreatureType => "creature type",
+        Shared::CardType => "card type",
+    }
 }
 
 impl Words<'_> {
@@ -484,7 +492,13 @@ impl Words<'_> {
         if let Some(c) = &f.toughness {
             after.push(self.compared("toughness", c));
         }
-        after.extend(f.extra.iter().map(|e| self.which(e)));
+        after.extend(f.extra.iter().map(|e| {
+            let which = self.which(e);
+            match plural {
+                true => which.replace("that shares ", "that share "),
+                false => which,
+            }
+        }));
         const SAID: &str = "zones stack_kind types_any types_all types_none supertypes_any \
             supertypes_none colors_any colors_all colors_none subtypes_any \
             subtypes_all subtypes_none controller owner flags mana_value power \
@@ -514,7 +528,10 @@ impl Words<'_> {
             P::DifferentControllers => "controlled by different players".into(),
             P::HasKeywords { keywords } => format!("with {}", self.keyword_names(keywords)),
             P::LacksKeywords { keywords } => format!("without {}", self.keyword_names(keywords)),
-            P::HasCounter { counter } => {
+            P::HasCounter { counter, n } if *n > 1 => {
+                format!("with {n} or more {} counters on it", self.counter(*counter))
+            }
+            P::HasCounter { counter, .. } => {
                 format!(
                     "with {} on it",
                     a(&format!("{} counter", self.counter(*counter)))
@@ -566,12 +583,11 @@ impl Words<'_> {
             P::NotSameNameAs { of } => format!("with a different name than {}", self.thing(of)),
             P::SharesTypeWithCommander => "that shares a creature type with your commander".into(),
             P::SharesWith { what, of } => {
-                let what = match what {
-                    Shared::Color => "color",
-                    Shared::CreatureType => "creature type",
-                    Shared::CardType => "card type",
-                };
-                format!("that shares a {what} with {}", self.thing(of))
+                format!("that shares a {} with {}", shared(*what), self.thing(of))
+            }
+            P::SharesWithAny { what, with } => {
+                let with = a(&self.kind(with, false));
+                format!("that shares a {} with {with}", shared(*what))
             }
             P::Targets { of } => format!("that targets {}", self.thing(of)),
             P::TargetsFilter { filter } => format!("that targets {}", a(&self.kind(filter, false))),
@@ -579,6 +595,12 @@ impl Words<'_> {
                 format!("that targets you or {}", a(&self.kind(filter, false)))
             }
             P::TargetsPlayer { player } => format!("that targets {}", self.players(player)),
+            P::ManaValueParity {
+                parity: ParityFilter::Odd,
+            } => "with an odd mana value".into(),
+            P::ManaValueParity {
+                parity: ParityFilter::Even,
+            } => "with an even mana value".into(),
             P::WithSingleTarget => "with a single target".into(),
             P::SingleTargetFilter { filter } => {
                 format!("that targets only {}", a(&self.kind(filter, false)))
@@ -598,29 +620,17 @@ impl Words<'_> {
             P::DealtDamageByAttachedThisTurn => {
                 "dealt damage by equipped creature this turn".into()
             }
-            P::GreatestStatAmongControlled {
+            P::Most {
                 stat,
-                scope_types,
-                everybody,
+                least,
+                among,
+                theirs,
             } => {
-                let among = list(&types(*scope_types), "or");
-                let whose = if *everybody {
-                    "there is"
-                } else {
-                    "they control"
-                };
-                format!(
-                    "with the greatest {} among {among} {whose}",
-                    stat_name(*stat)
-                )
+                let most = if *least { "least" } else { "greatest" };
+                let whose = if *theirs { " they have" } else { "" };
+                let among = self.kind(among, true);
+                format!("with the {most} {} among {among}{whose}", stat_name(*stat))
             }
-            P::LeastStatAmongControlled { stat } => {
-                format!(
-                    "with the least {} among those they control",
-                    stat_name(*stat)
-                )
-            }
-            P::GreatestPowerAmongAll => "with the greatest power of all".into(),
             P::EnteredGraveyardFromBattlefieldThisTurn => {
                 "put there from the battlefield this turn".into()
             }
@@ -709,6 +719,9 @@ impl Words<'_> {
             out += &format!(" ⟨{many} for each {who}⟩");
         }
         out += &mark(t.different_controllers, "controlled by different players");
+        if let Some(what) = t.sharing {
+            out += &format!(" that share a {}", shared(what));
+        }
         out += &mark(t.chosen_by_event_player, "of that player's choice");
         out += &mark(t.also_spells, "or spell");
         if let Some(n) = &t.max_total_mana_value {
@@ -724,7 +737,7 @@ impl Words<'_> {
         const SAID: &str = "kind filter player min max same_owner condition other_target \
             divide_total with_single_target dynamic_count dynamic_up_to \
             max_total_mana_value also_spells per_opponent per_player different_controllers \
-            chosen_by_event_player zones";
+            chosen_by_event_player sharing zones";
         out + &rest(t, SAID)
     }
 

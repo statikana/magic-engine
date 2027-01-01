@@ -178,6 +178,40 @@ impl Thing<'_> {
     }
 }
 
+/// "The greatest number of creatures you control that have a creature type in common".
+pub(crate) fn most_sharing(
+    state: &GameState,
+    all: &[ObjectId],
+    what: Shared,
+    ctx: &EvalContext<'_>,
+) -> usize {
+    let all = || all.iter().map(|&id| Thing::Now(id));
+    match what {
+        Shared::Color => {
+            let of: Vec<_> = all().map(|t| t.colors(state, ctx)).collect();
+            let with = |c: ColorMask| of.iter().filter(|x| x.contains(c)).count();
+            ColorMask::ALL_COLORS.iter().map(with).max().unwrap_or(0)
+        }
+        Shared::CardType => {
+            let of: Vec<_> = all().map(|t| t.types(state, ctx)).collect();
+            let with = |c: CardTypeMask| of.iter().filter(|x| x.contains(c)).count();
+            CardTypeMask::all().iter().map(with).max().unwrap_or(0)
+        }
+        Shared::CreatureType => {
+            let of: Vec<_> = all().map(|t| t.creature_types(state, ctx)).collect();
+            let all_of_them = of.iter().filter(|(_, every)| *every).count();
+            let with = |s: &SubtypeId| {
+                let has = |(types, every): &&(SmallVec<[SubtypeId; 4]>, bool)| {
+                    *every || types.contains(s)
+                };
+                of.iter().filter(has).count()
+            };
+            let said = of.iter().flat_map(|(types, _)| types);
+            said.map(with).max().unwrap_or(0).max(all_of_them)
+        }
+    }
+}
+
 /// Whether a predicate that compares with something else holds for `one`. `None` for the others.
 pub(crate) fn compares(
     state: &GameState,
@@ -200,6 +234,11 @@ pub(crate) fn compares(
         ObjectPredicate::SharesWith { what, of } => {
             let with = things(state, of, ctx);
             Some(with.into_iter().any(|t| one.shares(*what, t, state, ctx)))
+        }
+        ObjectPredicate::SharesWithAny { what, with } => {
+            let with = crate::filter::find_objects(state, with, ctx);
+            let mut with = with.into_iter().map(Thing::Now);
+            Some(with.any(|t| one.shares(*what, t, state, ctx)))
         }
         _ => None,
     }

@@ -659,6 +659,7 @@ fn test_support_report_and_templater() {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }],
         fully_supported: false,
         not_planned: None,

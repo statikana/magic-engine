@@ -184,6 +184,9 @@ pub(super) fn separate(
         state.push_step(make_step(op, Selector::Binding { name }, span), true);
         return true;
     }
+    if let Some((maker, picks)) = split_once_ci(t, super::picked::PICKS) {
+        return picked(maker, picks, span, ctx, state);
+    }
     let Some((maker, rest)) = split_once_ci(t, " separates ") else {
         return false;
     };
@@ -205,6 +208,41 @@ pub(super) fn separate(
             maker,
             chooser,
             face_down,
+            of: None,
+        };
+        let op = EffectOp::PileSplit { spec };
+        let mut step = make_step(op, cards.into_selector(), span);
+        step.bind_as = Some("pile".to_string());
+        state.push_step(step, true);
+        return true;
+    }
+    state.rollback(mark, ctx);
+    false
+}
+
+/// "[An opponent] picks a pile of [two] of [those cards]": what [`super::picked`] makes of it.
+fn picked(
+    maker: &str,
+    picks: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let Some((n, what)) = split_once_ci(picks, " of ") else {
+        return false;
+    };
+    let mark = state.mark(ctx);
+    let of = parse_small_number(n).and_then(|n| u16::try_from(n).ok());
+    let cards = parse_object_selector(what, ZoneMask::BATTLEFIELD, ctx, state);
+    if let Some(cards) = cards
+        && let Some(maker) = side(maker, ctx, state)
+        && of.is_some()
+    {
+        let spec = PileSplitSpec {
+            chooser: maker.clone(),
+            maker,
+            face_down: false,
+            of,
         };
         let op = EffectOp::PileSplit { spec };
         let mut step = make_step(op, cards.into_selector(), span);

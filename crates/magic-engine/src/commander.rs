@@ -542,7 +542,7 @@ fn scan_condition(cond: &Condition, ci: &mut ColorMask) {
                 scan_condition(c, ci);
             }
         }
-        Condition::Not { of } => scan_condition(of, ci),
+        Condition::Not { of } | Condition::AsCast { of } => scan_condition(of, ci),
         _ => {}
     }
 }
@@ -1519,6 +1519,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }
     }
 
@@ -1649,6 +1650,7 @@ mod tests {
                                         per_opponent_tapped_attacking: None,
                                         multiply_by_opponents_did_this_way: false,
                                         benthic_anomaly_clone: false,
+                                        attached_to: None,
                                     },
                                     subject: Selector::None,
                                     actor: None,

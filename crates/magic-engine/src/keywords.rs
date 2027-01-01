@@ -1071,6 +1071,7 @@ pub(crate) fn synthesize_keyword_activated_ability(
         different_controllers: false,
         chosen_by_event_player: false,
         shares_card_type_with_target: None,
+        sharing: None,
         zones: ZoneMask::BATTLEFIELD,
     };
 
@@ -2567,36 +2568,37 @@ pub fn enchant_legality_for_aura(
     }
 
     let aura_ctrl = aura_eval.map_or(aura_obj.controller, |e| e.controller);
-    let Some(opts) = crate::faces::face_opts_for_object(state, aura) else {
-        return false;
-    };
-    let Some(view) = resolve_object_faces(state.db(), aura_obj.card_def, &opts) else {
-        return false;
-    };
+    // A token has no card that says so, only what it was made with.
+    let printed = crate::faces::face_opts_for_object(state, aura).and_then(|opts| {
+        let view = resolve_object_faces(state.db(), aura_obj.card_def, &opts)?;
+        Some((opts, view))
+    });
 
     let mut enchant_defs: smallvec::SmallVec<[&KeywordDef; 2]> = smallvec::SmallVec::new();
-    for_each_active_ability_with_card_on_faces(
-        state.db(),
-        aura_obj.card_def,
-        &opts,
-        &view.active_face_indices,
-        |_| true,
-        |ab| {
-            if let AbilityDef::Keyword(k) = ab.ability {
-                let is_enchant = enchant_kw == Some(k.keyword.keyword)
-                    || state
-                        .db()
-                        .keyword_name(k.keyword.keyword)
-                        .is_some_and(|n| n.eq_ignore_ascii_case("enchant"));
-                if is_enchant
-                    && !aura_extras
-                        .is_some_and(|ex| ex.cant_have_keywords.contains(&k.keyword.keyword))
-                {
-                    enchant_defs.push(&k.keyword);
+    if let Some((opts, view)) = &printed {
+        for_each_active_ability_with_card_on_faces(
+            state.db(),
+            aura_obj.card_def,
+            opts,
+            &view.active_face_indices,
+            |_| true,
+            |ab| {
+                if let AbilityDef::Keyword(k) = ab.ability {
+                    let is_enchant = enchant_kw == Some(k.keyword.keyword)
+                        || state
+                            .db()
+                            .keyword_name(k.keyword.keyword)
+                            .is_some_and(|n| n.eq_ignore_ascii_case("enchant"));
+                    if is_enchant
+                        && !aura_extras
+                            .is_some_and(|ex| ex.cant_have_keywords.contains(&k.keyword.keyword))
+                    {
+                        enchant_defs.push(&k.keyword);
+                    }
                 }
-            }
-        },
-    );
+            },
+        );
+    }
 
     if let Some(ex) = aura_extras {
         for granted in &ex.granted_abilities {
@@ -2797,6 +2799,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2894,6 +2897,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2981,6 +2985,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3053,6 +3058,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_flying(&state, p0_flyer));
         assert!(check_evasion_can_block(&state, p1_bear, p0_flyer).is_ok());
@@ -3130,6 +3136,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ce2 = state.allocate_continuous_effect_id();
         let ts2 = state.allocate_timestamp();
@@ -3153,6 +3160,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_deathtouch(&state, atk));
         assert!(has_trample(&state, atk));
@@ -3442,6 +3450,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_protection_from(&state, p0_knight, p1_black, false));
     }

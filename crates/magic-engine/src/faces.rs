@@ -237,6 +237,7 @@ pub(crate) static NO_TEXT: LazyLock<FaceDef> = LazyLock::new(|| FaceDef {
     fused_spell_spec: None,
     gift_promised_spell_spec: None,
     counts_which_mana: false,
+    as_cast: Vec::new(),
 });
 
 /// Zone-aware multi-face and Layer 1a/1b resolution (CR 707–715, 719, 721–723).
@@ -1673,6 +1674,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }
     }
 

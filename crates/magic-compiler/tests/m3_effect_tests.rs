@@ -12,8 +12,8 @@ use magic_ir::{
     DelayedInlineDuration, DesignationKind, DigKeepTo, DoubleTarget, Duration, EffectOp, EventKind,
     LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaRestrictionTag, OptionalMode,
     PlayFromExileDuration, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation,
-    ReflexiveEventFilter, RelativeControl, RoleTokenKind, Selector, Span, SpellAbility,
-    SpellDelayedDuration, StepGate, TriggerScope, ZoneMask,
+    ReflexiveEventFilter, RelativeControl, Selector, Span, SpellAbility, SpellDelayedDuration,
+    StepGate, TriggerScope, ZoneMask,
 };
 
 fn default_ch() -> Characteristics {
@@ -176,7 +176,9 @@ fn test_tokens_and_quoted_abilities() {
     let treasure = parse_ok("Create a Treasure token.");
     match &treasure.steps[0].op {
         EffectOp::CreateToken {
-            token: Some(spec), ..
+            attached_to: None,
+            token: Some(spec),
+            ..
         } => {
             assert_eq!(spec.name, "Treasure");
             assert!(spec.types.contains(CardTypeMask::ARTIFACT));
@@ -191,7 +193,9 @@ fn test_tokens_and_quoted_abilities() {
     );
     match &soldier.steps[0].op {
         EffectOp::CreateToken {
-            token: Some(spec), ..
+            attached_to: None,
+            token: Some(spec),
+            ..
         } => {
             assert_eq!(spec.power, 1);
             assert_eq!(spec.toughness, 1);
@@ -276,12 +280,6 @@ fn test_tail_precon_effect_ops_coverage() {
     assert!(matches!(
         parse_ok("You get an emblem with \"Creatures you control get +1/+1.\"").steps[0].op,
         EffectOp::CreateEmblem { .. }
-    ));
-    assert!(matches!(
-        parse_ok("Create a Monster Role token.").steps[0].op,
-        EffectOp::CreateRoleToken {
-            role: RoleTokenKind::Monster
-        }
     ));
     assert!(matches!(
         parse_ok("Choose a creature type.").steps[0].op,
@@ -1182,7 +1180,7 @@ fn test_round2_batch5_to_6_effect_parity() {
         EffectOp::Dig {
             spec,
             look_only: false,
-        } if spec.choose_one_of_exiled
+        } if spec.reveal_all
             && matches!(
                 &spec.play_from_exile,
                 Some(p) if p.duration == PlayFromExileDuration::UntilEndOfYourNextTurn

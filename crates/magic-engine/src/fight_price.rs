@@ -3,9 +3,10 @@
 
 use magic_ir::{ManaCost, PriceToFight, RuleMod, WhoIsAttacked};
 
-use crate::action::AttackTarget;
+use crate::action::{AttackTarget, TargetRef};
 use crate::eval::{BoardView, EvalContext, evaluate_amount};
 use crate::id::{ObjectId, PlayerId};
+use crate::layers::predicates::ActiveRuleModEntry;
 use crate::mana::{ManaSpendContext, ManaSpendContextKind};
 use crate::state::{EngineError, GameState, LayerCache};
 
@@ -13,15 +14,18 @@ use crate::state::{EngineError, GameState, LayerCache};
 pub struct FightPrice {
     pub mana: ManaCost,
     pub life: u32,
+    /// There's no price for it: it can't.
+    pub never: bool,
 }
 
 impl FightPrice {
     pub fn is_free(&self) -> bool {
-        self.life == 0 && self.mana.generic == 0 && self.mana.pips.is_empty()
+        !self.never && self.life == 0 && self.mana.generic == 0 && self.mana.pips.is_empty()
     }
 
     pub(crate) fn add(&mut self, more: &Self) {
         self.life += more.life;
+        self.never |= more.never;
         self.add_mana(&more.mana);
     }
 
@@ -35,14 +39,14 @@ impl FightPrice {
 fn all<'a>(
     state: &'a GameState,
     cache: &'a LayerCache,
-) -> impl Iterator<Item = (PlayerId, Option<ObjectId>, &'a PriceToFight)> {
+) -> impl Iterator<Item = (PlayerId, &'a ActiveRuleModEntry, &'a PriceToFight)> {
     let of = |p: &crate::state::PlayerState| cache.player(p.id).map(|e| (p.id, e));
     let players = state.players().iter().filter_map(of);
     players.flat_map(|(who, e)| {
         e.active_rule_mods
             .iter()
             .filter_map(move |rm| match &rm.rule {
-                RuleMod::PriceToFight { price } => Some((who, rm.source, &**price)),
+                RuleMod::PriceToFight { price } => Some((who, rm, &**price)),
                 _ => None,
             })
     })
@@ -52,6 +56,16 @@ pub(crate) fn any(state: &GameState, cache: &LayerCache) -> bool {
     all(state, cache).next().is_some()
 }
 
+/// It's one of these, or one of these players controls it.
+fn is_among(state: &GameState, creature: ObjectId, about: &[TargetRef]) -> bool {
+    let whose = state.object(creature).map(|o| o.controller);
+    about.iter().any(|one| match one {
+        TargetRef::Object { id } => *id == creature,
+        TargetRef::Player { id } => whose == Some(*id),
+        TargetRef::Stack { .. } => false,
+    })
+}
+
 fn total(
     state: &GameState,
     cache: &LayerCache,
@@ -59,10 +73,12 @@ fn total(
     applies: impl Fn(PlayerId, &PriceToFight) -> bool,
 ) -> FightPrice {
     let mut total = FightPrice::default();
-    for (whose, source, price) in all(state, cache) {
-        if !applies(whose, price) {
+    for (whose, rule, price) in all(state, cache) {
+        let about = rule.about.as_ref();
+        if !applies(whose, price) || !about.is_none_or(|about| is_among(state, creature, about)) {
             continue;
         }
+        let source = rule.source;
         let mut ctx = match source {
             Some(source) => EvalContext::for_source(whose, source),
             None => EvalContext::new(whose),
@@ -89,6 +105,7 @@ fn total(
             total.mana.generic = total.mana.generic.saturating_add(n);
         }
         total.life += u32::from(price.life);
+        total.never |= price.never;
     }
     total
 }
@@ -109,6 +126,7 @@ pub(crate) fn to_attack(
             Some(_) if whose != defender => false,
             Some(WhoIsAttacked::You) => player,
             Some(WhoIsAttacked::YouOrYourPlaneswalkers) => player || walker,
+            Some(WhoIsAttacked::YouOrYourPermanents) => true,
             Some(WhoIsAttacked::YourPlaneswalkers) => walker,
         };
         price.to_attack && there
@@ -133,6 +151,9 @@ pub(crate) fn could_pay(
     player: PlayerId,
     price: &FightPrice,
 ) -> bool {
+    if price.never {
+        return false;
+    }
     if price.is_free() {
         return true;
     }

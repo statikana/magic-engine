@@ -1,16 +1,19 @@
 //! "Mill four cards. You may put a land card from among them into your hand": what's done with some of
-//! the cards that were just milled.
+//! the cards that were just milled. "Exile the top four cards of your library. Put all permanent cards
+//! exiled this way onto the battlefield" is the same with exile.
 
 use super::own_cards::how_many;
 use super::*;
 
-const AMONG: [&str; 5] = [
+const MILLED: [&str; 5] = [
     " from among the cards milled this way",
     " from among the milled cards",
     " from among those cards",
     " from among them",
     " milled this way",
 ];
+
+const EXILED: [&str; 2] = [" from among the cards exiled this way", " exiled this way"];
 
 struct Said {
     /// None: all of them.
@@ -22,7 +25,7 @@ struct Said {
     yours: bool,
 }
 
-fn read(t: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_>) -> Option<Said> {
+fn read(t: &str, among: &[&str], ctx: &mut ParseCtx<'_>, state: &ParserState<'_>) -> Option<Said> {
     let may = strip_prefix_word_ci(t, "may");
     let t = may.unwrap_or(t);
     let t = ["puts", "put", "returns", "return"]
@@ -38,7 +41,7 @@ fn read(t: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_>) -> Option<Said
             (Some(n), up_to || may.is_some(), rest)
         }
     };
-    let (at, among) = AMONG.iter().find_map(|w| Some((find_word_ci(t, w)?, w)))?;
+    let (at, among) = among.iter().find_map(|w| Some((find_word_ci(t, w)?, w)))?;
     let (kind, t) = (t[..at].trim(), t[at + among.len()..].trim());
     let t = strip_prefix_word_ci(t, "from your graveyard").unwrap_or(t);
     let (t, yours) = match strip_suffix_word_ci(t, "under your control") {
@@ -85,14 +88,20 @@ pub(super) fn put_some(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
-    let milled = |s: &EffectStep| matches!(s.op, EffectOp::Mill);
-    let Some(at) = state.steps.iter().rposition(milled) else {
-        return false;
+    let last = |was: fn(&EffectStep) -> bool| state.steps.iter().rposition(was);
+    let milled = last(|s| matches!(s.op, EffectOp::Mill));
+    let exiled = last(|s| matches!(s.op, EffectOp::Exile { .. }));
+    let (at, among, from) = match (milled, exiled) {
+        (Some(at), _) if !contains_word_ci(t, "exiled this way") => {
+            (at, &MILLED[..], Zone::Graveyard)
+        }
+        (_, Some(at)) => (at, &EXILED[..], Zone::Exile),
+        _ => return false,
     };
     let t = trim_trailing_period(t);
     let t = strip_prefix_word_ci(t, "you").unwrap_or(t);
     let mark = state.mark(ctx);
-    let Some(said) = read(t, ctx, state) else {
+    let Some(said) = read(t, among, ctx, state) else {
         state.rollback(mark, ctx);
         return false;
     };
@@ -108,7 +117,7 @@ pub(super) fn put_some(
         ..SelectionMod::default()
     };
     let op = EffectOp::Move {
-        from: Some(Zone::Graveyard),
+        from: Some(from),
         to: Some(said.to),
         select,
         tapped: said.tapped,

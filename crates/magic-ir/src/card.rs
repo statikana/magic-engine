@@ -526,7 +526,21 @@ pub struct FaceDef {
     /// It asks which mana it was cast with (converge, sunburst, adamant, "if {B} was spent").
     #[serde(default)]
     pub counts_which_mana: bool,
+    /// What has to be known later of how things were as it was cast.
+    #[serde(default)]
+    pub as_cast: Vec<crate::AsCast>,
 }
+
+/// Something that is asked "as you cast this spell".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AsCast {
+    Amount(crate::Amount),
+    Condition(crate::Condition),
+}
+
+// The one fraction in the card language, a factor, is never NaN.
+impl Eq for AsCast {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

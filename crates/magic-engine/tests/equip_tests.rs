@@ -741,6 +741,7 @@ fn synth_cr113_7a_destroyed_equipment_resolves_via_lki_cleanly() {
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
+                    sharing: None,
                     zones: ZoneMask::empty(),
                 }],
                 vec![effect_step(

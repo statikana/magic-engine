@@ -60,6 +60,7 @@ pub(super) fn how_long(t: &str) -> (String, Option<Duration>) {
     }
     let inside = [
         (" until your next turn", Duration::UntilYourNextTurn),
+        (" until end of turn", Duration::EndOfTurn),
         (" this turn", Duration::EndOfTurn),
         (" this combat", Duration::UntilEndOfCombat),
     ];

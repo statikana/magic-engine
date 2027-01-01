@@ -64,7 +64,6 @@ CostDef::unattachOther.filter
 CountedThisWayKind::convokedCreaturesCount
 CountedThisWayKind::damagePrevented
 CountedThisWayKind::manaPaidJoinForces
-DigSpec.choose_one_of_exiled
 DigSpec.destination_buckets
 DigSpec.keep_attacking_player
 DigSpec.keep_label
@@ -84,7 +83,6 @@ EffectOp::copySpell.copy_per_sacrificed_cost
 EffectOp::copySpell.except_colors
 EffectOp::copySpell.non_legendary
 EffectOp::counterSpell.on_countered_steal_filter
-EffectOp::createRoleToken
 EffectOp::createToken.benthic_anomaly_clone
 EffectOp::damage.soulfire_exile_damage_per_target
 EffectOp::delayedTrigger.return_target_and_sacrificed_at_upkeep
@@ -113,10 +111,6 @@ EffectOp::meld
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
 EffectOp::move.split_exiled_cost_cards_to_bottom_and_battlefield
-EffectOp::partitionKeepByTypes.all_types
-EffectOp::partitionKeepByTypes.chooser_you
-EffectOp::partitionKeepByTypes.nonland_only
-EffectOp::partitionKeepByTypes.put_vow_counter
 EffectOp::phaseOut.cant_phase_in_while_source_controlled
 EffectOp::putCounters.allow_exile_counters
 EffectOp::putCounters.cast_bolas_bonus_loyalty
@@ -191,13 +185,6 @@ PunisherSpec.track_not_done_kind
 ReflexiveTriggerSpec.object_filter
 RestrictionKind::cantBeCopied
 RestrictionKind::cantHaveCounters
-RoleTokenKind::cursed
-RoleTokenKind::monster
-RoleTokenKind::royal
-RoleTokenKind::sorcerer
-RoleTokenKind::virtuous
-RoleTokenKind::wicked
-RoleTokenKind::young_hero
 RuleMod::castAsThoughFlash.sacrifice_at_next_cleanup_if_non_sorcery
 RuleMod::searchControl.exiles_found_cards
 RuleMod::searchControl.grant_play_from_exile

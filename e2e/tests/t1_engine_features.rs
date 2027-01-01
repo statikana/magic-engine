@@ -6287,6 +6287,7 @@ fn t1_f13_01_core_effect_op_domains() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
+                        attached_to: None,
                         token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Soldier".into(),
                             power: 2,

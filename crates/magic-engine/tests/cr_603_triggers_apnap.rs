@@ -428,6 +428,7 @@ fn synth_cr603_4_intervening_if_three_cases_and_once_per_turn() {
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
+                    sharing: None,
                     zones: ZoneMask::empty(),
                 }],
                 vec![effect_step(

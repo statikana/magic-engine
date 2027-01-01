@@ -154,3 +154,36 @@ fn for_each_card_of_the_rest() {
     t.finish();
     assert_eq!(t.tokens(ME), 4);
 }
+
+/// An opponent picks some of what was found: that's a pile as well.
+#[test]
+fn an_opponent_chooses_two_of_those_cards() {
+    let text = "Search your library for up to four cards with different names and reveal them. Target \
+                opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest \
+                into your hand. Then shuffle.";
+    let of = |id: &str| creature(id, id, "1", "");
+    let mine: [&[&str]; 2] = [&["t_split", "t_a", "t_b", "t_c"], &["t_bear"]];
+    let cards = [sorcery(text), of("t_a"), of("t_b"), of("t_c"), bear()];
+    let mut t = Table::new(&cards, &mine);
+    t.main(1);
+    let before = t.hand(ME);
+    t.play(ME, "t_split", vec![TargetRef::Player { id: THEM }]);
+    // There are three names left in this library.
+    puts_exactly(&mut t, ME, 3);
+    let of = open_question(t.drv.session.state()).unwrap();
+    assert_eq!(of.cards().len(), 3);
+    puts_exactly(&mut t, THEM, 2);
+    t.finish();
+    assert_eq!(t.hand(ME), before - 1 + 1);
+    assert_eq!(t.drv.session.state().players()[0].graveyard.len(), 3);
+}
+
+/// Whoever is asked picks the first ones, as many as there have to be.
+fn puts_exactly(t: &mut Table, who: PlayerId, n: usize) {
+    assert_eq!(t.drv.session.current_actor(), Some(who));
+    let all = open_question(t.drv.session.state()).unwrap();
+    let all = all.cards().to_vec();
+    for &id in &all[..n] {
+        t.say(ChoiceAnswer::PickObject { id });
+    }
+}

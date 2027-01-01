@@ -686,6 +686,7 @@ struct RuleEffectEntry<'a> {
     chosen_card_type: Option<CardTypeMask>,
     linked_exile_names: SmallVec<[String; 2]>,
     spell: Option<ObjectId>,
+    about: Option<Vec<crate::action::TargetRef>>,
 }
 
 fn apply_rule_mod(
@@ -721,6 +722,11 @@ fn apply_rule_mod(
         RuleMod::PlayerShroud => player_state.shroud = true,
         RuleMod::PlayerHexproofFrom { colors } => player_state.hexproof_from |= *colors,
         RuleMod::LifeTotalCantChange => player_state.life_cant_change = true,
+        RuleMod::DamageLeavesLife { n } => {
+            player_state.life_floor = player_state
+                .life_floor
+                .max(u8::try_from(*n).unwrap_or(u8::MAX));
+        }
         RuleMod::ExtraLandPlays { count } => {
             player_state.extra_land_plays = player_state.extra_land_plays.saturating_add(*count);
         }
@@ -793,6 +799,7 @@ fn apply_rule_mod(
             chosen_card_type: entry.chosen_card_type,
             linked_exile_names: entry.linked_exile_names.clone(),
             spell: entry.spell,
+            about: entry.about.clone(),
         });
     }
 }
@@ -2030,6 +2037,7 @@ pub(crate) fn compute_layer_cache_inner(
                     chosen_card_type: rare.and_then(|r| r.chosen_card_type),
                     linked_exile_names: linked_names,
                     spell: None,
+                    about: None,
                 });
                 r_order += 1;
             }
@@ -2056,6 +2064,7 @@ pub(crate) fn compute_layer_cache_inner(
                 chosen_card_type: None,
                 linked_exile_names: SmallVec::new(),
                 spell: None,
+                about: None,
             });
             r_order += 1;
         }
@@ -2075,6 +2084,7 @@ pub(crate) fn compute_layer_cache_inner(
                 chosen_card_type: pe.chosen_card_type,
                 linked_exile_names: pe.linked_exile_names.clone(),
                 spell: pe.spell,
+                about: pe.about.clone(),
             });
             r_order += 1;
         }
@@ -2461,6 +2471,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2758,6 +2769,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ts2 = state.allocate_timestamp();
         state.add_continuous_effect(TimedContinuousEffect {
@@ -2777,6 +2789,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ev2 = state.evaluate_board().get(bear_id).unwrap();
         // (0 - 2) / 3 = -2 / 3 -> switched in 7d -> 3 / -2
@@ -3309,6 +3322,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let cache = state.evaluate_board();
@@ -3573,6 +3587,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ev = state.evaluate_board().get(gear_elf).unwrap();
         assert_eq!(ev.types, CardTypeMask::ARTIFACT);
@@ -3724,6 +3739,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let c1 = state.evaluate_board();
@@ -3805,6 +3821,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let bd = inspect_continuous_breakdown(&state, obj, true).unwrap();
@@ -3979,6 +3996,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         state.add_continuous_effect(TimedContinuousEffect {
             id: 2,
@@ -4000,6 +4018,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         // Before life >= 25: bear is 2/2, reads_mask tracks LIFE, and both granted RuleModifiers apply (+2 land plays).
@@ -4053,6 +4072,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let c3 = state.evaluate_board();
         assert_eq!(
@@ -4179,6 +4199,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert_eq!(
             state.evaluate_board().get(cmd_bf).unwrap().colors,
@@ -4517,6 +4538,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,
@@ -4721,6 +4743,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let c1 = state.evaluate_board();
@@ -4770,6 +4793,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(
             state
@@ -4819,6 +4843,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,
@@ -5201,6 +5226,7 @@ mod tests {
                         fused_spell_spec: None,
                         gift_promised_spell_spec: None,
                         counts_which_mana: false,
+                        as_cast: Vec::new(),
                     },
                     FaceDef {
                         name: "Synth Right".into(),
@@ -5222,6 +5248,7 @@ mod tests {
                         fused_spell_spec: None,
                         gift_promised_spell_spec: None,
                         counts_which_mana: false,
+                        as_cast: Vec::new(),
                     },
                 ],
                 fully_supported: true,
@@ -5547,6 +5574,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
 
             let cache = state.evaluate_board();
@@ -5608,6 +5636,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
             assert!(
                 !state
@@ -5641,6 +5670,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
             assert!(
                 state
@@ -6679,6 +6709,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let cache = state.evaluate_board();
@@ -6970,6 +7001,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ts2 = state.allocate_timestamp();
         state.add_continuous_effect(TimedContinuousEffect {
@@ -6992,6 +7024,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let cache = state.evaluate_board();
@@ -7187,6 +7220,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
                 FaceDef {
                     name: "Synth DFC Back".into(),
@@ -7217,6 +7251,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
             ],
             fully_supported: true,
@@ -7354,6 +7389,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert_eq!(
             state.evaluate_board().static_presence,
@@ -7403,6 +7439,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert_eq!(
             state.evaluate_board().static_presence,

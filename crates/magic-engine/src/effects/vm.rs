@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    Amount, CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter, SelectionMod,
-    Selector, StepGate, Zone, ZoneMask,
+    Amount, Condition, CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter,
+    SelectionMod, Selector, StepGate, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -246,6 +246,24 @@ fn place(state: &GameState) -> Option<(u8, u16)> {
     Some((vm.subframes.len() as u8, step as u16))
 }
 
+/// A round in which everybody may do something is over: whether anybody did. Any other just happened.
+pub(crate) fn did_anyone(state: &GameState) -> StepAcceptance {
+    let round = state.resolution_vms().last().and_then(|vm| {
+        let deep = vm.subframes.len() as u8;
+        let Some(ControlFlowFrame::ForEachPlayer { steps, .. }) = vm.subframes.last() else {
+            return None;
+        };
+        let may = steps.iter().position(|s| s.optional.is_some())? as u16;
+        let here = vm.step_results.iter().rev().take_while(|r| r.0 >= deep);
+        let mut asked = here.filter(|r| (r.0, r.1) == (deep, may));
+        Some(asked.any(|r| r.2 == StepAcceptance::Accepted))
+    });
+    match round {
+        Some(false) => StepAcceptance::Declined,
+        _ => StepAcceptance::Accepted,
+    }
+}
+
 pub(crate) fn note_result(state: &mut GameState, acc: StepAcceptance) {
     if let Some((deep, step)) = place(state)
         && let Some(vm) = state.resolution_vms_mut().last_mut()
@@ -298,6 +316,36 @@ pub(crate) fn evaluate_step_gate(state: &GameState, gate: &StepGate) -> bool {
             true
         }
     }
+}
+
+/// "If it's untapped, tap it and draw a card" is two steps, and one question: what the first step
+/// does doesn't change the answer.
+fn asked_once(state: &mut GameState, gate: &StepGate) -> bool {
+    let Some((deep, at)) = place(state) else {
+        return evaluate_step_gate(state, gate);
+    };
+    let asks = |condition: &Condition| !matches!(condition, Condition::DidLastOptionalStep);
+    let asks = match gate {
+        StepGate::Condition { condition } => asks(condition),
+        StepGate::Combined { condition, .. } => condition.as_deref().is_some_and(asks),
+        _ => false,
+    };
+    let before = at.checked_sub(1).filter(|_| asks);
+    let same = before.filter(|&b| {
+        let step = steps_at_hand(state).get(usize::from(b));
+        step.is_some_and(|s| s.gate.as_ref() == Some(gate))
+    });
+    let vm = state.resolution_vms().last();
+    let known = same.and_then(|b| {
+        let asked = vm?.asked.iter().find(|a| (a.0, a.1) == (deep, b))?;
+        Some(asked.2)
+    });
+    let answer = known.unwrap_or_else(|| evaluate_step_gate(state, gate));
+    if let Some(vm) = state.resolution_vms_mut().last_mut() {
+        vm.asked.retain(|a| (a.0, a.1) != (deep, at));
+        vm.asked.push((deep, at, answer));
+    }
+    answer
 }
 
 pub(crate) fn resolve_step_actor(state: &GameState, step: &EffectStep) -> PlayerId {
@@ -1001,7 +1049,7 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
     let goes_on = state.resolution_vms().last();
     let goes_on = goes_on.is_some_and(|vm| !vm.cast_so_far.is_empty());
     let gate = step.gate.as_ref().filter(|_| !goes_on);
-    if gate.is_some_and(|gate| !evaluate_step_gate(state, gate)) {
+    if gate.is_some_and(|gate| !asked_once(state, gate)) {
         return Ok(StepExecOutcome::Declined);
     }
     if step.do_this_once_per_turn {

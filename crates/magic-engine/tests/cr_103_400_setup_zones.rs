@@ -1157,6 +1157,7 @@ fn synth_cr307_4_mdfc_sorcery_front_land_back_enters_battlefield() {
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
+                    sharing: None,
                     zones: ZoneMask::empty(),
                 }],
                 vec![effect_step(

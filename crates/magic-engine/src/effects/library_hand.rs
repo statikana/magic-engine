@@ -402,7 +402,9 @@ pub(crate) fn exec_search(
     } else {
         spec.zones
     };
-    let shuffle_library = !spec.shuffle_only_if_library || zones_mask.contains(ZoneMask::LIBRARY);
+    let stay_there = spec.destinations.is_empty();
+    let shuffle_library =
+        !stay_there && (!spec.shuffle_only_if_library || zones_mask.contains(ZoneMask::LIBRARY));
 
     let found = |state: &GameState, kind: &magic_ir::ObjectFilter| -> Vec<ObjectId> {
         let Some(p) = state.player(searched_player) else {
@@ -482,6 +484,17 @@ pub(crate) fn exec_search(
         let least = if may_fail { 0 } else { wanted };
         let picked = ask::which(state, chooser, About::Search, all, least..=wanted)?;
         found_for.push((to, picked));
+    } else {
+        let least = if may_fail { 0 } else { wanted };
+        let picked = ask::which(state, chooser, About::Search, all, least..=wanted)?;
+        for &id in picked.iter().filter(|_| spec.reveal) {
+            zones::reveal_to_all(state, id);
+        }
+        let picked: Vec<_> = picked.into_iter().map(|id| (id, None)).collect();
+        record_step_bindings(state, step.bind_as.as_deref(), &picked);
+        let player = searched_player;
+        emit_event(state, AtomicEventKind::LibrarySearched { player });
+        return Ok(StepExecOutcome::Done);
     }
     // "Then shuffle and put that card on top": what stays in the library waits for that.
     let (stays, goes): (Vec<_>, Vec<_>) = found_for
@@ -1336,6 +1349,17 @@ pub(crate) fn exec_pile_split(
         };
     }
     let [maker, chooser] = who;
+    let name = step.bind_as.as_deref();
+    let other_name = name.map(|n| format!("{n}{}", magic_ir::OTHER_PILE));
+    let with_nobody = |ids: Vec<ObjectId>| ids.into_iter().map(|id| (id, None)).collect::<Vec<_>>();
+    if let Some(n) = spec.of {
+        let n = all.len().min(usize::from(n));
+        let picked = ask::which(state, maker, About::Chosen, all.clone(), n..=n)?;
+        let rest = not_in(&all, &picked);
+        record_step_bindings(state, name, &with_nobody(picked));
+        record_step_bindings(state, other_name.as_deref(), &with_nobody(rest));
+        return Ok(StepExecOutcome::Done);
+    }
     // CR 700.3c: a pile can be empty.
     let face_down = spec.face_down;
     let about = About::FirstPile { face_down };
@@ -1366,9 +1390,6 @@ pub(crate) fn exec_pile_split(
         0 => (first, second),
         _ => (second, first),
     };
-    let name = step.bind_as.as_deref();
-    let other_name = name.map(|n| format!("{n}{}", magic_ir::OTHER_PILE));
-    let with_nobody = |ids: Vec<ObjectId>| ids.into_iter().map(|id| (id, None)).collect::<Vec<_>>();
     record_step_bindings(state, name, &with_nobody(picked));
     record_step_bindings(state, other_name.as_deref(), &with_nobody(other));
     Ok(StepExecOutcome::Done)
@@ -1976,6 +1997,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

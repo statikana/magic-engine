@@ -65,6 +65,7 @@ impl Words<'_> {
                 affects,
                 delta,
                 who,
+                active_zones,
                 ..
             } => {
                 let what = match affects {
@@ -114,6 +115,11 @@ impl Words<'_> {
                 let free = delta.mode == magic_ir::CostDeltaMode::SetZero;
                 if free && matches!(affects, SpellOrAbilityFilter::SelfObj) {
                     return "you may cast ~ without paying its mana cost".into();
+                }
+                let own = matches!(affects, SpellOrAbilityFilter::SelfObj);
+                if own && *active_zones == magic_ir::ZoneMask::GRAVEYARD {
+                    let price = self.delta(delta);
+                    return format!("{what} costs {price} when it's cast from a graveyard");
                 }
                 format!("{what} costs {}", self.delta(delta)) + &extra("affects delta who")
             }
@@ -459,6 +465,40 @@ impl Words<'_> {
                 let what = self.kind(filter, true);
                 format!("you may activate abilities of {what} as though they had haste")
             }
+            StaticBody::OffBattlefieldCharacteristics {
+                zones: z,
+                filter,
+                all_players,
+                add_all_creature_types,
+                add_chosen_subtype,
+                add_types,
+                add_subtypes,
+                add_chosen_color,
+                add_colors,
+            } if *z == magic_ir::ZoneMask::ALL & !magic_ir::ZoneMask::BATTLEFIELD => {
+                let it = filter
+                    .as_ref()
+                    .map_or("card".into(), |f| self.kind(f, false));
+                let whose = if *all_players { "" } else { " of yours" };
+                let mut is = Vec::new();
+                if *add_all_creature_types {
+                    is.push("every creature type".to_string());
+                }
+                if *add_chosen_subtype {
+                    is.push("the chosen type".into());
+                }
+                if *add_chosen_color {
+                    is.push("the chosen color".into());
+                }
+                is.extend(add_subtypes.iter().map(|s| self.subtype(*s).to_string()));
+                is.extend(types(*add_types).iter().map(ToString::to_string));
+                is.extend(colors(*add_colors).iter().map(ToString::to_string));
+                let is = is.join(" ");
+                format!(
+                    "{}{whose} that isn't on the battlefield is also {is}",
+                    a(&it)
+                )
+            }
             StaticBody::CantEnterFromZones {
                 filter,
                 zones: z,
@@ -777,6 +817,12 @@ impl Words<'_> {
             RuleMod::DamageCantBePrevented => "damage can't be prevented".into(),
             RuleMod::CantGainLife => "can't gain life".into(),
             RuleMod::LifeTotalCantChange => "life total can't change".into(),
+            RuleMod::DamageLeavesLife { n } => {
+                format!("damage that would leave less than {n} life leaves {n}")
+            }
+            RuleMod::DontLoseAtZeroOrLessLife => {
+                "don't lose the game for having 0 or less life".into()
+            }
             RuleMod::SkipDrawStep => "skip your draw step".into(),
             RuleMod::CantDrawExtraCards => "can't draw more than one card each turn".into(),
             RuleMod::CantCastMatchingSpells { filter, from_zones } => {
@@ -863,8 +909,12 @@ impl Words<'_> {
             None => "",
             Some(Whom::You) => " you",
             Some(Whom::YouOrYourPlaneswalkers) => " you or planeswalkers you control",
+            Some(Whom::YouOrYourPermanents) => " you or permanents you control",
             Some(Whom::YourPlaneswalkers) => " planeswalkers you control",
         };
+        if p.never {
+            return format!("{} can't {what}{whom}", self.affected(&p.who));
+        }
         let mut pays = Vec::new();
         if let Some(mana) = &p.mana {
             pays.push(mana.to_string());
