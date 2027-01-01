@@ -1202,7 +1202,16 @@ fn for_each_of_any_number(
     cost_index: u16,
     cache: &LayerCache,
 ) -> Option<(u16, u16)> {
-    let can = |n: &u16| can_pay_optional_cost_times(state, cs, cost_index, *n, cache);
+    let can = |n: &u16| {
+        let mut with = cs.clone();
+        with.optional_costs.extend((0..*n).map(|_| cost_index));
+        // With {X}, there has to be one that's left to choose.
+        let x = casting_x_info_cached(state, &with, cache).filter(|_| cs.x_value.is_none());
+        match x {
+            Some((_, least, most)) => least <= most,
+            None => can_pay_optional_cost_times(state, cs, cost_index, *n, cache),
+        }
+    };
     let mut all = (0..=at_most_of_anything(state, cs.caster)).filter(can);
     let least = all.next()?;
     Some((least, all.last().unwrap_or(least)))
@@ -1239,16 +1248,14 @@ fn can_pay_optional_cost_times(
     let mut test_optional = cs.optional_costs.clone();
     test_optional.extend((0..times).map(|_| cost_index));
     let opt = reconstruct_cast_option_cached(state, cs, cache);
-    let least = || casting_x_info_cached(state, cs, cache).map(|(_, least, _)| least.max(0) as u32);
-    let x_value = cs.x_value.or_else(least);
-    let targets = targets_it_will_have(state, cs, x_value, cache);
+    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
     let Ok(breakdown) = compute_effective_spell_cost_with_modes_cached(
         state,
         cs.caster,
         cs.object,
         &opt,
         &cs.chosen_modes,
-        x_value,
+        cs.x_value,
         &test_optional,
         &targets,
         cache,
@@ -1264,7 +1271,7 @@ fn can_pay_optional_cost_times(
     }
     let spend_ctx =
         sync_spend_ctx_with_breakdown(build_casting_spend_ctx_cached(state, cs, cache), &breakdown);
-    spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, x_value, cache)
+    spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, cs.x_value, cache)
 }
 
 /// The first kicker, this many times.
@@ -2413,6 +2420,8 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                 }
                 let x_first = cs.x_value.is_none()
                     && casting_x_info_cached(state, &cs, state.evaluate_board()).is_some();
+                // All of them have been asked about.
+                cs.optional_cost_cursor = usize::from(u16::MAX);
                 cs.step = match x_first {
                     true => CastStep::ChooseX,
                     false => CastStep::ChooseTargets,
