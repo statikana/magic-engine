@@ -47,9 +47,10 @@ pub(super) struct Said {
 }
 
 /// The sentence without how long it lasts.
-fn how_long(t: &str) -> (String, Option<Duration>) {
+pub(super) fn how_long(t: &str) -> (String, Option<Duration>) {
     let first = [
         ("until end of turn, ", Duration::EndOfTurn),
+        ("this turn, ", Duration::EndOfTurn),
         ("until your next turn, ", Duration::UntilYourNextTurn),
     ];
     for (words, long) in first {

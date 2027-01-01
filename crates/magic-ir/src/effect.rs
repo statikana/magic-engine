@@ -1504,8 +1504,6 @@ pub enum EffectOp {
         #[serde(default)]
         opponents_spells_cost_more_until_next_turn: Option<(bool, u16)>,
         #[serde(default)]
-        attack_tax_until_your_next_turn: Option<u16>,
-        #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]
         flash_cast_condition: Option<Box<Condition>>,

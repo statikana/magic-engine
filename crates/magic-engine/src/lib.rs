@@ -24,6 +24,7 @@ pub mod effects;
 pub mod eval;
 pub mod events;
 pub mod faces;
+mod fight_price;
 pub mod filter;
 mod given;
 mod giver;

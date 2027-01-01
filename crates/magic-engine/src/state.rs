@@ -1930,6 +1930,10 @@ pub struct ToldToBlock {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RareTurnState {
+    /// What had one of these counters taken off it for the damage that's being dealt now. All of that
+    /// is one event, and takes one of them.
+    #[serde(default)]
+    pub shielded_by_a_counter: Vec<(ObjectId, CounterId)>,
     #[serde(default)]
     pub told_to_block: Vec<ToldToBlock>,
     /// Who voted for what in the last vote. Only which votes are equal means something.
@@ -1969,6 +1973,7 @@ impl RareTurnState {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.extra_turn_queue.is_empty()
+            && self.shielded_by_a_counter.is_empty()
             && self.skip_next_combat_phases.is_empty()
             && self.extra_phases.is_empty()
             && !self.second_main_over

@@ -210,17 +210,11 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                     *ci |= mana_cost_color_identity(mc);
                 }
                 StaticBody::RuleModifier {
-                    rule:
-                        RuleMod::AttackTax {
-                            cost, mana_symbol, ..
-                        },
+                    rule: RuleMod::PriceToFight { price },
                     ..
                 } => {
-                    if let Some(mc) = cost {
+                    if let Some(mc) = &price.mana {
                         *ci |= mana_cost_color_identity(mc);
-                    }
-                    if let Some(sym) = mana_symbol {
-                        *ci |= mana_cost_color_identity(&ManaCost::parse(sym));
                     }
                 }
                 StaticBody::Continuous {

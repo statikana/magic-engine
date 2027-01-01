@@ -257,27 +257,10 @@ pub enum RuleMod {
         #[serde(default)]
         sacrifice_at_next_cleanup_if_non_sorcery: bool,
     },
-    AttackTax {
-        #[serde(default)]
-        generic: Option<u16>,
-        #[serde(default)]
-        cost: Option<ManaCost>,
-        #[serde(default)]
-        mana_symbol: Option<String>,
-        #[serde(default)]
-        dynamic_amount: Option<Box<Amount>>,
-        #[serde(default)]
-        affected: Option<Affected>,
-        #[serde(default)]
-        defending: Option<String>,
-    },
-    BlockTax {
-        #[serde(default)]
-        generic: Option<u16>,
-        #[serde(default)]
-        dynamic_amount: Option<Box<Amount>>,
-        #[serde(default)]
-        affected: Option<Affected>,
+    /// "Creatures can't attack you unless their controller pays {2} for each of those creatures".
+    /// "You" is whoever has this rule.
+    PriceToFight {
+        price: Box<PriceToFight>,
     },
     PlayerHexproof,
     /// "If an opponent would lose life, they lose twice that much life instead."
@@ -388,6 +371,35 @@ pub enum RestrictionKind {
     CantHaveCounters,
     CantBeCopied,
     CantBeSacrificed,
+}
+
+/// What a player has to pay for each of these that attacks or blocks (CR 508.1g, 509.1d).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriceToFight {
+    #[serde(default)]
+    pub to_attack: bool,
+    #[serde(default)]
+    pub to_block: bool,
+    pub who: Affected,
+    /// Whom it would attack: anyone, if nothing is said.
+    #[serde(default)]
+    pub whom: Option<WhoIsAttacked>,
+    #[serde(default)]
+    pub mana: Option<ManaCost>,
+    /// That much generic mana. `Ref::Affected` is the creature.
+    #[serde(default)]
+    pub generic: Option<Box<Amount>>,
+    #[serde(default)]
+    pub life: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhoIsAttacked {
+    You,
+    YouOrYourPlaneswalkers,
+    YourPlaneswalkers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -370,11 +370,7 @@ pub(crate) fn exec_damage(
             && let Some(src) = dmg_source
             && let Some(att) = state.combat().attackers.iter().find(|a| a.attacker == src)
         {
-            targets.push(match att.target {
-                crate::action::AttackTarget::Player { id } => TargetRef::Player { id },
-                crate::action::AttackTarget::Planeswalker { id }
-                | crate::action::AttackTarget::Battle { id } => TargetRef::Object { id },
-            });
+            targets.extend(crate::combat::attack_target_to_ref(att.target));
         }
         if let Some(pf) = also_players {
             let extra_players: Vec<TargetRef> = with_vm_eval(state, |ctx, _| {

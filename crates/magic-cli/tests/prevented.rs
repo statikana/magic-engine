@@ -3,7 +3,7 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::action::{Action, TargetRef};
+use magic_engine::{Action, ChoiceAnswer, DecisionState, TargetRef};
 use table::*;
 
 fn spell(text: &str) -> magic_compiler::RawCardInput {
@@ -340,4 +340,30 @@ fn it_grows_by_what_it_was_spared() {
     let safe = t.on_table(ME, "t_safe").unwrap();
     play(&mut t, THEM, "t_burn", vec![object(safe)]);
     assert_eq!(t.size(safe), (4, 4));
+}
+
+/// What's dealt at once is prevented at once, for one counter.
+#[test]
+fn one_counter_for_damage_from_two() {
+    let text = "This creature enters with a +1/+1 counter on it.\nIf damage would be dealt to this \
+                creature while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 \
+                counter from it.";
+    let cards = [creature("t_safe", "Test Safe", "2", text), bear()];
+    let mut t = Table::new(&cards, &[&["t_safe"], &["t_bear", "t_bear"]]);
+    t.main(1);
+    play(&mut t, ME, "t_safe", vec![]);
+    t.main(2);
+    play(&mut t, THEM, "t_bear", vec![]);
+    play(&mut t, THEM, "t_bear", vec![]);
+    t.main(3);
+    let safe = t.on_table(ME, "t_safe").unwrap();
+    let bears = t.all(THEM, "t_bear");
+    t.attack(&[safe]);
+    t.block(&[(bears[0], safe), (bears[1], safe)]);
+    while matches!(t.drv.decision(), DecisionState::Priority) {
+        t.drv.pass_priority();
+    }
+    t.say(ChoiceAnswer::PickNumber { value: 2 });
+    t.drv.advance_to(3, magic_ir::GamePhase::Main2, 64);
+    assert_eq!(t.size(safe), (2, 2));
 }

@@ -1722,6 +1722,7 @@ fn extract_matching_subevents(
                 );
                 for att in attackers {
                     let def_pid = match att.target {
+                        AttackTarget::Gone { .. } => None,
                         AttackTarget::Player { id } => Some(id),
                         AttackTarget::Planeswalker { id } => state.object(id).map(|o| o.controller),
                         AttackTarget::Battle { id } => state
@@ -2855,6 +2856,10 @@ fn damage_together(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<Target
 
 /// Damage is about to be dealt, all of it at once. What earlier damage triggered stands by itself.
 pub(crate) fn damage_begins(state: &mut GameState) {
+    if state.rare_turn_state().is_some() {
+        state.rare_turn_state_mut().shielded_by_a_counter.clear();
+        state.prune_rare_turn_state_if_empty();
+    }
     let of_damage = |k: &BatchTriggerKey| k.damage.is_some();
     state.batch_triggered_keys_mut().retain(|k| !of_damage(k));
     for p in state.pending_triggers_mut() {
@@ -3594,6 +3599,7 @@ fn matches_event_detail(
                         matches!(atk_tgt, AttackTarget::Player { id } if id == cand.source_ctrl)
                     }
                     magic_ir::AttackedTargetFilter::YouOrPlaneswalkerYouControl => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Player { id } => id == cand.source_ctrl,
                         AttackTarget::Planeswalker { id } => {
                             state.evaluate_board().get(id).is_some_and(|e| {
@@ -3608,6 +3614,7 @@ fn matches_event_detail(
                     }
                     magic_ir::AttackedTargetFilter::OpponentOrPlaneswalkerOpponentControls => {
                         match atk_tgt {
+                            AttackTarget::Gone { .. } => false,
                             AttackTarget::Player { id } => id != cand.source_ctrl,
                             AttackTarget::Planeswalker { id } => {
                                 state.evaluate_board().get(id).is_some_and(|e| {
@@ -3623,6 +3630,7 @@ fn matches_event_detail(
                             if state.rare(cand.source_id).and_then(|r| r.chosen_player) == Some(id))
                     }
                     magic_ir::AttackedTargetFilter::PlayerWithMostLife => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Player { id } => {
                             let max_life = state
                                 .players()
@@ -3642,6 +3650,7 @@ fn matches_event_detail(
                         matches!(atk_tgt, AttackTarget::Player { .. })
                     }
                     magic_ir::AttackedTargetFilter::Planeswalker => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Planeswalker { id } => state
                             .evaluate_board()
                             .get(id)
@@ -3649,6 +3658,7 @@ fn matches_event_detail(
                         AttackTarget::Player { .. } | AttackTarget::Battle { .. } => false,
                     },
                     magic_ir::AttackedTargetFilter::Battle => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Battle { id } => state
                             .evaluate_board()
                             .get(id)

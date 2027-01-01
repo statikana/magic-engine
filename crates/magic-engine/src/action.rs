@@ -30,9 +30,20 @@ pub enum TargetRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AttackTarget {
-    Player { id: PlayerId },
-    Planeswalker { id: ObjectId },
-    Battle { id: ObjectId },
+    Player {
+        id: PlayerId,
+    },
+    Planeswalker {
+        id: ObjectId,
+    },
+    Battle {
+        id: ObjectId,
+    },
+    /// What it attacked is gone, and was this player's: it still attacks and can be blocked, and deals
+    /// no combat damage to anything but blockers (CR 506.4c).
+    Gone {
+        was: PlayerId,
+    },
 }
 
 /// Six canonical choice shapes (preserving `ENGINE_INVARIANTS.md` §6), plus optional guided hook.

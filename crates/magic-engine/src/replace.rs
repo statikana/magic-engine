@@ -2644,10 +2644,7 @@ fn collect_ability_candidate(
                         }
                         if let Some(phantom) = phantom_counter_removal
                             && phantom.require_counter_present
-                            && !matches!(
-                                dmg_tgt,
-                                TargetRef::Object { id } if state.counter_count(*id, phantom.counter) > 0
-                            )
+                            && !prevention::has_the_counter(state, dmg_tgt, phantom.counter)
                         {
                             return;
                         }
@@ -3833,10 +3830,7 @@ fn apply_candidate(
                 let would_prevent = prevention::much(state, board, whose, &much, *amount);
                 if let Some(phantom) = &phantom_counter_removal
                     && phantom.require_counter_present
-                    && !matches!(
-                        target,
-                        TargetRef::Object { id } if state.counter_count(*id, phantom.counter) > 0
-                    )
+                    && !prevention::has_the_counter(state, target, phantom.counter)
                 {
                     if !applied.contains(&sid) {
                         applied.push(sid);
@@ -3852,10 +3846,9 @@ fn apply_candidate(
                 if let Some(phantom) = phantom_counter_removal
                     && let TargetRef::Object { id: tgt_id } = target
                 {
-                    let to_remove = if phantom.remove_that_many {
-                        would_prevent
-                    } else {
-                        1
+                    let to_remove = match phantom.remove_that_many {
+                        true => would_prevent,
+                        false => prevention::one_counter(state, *tgt_id, phantom.counter),
                     };
                     let prev = state.counter_count(*tgt_id, phantom.counter);
                     let rem = state.remove_counter(*tgt_id, phantom.counter, to_remove);

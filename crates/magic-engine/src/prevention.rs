@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    Affected, AfterPrevented, DamageBy, DamageFilter, DamagePreventionSpec, MuchPrevented,
-    ObjectFilter, PlayerFilter, PreventRedirectTo, ReflexiveTriggerSpec, TriggerDef, Zone,
+    Affected, AfterPrevented, CounterId, DamageBy, DamageFilter, DamagePreventionSpec,
+    MuchPrevented, ObjectFilter, PlayerFilter, PreventRedirectTo, ReflexiveTriggerSpec, TriggerDef,
+    Zone,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -496,4 +497,28 @@ pub(crate) fn turn_begins(state: &mut GameState, who: PlayerId) {
         Until::TheirNextTurn { made } => s.controller != who || made == now,
         _ => true,
     });
+}
+
+/// "While it has a +1/+1 counter on it": or had one when this damage began to be dealt.
+pub(crate) fn has_the_counter(state: &GameState, of: &TargetRef, counter: CounterId) -> bool {
+    let TargetRef::Object { id } = of else {
+        return false;
+    };
+    state.counter_count(*id, counter) > 0 || taken_already(state, *id, counter)
+}
+
+fn taken_already(state: &GameState, id: ObjectId, counter: CounterId) -> bool {
+    let now = state.rare_turn_state();
+    now.is_some_and(|r| r.shielded_by_a_counter.contains(&(id, counter)))
+}
+
+/// How many "remove a +1/+1 counter from it" still takes: damage from several creatures at once is
+/// prevented at once, for one counter.
+pub(crate) fn one_counter(state: &mut GameState, id: ObjectId, counter: CounterId) -> u32 {
+    if taken_already(state, id, counter) {
+        return 0;
+    }
+    let now = state.rare_turn_state_mut();
+    now.shielded_by_a_counter.push((id, counter));
+    1
 }

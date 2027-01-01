@@ -340,20 +340,11 @@ fn accumulate_rule_mod_dirty_reads(rule: &RuleMod, acc: &mut DirtyMask) {
         } => {
             *acc |= dirty_mask_for_filter(f);
         }
-        RuleMod::AttackTax {
-            dynamic_amount,
-            affected,
-            ..
-        }
-        | RuleMod::BlockTax {
-            dynamic_amount,
-            affected,
-            ..
-        } => {
-            if let Some(amt) = dynamic_amount {
+        RuleMod::PriceToFight { price } => {
+            if let Some(amt) = &price.generic {
                 *acc |= dirty_mask_for_amount(amt);
             }
-            if let Some(magic_ir::Affected::Filter { filter }) = affected {
+            if let magic_ir::Affected::Filter { filter } = &price.who {
                 *acc |= dirty_mask_for_filter(filter);
             }
         }
@@ -778,8 +769,7 @@ fn apply_rule_mod(
         RuleMod::FilteredSpellCapPerTurn { .. }
         | RuleMod::CastAsThoughFlash { .. }
         | RuleMod::LosesTwiceTheLife
-        | RuleMod::AttackTax { .. }
-        | RuleMod::BlockTax { .. }
+        | RuleMod::PriceToFight { .. }
         | RuleMod::SearchControl { .. }
         | RuleMod::SpendManaAsAnyColor { .. }
         | RuleMod::SpellsCantBeCountered { .. }

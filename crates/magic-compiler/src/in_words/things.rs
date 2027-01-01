@@ -554,7 +554,9 @@ impl Words<'_> {
             },
             P::AttackingYou => "attacking you".into(),
             P::AttackingAnOpponent => "attacking an opponent".into(),
-            P::HasAnotherAuraAttached => "with another Aura attached to it".into(),
+            P::HasAttached { filter } => {
+                format!("with {} attached to it", self.kind(filter, false))
+            }
             P::OfChosenType => "of the chosen type".into(),
             P::NotOfChosenType => "that isn't of the chosen type".into(),
             P::OfChosenColor => "of the chosen color".into(),

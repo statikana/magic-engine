@@ -33,6 +33,7 @@ use crate::parser::cost::{
 use crate::parser::effect::{
     parse_effects, parse_static_extra_token, prevented, statically_interpretable,
 };
+use crate::parser::fight_price;
 use crate::parser::filter::{
     FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, is_known_card_type_word,
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
@@ -2934,6 +2935,22 @@ fn parse_inline_combat_tail(
             StaticBody::Restriction {
                 affected: affected.clone(),
                 restriction: RestrictionKind::CantAttack,
+            },
+            condition.cloned(),
+        ));
+    }
+    let yours = [
+        ("can't attack you", RestrictionKind::CantAttackYou),
+        (
+            "can't attack you or planeswalkers you control",
+            RestrictionKind::CantAttackYouOrPlaneswalkers,
+        ),
+    ];
+    if let Some((_, restriction)) = yours.into_iter().find(|(said, _)| eq_ci(t, said)) {
+        return Some(make_static(
+            StaticBody::Restriction {
+                affected: affected.clone(),
+                restriction,
             },
             condition.cloned(),
         ));
@@ -6510,60 +6527,20 @@ fn parse_rule_modifier_sentence(
         return Some(make_static(StaticBody::CommanderDesignation, condition));
     }
 
-    if let Some(after_pay) = strip_prefix_ci(
-        t,
-        "creatures can't attack you or planeswalkers you control unless their controller pays ",
-    ) && let Some((cost_raw, tail)) = split_once_ci(after_pay, " for each ")
-        && contains_ci(tail, "of those creatures")
-    {
-        let defs = parse_cost_list(cost_raw.trim(), 0, ctx);
-        if let [CostDef::Mana { cost, .. }] = defs.defs.as_slice() {
-            return Some(make_static(
-                StaticBody::RuleModifier {
-                    rule: RuleMod::AttackTax {
-                        generic: None,
-                        cost: Some(cost.clone()),
-                        mana_symbol: None,
-                        dynamic_amount: None,
-                        affected: None,
-                        defending: Some("youOrPlaneswalkersYouControl".to_string()),
-                    },
-                    who: PlayerFilter {
-                        relation: PlayerRelation::EachPlayer,
-                    },
+    if let Some(price) = fight_price::read(t, &mut InStatic, ctx) {
+        return Some(make_static(
+            StaticBody::RuleModifier {
+                rule: RuleMod::PriceToFight {
+                    price: Box::new(price),
                 },
-                condition,
-            ));
-        }
-        ctx.interner.rollback(cp);
-    }
-
-    if let Some(after_pay) = strip_prefix_ci(
-        t,
-        "creatures can't attack you unless their controller pays ",
-    ) && let Some((cost_raw, _tail)) = split_once_ci(after_pay, " for each creature")
-    {
-        let defs = parse_cost_list(cost_raw.trim(), 0, ctx);
-        if let [CostDef::Mana { cost, .. }] = defs.defs.as_slice() {
-            return Some(make_static(
-                StaticBody::RuleModifier {
-                    rule: RuleMod::AttackTax {
-                        generic: None,
-                        cost: Some(cost.clone()),
-                        mana_symbol: None,
-                        dynamic_amount: None,
-                        affected: None,
-                        defending: None,
-                    },
-                    who: PlayerFilter {
-                        relation: PlayerRelation::You,
-                    },
+                who: PlayerFilter {
+                    relation: PlayerRelation::You,
                 },
-                condition,
-            ));
-        }
-        ctx.interner.rollback(cp);
+            },
+            condition,
+        ));
     }
+    ctx.interner.rollback(cp);
 
     if let Some(after_have) = strip_prefix_ci(t, "you may have ")
         && let Some((subj_s, tail)) = split_once_ci(after_have, " assign ")

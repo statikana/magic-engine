@@ -7505,7 +7505,14 @@ fn try_parse_activated_ability_cost_mod(
             } else if !tc.is_empty() {
                 return None;
             }
-            if tgt_toks.len() == 1 && matches!(tgt_toks[0].kind, TokenKind::SelfRef) {
+            let itself = tgt_toks.len() == 1 && matches!(tgt_toks[0].kind, TokenKind::SelfRef);
+            // "Enchanted creature" is the one that this is on.
+            let attached = tgt_toks.len() == 2
+                && (tgt_toks[0].eq_ci("enchanted") || tgt_toks[0].eq_ci("equipped"))
+                && ["creature", "permanent", "artifact", "land", "planeswalker"]
+                    .iter()
+                    .any(|kind| tgt_toks[1].eq_ci(kind));
+            if itself || attached {
                 return Some(StaticDef {
                     body: StaticBody::CostModifier {
                         affects: SpellOrAbilityFilter::Ability {
@@ -7514,8 +7521,8 @@ fn try_parse_activated_ability_cost_mod(
                             non_mana_only,
                             loyalty_only: false,
                             source_zone: None,
-                            self_source_only: true,
-                            attached_source_only: false,
+                            self_source_only: itself,
+                            attached_source_only: attached,
                             targets_self: false,
                             targets_attached: false,
                             targets_filter: None,
@@ -7523,7 +7530,10 @@ fn try_parse_activated_ability_cost_mod(
                         },
                         delta,
                         who: PlayerFilter {
-                            relation: PlayerRelation::You,
+                            relation: match itself {
+                                true => PlayerRelation::You,
+                                false => PlayerRelation::EachPlayer,
+                            },
                         },
                         who_enchanted_player: false,
                         active_zones: ZoneMask::empty(),

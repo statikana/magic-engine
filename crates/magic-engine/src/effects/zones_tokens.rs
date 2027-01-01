@@ -287,11 +287,11 @@ pub(super) fn attack_too(
         let target = match same.filter(|t| could.contains(t)) {
             Some(target) => target,
             None => {
-                let could = could.into_iter().map(combat::attack_target_to_ref);
+                let could = could.into_iter().filter_map(combat::attack_target_to_ref);
                 let which = ask::one_of(state, player, About::Attacked(attacker), could.collect())?;
                 let all = combat::could_be_attacked(state, player);
                 let mut all = all.into_iter();
-                let picked = |t: &AttackTarget| Some(combat::attack_target_to_ref(*t)) == which;
+                let picked = |t: &AttackTarget| combat::attack_target_to_ref(*t) == which;
                 let Some(target) = all.find(picked) else {
                     return Ok(());
                 };

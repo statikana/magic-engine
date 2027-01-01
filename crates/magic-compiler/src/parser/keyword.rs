@@ -2348,7 +2348,15 @@ fn parse_enchant_phrase(raw_param: &str, ctx: &mut ParseCtx<'_>) -> Option<Objec
         base.controller = Some(ctrl);
     }
     if has_another_aura {
-        base.extra.push(ObjectPredicate::HasAnotherAuraAttached);
+        let another = ObjectFilter {
+            zones: ZoneMask::BATTLEFIELD,
+            subtypes_any: smallvec::smallvec![ctx.interner.intern_subtype("Aura")],
+            flags: FilterFlags::OTHER,
+            ..Default::default()
+        };
+        base.extra.push(ObjectPredicate::HasAttached {
+            filter: Box::new(another),
+        });
     }
     Some(base)
 }

@@ -4,6 +4,7 @@
 use magic_ir::{Affected, AfterPrevented};
 
 use super::*;
+use crate::parser::fight_price;
 use crate::parser::prevent::{self, Later, Names, Said, Which};
 use crate::parser::static_def::parse_affected;
 
@@ -90,6 +91,27 @@ fn does(said: Said, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<
         follow(later, span, ctx, state)?;
     }
     Some(())
+}
+
+/// "Until your next turn, creatures can't attack you unless their controller pays {2} for each of them".
+pub(super) fn price_to_fight(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let (t, Some(duration)) = prevent::how_long(t) else {
+        return false;
+    };
+    let mark = state.mark(ctx);
+    let Some(price) = fight_price::read(&t, &mut InEffect { state }, ctx) else {
+        state.rollback(mark, ctx);
+        return false;
+    };
+    let price = Box::new(price);
+    let rule = magic_ir::RuleMod::PriceToFight { price };
+    push_rule(rule, you_sel(), duration, span, state);
+    true
 }
 
 /// "The damage can't be prevented": what the last step deals.

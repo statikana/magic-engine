@@ -3,6 +3,7 @@ mod copy_except;
 pub mod cost;
 mod counted;
 pub mod effect;
+mod fight_price;
 pub mod filter;
 mod fuse;
 mod given;

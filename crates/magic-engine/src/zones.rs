@@ -541,7 +541,7 @@ pub(crate) fn finalize_zone_move(
             obj.damage_marked = 0;
             obj.deathtouch_damage_marked = false;
         }
-        remove_from_combat(state, object);
+        crate::combat::remove_from_combat(state, object);
         state.mark_dirty(DirtyMask::TAPPED | DirtyMask::COMBAT);
         return Ok(MoveObjectOutcome::Skipped { object, zone: from });
     }
@@ -1462,6 +1462,9 @@ pub fn transfer_control_raw(
         new_p.battlefield.push(id);
     }
 
+    if old_controller != new_controller {
+        crate::combat::stops_being_attacked(state, id, Some(old_controller));
+    }
     let ts = state.allocate_timestamp();
     if let Some(obj) = state.object_mut(id) {
         obj.controller = new_controller;
@@ -1486,7 +1489,7 @@ pub(crate) fn controller_by_default(state: &GameState, id: ObjectId) -> Option<P
 /// "gain control of it until end of turn" are continuous effects (CR 613.1b) that say nothing on the
 /// permanent itself, so its new controller couldn't attack with it, or its old one untapped it.
 pub(crate) fn settle_control(state: &mut GameState) {
-    let moved: Vec<(ObjectId, PlayerId)> = {
+    let moved: Vec<(ObjectId, PlayerId, PlayerId)> = {
         let board = state.evaluate_board();
         let players = state.players().iter().filter(|p| !p.lost);
         let listed = players.flat_map(|p| p.battlefield.iter().map(|id| (*id, p.id)));
@@ -1494,11 +1497,12 @@ pub(crate) fn settle_control(state: &mut GameState) {
             .filter_map(|(id, holder)| {
                 let now = board.get(id)?.controller;
                 let there = state.player(now).is_some_and(|p| !p.lost);
-                (now != holder && there).then_some((id, now))
+                (now != holder && there).then_some((id, now, holder))
             })
             .collect()
     };
-    for (id, now) in moved {
+    for (id, now, was) in moved {
+        crate::combat::stops_being_attacked(state, id, Some(was));
         for seat in 0..state.players().len() {
             if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
                 p.battlefield.retain(|&x| x != id);
@@ -1546,7 +1550,9 @@ fn detach_all_attachments_from(state: &mut GameState, target: ObjectId) {
     }
 }
 
+/// It's gone, or somebody else's (CR 506.4).
 fn remove_from_combat(state: &mut GameState, id: ObjectId) {
+    crate::combat::stops_being_attacked(state, id, None);
     crate::combat::stops_attacking(state, id);
     let combat = state.combat_mut();
     combat

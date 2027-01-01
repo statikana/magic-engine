@@ -743,9 +743,7 @@ impl Words<'_> {
                 format!("may cast {what} as though they had flash")
                     + &rest_of(r, "spells self_only")
             }
-            RuleMod::AttackTax { .. } => {
-                "creatures can't attack unless their controller pays".to_string() + &rest_of(r, "")
-            }
+            RuleMod::PriceToFight { price } => self.price_to_fight(price),
             RuleMod::PlayerHexproof => "has hexproof".into(),
             RuleMod::PlayerHexproofFrom { colors: from } => {
                 format!("has hexproof from {}", list(&colors(*from), "and"))
@@ -854,6 +852,36 @@ impl Words<'_> {
     }
 
     /// "With two additional flying counters on it if …".
+    fn price_to_fight(&self, p: &magic_ir::PriceToFight) -> String {
+        use magic_ir::WhoIsAttacked as Whom;
+        let what = match (p.to_attack, p.to_block) {
+            (true, true) => "attack or block",
+            (true, false) => "attack",
+            _ => "block",
+        };
+        let whom = match p.whom {
+            None => "",
+            Some(Whom::You) => " you",
+            Some(Whom::YouOrYourPlaneswalkers) => " you or planeswalkers you control",
+            Some(Whom::YourPlaneswalkers) => " planeswalkers you control",
+        };
+        let mut pays = Vec::new();
+        if let Some(mana) = &p.mana {
+            pays.push(mana.to_string());
+        }
+        if let Some(n) = &p.generic {
+            pays.push(format!("{{{}}}", self.amount(n)));
+        }
+        if p.life > 0 {
+            pays.push(format!("{} life", p.life));
+        }
+        let who = self.affected(&p.who);
+        format!(
+            "{who} can't {what}{whom} unless their controller pays {} for each",
+            pays.join(" and ")
+        )
+    }
+
     pub(super) fn with_counters(&self, w: &magic_ir::EntersWith) -> String {
         let kind = self.counter_name(w.counter);
         let (one, many) = (format!("{kind} counter"), format!("{kind} counters"));

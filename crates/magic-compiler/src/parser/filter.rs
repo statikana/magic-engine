@@ -612,6 +612,23 @@ pub fn subtypes_among(
     Some(out)
 }
 
+pub(super) fn an_aura(
+    ctx: &mut ParseCtx<'_>,
+    flags: FilterFlags,
+    controller: Option<RelativeControl>,
+) -> ObjectPredicate {
+    let filter = ObjectFilter {
+        zones: ZoneMask::BATTLEFIELD,
+        subtypes_any: smallvec::smallvec![ctx.interner.intern_subtype("Aura")],
+        flags,
+        controller,
+        ..Default::default()
+    };
+    ObjectPredicate::HasAttached {
+        filter: Box::new(filter),
+    }
+}
+
 /// "That isn't legendary", "that's red or green", "that aren't all colors".
 fn described(c: &mut TokenCursor<'_>) -> Option<ObjectPredicate> {
     let is = ["that's", "that is", "that are"];
@@ -3157,7 +3174,21 @@ fn parse_trailing_qualifiers(
         if cur.eat_words(&["with", "another", "aura", "attached", "to", "it"])
             || cur.eat_words(&["with", "another", "aura", "attached"])
         {
-            filter.extra.push(ObjectPredicate::HasAnotherAuraAttached);
+            let another = an_aura(ctx, FilterFlags::OTHER, None);
+            filter.extra.push(another);
+            continue;
+        }
+        if let Some(()) = cur.try_parse(|c| {
+            let is = [&["that's"][..], &["that", "is"], &["that", "are"], &[]];
+            let _ = is.iter().any(|w| c.eat_words(w));
+            let yours = [
+                &["enchanted", "by", "an", "aura", "you", "control"][..],
+                &["enchanted", "by", "auras", "you", "control"],
+            ];
+            yours.iter().any(|w| c.eat_words(w)).then_some(())
+        }) {
+            let yours = an_aura(ctx, FilterFlags::empty(), Some(RelativeControl::You));
+            filter.extra.push(yours);
             continue;
         }
         if cur

@@ -1747,6 +1747,7 @@ pub(crate) fn exec_remove_from_combat(
 ) -> Result<StepExecOutcome, Stop> {
     let targets = resolve_selector_objects(state, &step.subject);
     for id in targets {
+        crate::combat::stops_being_attacked(state, id, None);
         crate::combat::remove_from_combat(state, id);
     }
     Ok(StepExecOutcome::Done)

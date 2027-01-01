@@ -881,6 +881,14 @@ pub(crate) fn exec_give_rule(
         let n = super::vm::amount_about(state, per, None);
         **per = magic_ir::Amount::Const { n };
     }
+    // The X that was paid for it.
+    if let RuleMod::PriceToFight { price } = &mut rule
+        && let Some(amount) = &mut price.generic
+        && **amount == magic_ir::Amount::X
+    {
+        let n = super::vm::amount_about(state, amount, None);
+        **amount = magic_ir::Amount::Const { n };
+    }
     give_rule(state, source, &players, &rule, duration);
     StepExecOutcome::Done
 }

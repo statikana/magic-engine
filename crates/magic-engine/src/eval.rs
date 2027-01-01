@@ -874,7 +874,7 @@ fn defending_player_for(
     };
     let controller = |id| effective_controller_for_object(state, id, ctx);
     match entry.target {
-        AttackTarget::Player { id } => Some(id),
+        AttackTarget::Player { id } | AttackTarget::Gone { was: id } => Some(id),
         AttackTarget::Planeswalker { id } => controller(id),
         AttackTarget::Battle { id } => Some(crate::combat::protector(state, id, controller(id)?)),
     }
@@ -4548,6 +4548,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .attackers
                 .iter()
                 .filter(|a| match a.target {
+                    crate::action::AttackTarget::Gone { .. } => false,
                     crate::action::AttackTarget::Player { id } => id == child_ctx.controller,
                     crate::action::AttackTarget::Planeswalker { id }
                     | crate::action::AttackTarget::Battle { id } => {
@@ -5213,7 +5214,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     .and_then(|a| match a.target {
                         crate::action::AttackTarget::Player { id } => Some(id),
                         crate::action::AttackTarget::Planeswalker { .. }
-                        | crate::action::AttackTarget::Battle { .. } => None,
+                        | crate::action::AttackTarget::Battle { .. }
+                        | crate::action::AttackTarget::Gone { .. } => None,
                     })
             });
             def_pid.is_some_and(|pid| is_player_tied_for_most_life(state, pid))
@@ -5267,7 +5269,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                         .and_then(|a| match a.target {
                             crate::action::AttackTarget::Player { id } => Some(id),
                             crate::action::AttackTarget::Planeswalker { .. }
-                            | crate::action::AttackTarget::Battle { .. } => None,
+                            | crate::action::AttackTarget::Battle { .. }
+                        | crate::action::AttackTarget::Gone { .. } => None,
                         })
                 });
             def_pid.is_some_and(|pid| is_player_tied_for_most_life(state, pid))
@@ -5280,6 +5283,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let mut attacked_opponents: SmallVec<[PlayerId; 4]> = SmallVec::new();
             for a in &state.combat().attackers {
                 let def_pid = match a.target {
+                    crate::action::AttackTarget::Gone { .. } => None,
                     crate::action::AttackTarget::Player { id } => Some(id),
                     crate::action::AttackTarget::Planeswalker { id }
                     | crate::action::AttackTarget::Battle { id } => {
@@ -5312,7 +5316,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                         effective_controller_for_object(state, id, &child_ctx)
                             == Some(child_ctx.controller)
                     }
-                    crate::action::AttackTarget::Battle { .. } => false,
+                    crate::action::AttackTarget::Battle { .. } | crate::action::AttackTarget::Gone { .. } => false,
                 })
                 .count();
             count >= usize::from(*min)

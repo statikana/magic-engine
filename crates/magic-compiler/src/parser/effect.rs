@@ -23940,7 +23940,6 @@ fn parse_extra_precon_ops(
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         extra_loyalty_activations_this_turn: None,
@@ -24004,7 +24003,6 @@ fn parse_extra_precon_ops(
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: true,
                         opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         extra_loyalty_activations_this_turn: None,
@@ -24040,7 +24038,6 @@ fn parse_extra_precon_ops(
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: Some((noncreature_only, n)),
-                        attack_tax_until_your_next_turn: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         extra_loyalty_activations_this_turn: None,
@@ -24093,41 +24090,7 @@ fn parse_extra_precon_ops(
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
                         double_tokens_this_turn: true,
-                        flash_cast_condition: None,
-                        extra_loyalty_activations_this_turn: None,
-                        planar_action: None,
-                    },
-                    you_sel(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-
-        if let Some(after_pays) = strip_prefix_ci(
-            t,
-            "until your next turn, creatures can't attack you unless their controller pays ",
-        ) && let Some(cost_part) = strip_suffix_ci(after_pays, " for each of those creatures")
-            && let Some(inner) = cost_part
-                .trim()
-                .strip_prefix('{')
-                .and_then(|r| r.strip_suffix('}'))
-            && let Ok(n) = inner.parse::<u16>()
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::GrantPlayer {
-                        rules: Vec::new(),
-                        duration: None,
-                        extra_land_plays: None,
-                        spend_mana_as_any_color_top_of_library: false,
-                        steal_opponent_entering_creatures_until_eot: false,
-                        opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: Some(n),
-                        double_tokens_this_turn: false,
                         flash_cast_condition: None,
                         extra_loyalty_activations_this_turn: None,
                         planar_action: None,
@@ -24181,7 +24144,6 @@ fn parse_extra_precon_ops(
                         spend_mana_as_any_color_top_of_library: false,
                         steal_opponent_entering_creatures_until_eot: false,
                         opponents_spells_cost_more_until_next_turn: None,
-                        attack_tax_until_your_next_turn: None,
                         double_tokens_this_turn: false,
                         flash_cast_condition: Some(Box::new(cond)),
                         extra_loyalty_activations_this_turn: None,
@@ -24230,7 +24192,7 @@ fn parse_extra_precon_ops(
         return done;
     }
 
-    if prevented::prevents(t, span, ctx, state) {
+    if prevented::prevents(t, span, ctx, state) || prevented::price_to_fight(t, span, ctx, state) {
         return true;
     }
 

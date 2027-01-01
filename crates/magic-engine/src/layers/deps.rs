@@ -699,9 +699,11 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             BoardFieldsMask::ABILITIES_GRANT | BoardFieldsMask::ABILITIES_STATE
         }
 
-        ObjectPredicate::HasAnotherAuraAttached
-        | ObjectPredicate::OfChosenType
-        | ObjectPredicate::NotOfChosenType => BoardFieldsMask::TYPES_SUBTYPES,
+        ObjectPredicate::HasAttached { filter } => reads_for_filter(filter),
+
+        ObjectPredicate::OfChosenType | ObjectPredicate::NotOfChosenType => {
+            BoardFieldsMask::TYPES_SUBTYPES
+        }
 
         ObjectPredicate::SharesWith { what, .. } => match what {
             magic_ir::Shared::Color => BoardFieldsMask::COLORS,

@@ -900,7 +900,6 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::LacksKeywords { .. }
         | ObjectPredicate::CreatedWithSelf
         | ObjectPredicate::AttachedToRef { .. }
-        | ObjectPredicate::HasAnotherAuraAttached
         | ObjectPredicate::SameNameAsNontokenPermanent
         | ObjectPredicate::SharesTypeWithCommander
         | ObjectPredicate::Targets { .. }
@@ -971,6 +970,10 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
 
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => dirty_mask_for_amount(&cmp.value),
+
+        ObjectPredicate::HasAttached { filter } => {
+            DirtyMask::TOPOLOGY | dirty_mask_for_filter(filter)
+        }
 
         ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn => {

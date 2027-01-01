@@ -1049,7 +1049,8 @@ fn remap_object_predicate_ids(
         ObjectPredicate::HasCounter { counter } | ObjectPredicate::LacksCounter { counter } => {
             remap_counter_target(counter, remapper)
         }
-        ObjectPredicate::TargetsFilter { filter }
+        ObjectPredicate::HasAttached { filter }
+        | ObjectPredicate::TargetsFilter { filter }
         | ObjectPredicate::TargetsYouOrFilter { filter }
         | ObjectPredicate::SingleTargetFilter { filter }
         | ObjectPredicate::AbilitySourceFilter { filter } => {
@@ -1725,23 +1726,11 @@ fn remap_rule_mod_ids(
             }
             Ok(())
         }
-        RuleMod::AttackTax {
-            dynamic_amount,
-            affected,
-            ..
-        }
-        | RuleMod::BlockTax {
-            dynamic_amount,
-            affected,
-            ..
-        } => {
-            if let Some(amt) = dynamic_amount {
-                remap_amount_ids(amt, remapper)?;
+        RuleMod::PriceToFight { price } => {
+            if let Some(amount) = &mut price.generic {
+                remap_amount_ids(amount, remapper)?;
             }
-            if let Some(aff) = affected {
-                remap_affected_ids(aff, remapper)?;
-            }
-            Ok(())
+            remap_affected_ids(&mut price.who, remapper)
         }
         RuleMod::SpendManaAsAnyColor { source_filter, .. } => {
             if let Some(f) = source_filter {
