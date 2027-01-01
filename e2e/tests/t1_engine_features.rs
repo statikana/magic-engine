@@ -4204,6 +4204,7 @@ fn t1_f10_03_intervening_if_dual_check_cr603_4() {
                             detail: Some(EventDetail::Phase {
                                 phase: Some(GamePhase::Upkeep),
                                 any_main_phase: false,
+                                second_main: false,
                                 enchanted_controller_upkeep: false,
                                 enchanted_player_upkeep: false,
                                 enchanted_opponent_end_step: false,

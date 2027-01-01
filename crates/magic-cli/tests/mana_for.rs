@@ -4,7 +4,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, DecisionState, ObjectId};
+use magic_engine::{Action, ChoiceAnswer, DecisionState, ObjectId};
 use table::*;
 
 fn rock(text: &str) -> RawCardInput {
@@ -239,5 +239,65 @@ fn restricted_mana_is_kept_too() {
         assert!(tap(&mut t, it));
         t.main(2);
         assert_eq!(floating(&t), [0, 0, 0, 0, u32::from(kept), 0]);
+    }
+}
+
+/// "Only on costs that contain {X}": also one that's paid while something resolves.
+#[test]
+fn for_an_x_of_any_cost() {
+    let maker = creature(
+        "t_maker",
+        "Test Maker",
+        "3",
+        "{T}: Add {C}{C}. Spend this mana only on costs that contain {X}.",
+    );
+    for (cost, can) in [("{X}", true), ("{2}", false)] {
+        let gain = if can { "X life" } else { "2 life" };
+        let asks = card(
+            "t_asks",
+            "Test Asks",
+            "{0}",
+            "Sorcery",
+            &format!("You may pay {cost}. If you do, you gain {gain}."),
+        );
+        let mut t = Table::new(
+            &[maker.clone(), asks],
+            &[&["t_maker", "t_asks"], &["t_maker"]],
+        );
+        t.main(1);
+        t.play(ME, "t_maker", vec![]);
+        t.main(3);
+        let life = t.life(ME);
+        t.cast(ME, "t_asks", vec![]);
+        t.settle();
+        let offered = t.drv.session.legal_actions(ME);
+        let yes = offered.iter().find(|a| {
+            matches!(
+                a,
+                Action::Answer {
+                    answer: ChoiceAnswer::PickNumber { value: 2 }
+                        | ChoiceAnswer::YesNo { value: true },
+                    ..
+                }
+            )
+        });
+        assert_eq!(yes.is_some(), can, "{cost} {offered:?}");
+        if let Some(yes) = yes {
+            t.drv.step(ME, yes.clone()).unwrap();
+            let two = |a: &Action| {
+                matches!(
+                    a,
+                    Action::Answer {
+                        answer: ChoiceAnswer::PickNumber { value: 2 },
+                        ..
+                    }
+                )
+            };
+            if let Some(two) = t.drv.session.legal_actions(ME).into_iter().find(two) {
+                t.drv.step(ME, two).unwrap();
+            }
+            t.finish();
+            assert_eq!(t.life(ME), life + 2);
+        }
     }
 }

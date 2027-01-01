@@ -4,6 +4,7 @@
 //! (`magic-wasm`, `magic-py`, `magic-cli`, `magic-web`) interact through [`MatchSession`].
 
 pub mod action;
+mod aimed;
 pub mod ask;
 pub mod auto_tap;
 mod banding;

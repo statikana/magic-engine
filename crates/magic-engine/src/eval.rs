@@ -135,6 +135,8 @@ pub struct EvalContext<'a> {
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
     pub defending_player: Option<PlayerId>,
+    /// While a cost is added up: how many it'll be that are sacrificed, exiled or removed for it.
+    pub will_pay: Option<u32>,
     pub chosen_opponent: Option<PlayerId>,
     pub each_loop_player: Option<PlayerId>,
     pub bindings: &'a [ResolutionBinding],
@@ -166,6 +168,7 @@ impl<'a> EvalContext<'a> {
             event_player: None,
             event_amount: None,
             defending_player: None,
+            will_pay: None,
             chosen_opponent: None,
             each_loop_player: None,
             bindings: &[],
@@ -3240,6 +3243,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             seen.len() as i32
         }
+        Amount::StartingLife => state.config().starting_life,
         Amount::StartingLifeDifference => {
             child_ctx.board.record_read(DirtyMask::LIFE);
             state
@@ -3365,6 +3369,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                     .sum()
             })
         }
+        Amount::CostPaidCount { .. } if let Some(many) = child_ctx.will_pay => many as i32,
         Amount::CostPaidCount { kind } => match kind {
             magic_ir::CostPaidCountKind::Sacrificed => child_ctx.cost_lki().len() as i32,
             magic_ir::CostPaidCountKind::RemovedCounters => {
@@ -3411,11 +3416,11 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         }
         Amount::OpponentsWithLifeLessThanHalfStarting => {
             child_ctx.board.record_read(DirtyMask::LIFE);
-            let half = state.config().starting_life.div_euclid(2);
+            let start = state.config().starting_life;
             state
                 .players()
                 .iter()
-                .filter(|p| !p.lost && p.id != child_ctx.controller && p.life < half)
+                .filter(|p| !p.lost && p.id != child_ctx.controller && p.life * 2 < start)
                 .count() as i32
         }
         Amount::OpponentsControllingMoreCount { filter } => {
@@ -4353,16 +4358,18 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         }
         Condition::LifeCompareHalfStarting { who, op } => {
             child_ctx.board.record_read(DirtyMask::LIFE);
-            let half = state.config().starting_life.div_euclid(2);
+            // Twice the life, so that half of an odd total isn't rounded.
+            let start = state.config().starting_life;
+            let holds = |p: &crate::PlayerState| compare_i32(p.life * 2, *op, start);
             match who {
                 LifeCompareWho::You => state
                     .players()
                     .get(usize::from(child_ctx.controller.0))
-                    .is_some_and(|p| compare_i32(p.life, *op, half)),
+                    .is_some_and(holds),
                 LifeCompareWho::AnyOpponent => state
                     .players()
                     .iter()
-                    .any(|p| !p.lost && p.id != child_ctx.controller && compare_i32(p.life, *op, half)),
+                    .any(|p| !p.lost && p.id != child_ctx.controller && holds(p)),
             }
         }
         Condition::ClassLevelIs { level } => {

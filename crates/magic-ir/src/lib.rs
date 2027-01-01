@@ -1722,17 +1722,7 @@ mod tests {
             );
         }
 
-        // Effect.rs: PileSplitSpec.other_to = libraryBottom and AddMana.delayed_rider
-        let pile: PileSplitSpec = serde_json::from_str(
-            r#"{"reveal":true,"pile_maker":"you","pile_chooser":"opponent","chosen_to":"hand","other_to":"libraryBottom","other_random_order":true}"#,
-        )
-        .unwrap();
-        assert_eq!(pile.other_to, DigRestTo::LibraryBottom);
-        assert_eq!(
-            postcard::from_bytes::<PileSplitSpec>(&postcard::to_allocvec(&pile).unwrap()).unwrap(),
-            pile
-        );
-
+        // Effect.rs: AddMana.delayed_rider
         let add_mana: EffectOp = serde_json::from_str(
             r#"{"addMana":{"production":{"choice":{"kind":"any","colors":0}},"delayed_rider":{"trigger":{"event":"cast","filter":{}},"effect":[],"next_turn":false}}}"#,
         )
@@ -1875,7 +1865,7 @@ mod tests {
                     "what": "counters",
                     "factor": 1.0,
                     "delta": 1,
-                    "applies_to_players": true,
+                    "on_players": "you",
                     "filter": {
                         "controller": "you",
                         "extra": ["playerOnly"]
@@ -1887,11 +1877,9 @@ mod tests {
         let def: StaticDef = serde_json::from_str(json).unwrap();
         match &def.body {
             StaticBody::Multiplier {
-                applies_to_players,
-                filter,
-                ..
+                on_players, filter, ..
             } => {
-                assert!(*applies_to_players);
+                assert_eq!(*on_players, Some(RelativeControl::You));
                 let f = filter.as_ref().expect("filter must be preserved");
                 assert_eq!(f.controller, Some(RelativeControl::You));
                 assert_eq!(f.extra, vec![ObjectPredicate::PlayerOnly]);

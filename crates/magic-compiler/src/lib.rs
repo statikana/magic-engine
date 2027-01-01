@@ -138,6 +138,11 @@ pub fn why_not(
         let words = words.iter().filter(|w| !w.is_harmless());
         why.extend(words.map(|w| format!("nobody reads: {} [{}] {}", w.before, w.words, w.after)));
     }
+    for (why, def) in out.iter_mut().zip(&compiled) {
+        if why.is_empty() && !def.fully_supported && def.not_planned.is_none() {
+            why.push("something it gives isn't read".into());
+        }
+    }
     let all = cards.into_iter().zip(out);
     Ok(all
         .flat_map(|(c, why)| why.into_iter().map(move |w| (c.name.clone(), w)))

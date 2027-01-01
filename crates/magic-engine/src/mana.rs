@@ -3248,7 +3248,11 @@ pub(crate) fn can_spend_restriction_for_context_cached(
             let face_up = |a: &AllowAbilitiesRestriction| a.turn_face_up && ctx.is_face_down;
             spec.allow_abilities.as_ref().is_some_and(face_up)
         }
-        ManaSpendContextKind::WardOrCost => false,
+        // "Only on costs that contain {X}" says nothing of what asks for them.
+        ManaSpendContextKind::WardOrCost => {
+            let x = |a: &AllowAbilitiesRestriction| a.has_x_in_cost && ctx.has_x_in_cost;
+            spec.allow_abilities.as_ref().is_some_and(x)
+        }
     }
 }
 

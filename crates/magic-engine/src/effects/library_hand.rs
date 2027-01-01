@@ -1004,7 +1004,9 @@ fn put_rest(
     };
     at_once(state, |state| {
         for id in rest {
-            place(state, id, to, for_player(whose))?;
+            if let Some(raw) = place(state, id, to, for_player(whose))? {
+                note_moved(state, What::Moved, &raw);
+            }
         }
         Ok(())
     })
@@ -1301,62 +1303,66 @@ pub(crate) fn exec_discover(
     exec_exile_until(state, step, &spec, Some(n))
 }
 
-/// "An opponent separates them into two piles. Put one into your hand and the other into your
-/// graveyard." (CR 700.3)
+/// "An opponent separates those cards into two piles", and one of them is picked (CR 700.3).
 pub(crate) fn exec_pile_split(
     state: &mut GameState,
     step: &EffectStep,
     spec: &PileSplitSpec,
 ) -> Result<StepExecOutcome, Stop> {
-    let all = resolve_selector_objects(state, &step.subject);
-    if all.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    if spec.reveal {
-        for &id in &all {
-            zones::reveal_to_all(state, id);
-        }
-    }
+    let all = super::vm::resolve_step_objects(state, step);
     let you = resolve_step_actor(state, step);
-    let mut opponent = you;
-    if [spec.pile_maker, spec.pile_chooser].contains(&PileSide::Opponent) {
-        let mut others = apnap_player_order(state).to_vec();
-        others.retain(|&p| p != you);
-        let one = ask::players(state, you, About::Opponent, others, 1..=1)?;
-        opponent = one.first().copied().unwrap_or(you);
+    let mut who = [you; 2];
+    for (who, side) in who.iter_mut().zip([&spec.maker, &spec.chooser]) {
+        *who = match side {
+            PileSide::You => you,
+            PileSide::Opponent => {
+                let mut others = apnap_player_order(state).to_vec();
+                others.retain(|&p| p != you);
+                let one = ask::players(state, you, About::Opponent, others, 1..=1)?;
+                one.first().copied().unwrap_or(you)
+            }
+            PileSide::Player { player } => {
+                let one = with_vm_eval(state, |ctx, _| resolve_player_ref(state, player, ctx));
+                one.unwrap_or(you)
+            }
+        };
     }
-    let who = |side| match side {
-        PileSide::You => you,
-        PileSide::Opponent => opponent,
-    };
-    let maker = who(spec.pile_maker);
-    let about = About::FirstPile;
+    let [maker, chooser] = who;
+    // CR 700.3c: a pile can be empty.
+    let face_down = spec.face_down;
+    let about = About::FirstPile { face_down };
     let first = ask::which(state, maker, about, all.clone(), 0..=all.len())?;
     let second = not_in(&all, &first);
-    let piles = ["the first pile", "the second pile"];
-    let piles = piles.map(str::to_string).to_vec();
-    let about = About::Piles(first.clone(), second.clone());
-    let picked = ask::word(state, who(spec.pile_chooser), about, piles)?;
-    let (picked, other) = match picked {
+    let seen = if face_down { &second } else { &all };
+    for &id in seen {
+        zones::reveal_to_all(state, id);
+    }
+    let named = |ids: &[ObjectId]| match ids {
+        [] => "nothing".to_string(),
+        ids => {
+            let names: Vec<_> = ids
+                .iter()
+                .map(|&id| crate::world::name(state, id))
+                .collect();
+            names.join(", ")
+        }
+    };
+    let down = match first.len() {
+        1 => "1 card, face down".to_string(),
+        n => format!("{n} cards, face down"),
+    };
+    let down = if face_down { down } else { named(&first) };
+    let piles = vec![down, named(&second)];
+    let about = About::Piles(seen.clone());
+    let (picked, other) = match ask::word(state, chooser, about, piles)? {
         0 => (first, second),
         _ => (second, first),
     };
-    at_once(state, |state| {
-        for id in picked {
-            put(state, step, id, spec.chosen_to, Default::default())?;
-        }
-        Ok(())
-    })?;
-    let whose = other.first().and_then(|&id| state.object(id));
-    let whose = whose.map_or(you, |o| o.owner);
-    put_rest(
-        state,
-        you,
-        whose,
-        spec.other_to,
-        other,
-        spec.other_random_order,
-    )?;
+    let name = step.bind_as.as_deref();
+    let other_name = name.map(|n| format!("{n}{}", magic_ir::OTHER_PILE));
+    let with_nobody = |ids: Vec<ObjectId>| ids.into_iter().map(|id| (id, None)).collect::<Vec<_>>();
+    record_step_bindings(state, name, &with_nobody(picked));
+    record_step_bindings(state, other_name.as_deref(), &with_nobody(other));
     Ok(StepExecOutcome::Done)
 }
 

@@ -681,8 +681,9 @@ pub enum StaticBody {
         cause_or: Vec<EventPattern>,
         #[serde(default)]
         round: Option<RoundMode>,
+        /// Counters that are put on these players, too. Without a `filter` only on those.
         #[serde(default)]
-        applies_to_players: bool,
+        on_players: Option<RelativeControl>,
         #[serde(default)]
         who_places: Option<RelativeControl>,
         #[serde(default)]
@@ -697,7 +698,13 @@ pub enum StaticBody {
         #[serde(default)]
         by_effects_only: bool,
     },
-    PregameBeginOnBattlefield,
+    PregameBeginOnBattlefield {
+        #[serde(default)]
+        with_counter: Option<CounterId>,
+        /// "If you do, exile a card from your hand."
+        #[serde(default)]
+        exile_a_card: bool,
+    },
     CombatRule {
         affected: Affected,
         rule: CombatRuleSpec,

@@ -376,6 +376,85 @@ fn casting_breakdown_cached(
     x_value: Option<u32>,
     cache: &LayerCache,
 ) -> Option<crate::costs::EffectiveCostBreakdown> {
+    let targets = targets_it_will_have(state, cs, x_value, cache);
+    breakdown_with_targets(state, cs, x_value, &targets, cache)
+}
+
+/// What it targets, and before that's chosen what would make it cheapest (aimed.rs).
+fn targets_it_will_have(
+    state: &GameState,
+    cs: &CastingState,
+    x_value: Option<u32>,
+    cache: &LayerCache,
+) -> Vec<TargetRef> {
+    let settled = matches!(
+        cs.step,
+        CastStep::ChooseDivisions | CastStep::PayCosts | CastStep::Complete
+    );
+    let has_no_cost = matches!(cs.kind, CastKind::TriggeredAbility { .. });
+    if settled || has_no_cost || !crate::aimed::asked_about(state, cs.object, cache) {
+        return cs.targets.clone();
+    }
+    let from = match cs.step {
+        CastStep::ChooseTargets => cs.target_spec_cursor,
+        _ => 0,
+    };
+    let (specs, _) = active_target_specs_with_modal_cached(state, cs, cache);
+    let info = build_casting_target_info_cached(state, cs, from, cache);
+    let price = |targets: &[TargetRef]| {
+        let cost = breakdown_with_targets(state, cs, x_value, targets, cache)?;
+        Some(crate::aimed::price(&cost))
+    };
+    let chosen = &cs.targets_by_spec;
+    crate::aimed::cheapest(state, &specs, &info, chosen, from, cache, &price)
+}
+
+/// Whether what's chosen so far, and this one as well, leaves a cost that can be paid.
+fn can_pay_with_targets(
+    state: &GameState,
+    cs: &CastingState,
+    also: Option<TargetRef>,
+    cache: &LayerCache,
+) -> bool {
+    let mut then = cs.clone();
+    let here = cs.target_spec_cursor;
+    if then.targets_by_spec.len() <= here {
+        then.targets_by_spec.resize(here + 1, Vec::new());
+    }
+    match also {
+        Some(target) => then.targets_by_spec[here].push(target),
+        None => then.target_spec_cursor += 1,
+    }
+    let Some(cost) = casting_breakdown_cached(state, &then, cs.x_value, cache) else {
+        return true;
+    };
+    let spend = build_casting_spend_ctx_cached(state, cs, cache);
+    let spend = sync_spend_ctx_with_breakdown(spend, &cost);
+    match cs.kind {
+        CastKind::Spell => {
+            spell_can_be_paid_with_x_cached(state, cs.caster, &cost, &spend, cs.x_value, cache)
+        }
+        _ => crate::costs::can_pay_costs_and_mana_cached(
+            state,
+            cs.caster,
+            cs.object,
+            &cost.locked_mana,
+            &cost.non_mana_costs,
+            &spend,
+            crate::costs::CostAidCaps::from_breakdown(&cost),
+            cs.x_value,
+            cache,
+        ),
+    }
+}
+
+fn breakdown_with_targets(
+    state: &GameState,
+    cs: &CastingState,
+    x_value: Option<u32>,
+    targets: &[TargetRef],
+    cache: &LayerCache,
+) -> Option<crate::costs::EffectiveCostBreakdown> {
     match cs.kind {
         CastKind::Spell => {
             let opt = reconstruct_cast_option_cached(state, cs, cache);
@@ -387,7 +466,7 @@ fn casting_breakdown_cached(
                 &cs.chosen_modes,
                 x_value,
                 &cs.optional_costs,
-                &cs.targets,
+                targets,
                 cache,
             )
             .ok()
@@ -398,7 +477,7 @@ fn casting_breakdown_cached(
             cs.object,
             ability_index,
             x_value,
-            &cs.targets,
+            targets,
             cache,
         )
         .ok(),
@@ -993,8 +1072,17 @@ pub(crate) fn extra_prices(
     out
 }
 
-/// Something that may be paid on top: its place, what it's called, and whether more than once.
-type MayPay = (u16, String, bool);
+/// Something that may be paid on top: its place, what it's called, and how often.
+type MayPay = (u16, String, HowOften);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HowOften {
+    Once,
+    /// A multikicker, squad.
+    Repeatedly,
+    /// "Sacrifice any number of creatures."
+    OneForEach,
+}
 
 /// Which of the extra prices were paid, and how often. Their places come after the other optional costs.
 fn extras_paid(
@@ -1040,9 +1128,13 @@ fn collect_optional_cost_indices(
                     && (cs.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
-                        if matches!(c, CostDef::Optional { .. }) {
+                        if let CostDef::Optional { cost } = c {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}"), false));
+                            let often = match crate::costs::so_many(cost, 1) {
+                                Some(_) => HowOften::OneForEach,
+                                None => HowOften::Once,
+                            };
+                            out.push((idx, format!("Pay optional cost #{idx}"), often));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -1057,9 +1149,13 @@ fn collect_optional_cost_indices(
                         .is_none_or(|cond| evaluate_condition(state, cond, &caster_ctx))
                 {
                     for c in costs {
-                        if matches!(c, CostDef::Optional { .. }) {
+                        if let CostDef::Optional { cost } = c {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}"), false));
+                            let often = match crate::costs::so_many(cost, 1) {
+                                Some(_) => HowOften::OneForEach,
+                                None => HowOften::Once,
+                            };
+                            out.push((idx, format!("Pay optional cost #{idx}"), often));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -1070,7 +1166,11 @@ fn collect_optional_cost_indices(
     }
     let extras = extra_prices(state, cs.caster, cs.object, face, cache);
     for (e, index) in extras.iter().zip(opt_idx_counter..) {
-        out.push((index, e.in_words(state), e.often));
+        let often = match e.often {
+            true => HowOften::Repeatedly,
+            false => HowOften::Once,
+        };
+        out.push((index, e.in_words(state), often));
     }
     out
 }
@@ -1083,6 +1183,55 @@ fn can_pay_optional_cost_cached(
 ) -> bool {
     let already = cs.optional_costs.contains(&cost_index);
     can_pay_optional_cost_times(state, cs, cost_index, u16::from(!already), cache)
+}
+
+/// The next such price that hasn't been asked about.
+fn next_for_each(state: &GameState, cs: &CastingState, cache: &LayerCache) -> Option<u16> {
+    let all = collect_optional_cost_indices(state, cs, cache);
+    let mut left = all.into_iter().filter(|(at, _, often)| {
+        *often == HowOften::OneForEach && usize::from(*at) >= cs.optional_cost_cursor
+    });
+    left.next().map(|(at, ..)| at)
+}
+
+/// The fewest and the most times it can be paid, if it can be cast at all. Paying more can make it
+/// cheaper, so what's too little can come before what's enough.
+fn for_each_of_any_number(
+    state: &GameState,
+    cs: &CastingState,
+    cost_index: u16,
+    cache: &LayerCache,
+) -> Option<(u16, u16)> {
+    let can = |n: &u16| {
+        let mut with = cs.clone();
+        with.optional_costs.extend((0..*n).map(|_| cost_index));
+        // With {X}, there has to be one that's left to choose.
+        let x = casting_x_info_cached(state, &with, cache).filter(|_| cs.x_value.is_none());
+        match x {
+            Some((_, least, most)) => least <= most,
+            None => can_pay_optional_cost_times(state, cs, cost_index, *n, cache),
+        }
+    };
+    let mut all = (0..=at_most_of_anything(state, cs.caster)).filter(can);
+    let least = all.next()?;
+    Some((least, all.last().unwrap_or(least)))
+}
+
+/// Nobody can give up more things than they have.
+pub(crate) fn at_most_of_anything(state: &GameState, player: PlayerId) -> u16 {
+    let theirs = state.player(player);
+    let things = theirs.map_or(0, |p| {
+        p.battlefield.len().max(p.hand.len()).max(p.graveyard.len())
+    });
+    let counters = |id: &ObjectId| {
+        state
+            .counters(*id)
+            .iter()
+            .map(|c| c.1 as usize)
+            .sum::<usize>()
+    };
+    let counters: usize = theirs.map_or(0, |p| p.battlefield.iter().map(counters).sum());
+    things.max(counters).min(100) as u16
 }
 
 /// So many times more than now.
@@ -1099,6 +1248,7 @@ fn can_pay_optional_cost_times(
     let mut test_optional = cs.optional_costs.clone();
     test_optional.extend((0..times).map(|_| cost_index));
     let opt = reconstruct_cast_option_cached(state, cs, cache);
+    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
     let Ok(breakdown) = compute_effective_spell_cost_with_modes_cached(
         state,
         cs.caster,
@@ -1107,7 +1257,7 @@ fn can_pay_optional_cost_times(
         &cs.chosen_modes,
         cs.x_value,
         &test_optional,
-        &cs.targets,
+        &targets,
         cache,
     ) else {
         return false;
@@ -1137,6 +1287,7 @@ fn most_kicks(state: &GameState, cs: &CastingState, cache: &LayerCache) -> u16 {
     if !option.is_kicked || !multi {
         return 1;
     }
+    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
     let affordable = |times: &u16| {
         let option = CastOption {
             kicker_indices: kicks(*times),
@@ -1150,7 +1301,7 @@ fn most_kicks(state: &GameState, cs: &CastingState, cache: &LayerCache) -> u16 {
             &cs.chosen_modes,
             cs.x_value,
             &cs.optional_costs,
-            &cs.targets,
+            &targets,
             cache,
         );
         breakdown.is_ok_and(|breakdown| {
@@ -2137,6 +2288,14 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                 cs.step = CastStep::ChooseX;
                 state.set_casting(Some(cs));
             }
+            // How many are given up for it comes first: that can pay for some of X.
+            CastStep::ChooseX
+                if cs.x_value.is_none()
+                    && next_for_each(state, &cs, state.evaluate_board()).is_some() =>
+            {
+                cs.step = CastStep::ChooseOptionalCosts;
+                state.set_casting(Some(cs));
+            }
             CastStep::ChooseX => {
                 if cs.x_value.is_none()
                     && let Some((_x_cant_be_zero, min_bound, max_bound)) =
@@ -2207,23 +2366,33 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
             CastStep::ChooseOptionalCosts => {
                 let cache = state.evaluate_board();
                 let opt_list = collect_optional_cost_indices(state, &cs, cache);
-                if let Some((idx, label, often)) = opt_list.into_iter().find(|(idx, ..)| {
-                    usize::from(*idx) >= cs.optional_cost_cursor
-                        && !cs.optional_costs.contains(idx)
-                        && can_pay_optional_cost_cached(state, &cs, *idx, cache)
-                }) {
-                    let most = match often {
-                        true => (1..=100)
-                            .take_while(|&n| can_pay_optional_cost_times(state, &cs, idx, n, cache))
-                            .last()
-                            .unwrap_or(0),
-                        false => 0,
+                let next = opt_list.into_iter().find_map(|(idx, label, often)| {
+                    if usize::from(idx) < cs.optional_cost_cursor
+                        || cs.optional_costs.contains(&idx)
+                    {
+                        return None;
+                    }
+                    let (least, most) = match often {
+                        HowOften::OneForEach => {
+                            let some = for_each_of_any_number(state, &cs, idx, cache);
+                            some.filter(|(_, most)| *most > 0)?
+                        }
+                        _ if !can_pay_optional_cost_cached(state, &cs, idx, cache) => return None,
+                        HowOften::Once => (0, 0),
+                        HowOften::Repeatedly => {
+                            let can =
+                                |n: &u16| can_pay_optional_cost_times(state, &cs, idx, *n, cache);
+                            (0, (1..=100).take_while(can).last().unwrap_or(0))
+                        }
                     };
+                    Some((idx, label, least, most))
+                });
+                if let Some((idx, label, least, most)) = next {
                     let prompt_id = state.allocate_prompt_id();
-                    let req = if often {
+                    let req = if most > 0 {
                         ChoiceRequest::ChooseNumber {
                             prompt_id,
-                            min: 0,
+                            min: i32::from(least),
                             max: i32::from(most),
                         }
                     } else {
@@ -2240,6 +2409,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                             cost_index: idx,
                             label,
+                            least,
                             most,
                         }),
                     }));
@@ -2248,7 +2418,14 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     state.set_decision(DecisionState::Prompt { request: req });
                     return Ok(());
                 }
-                cs.step = CastStep::ChooseTargets;
+                let x_first = cs.x_value.is_none()
+                    && casting_x_info_cached(state, &cs, state.evaluate_board()).is_some();
+                // All of them have been asked about.
+                cs.optional_cost_cursor = usize::from(u16::MAX);
+                cs.step = match x_first {
+                    true => CastStep::ChooseX,
+                    false => CastStep::ChooseTargets,
+                };
                 state.set_casting(Some(cs));
             }
             CastStep::ChooseTargets => {
@@ -3238,13 +3415,16 @@ pub fn resume_casting_prompt(
             advance_casting_state_machine(state)
         }
         CastingPromptKind::CastOptionalCost {
-            cost_index, most, ..
+            cost_index,
+            least,
+            most,
+            ..
         } if *most > 0 => {
             let times = match answer {
                 ChoiceAnswer::PickNumber { value } => u16::try_from(value).ok(),
                 _ => None,
             };
-            let Some(times) = times.filter(|n| n <= most) else {
+            let Some(times) = times.filter(|n| (*least..=*most).contains(n)) else {
                 return Err(EngineError::IllegalAction(
                     "that's no number of times to pay it".into(),
                 ));
@@ -3584,6 +3764,19 @@ pub fn legal_casting_actions(state: &GameState, player: PlayerId) -> Vec<Action>
                     spec_mode_positions.as_deref(),
                     cache,
                 );
+                let mut cands = cands;
+                let mut can_done = can_done;
+                // Not one that makes it cost more than there is.
+                if !matches!(cs.kind, CastKind::TriggeredAbility { .. })
+                    && crate::aimed::asked_about(state, cs.object, cache)
+                {
+                    let can = |t: &TargetRef| can_pay_with_targets(state, cs, Some(*t), cache);
+                    let paid: Vec<_> = cands.iter().copied().filter(can).collect();
+                    let done = can_done && can_pay_with_targets(state, cs, None, cache);
+                    if done || !paid.is_empty() {
+                        (cands, can_done) = (paid, done);
+                    }
+                }
                 for t in cands {
                     actions.push(Action::SelectTarget { target: t });
                 }
@@ -11068,6 +11261,7 @@ mod tests {
                 owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                     cost_index: 0,
                     label: "Pay optional cost #0".into(),
+                    least: 0,
                     most: 0,
                 }),
             }));

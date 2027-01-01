@@ -956,6 +956,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::NotYetChosenInStep => DirtyMask::DESIGNATIONS,
         ObjectPredicate::ThisTurn { .. } => DirtyMask::TURN_HISTORY,
 
+        ObjectPredicate::ManaCostIs { .. } => DirtyMask::TOPOLOGY,
         ObjectPredicate::ManaValueParity { parity } => match parity {
             magic_ir::ParityFilter::Odd | magic_ir::ParityFilter::Even => DirtyMask::TOPOLOGY,
             magic_ir::ParityFilter::ChosenQuality
@@ -1097,6 +1098,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
 
         Amount::Life { .. }
         | Amount::StartingLifeDifference
+        | Amount::StartingLife
         | Amount::OpponentsWithLifeLessThanHalfStarting
         | Amount::FractionalLifeLoss { .. } => DirtyMask::LIFE,
 

@@ -393,3 +393,169 @@ fn instead_if_it_is_one() {
         assert_eq!(t.size(it).0, size);
     }
 }
+
+/// CR 505.1b: a third main phase isn't the second one, but it does come after combat.
+#[test]
+fn only_the_second_main_phase() {
+    let again = "After this main phase, there is an additional combat phase followed by an additional \
+                 main phase.";
+    let at = |id: &str, phase: &str| {
+        let text = format!("At the beginning of your {phase} main phase, you gain 1 life.");
+        card(id, &format!("Test {id}"), "{0}", "Enchantment", &text)
+    };
+    for (phase, times) in [("second", 1), ("postcombat", 2)] {
+        let cards = [spell("again", again), at("at", phase)];
+        let mut t = Table::new(&cards, &[&["again", "at"], &["at"]]);
+        t.main(1);
+        t.play(ME, "at", vec![]);
+        t.play(ME, "again", vec![]);
+        let before = t.life(ME);
+        t.drv.advance_to(1, GamePhase::EndStep, 64);
+        assert_eq!(t.life(ME), before + times, "{phase}");
+        t.main(2);
+        t.main(3);
+        t.drv.advance_to(3, GamePhase::EndStep, 64);
+        assert_eq!(t.life(ME), before + times + 1, "{phase}");
+    }
+}
+
+/// What's given can give something in turn: the quotes inside the quotes.
+#[test]
+fn a_token_from_an_ability_it_was_given() {
+    let text = "{0}: This artifact gains \"{0}: Create a 0/0 colorless Construct artifact creature token with 'This token gets +1/+1 for each artifact you control.'\"";
+    let mut t = Table::new(
+        &[card("t_it", "Test It", "{0}", "Artifact", text)],
+        &[&["t_it"], &["t_it"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.activate(ME, it, &[]);
+    t.finish();
+    let given = t.offered(ME, it).last().unwrap().clone();
+    t.drv.step(ME, given).unwrap();
+    t.finish();
+    let mine = &t.drv.session.state().player(ME).unwrap().battlefield;
+    let token = *mine.iter().find(|&&id| id != it).unwrap();
+    assert_eq!(t.size(token), (2, 2));
+}
+
+/// "With mana cost {0} or {1}": {G} is worth as much and isn't one, and a land has none (CR 202.1b).
+#[test]
+fn a_card_with_a_mana_cost() {
+    let find = card(
+        "t_find",
+        "Test Find",
+        "{0}",
+        "Sorcery",
+        "Return target card with mana cost {0} or {1} from your graveyard to your hand.",
+    );
+    let mill = card(
+        "t_mill",
+        "Test Mill",
+        "{0}",
+        "Sorcery",
+        "Discard three cards.",
+    );
+    let of = |id: &str, name: &str, cost: &str| card(id, name, cost, "Artifact", "");
+    let cards = [
+        find,
+        mill,
+        of("t_one", "Test One", "{1}"),
+        of("t_green", "Test Green", "{G}"),
+        of("t_none", "Test None", ""),
+    ];
+    let mut t = Table::new(
+        &cards,
+        &[
+            &["t_find", "t_mill", "t_one", "t_green", "t_none"],
+            &["t_one"],
+        ],
+    );
+    t.main(1);
+    t.cast(ME, "t_mill", vec![]);
+    t.settle();
+    for id in ["t_one", "t_green", "t_none"] {
+        let card = t.in_hand(ME, id);
+        t.say(magic_engine::ChoiceAnswer::PickObject { id: card });
+    }
+    t.finish();
+    let find = t.in_hand(ME, "t_find");
+    let cast = t.offered(ME, find)[0].clone();
+    t.drv.step(ME, cast).unwrap();
+    let target = |a: magic_engine::Action| match a {
+        magic_engine::Action::SelectTarget { target } => Some(target),
+        _ => None,
+    };
+    let all: Vec<_> = t
+        .drv
+        .session
+        .legal_actions(ME)
+        .into_iter()
+        .filter_map(target)
+        .collect();
+    // The other one is what they were discarded with.
+    let fits = ["t_one", "t_mill"].map(|id| object(t.in_graveyard(ME, id).unwrap()));
+    assert!(
+        all.len() == 2 && fits.iter().all(|f| all.contains(f)),
+        "{all:?}"
+    );
+}
+
+/// "At least 7 life more than your starting life total", "half your starting life total, rounded up", and
+/// one verb for two things.
+#[test]
+fn the_life_you_started_with() {
+    let cards = [
+        creature(
+            "t_high",
+            "Test High",
+            "3",
+            "As long as you have at least 7 life more than your starting life total, this creature gets an additional +2/+2.",
+        ),
+        creature(
+            "t_low",
+            "Test Low",
+            "3",
+            "As long as your life total is less than or equal to half your starting life total, this creature gets +1/+1.",
+        ),
+        spell("t_gain", "You gain 7 life."),
+        spell(
+            "t_half",
+            "Your life total becomes half your starting life total, rounded up.",
+        ),
+        spell(
+            "t_back",
+            "If your life total is less than your starting life total, it becomes equal to your starting life total.",
+        ),
+        creature(
+            "t_pair",
+            "Test Pair",
+            "3",
+            "{0}: Exile this creature and target creature.",
+        ),
+    ];
+    let hand = ["t_high", "t_low", "t_gain", "t_half", "t_back", "t_pair"];
+    let mut t = Table::new(&cards, &[&hand, &["t_gain"]]);
+    t.main(1);
+    t.play(ME, "t_high", vec![]);
+    t.play(ME, "t_low", vec![]);
+    let start = t.life(ME);
+    let sizes = |t: &Table| ["t_high", "t_low"].map(|id| t.size(t.on_table(ME, id).unwrap()));
+    assert_eq!(sizes(&t), [(3, 3), (3, 3)]);
+    t.play(ME, "t_gain", vec![]);
+    assert_eq!(sizes(&t), [(5, 5), (3, 3)]);
+    t.play(ME, "t_half", vec![]);
+    assert_eq!(t.life(ME), start / 2);
+    assert_eq!(sizes(&t), [(3, 3), (4, 4)]);
+    t.play(ME, "t_back", vec![]);
+    assert_eq!(t.life(ME), start);
+
+    t.play(ME, "t_pair", vec![]);
+    let pair = t.on_table(ME, "t_pair").unwrap();
+    let other = object(t.on_table(ME, "t_low").unwrap());
+    t.activate(ME, pair, &[other]);
+    t.finish();
+    assert!(t.on_table(ME, "t_pair").is_none() && t.on_table(ME, "t_low").is_none());
+    assert_eq!(t.count(ME, "t_high"), 1);
+}

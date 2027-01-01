@@ -24,6 +24,7 @@ use crate::faces::{NO_TEXT, active_abilities_with_card_for_object, face_prototyp
 use crate::filter::{find_objects, matches_object_filter, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::mana::{self, ManaSpendContext, color_to_index, matches_affected};
+use crate::observe::given_statics;
 use crate::replace::{self, ReplacementOutcome, ReplacementResult};
 use crate::state::{
     AltCastKind, CastOption, CostPaymentPromptState, CostPromptKind, CostSelectionKind, DirtyMask,
@@ -60,7 +61,22 @@ pub enum CostStepOutcome {
     Paused { prompt_id: u32, chooser: PlayerId },
 }
 
-fn object_might_have_static<F>(state: &GameState, id: ObjectId, pred: F) -> bool
+/// Its static abilities, its own and those something gives it.
+fn statics<'a>(
+    state: &'a GameState,
+    id: ObjectId,
+    ctx: &EvalContext<'_>,
+    cache: &'a LayerCache,
+) -> Vec<&'a magic_ir::StaticDef> {
+    let own = active_abilities_with_card_for_object(state, id, ctx);
+    let own = own.into_iter().filter_map(|a| match a.ability {
+        AbilityDef::Static(st) => Some(&st.static_def),
+        _ => None,
+    });
+    own.chain(given_statics(state, id, cache)).collect()
+}
+
+pub(crate) fn object_might_have_static<F>(state: &GameState, id: ObjectId, pred: F) -> bool
 where
     F: Fn(&magic_ir::StaticDef) -> bool,
 {
@@ -497,6 +513,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
 ) -> Result<EffectiveCostBreakdown, EngineError> {
     let as_spell = crate::casting::as_the_spell(state, caster, object, option);
     let state = as_spell.as_ref().unwrap_or(state);
+    let aimed = crate::aimed::at(state, caster, object, chosen_targets, cache);
+    let state = aimed.as_ref().unwrap_or(state);
     let obj = state
         .object(object)
         .ok_or_else(|| EngineError::IllegalAction(format!("spell object {object:?} missing")))?;
@@ -568,6 +586,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     let mut additional_mana = ManaCost::default();
     let mut non_mana_costs: Vec<CostDef> = Vec::new();
     let mut optional_costs: Vec<(u16, Vec<CostDef>)> = Vec::new();
+    // "Sacrifice any number of creatures": its place comes once for each.
+    let mut for_each: Option<(u16, Vec<CostDef>)> = None;
     // The optional costs that are paid. A multikicker's comes once for each time (CR 702.33c).
     let mut chosen_costs: Vec<CostDef> = Vec::new();
     let mut allows_convoke = false;
@@ -582,7 +602,10 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     let mut commander_tax_as_life_available: Option<u16> = None;
 
     let mut affinity_reduction: u32 = 0;
-    let caster_ctx = EvalContext::for_source(caster, object).with_board(BoardView::Cached(cache));
+    let caster_ctx = EvalContext {
+        targets: chosen_targets,
+        ..EvalContext::for_source(caster, object).with_board(BoardView::Cached(cache))
+    };
 
     // Inspect face abilities for additional costs, Spree per_mode_costs, Escalate, kicker/optional costs, and keywords
     let mut opt_idx_counter: u16 = 0;
@@ -606,6 +629,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
+                                if so_many(cost, 1).is_some() {
+                                    for_each = Some((opt_idx_counter, cost.clone()));
+                                }
                                 optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
@@ -738,6 +764,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
+                                if so_many(cost, 1).is_some() {
+                                    for_each = Some((opt_idx_counter, cost.clone()));
+                                }
                                 optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
@@ -788,11 +817,25 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             optional_costs.push((index, extra.price));
         }
     }
+    let times = |of: u16| chosen_optional.iter().filter(|id| **id == of).count() as u32;
+    let caster_ctx = EvalContext {
+        will_pay: for_each.as_ref().map(|(of, _)| times(*of)),
+        ..caster_ctx
+    };
     for id in chosen_optional {
+        // All of them together.
+        if for_each.as_ref().is_some_and(|(of, _)| of == id) {
+            continue;
+        }
         let mut all = optional_costs.iter();
         if let Some((_, costs)) = all.find(|(of, _)| of == id) {
             chosen_costs.extend(costs.iter().cloned());
         }
+    }
+    if let Some((of, price)) = &for_each
+        && times(*of) > 0
+    {
+        chosen_costs.extend(so_many(price, times(*of) as i32));
     }
     for cost in chosen_costs {
         if let CostDef::Mana { cost, .. } = &cost {
@@ -857,12 +900,17 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
         if p.lost {
             continue;
         }
-        let zone_lists: [(&[ObjectId], Zone); 5] = [
+        // "Spells that target it", while it's a spell itself.
+        let theirs = |&id: &ObjectId| state.object(id).is_some_and(|o| o.controller == p.id);
+        let spells: SmallVec<[ObjectId; 4]> =
+            state.stack().iter().copied().filter(theirs).collect();
+        let zone_lists: [(&[ObjectId], Zone); 6] = [
             (&p.battlefield, Zone::Battlefield),
             (&p.command, Zone::Command),
             (&p.hand, Zone::Hand),
             (&p.graveyard, Zone::Graveyard),
             (&p.exile, Zone::Exile),
+            (&spells, Zone::Stack),
         ];
         for (ids, zone) in zone_lists {
             for &src_id in ids {
@@ -879,7 +927,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                 }
                 let is_bf_or_emblem = zone == Zone::Battlefield
                     || (zone == Zone::Command && src_obj.flags.contains(ObjectFlags::IS_EMBLEM));
-                let might_apply = object_might_have_static(state, src_id, |st| match &st.body {
+                let may_count = |st: &magic_ir::StaticDef| match &st.body {
                     StaticBody::CostModifier { active_zones, .. } => {
                         if active_zones.is_empty() {
                             is_bf_or_emblem
@@ -891,14 +939,18 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                     | StaticBody::CommanderTaxAsLife { .. }
                     | StaticBody::SpellGrantKeyword { .. } => zone == Zone::Battlefield,
                     _ => false,
-                });
-                if !might_apply {
+                };
+                if !object_might_have_static(state, src_id, may_count)
+                    && !given_statics(state, src_id, cache).any(may_count)
+                {
                     continue;
                 }
                 let src_ctrl = if zone == Zone::Battlefield {
                     cache
                         .get(src_id)
                         .map_or(src_obj.controller, |e| e.controller)
+                } else if zone == Zone::Stack {
+                    src_obj.controller
                 } else {
                     src_obj.owner
                 };
@@ -910,12 +962,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                     board: BoardView::Cached(cache),
                     ..EvalContext::new(src_ctrl)
                 };
-                let abilities = active_abilities_with_card_for_object(state, src_id, &src_ctx);
-                for ab_ref in abilities {
-                    let AbilityDef::Static(st) = ab_ref.ability else {
-                        continue;
-                    };
-                    match &st.static_def.body {
+                for st in statics(state, src_id, &src_ctx, cache) {
+                    match &st.body {
                         StaticBody::CostModifier {
                             affects,
                             delta,
@@ -937,7 +985,7 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 event_player: Some(caster),
                                 ..src_ctx
                             };
-                            if let Some(cond) = st.static_def.condition.as_deref()
+                            if let Some(cond) = st.condition.as_deref()
                                 && !evaluate_condition(state, cond, &by_caster)
                             {
                                 continue;
@@ -1220,12 +1268,15 @@ pub(crate) fn compute_effective_ability_cost_cached(
             {
                 continue;
             }
-            if !object_might_have_static(state, src_id, |st| {
+            let may_count = |st: &magic_ir::StaticDef| {
                 matches!(
                     st.body,
                     StaticBody::FirstActivationZeroCost { .. } | StaticBody::CostModifier { .. }
                 )
-            }) {
+            };
+            if !object_might_have_static(state, src_id, may_count)
+                && !given_statics(state, src_id, cache).any(may_count)
+            {
                 continue;
             }
             let src_ctrl = cache
@@ -1238,11 +1289,8 @@ pub(crate) fn compute_effective_ability_cost_cached(
                 board: BoardView::Cached(cache),
                 ..EvalContext::new(src_ctrl)
             };
-            for ab_ref in active_abilities_with_card_for_object(state, src_id, &src_ctx) {
-                let AbilityDef::Static(st) = ab_ref.ability else {
-                    continue;
-                };
-                match &st.static_def.body {
+            for st in statics(state, src_id, &src_ctx, cache) {
+                match &st.body {
                     StaticBody::FirstActivationZeroCost {
                         ability_keyword,
                         during_your_turn_only,
@@ -1284,11 +1332,11 @@ pub(crate) fn compute_effective_ability_cost_cached(
                                 } if act.cost_keyword == Some(*kw)
                             )
                             && delta == &red.delta
-                            && st.static_def.condition.as_deref() == red.condition.as_deref()
+                            && st.condition.as_deref() == red.condition.as_deref()
                         {
                             paired_static_handles_reduction = true;
                         }
-                        if let Some(cond) = st.static_def.condition.as_deref()
+                        if let Some(cond) = st.condition.as_deref()
                             && !evaluate_condition(state, cond, &src_ctx)
                         {
                             continue;
@@ -1304,7 +1352,14 @@ pub(crate) fn compute_effective_ability_cost_cached(
                         ) {
                             continue;
                         }
-                        if ability_matches_cost_mod_filter(state, object, act, affects, &src_ctx) {
+                        if ability_matches_cost_mod_filter(
+                            state,
+                            object,
+                            act,
+                            affects,
+                            chosen_targets,
+                            &src_ctx,
+                        ) {
                             acc.push_delta(state, delta, &src_ctx, chosen_targets);
                         }
                     }
@@ -1360,6 +1415,7 @@ fn ability_matches_cost_mod_filter(
     source_obj: ObjectId,
     act: &magic_ir::ActivatedAbility,
     affects: &SpellOrAbilityFilter,
+    targets: &[TargetRef],
     mod_ctx: &EvalContext<'_>,
 ) -> bool {
     match affects {
@@ -1373,8 +1429,26 @@ fn ability_matches_cost_mod_filter(
             source_zone,
             self_source_only,
             attached_source_only,
+            targets_self,
+            targets_attached,
+            targets_filter,
             ..
         } => {
+            let aims_at = |id: Option<ObjectId>| {
+                id.is_some_and(|id| targets.contains(&TargetRef::Object { id }))
+            };
+            let source = mod_ctx.source;
+            if *targets_self && !aims_at(source)
+                || *targets_attached && !aims_at(source.and_then(|s| state.object(s)?.attached_to))
+                || targets_filter.as_deref().is_some_and(|f| {
+                    let is_one = |t: &TargetRef| {
+                        crate::filter::target_ref_matches_filter(state, *t, f, mod_ctx)
+                    };
+                    !targets.iter().any(is_one)
+                })
+            {
+                return false;
+            }
             if *non_mana_only && mana::is_activated_mana_ability(act) {
                 return false;
             }
@@ -2090,6 +2164,65 @@ pub(crate) fn cost_uses_x(cost: &CostDef) -> bool {
         CostDef::Optional { cost } => cost.iter().any(cost_uses_x),
         _ => false,
     }
+}
+
+/// The place of such a price among the optional ones of the card, if the spell costs less for each.
+pub(crate) fn pays_any_number(state: &GameState, spell: ObjectId, opt: &CastOption) -> Option<u16> {
+    let card = state.db().get(state.object(spell)?.card_def)?;
+    let face = card.faces.get(usize::from(opt.face_idx))?;
+    let less = |ab: &AbilityDef| match ab {
+        AbilityDef::Static(st) => matches!(
+            &st.static_def.body,
+            StaticBody::CostModifier {
+                affects: SpellOrAbilityFilter::SelfObj,
+                ..
+            }
+        ),
+        _ => false,
+    };
+    if !face.abilities.iter().any(less) {
+        return None;
+    }
+    let prices = face.abilities.iter().flat_map(|ab| match ab {
+        AbilityDef::Spell(sp) => &sp.additional_costs[..],
+        AbilityDef::Static(st) => match &st.static_def.body {
+            StaticBody::AdditionalCastCost { costs } => &costs[..],
+            _ => &[],
+        },
+        _ => &[],
+    });
+    let optional = prices.filter_map(|c| match c {
+        CostDef::Optional { cost } => Some(cost),
+        _ => None,
+    });
+    let at = optional
+        .into_iter()
+        .position(|cost| so_many(cost, 1).is_some())?;
+    Some(at as u16)
+}
+
+/// "You may sacrifice any number of creatures": so many of them. Nothing for another kind of price.
+pub(crate) fn so_many(price: &[CostDef], many: i32) -> Option<CostDef> {
+    let [one] = price else { return None };
+    let mut one = one.clone();
+    let count = match &mut one {
+        CostDef::Sacrifice { count, .. }
+        | CostDef::Discard { count, .. }
+        | CostDef::TapOthers { count, .. }
+        | CostDef::RemoveCounters { count, .. }
+        | CostDef::ExileFrom {
+            count,
+            min_total_mana_value: None,
+            min_total_mana_value_amount: None,
+            ..
+        } => count,
+        _ => return None,
+    };
+    if **count != Amount::AnyNumber {
+        return None;
+    }
+    **count = Amount::Const { n: many };
+    Some(one)
 }
 
 fn invert_amount_x_bound(state: &GameState, amt: &Amount, cap: i32, ctx: &EvalContext<'_>) -> i32 {
@@ -6515,7 +6648,7 @@ pub fn execute_non_mana_cost_step(
                     chosen_objects.to_vec()
                 } else {
                     let zm = ZoneMask::from_zone(*zone);
-                    let cands = match target {
+                    let mut cands = match target {
                         Some(t) => resolve_cost_object_candidates_cached(
                             state,
                             payer,
@@ -6535,6 +6668,13 @@ pub fn execute_non_mana_cost_step(
                             })
                             .unwrap_or_default(),
                     };
+                    if *from_top {
+                        // The top one is the last that was put there.
+                        let pile = state.player(payer).map_or(&[][..], |p| &p.graveyard);
+                        let depth = |id: &ObjectId| pile.iter().rev().position(|i| i == id);
+                        cands.sort_by_key(depth);
+                        cands.truncate(need);
+                    }
                     cands.into_iter().no_choice(need)?
                 };
                 let first_mv = if *collect_evidence {

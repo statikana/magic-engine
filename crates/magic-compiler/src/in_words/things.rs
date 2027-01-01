@@ -583,6 +583,10 @@ impl Words<'_> {
             }
             P::AbilitySourceFilter { filter } => format!("from {}", a(&self.kind(filter, false))),
             P::CastFromZones { zones: z } => format!("cast from {}", zones(*z)),
+            P::ManaCostIs { costs } => {
+                let all: Vec<_> = costs.iter().map(ToString::to_string).collect();
+                format!("with mana cost {}", all.join(" or "))
+            }
             P::ManaValueLteEventAmount => "with mana value that much or less".into(),
             P::PowerGreaterThanBase => "with power greater than its base power".into(),
             P::PowerEqualsToughness => "with power equal to its toughness".into(),

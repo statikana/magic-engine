@@ -1234,6 +1234,11 @@ pub enum EtbInteractiveStep {
         candidates: Vec<ObjectId>,
         picked: Vec<ObjectId>,
     },
+    /// What's given up for it to enter at all.
+    OnlyFor {
+        candidates: Vec<ObjectId>,
+        picked: Vec<ObjectId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1706,6 +1711,8 @@ pub enum CastingPromptKind {
         cost_index: u16,
         label: String,
         #[serde(default)]
+        least: u16,
+        #[serde(default)]
         most: u16,
     },
     CostObjectSelection {
@@ -1758,6 +1765,11 @@ pub enum TurnPromptKind {
     },
     /// CR 103.6: "you may begin the game with this on the battlefield", asked card by card.
     BeginOnBattlefield {
+        candidates: Vec<ObjectId>,
+        next_idx: usize,
+    },
+    /// "If you do, exile a card from your hand", before the next of them is asked about.
+    BeginAndExile {
         candidates: Vec<ObjectId>,
         next_idx: usize,
     },
@@ -1956,6 +1968,9 @@ pub struct RareTurnState {
     /// What the turn goes on with once those are over.
     #[serde(default)]
     pub phase_after_extra: Option<GamePhase>,
+    /// The second main phase ended, and another one can come (CR 505.1b).
+    #[serde(default)]
+    pub second_main_over: bool,
     pub skip_next_combat_phases: Vec<(PlayerId, u8)>,
     pub skip_next_turns: Vec<(PlayerId, u8)>,
     pub cant_be_regenerated_this_turn: Vec<ObjectId>,
@@ -1974,6 +1989,7 @@ impl RareTurnState {
         self.extra_turn_queue.is_empty()
             && self.skip_next_combat_phases.is_empty()
             && self.extra_phases.is_empty()
+            && !self.second_main_over
             && self.phase_after_extra.is_none()
             && self.skip_next_turns.is_empty()
             && self.cant_be_regenerated_this_turn.is_empty()
@@ -4414,7 +4430,8 @@ impl GameState {
                         }
                     }
                     TurnPromptKind::UntapOptional { candidates, .. }
-                    | TurnPromptKind::BeginOnBattlefield { candidates, .. } => {
+                    | TurnPromptKind::BeginOnBattlefield { candidates, .. }
+                    | TurnPromptKind::BeginAndExile { candidates, .. } => {
                         for &id in candidates {
                             push_oid(&mut keep, id);
                         }
@@ -4514,7 +4531,8 @@ impl GameState {
                         }
                         | EtbInteractiveStep::CountersFor {
                             candidates, picked, ..
-                        } => {
+                        }
+                        | EtbInteractiveStep::OnlyFor { candidates, picked } => {
                             for &id in candidates.iter().chain(picked.iter()) {
                                 push_oid(&mut keep, id);
                             }

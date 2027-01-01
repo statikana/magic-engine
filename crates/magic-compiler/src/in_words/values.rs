@@ -262,6 +262,7 @@ impl Words<'_> {
                 "the number of different powers among creatures you control".into()
             }
             Amount::LifeGainedThisTurn => "the amount of life you gained this turn".into(),
+            Amount::StartingLife => "the starting life total".into(),
             Amount::StartingLifeDifference => {
                 "how much less your life total is than your starting life total".into()
             }
@@ -795,10 +796,15 @@ impl Words<'_> {
                     LifeCompareWho::You => "your",
                     LifeCompareWho::AnyOpponent => "an opponent's",
                 };
-                format!(
-                    "{who} life total is {} starting life total",
-                    op(*o, "half their")
-                )
+                let whose = match who {
+                    "your" => "your",
+                    _ => "their",
+                };
+                let half = format!("half {whose} starting life total");
+                format!("{who} life total is {}", op(*o, &half))
+            }
+            C::LifeAtLeastAboveStarting { delta } => {
+                format!("you have at least {delta} life more than your starting life total")
             }
             C::ClassLevelIs { level } => format!("this Class is level {level}"),
             C::ClassLevelAtLeast { level } => format!("this Class is level {level} or greater"),

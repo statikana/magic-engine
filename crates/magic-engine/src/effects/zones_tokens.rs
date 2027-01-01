@@ -771,6 +771,15 @@ pub(super) fn choose_sacrifice(
     let mut raw_cands = resolve_selector_objects(state, &step.subject);
     let select = how_many(step, select);
     match &step.subject {
+        // What was picked for each of them: everyone sacrifices theirs, all at once.
+        Selector::Binding { name } if name.ends_with(magic_ir::ALL_PLAYERS) => {
+            let can = |id| {
+                let whose = state.object(id).map(|o| o.controller);
+                whose.is_some_and(|p| can_be_sacrificed(state, id, p != ctrl))
+            };
+            raw_cands.retain(|&id| can(id));
+            return Ok(raw_cands);
+        }
         Selector::All { filter } => {
             // CR 701.21a: players sacrifice only what they control. Where the text says whose
             // ("that creature's controller sacrifices it"), the filter has it.

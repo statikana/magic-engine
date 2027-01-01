@@ -2234,18 +2234,13 @@ fn test_m3_r4_silent_drop_guards_and_option_a_mana_cost() {
         "Search your library for a basic land card, put it onto the battlefield tapped and frobnicate the zorp.",
         // Challenger 3: Search ", exile " with unparsed trailing clause
         "Search your library for a creature card, exile it and frobnicate the zorp.",
-        // Challenger 4 & Option A negatives: "with mana cost"
-        "Search your library for a card with mana cost {B} and put it into your hand.",
         // Challenger 5: Put onto battlefield with unparsed trailing modifier
         "For each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control and frobnicate.",
         // Additional tail & Option A guards
         "Search your library for a card, reveal it sideways and put it into your hand.",
         "Put target creature card from your graveyard onto the battlefield tapped and indestructible.",
         "Put target card from your graveyard on top of your library face down.",
-        "Search your library for an artifact card with mana cost {B} and put it into your hand.",
-        "Search your library for an artifact card with mana cost {X} and put it into your hand.",
         "Search your library for an artifact card with mana cost foo and put it into your hand.",
-        "Search your library for a card with mana cost {0} and put it into your hand.",
     ];
     for (idx, text) in negative_texts.iter().enumerate() {
         let card = synth_card(

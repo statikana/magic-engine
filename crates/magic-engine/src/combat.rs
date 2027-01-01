@@ -1413,7 +1413,9 @@ fn apply_resolved_combat_damage_packet(
                         || all_wither
                         || outcome.mods.damage_as_minus_counters
                     {
-                        if let Some(m1) = state.db().counter_id("-1/-1") {
+                        let by = pkt.source_controller;
+                        let amt = crate::replace::counters_by_damage(state, tgt, amt, by, source);
+                        if let Some(m1) = state.db().counter_id("-1/-1").filter(|_| amt > 0) {
                             let prev = state.counter_count(obj_id, m1);
                             state.set_counter(obj_id, m1, prev.saturating_add(amt));
                             emit_event(
@@ -1469,19 +1471,17 @@ fn apply_resolved_combat_damage_packet(
                 }
             }
             TargetRef::Player { id: player_id } => {
-                let (life_cant_change, cant_get_counters, dmg_as_infect) = state
+                let (life_cant_change, dmg_as_infect) = state
                     .evaluate_board()
                     .player(player_id)
-                    .map_or((false, false, false), |pe| {
-                        (
-                            pe.life_cant_change,
-                            pe.cant_get_any_counters,
-                            pe.damage_to_you_as_infect,
-                        )
+                    .map_or((false, false), |pe| {
+                        (pe.life_cant_change, pe.damage_to_you_as_infect)
                     });
                 if src_has_infect || dmg_as_infect {
-                    if !cant_get_counters && let Some(p) = state.player_mut(player_id) {
-                        p.poison = p.poison.saturating_add(amt.min(u32::from(u16::MAX)) as u16);
+                    let by = pkt.source_controller;
+                    let n = crate::replace::counters_by_damage(state, tgt, amt, by, source);
+                    if let Some(p) = state.player_mut(player_id) {
+                        p.poison = p.poison.saturating_add(n.min(u32::from(u16::MAX)) as u16);
                         state.mark_dirty(DirtyMask::PLAYER_STATE);
                     }
                 } else if !life_cant_change {

@@ -423,6 +423,9 @@ pub enum EventDetail {
         phase: Option<GamePhase>,
         #[serde(default)]
         any_main_phase: bool,
+        /// "Your second main phase" (CR 505.1b): not one that comes after that.
+        #[serde(default)]
+        second_main: bool,
         #[serde(default)]
         enchanted_controller_upkeep: bool,
         #[serde(default)]

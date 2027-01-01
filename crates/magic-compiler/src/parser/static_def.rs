@@ -282,6 +282,54 @@ fn normalize_quotes(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// "If ~ is in your opening hand (and you're not the starting player), you may begin the game with it on
+/// the battlefield (with a luck counter on it). (If you do, exile a card from your hand.)"
+fn begins_there(text: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticItem> {
+    let rest = strip_prefix_ci(text, "if ~ is in your opening hand")?;
+    let second = strip_prefix_ci(rest, " and you're not the starting player");
+    let rest = strip_prefix_ci(second.unwrap_or(rest), ", you may begin the game with ")?;
+    let (_, rest) = rest
+        .split_once(" on the battlefield")
+        .filter(|(it, _)| ["~", "it", "him", "her", "them"].contains(it))?;
+    let rest = rest.trim_end_matches('.');
+    let kept = strip_suffix_ci(rest, ". if you do, exile a card from your hand");
+    let with = kept.unwrap_or(rest);
+    let with_counter = match with {
+        "" => None,
+        _ => {
+            let kind = strip_suffix_ci(strip_prefix_ci(with, " with a ")?, " counter on it")?;
+            Some(lookup_counter_id(kind, ctx.interner)?)
+        }
+    };
+    let body = StaticBody::PregameBeginOnBattlefield {
+        with_counter,
+        exile_a_card: kept.is_some(),
+    };
+    let condition = second.map(|_| Condition::NotStartingPlayer);
+    Some(StaticItem::Static(make_static(body, condition)))
+}
+
+/// "If ~ would enter, sacrifice two untapped lands instead. If you do, put ~ onto the battlefield. If
+/// you don't, put it into its owner's graveyard."
+fn only_for(text: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::OnlyFor> {
+    let price = strip_prefix_ci(text, "if ~ would enter, ")?;
+    let end = " instead. if you do, put ~ onto the battlefield. if you don't, put it into its owner's graveyard";
+    let price = strip_suffix_ci(price, end)?;
+    let may = strip_prefix_ci(price, "you may ");
+    let price = may.unwrap_or(price);
+    let discarded = strip_prefix_ci(price, "discard ");
+    let what = discarded.or_else(|| strip_prefix_ci(price, "sacrifice "))?;
+    let (many, kind) = what.split_once(' ')?;
+    let count = parse_num_word_or_int(many)?;
+    let filter = parse_object_with_qualifiers(kind, ctx, FilterOpts::default())?;
+    Some(magic_ir::OnlyFor {
+        count: u16::try_from(count).ok()?,
+        filter: Box::new(filter),
+        discard: discarded.is_some(),
+        optional: may.is_some(),
+    })
+}
+
 fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = true;
@@ -4118,6 +4166,21 @@ fn parse_replacement_sentence(
         )]);
     }
 
+    if let Some(price) = only_for(t, ctx) {
+        return Some(vec![make_replacement(
+            self_etb_pattern(),
+            ReplacementWith::ZoneChange {
+                mod_spec: Box::new(ZoneChangeMod {
+                    only_for: Some(price),
+                    ..Default::default()
+                }),
+            },
+            true,
+            None,
+            condition,
+        )]);
+    }
+
     if eq_ci(
         t,
         "if it's neither day nor night, it becomes day as ~ enters",
@@ -5635,7 +5698,7 @@ fn tokens_besides(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
         filter: Some(Box::new(filter)),
         counter: None,
         round: None,
-        applies_to_players: false,
+        on_players: None,
         who_places: None,
         who_creates: None,
         extra_token: Some(Box::new(parse_static_token_with_keywords(one, ctx)?)),
@@ -5679,7 +5742,7 @@ fn triggers_again(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
         filter,
         counter: None,
         round: None,
-        applies_to_players: false,
+        on_players: None,
         who_places: None,
         who_creates: None,
         extra_token: None,
@@ -5758,7 +5821,7 @@ fn parse_multiplier_sentence(
                 })),
                 counter: None,
                 round: None,
-                applies_to_players: false,
+                on_players: None,
                 who_places: None,
                 who_creates: Some(RelativeControl::You),
                 extra_token: None,
@@ -5835,7 +5898,7 @@ fn parse_multiplier_sentence(
                     filter: Some(Box::new(filter)),
                     counter: None,
                     round: None,
-                    applies_to_players: false,
+                    on_players: None,
                     who_places: None,
                     who_creates: if under_you {
                         None
@@ -5852,138 +5915,8 @@ fn parse_multiplier_sentence(
         }
     }
 
-    // Active-voice counter multiplier:
-    // "If an effect would put one or more [X ]counters on a <target>, it puts twice/three times that many ... instead"
-    if let Some(after_put) = strip_prefix_ci(t, "if an effect would put one or more ")
-        && let Some((head, tail)) = split_once_ci(after_put, ",")
-        && contains_ci(tail, "instead")
-        && let Some((ctr_part, target_raw)) = split_once_ci(head, "counters on ")
-    {
-        let factor_delta = if contains_ci(tail, "three times that many") {
-            Some((3.0f32, 0i16))
-        } else if contains_ci(tail, "twice that many") || contains_ci(tail, "twice as many") {
-            Some((2.0f32, 0i16))
-        } else if let Some((_, plus_tail)) = split_once_ci(tail, "that many plus ")
-            && let Some(num_tok) = plus_tail.split_whitespace().next()
-            && let Some(n) = parse_num_word_or_int(num_tok)
-        {
-            Some((1.0f32, n as i16))
-        } else {
-            None
-        };
-        if let Some((factor, delta)) = factor_delta {
-            let ctr_trim = ctr_part.trim();
-            let counter = if ctr_trim.is_empty() {
-                Some(None)
-            } else {
-                lookup_static_counter(ctr_trim, ctx).map(Some)
-            };
-            let target_clean = strip_leading_article(target_raw.trim());
-            let filter_opt = if eq_ci(target_clean, "permanent you control")
-                || eq_ci(target_clean, "permanent your team controls")
-            {
-                Some(ObjectFilter {
-                    controller: Some(RelativeControl::You),
-                    ..Default::default()
-                })
-            } else if eq_ci(target_clean, "permanent") {
-                Some(ObjectFilter::default())
-            } else {
-                parse_object_with_qualifiers(target_clean, ctx, FilterOpts::default()).map(
-                    |mut f| {
-                        f.zones = ZoneMask::empty();
-                        f
-                    },
-                )
-            };
-            if let (Some(counter), Some(filter)) = (counter, filter_opt) {
-                return Some(make_static(
-                    StaticBody::Multiplier {
-                        what: MultiplierTarget::Counters,
-                        factor,
-                        delta,
-                        cause: None,
-                        cause_or: Vec::new(),
-                        filter: Some(Box::new(filter)),
-                        counter,
-                        round: None,
-                        applies_to_players: false,
-                        who_places: None,
-                        who_creates: None,
-                        extra_token: None,
-                        extra_token_matching_count: false,
-                        trigger_source_attached_to: false,
-                        by_effects_only: true,
-                    },
-                    condition,
-                ));
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-
-    if contains_ci(t, "counters would be put on") && contains_ci(t, "instead") {
-        let (factor, delta) = if let Some(s) = parse_multiplier_factor_clause(t) {
-            (s as f32, 0i16)
-        } else if contains_ci(t, "twice that many") || contains_ci(t, "twice as many") {
-            (2.0f32, 0i16)
-        } else if let Some((_, plus_tail)) = split_once_ci(t, "that many plus ")
-            && let Some(num_tok) = plus_tail.split_whitespace().next()
-            && let Some(n) = parse_num_word_or_int(num_tok)
-        {
-            (1.0f32, n as i16)
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        let (Some((_, what)), Some((_, on))) = (
-            split_once_ci(t, "one or more "),
-            split_once_ci(t, "counters would be put on "),
-        ) else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        let (kind, _) = split_once_ci(what, "counters ").unwrap_or(("", ""));
-        let counter = match kind.trim() {
-            "" => None,
-            kind => lookup_static_counter(kind, ctx),
-        };
-        let on = [", that many ", ", twice "]
-            .iter()
-            .find_map(|s| split_once_ci(on, s));
-        let filter = on.and_then(|(on, _)| {
-            let options = FilterOpts {
-                allow_plural_and_disjunction: true,
-                ..Default::default()
-            };
-            let mut f = parse_object_with_qualifiers(on, ctx, options)?;
-            f.zones = ZoneMask::empty();
-            Some(Box::new(f))
-        });
-        if filter.is_none() || (counter.is_none() && !kind.trim().is_empty()) {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        return Some(make_static(
-            StaticBody::Multiplier {
-                what: MultiplierTarget::Counters,
-                factor,
-                delta,
-                cause: None,
-                cause_or: Vec::new(),
-                filter,
-                counter,
-                round: None,
-                applies_to_players: false,
-                who_places: None,
-                who_creates: None,
-                extra_token: None,
-                extra_token_matching_count: false,
-                trigger_source_attached_to: false,
-                by_effects_only: false,
-            },
-            condition,
-        ));
+    if let Some(body) = super::more_counters::counters_instead(t, ctx) {
+        return Some(make_static(body, condition));
     }
 
     if contains_ci(
@@ -6042,7 +5975,7 @@ fn parse_multiplier_sentence(
                 filter: trig_filter.map(Box::new),
                 counter: None,
                 round: None,
-                applies_to_players: false,
+                on_players: None,
                 who_places: None,
                 who_creates: None,
                 extra_token: None,
@@ -6126,7 +6059,7 @@ fn parse_multiplier_sentence(
                 filter: trig_filter,
                 counter: None,
                 round: None,
-                applies_to_players: false,
+                on_players: None,
                 who_places: None,
                 who_creates: None,
                 extra_token: None,
@@ -6748,16 +6681,6 @@ fn parse_rule_modifier_sentence(
                 condition,
             ));
         }
-    }
-
-    if contains_ci(
-        t,
-        "in your opening hand, you may begin the game with it on the battlefield",
-    ) {
-        return Some(make_static(
-            StaticBody::PregameBeginOnBattlefield,
-            condition,
-        ));
     }
 
     if eq_ci(t, "your opponents play with their hands revealed")
@@ -10893,6 +10816,16 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
         return result;
     }
 
+    if let Some(start) = begins_there(trimmed, ctx) {
+        result.items = vec![start];
+        return result;
+    }
+    if starts_with_ci(trimmed, "if ~ would enter, ")
+        && let Some(reps) = parse_replacement_sentence(trimmed.trim_end_matches('.'), None, ctx)
+    {
+        result.items = reps.into_iter().map(StaticItem::Replacement).collect();
+        return result;
+    }
     if starts_with_ci(trimmed, "as ")
         && (contains_ci(trimmed, "if you don't") || contains_ci(trimmed, "enters tapped unless"))
     {

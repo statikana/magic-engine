@@ -196,8 +196,9 @@ fn apply_single_damage_packet(
                 })
             };
             if src_infect || as_infect {
+                let n = crate::replace::counters_by_damage(state, target, amount, src_ctrl, source);
                 if let Some(p) = state.player_mut(pid) {
-                    p.poison = p.poison.saturating_add(amount as u16);
+                    p.poison = p.poison.saturating_add(n as u16);
                 }
                 state.mark_dirty(DirtyMask::PLAYER_STATE);
             } else if !life_cant_change {
@@ -227,9 +228,10 @@ fn apply_single_damage_packet(
             };
 
             if mods.damage_as_minus_counters || src_wither || src_infect || all_wither {
-                if let Some(minus_cid) = state.db().counter_id("-1/-1") {
+                let n = crate::replace::counters_by_damage(state, target, amount, src_ctrl, source);
+                if let Some(minus_cid) = state.db().counter_id("-1/-1").filter(|_| n > 0) {
                     let prev = state.counter_count(oid, minus_cid);
-                    state.add_counter(oid, minus_cid, amount);
+                    state.add_counter(oid, minus_cid, n);
                     let next = state.counter_count(oid, minus_cid);
                     emit_event(
                         state,
@@ -759,22 +761,16 @@ pub(crate) fn exec_gain_energy(
     step: &EffectStep,
 ) -> Result<StepExecOutcome, Stop> {
     let players = resolve_target_players(state, step);
-    let amt = resolve_step_amount(state, step, 1).max(0) as u16;
-    if amt == 0 {
-        return Ok(StepExecOutcome::Done);
-    }
-    for pid in players {
-        if let Some(p) = state.player_mut(pid) {
-            p.energy = p.energy.saturating_add(amt);
-        }
-        state.mark_dirty(DirtyMask::PLAYER_STATE);
-        emit_event(
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let by = vm_controller(state);
+    for player in players.into_iter().filter(|_| n > 0) {
+        super::counters_mods::add_player_counters(
             state,
-            AtomicEventKind::EnergyGained {
-                player: pid,
-                amount: amt,
-            },
-        );
+            player,
+            magic_ir::PlayerCounterKind::Energy,
+            n,
+            by,
+        )?;
     }
     Ok(StepExecOutcome::Done)
 }

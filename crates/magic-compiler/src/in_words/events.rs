@@ -362,14 +362,16 @@ impl Words<'_> {
             Some(EventDetail::Phase {
                 phase,
                 any_main_phase,
+                second_main,
                 turn_filter,
                 ..
-            }) => Some((*phase, *any_main_phase, *turn_filter)),
+            }) => Some((*phase, *any_main_phase, *second_main, *turn_filter)),
             _ => None,
         };
-        let (at, any_main, special) = detail.unwrap_or_default();
+        let (at, any_main, second, special) = detail.unwrap_or_default();
         let name = match (at, any_main) {
             (_, true) => "main phase",
+            (Some(GamePhase::Main2), _) if !second => "postcombat main phase",
             (Some(p), _) => phase(p),
             (None, _) => "⟦phase?⟧",
         };
@@ -391,7 +393,7 @@ impl Words<'_> {
         let left = f
             .detail
             .as_ref()
-            .map(|d| rest_of(d, "phase any_main_phase turn_filter"));
+            .map(|d| rest_of(d, "phase any_main_phase second_main turn_filter"));
         let at = match (at, whose.as_str()) {
             (Some(GamePhase::EndCombat), "the next" | "each") => "at end of combat".into(),
             _ => format!("at the beginning of {whose} {name}{special}"),

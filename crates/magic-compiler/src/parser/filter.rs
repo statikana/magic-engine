@@ -2426,7 +2426,7 @@ fn parse_trailing_qualifiers(
             filter.controller = Some(RelativeControl::Opponent);
             continue;
         }
-        if cur.eat_words(&["attacking", "you"]) {
+        if cur.eat_words(&["attacking", "you"]) || cur.eat_words(&["that's", "attacking", "you"]) {
             filter.flags |= FilterFlags::ATTACKING;
             filter.controller = Some(RelativeControl::Opponent);
             filter.extra.push(ObjectPredicate::AttackingYou);
@@ -2750,6 +2750,27 @@ fn parse_trailing_qualifiers(
                 filter.extra.push(ObjectPredicate::ManaValueParity {
                     parity: ParityFilter::Odd,
                 });
+                return Some(());
+            }
+            if c.eat_words(&["mana", "cost"]) {
+                let mut costs = Vec::new();
+                loop {
+                    let mut raw = String::new();
+                    while let Some(t) = c.peek()
+                        && matches!(t.kind, TokenKind::ManaSymbol(_))
+                    {
+                        raw += t.raw;
+                        c.bump();
+                    }
+                    if raw.is_empty() {
+                        return None;
+                    }
+                    costs.push(magic_ir::ManaCost::parse(&raw));
+                    if !c.eat_ci("or") {
+                        break;
+                    }
+                }
+                filter.extra.push(ObjectPredicate::ManaCostIs { costs });
                 return Some(());
             }
             let mv_saved = c.pos();

@@ -292,6 +292,7 @@ pub(crate) fn at_the_beginning(phase: GamePhase, scope: Option<TriggerScope>) ->
             detail: Some(EventDetail::Phase {
                 phase: Some(phase),
                 any_main_phase: false,
+                second_main: false,
                 enchanted_controller_upkeep: false,
                 enchanted_player_upkeep: false,
                 enchanted_opponent_end_step: false,

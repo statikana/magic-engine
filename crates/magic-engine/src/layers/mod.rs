@@ -207,7 +207,7 @@ fn accumulate_static_dirty_reads(
         StaticBody::CostModifier { .. }
         | StaticBody::Restriction { .. }
         | StaticBody::Multiplier { .. }
-        | StaticBody::PregameBeginOnBattlefield
+        | StaticBody::PregameBeginOnBattlefield { .. }
         | StaticBody::CombatRule { .. }
         | StaticBody::CantActivateAbilities { .. }
         | StaticBody::TopOfLibraryVisibility { .. }

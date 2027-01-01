@@ -714,6 +714,7 @@ impl EventFilterBuilder {
                     Some(EventDetail::Phase {
                         phase: self.phase,
                         any_main_phase: self.any_main_phase,
+                        second_main: false,
                         enchanted_controller_upkeep: self.enchanted_controller_upkeep,
                         enchanted_player_upkeep: self.enchanted_player_upkeep,
                         enchanted_opponent_end_step: self.enchanted_opponent_end_step,
@@ -887,6 +888,14 @@ impl EventFilterBuilder {
             watched_bound_object: self.watched_bound_object,
             detail,
         }
+    }
+}
+
+/// What's played as a card, and not a copy that's cast (CR 707.12).
+fn a_card() -> ObjectFilter {
+    ObjectFilter {
+        flags: FilterFlags::NONTOKEN,
+        ..Default::default()
     }
 }
 
@@ -2169,6 +2178,16 @@ fn parse_step_name(s: &str) -> Option<GamePhase> {
 }
 
 fn phase_begin(rest_raw: &str) -> Option<TriggerDef> {
+    let mut t = phase_begins(rest_raw)?;
+    if rest_raw.to_ascii_lowercase().contains("second main phase")
+        && let Some(EventDetail::Phase { second_main, .. }) = &mut t.filter.detail
+    {
+        *second_main = true;
+    }
+    Some(t)
+}
+
+fn phase_begins(rest_raw: &str) -> Option<TriggerDef> {
     let rest = normalize_apostrophes(rest_raw.trim()).to_ascii_lowercase();
     let rest = rest.as_str();
 
@@ -5274,7 +5293,7 @@ fn player_event(
             EventKind::Cast,
             EventFilterBuilder {
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 player: Some(player),
                 cast_from_zone: Some(Zone::Exile),
@@ -5302,7 +5321,7 @@ fn player_event(
             EventKind::Cast,
             EventFilterBuilder {
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 player: Some(player),
                 cast_from_not_hand: true,
@@ -6185,7 +6204,7 @@ fn player_event(
             EventFilterBuilder {
                 player: Some(player),
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 ..Default::default()
             },
@@ -6195,7 +6214,7 @@ fn player_event(
             EventFilterBuilder {
                 player: Some(player),
                 object: Some(TriggerSubject::Filter {
-                    filter: Box::new(ObjectFilter::default()),
+                    filter: Box::new(a_card()),
                 }),
                 ..Default::default()
             },

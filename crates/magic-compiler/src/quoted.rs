@@ -5,7 +5,7 @@
 //! Also the last look at a finished card: whether it asks for something the engine doesn't do yet.
 //! Then the card says so, instead of leaving that part out without a word.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use magic_ir::{
@@ -31,7 +31,7 @@ static UNREAD: LazyLock<BTreeSet<&str>> =
 /// Compiles every ability that is given to something else, and marks the cards that give one
 /// nobody can carry out.
 pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quoted {
-    let mut table = std::collections::BTreeMap::new();
+    let mut table = BTreeMap::new();
     let mut emblems: Vec<CardDef> = vec![emblem_card(THE_RING, interner)];
     let mut into_dungeons = false;
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
@@ -78,43 +78,14 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
                 }
                 walk(&all, &mut found);
                 found.left_out |= says_something_unread(&*ab);
-                into_dungeons |= found.into_dungeons;
-                let mut missing = found.left_out;
-                for (text, itself, names_giver) in found.texts_of_statics {
-                    let itself = serde_json::from_value(itself).ok();
-                    // On its own it would take the name for a creature type: "aim counters on Hankyu".
-                    if names_giver && let Some(ability) = itself {
-                        table.insert(text, vec![ability]);
-                        continue;
-                    }
-                    let given = table
-                        .entry(text)
-                        .or_insert_with_key(|t| compile_quoted(t, interner));
-                    let lost = |a: &AbilityDef| matches!(a, AbilityDef::Unsupported(_));
-                    if (given.is_empty() || given.iter().any(lost))
-                        && let Some(ability) = itself
-                    {
-                        *given = vec![ability];
-                    }
-                }
-                for emblem in found.emblems {
-                    let text = emblem.join("\n");
-                    if !emblems.iter().any(|e| e.oracle_id == text) {
-                        emblems.push(emblem_card(&text, interner));
-                    }
-                    missing |= emblems
-                        .iter()
-                        .any(|e| e.oracle_id == text && !e.fully_supported);
-                }
-                for text in found.texts {
-                    let compiled = table
-                        .entry(text)
-                        .or_insert_with_key(|t| compile_with_itself(t, interner));
-                    missing |= compiled.is_empty()
-                        || compiled.iter().any(|a| {
-                            matches!(a, AbilityDef::Unsupported(_)) || says_something_unread(a)
-                        });
-                }
+                let mut missing = false;
+                let mut given = Given {
+                    table: &mut table,
+                    emblems: &mut emblems,
+                    into_dungeons: &mut into_dungeons,
+                    interner,
+                };
+                missing |= given.lacks(found, 0);
                 if missing {
                     let (text, span) = match &*ab {
                         AbilityDef::Activated(a) => (a.text.clone(), a.span),
@@ -171,6 +142,96 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     Quoted {
         abilities: table,
         emblems,
+    }
+}
+
+/// Everything that's given, by its text.
+struct Given<'a> {
+    table: &'a mut BTreeMap<String, Vec<AbilityDef>>,
+    emblems: &'a mut Vec<CardDef>,
+    into_dungeons: &'a mut bool,
+    interner: &'a mut Interner,
+}
+
+impl Given<'_> {
+    /// Compiles what isn't there yet, and what that gives in turn: a token with "When this token dies,
+    /// create a token with 'When this token dies, …'". Says whether anything of it can't be carried out.
+    fn lacks(&mut self, found: Found, depth: u8) -> bool {
+        let mut missing = found.left_out;
+        *self.into_dungeons |= found.into_dungeons;
+        for (text, itself, names_giver) in found.texts_of_statics {
+            let itself = serde_json::from_value(itself).ok();
+            // On its own it would take the name for a creature type: "aim counters on Hankyu".
+            if names_giver && let Some(ability) = itself {
+                self.table.insert(text, vec![ability]);
+                continue;
+            }
+            let given = self
+                .table
+                .entry(text)
+                .or_insert_with_key(|t| compile_quoted(t, self.interner));
+            let lost = |a: &AbilityDef| matches!(a, AbilityDef::Unsupported(_));
+            if (given.is_empty() || given.iter().any(lost))
+                && let Some(ability) = itself
+            {
+                *given = vec![ability];
+            }
+        }
+        for emblem in found.emblems {
+            let text = emblem.join("\n");
+            if !self.emblems.iter().any(|e| e.oracle_id == text) {
+                let mut card = emblem_card(&text, self.interner);
+                for ab in card.faces.iter().flat_map(|f| &f.abilities) {
+                    let mut gives = Found::default();
+                    if let Ok(v) = serde_json::to_value(ab) {
+                        walk(&v, &mut gives);
+                    }
+                    card.fully_supported &= depth >= 3 || !self.lacks(gives, depth + 1);
+                }
+                self.emblems.push(card);
+            }
+            let mut like_it = self.emblems.iter().filter(|e| e.oracle_id == text);
+            missing |= like_it.any(|e| !e.fully_supported);
+        }
+        for text in found.texts {
+            missing |= self.lacks_of(text, depth);
+        }
+        missing
+    }
+
+    fn lacks_of(&mut self, text: String, depth: u8) -> bool {
+        if !self.table.contains_key(&text) {
+            let mut all = compile_with_itself(&text, self.interner);
+            for ab in &mut all {
+                let Ok(mut v) = serde_json::to_value(&*ab) else {
+                    continue;
+                };
+                let mut left_out = false;
+                if spell_out(&mut v, self.interner, &mut left_out)
+                    && let Ok(more) = serde_json::from_value(v)
+                {
+                    *ab = more;
+                }
+            }
+            self.table.insert(text.clone(), all);
+        }
+        let given = &self.table[&text];
+        let lost =
+            |a: &AbilityDef| matches!(a, AbilityDef::Unsupported(_)) || says_something_unread(a);
+        let mut missing = given.is_empty() || given.iter().any(lost);
+        // "When it dies, create a token that's a copy of it" has itself in it again.
+        if depth < 3 {
+            for v in given
+                .iter()
+                .filter_map(|ab| serde_json::to_value(ab).ok())
+                .collect::<Vec<_>>()
+            {
+                let mut found = Found::default();
+                walk(&v, &mut found);
+                missing |= self.lacks(found, depth + 1);
+            }
+        }
+        missing
     }
 }
 
@@ -264,7 +325,7 @@ fn emblem_card(text: &str, interner: &mut Interner) -> CardDef {
         oracle_id: text.to_string(),
         name: "Emblem".to_string(),
         type_line: "Enchantment".to_string(),
-        oracle_text: text.to_string(),
+        oracle_text: crate::parser::card::quotes_in_it(text).into_owned(),
         ..Default::default()
     };
     let mut card = compile_card(&raw, interner).unwrap_or_else(|_| CardDef {

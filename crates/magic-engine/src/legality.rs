@@ -1691,6 +1691,18 @@ fn spell_can_be_paid_for_modes_cached(
     spell_can_be_paid_with_x_cached(state, player, &breakdown, spend_ctx, x_value, cache)
 }
 
+/// What it targets, for each mode it can have.
+fn sets_of_targets(
+    base: &[magic_ir::TargetSpec],
+    modal: Option<&magic_ir::ModalDef>,
+) -> Vec<Vec<magic_ir::TargetSpec>> {
+    let Some(modal) = modal else {
+        return vec![base.to_vec()];
+    };
+    let with = |mode: &magic_ir::ModalMode| base.iter().chain(&mode.targets).cloned().collect();
+    modal.modes.iter().map(with).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spell_has_legal_targets_cached<F>(
     state: &GameState,
@@ -2014,6 +2026,40 @@ fn can_cast_spell_option_with_bound(
     mana_bound: Option<&PlayerManaUpperBound>,
     cache: &LayerCache,
 ) -> Option<CastOption> {
+    let can = |opt: &CastOption| {
+        let opt = opt.clone();
+        can_cast_as_it_is(
+            state,
+            player,
+            object,
+            opt,
+            reused_zone_perms,
+            mana_bound,
+            cache,
+        )
+    };
+    if let Some(ok) = can(&opt) {
+        return Some(ok);
+    }
+    // "You may sacrifice any number of creatures. Costs {2} less for each": with some it may do.
+    let index = crate::costs::pays_any_number(state, object, &opt)?;
+    let most = crate::casting::at_most_of_anything(state, player);
+    let with = |n: u16| CastOption {
+        optional_cost_indices: (0..n).map(|_| index).collect(),
+        ..opt.clone()
+    };
+    (1..=most).any(|n| can(&with(n)).is_some()).then_some(opt)
+}
+
+fn can_cast_as_it_is(
+    state: &GameState,
+    player: PlayerId,
+    object: ObjectId,
+    opt: CastOption,
+    reused_zone_perms: Option<(bool, bool)>,
+    mana_bound: Option<&PlayerManaUpperBound>,
+    cache: &LayerCache,
+) -> Option<CastOption> {
     let p_state = state.player(player)?;
     if p_state.lost {
         return None;
@@ -2232,7 +2278,9 @@ fn can_cast_spell_option_with_bound(
     );
     spend_ctx.has_x_in_cost = has_x;
 
+    let by_targets = crate::aimed::asked_about(state, object, cache);
     if let Some(bound) = mana_bound
+        && !by_targets
         && !bound.can_possibly_pay(&base_breakdown, &spend_ctx)
     {
         return None;
@@ -2252,7 +2300,36 @@ fn can_cast_spell_option_with_bound(
                 return false;
             }
         }
-        let can_pay = if x_val.is_none() {
+        let can_pay = if by_targets {
+            let ways = match (&enchants, spell_ab) {
+                (Some(spec), _) => vec![vec![spec.clone()]],
+                (None, Some(sa)) => sets_of_targets(&sa.targets, sa.modal.as_ref()),
+                (None, None) => vec![Vec::new()],
+            };
+            let info =
+                build_spell_target_source_info_cached(state, player, object, x_val, &[], cache);
+            let cost = |targets: &[TargetRef]| {
+                compute_effective_spell_cost_with_modes_cached(
+                    state,
+                    player,
+                    object,
+                    &opt,
+                    &[],
+                    x_val,
+                    &opt.optional_cost_indices,
+                    targets,
+                    cache,
+                )
+                .ok()
+            };
+            let price = |targets: &[TargetRef]| Some(crate::aimed::price(&cost(targets)?));
+            ways.iter().any(|specs| {
+                let targets = crate::aimed::cheapest(state, specs, &info, &[], 0, cache, &price);
+                cost(&targets).is_some_and(|cost| {
+                    spell_can_be_paid_with_x_cached(state, player, &cost, &spend_ctx, x_val, cache)
+                })
+            })
+        } else if x_val.is_none() {
             spell_can_be_paid_with_x_cached(state, player, &base_breakdown, &spend_ctx, None, cache)
         } else {
             spell_can_be_paid_for_modes_cached(
@@ -2860,6 +2937,7 @@ pub(crate) fn can_activate_ability_cached<'a>(
         let which = crate::remembers::Which::Activated(usize::from(ability_index));
         crate::remembers::taken(state, modal, object, &which)
     });
+    let by_targets = crate::aimed::asked_about(state, object, cache);
     let ability_ok_at_x = |x_val: Option<u32>| -> bool {
         let tgt_info = build_ability_target_source_info_cached(
             state,
@@ -2886,15 +2964,26 @@ pub(crate) fn can_activate_ability_cached<'a>(
         ) {
             return false;
         }
-        let Ok(breakdown) = compute_effective_ability_cost_cached(
-            state,
-            player,
-            object,
-            ability_index,
-            x_val,
-            &[],
-            cache,
-        ) else {
+        let cost = |targets: &[TargetRef]| {
+            compute_effective_ability_cost_cached(
+                state,
+                player,
+                object,
+                ability_index,
+                x_val,
+                targets,
+                cache,
+            )
+            .ok()
+        };
+        let price = |targets: &[TargetRef]| Some(crate::aimed::price(&cost(targets)?));
+        let ways = by_targets.then(|| sets_of_targets(&act.targets, act.modal.as_ref()));
+        let cheapest = ways
+            .into_iter()
+            .flatten()
+            .map(|specs| crate::aimed::cheapest(state, &specs, &tgt_info, &[], 0, cache, &price));
+        let targets = cheapest.min_by_key(|t| price(t).unwrap_or((u32::MAX, 0)));
+        let Some(breakdown) = cost(&targets.unwrap_or_default()) else {
             return false;
         };
         let spend_ctx = ManaSpendContext {

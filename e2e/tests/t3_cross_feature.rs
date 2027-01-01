@@ -1819,6 +1819,7 @@ fn t3_15_reflexive_and_delayed_triggers_with_bind_as() {
                                         detail: Some(EventDetail::Phase {
                                             phase: Some(GamePhase::EndStep),
                                             any_main_phase: false,
+                                            second_main: false,
                                             enchanted_controller_upkeep: false,
                                             enchanted_player_upkeep: false,
                                             enchanted_opponent_end_step: false,

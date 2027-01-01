@@ -525,3 +525,169 @@ fn harmonize_with_x() {
         t.drv.step(ME, Action::CancelCast).unwrap();
     }
 }
+
+/// Paying for a land's own ability doesn't tap that land, when another one can.
+#[test]
+fn a_land_that_wakes_up_isnt_tapped_for_it() {
+    let text = "{T}: Add {C}.\n{1}: This land becomes a 1/1 creature until end of turn. It's still a land.";
+    let wakes = card("t_wakes", "Test Wakes", "", "Land", text);
+    let other = card("t_other", "Test Other", "", "Land", "{T}: Add {C}.");
+    let hand = ["t_wakes", "t_other"];
+    let mut t = Table::new(&[wakes, other], &[&hand, &["t_other"]]);
+    for (turn, id) in [(1, "t_wakes"), (3, "t_other")] {
+        t.main(turn);
+        land(&mut t, ME, id);
+    }
+    let it = t.on_table(ME, "t_wakes").unwrap();
+    t.activate(ME, it, &[]);
+    if !matches!(t.drv.decision(), DecisionState::Priority) {
+        t.drv.step(ME, Action::AutoPayMana).unwrap();
+    }
+    t.settle();
+    assert_eq!(t.size(it), (1, 1));
+    assert!(!t.tapped(it));
+}
+
+/// "Exile the top card of your graveyard": the last one that was put there, and nobody has to choose.
+#[test]
+fn the_top_card_of_a_graveyard() {
+    let it = card(
+        "t_it",
+        "Test It",
+        "{0}",
+        "Artifact",
+        "Exile the top card of your graveyard: You gain 1 life.",
+    );
+    let junk = |id: &str, name: &str| card(id, name, "{0}", "Instant", "You gain 0 life.");
+    let mut t = Table::new(
+        &[it, junk("t_a", "Test A"), junk("t_b", "Test B")],
+        &[&["t_it", "t_a", "t_b"], &["t_a"]],
+    );
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.play(ME, "t_a", vec![]);
+    t.play(ME, "t_b", vec![]);
+    let life = t.life(ME);
+    let it = t.on_table(ME, "t_it").unwrap();
+    t.activate(ME, it, &[]);
+    t.finish();
+    assert_eq!(t.life(ME), life + 1);
+    assert!(t.in_graveyard(ME, "t_b").is_none() && t.in_graveyard(ME, "t_a").is_some());
+}
+
+/// "You may sacrifice any number of creatures. This spell costs {2} less to cast for each creature
+/// sacrificed this way": how many is said first, and it's offered when only that makes it affordable.
+#[test]
+fn cheaper_for_each_one_given_up() {
+    let text = "As an additional cost to cast this spell, you may {this way}. This spell costs {2} less to cast for each {one} this way.\nDraw two cards.";
+    for (this_way, one) in [
+        ("sacrifice any number of creatures", "creature sacrificed"),
+        (
+            "exile any number of creature cards from your hand",
+            "card exiled",
+        ),
+    ] {
+        // Three make it free. With five mana it's as many as one likes.
+        let kinds = ["Sorcery", "Creature — Ape"].map(|kind| {
+            [(false, 3, 3), (true, 0, 1), (true, 0, 0)]
+                .map(|(mana, least, pay)| (kind, mana, least, pay))
+        });
+        for (kind, with_mana, least, pay) in kinds.into_iter().flatten() {
+            let text = text.replace("{this way}", this_way).replace("{one}", one);
+            let spell = kind == "Sorcery";
+            let text = match spell {
+                true => text,
+                false => text.replace(
+                    "Draw two cards.",
+                    "When this creature enters, draw two cards.",
+                ),
+            };
+            let big = RawCardInput {
+                power: Some("7".into()),
+                toughness: Some("6".into()),
+                ..card("t_big", "Test Big", "{5}", kind, &text)
+            };
+            let bears = ["t_big", "t_bear", "t_bear", "t_bear", "t_mana"];
+            let mut t = Table::new(&[big, bear(), mana()], &[&bears, &["t_bear"]]);
+            t.main(1);
+            let on_table = one == "creature sacrificed";
+            let big = t.in_hand(ME, "t_big");
+            if on_table {
+                for left in 0..3 {
+                    assert!(t.offered(ME, big).is_empty(), "{left} aren't enough");
+                    t.play(ME, "t_bear", vec![]);
+                }
+            }
+            if with_mana {
+                t.mana(ME);
+            }
+            let hand = t.hand(ME);
+            let begin = t.offered(ME, big).remove(0);
+            t.drv.step(ME, begin).unwrap();
+            let DecisionState::Prompt { request } = t.drv.session.state().decision() else {
+                panic!("nothing asked");
+            };
+            let ChoiceRequest::ChooseNumber { min, max, .. } = request else {
+                panic!("{request:?}");
+            };
+            assert!(*min == least && *max >= 3, "{min} to {max}");
+            t.say(ChoiceAnswer::PickNumber { value: pay });
+            if with_mana {
+                t.drv.step(ME, Action::PayFromPool).unwrap();
+            }
+            while matches!(
+                t.drv.session.state().decision(),
+                DecisionState::Prompt { .. }
+            ) {
+                t.pick();
+            }
+            t.settle();
+            let paid = 2 * pay.min(3) as u32;
+            if with_mana {
+                assert_eq!(floating(&t, ME), paid, "{this_way}");
+            }
+            let pay = pay as usize;
+            let given_up = if on_table { 0 } else { pay };
+            assert_eq!(t.hand(ME), hand - 1 - given_up + 2);
+            assert_eq!(t.count(ME, "t_bear"), if on_table { 3 - pay } else { 0 });
+        }
+    }
+}
+
+/// The same with {X}: how many is said before how much X is, and pays for some of it.
+#[test]
+fn x_is_paid_for_by_what_is_given_up() {
+    let text = "As an additional cost to cast this spell, you may exile any number of creature cards from your hand. This spell costs {2} less to cast for each card exiled this way.\nYou gain X life.";
+    let it = card("t_it", "Test It", "{X}{3}", "Instant", text);
+    for (with_mana, give, most) in [(false, 2, 1), (true, 0, 2), (true, 2, 6)] {
+        let hand = ["t_it", "t_bear", "t_bear", "t_mana"];
+        let mut t = Table::new(&[it.clone(), bear(), mana()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        if with_mana {
+            t.mana(ME);
+        }
+        let it = t.in_hand(ME, "t_it");
+        let begin = t.offered(ME, it).remove(0);
+        t.drv.step(ME, begin).unwrap();
+        t.say(ChoiceAnswer::PickNumber { value: give });
+        let DecisionState::Prompt {
+            request: ChoiceRequest::ChooseNumber { max, .. },
+        } = t.drv.session.state().decision()
+        else {
+            panic!("X isn't asked for");
+        };
+        assert_eq!(*max, most, "{give} given up");
+        t.say(ChoiceAnswer::PickNumber { value: most });
+        if with_mana {
+            t.drv.step(ME, Action::PayFromPool).unwrap();
+        }
+        while matches!(
+            t.drv.session.state().decision(),
+            DecisionState::Prompt { .. }
+        ) {
+            t.pick();
+        }
+        t.settle();
+        assert_eq!(t.life(ME), 20 + most);
+    }
+}

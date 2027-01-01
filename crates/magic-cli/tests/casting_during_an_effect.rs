@@ -474,3 +474,33 @@ fn from_a_hand_that_is_shown() {
     t.finish();
     assert_eq!(t.life(ME), life + 10);
 }
+
+/// Without its mana cost it still costs what makes it cost more (CR 118.8d), also when that only shows
+/// with its target.
+#[test]
+fn free_but_not_what_comes_on_top() {
+    let text = "This spell costs {1} more to cast if it targets a creature.\nDestroy target artifact or creature.";
+    let found = card("t_found", "Test Found", "{9}{9}", "Sorcery", text);
+    let free = "You may cast a sorcery spell from your hand without paying its mana cost. You gain 1 life.";
+    let mut t = with(free, found);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    let bear = t.on_table(THEM, "t_bear").unwrap();
+    t.main(3);
+    let forest = t.in_hand(ME, "t_land");
+    let play = t.offered(ME, forest)[0].clone();
+    t.drv.step(ME, play).unwrap();
+    let forest = t.on_table(ME, "t_land").unwrap();
+    let card = find(&mut t);
+    t.say(ChoiceAnswer::PickObject { id: card });
+    let target = TargetRef::Object { id: bear };
+    t.drv.step(ME, Action::SelectTarget { target }).unwrap();
+    if !t.drv.session.state().stack().contains(&card) || !t.tapped(forest) {
+        let legal = t.drv.session.legal_actions(ME);
+        assert!(legal.contains(&Action::AutoPayMana), "{legal:?}");
+        t.drv.step(ME, Action::AutoPayMana).unwrap();
+    }
+    assert!(t.tapped(forest));
+    t.finish();
+    assert!(t.on_table(THEM, "t_bear").is_none());
+}
