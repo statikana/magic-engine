@@ -1302,21 +1302,35 @@ fn check_permanent_destruction_sbas(
     changed
 }
 
+/// The last chapter of a Saga that has any. One that has lost them gets no lore counters and stays
+/// (CR 714.3c, 714.4).
+pub(crate) fn tells_a_story(state: &GameState, id: ObjectId) -> Option<u8> {
+    if state.object(id)?.is_face_down() {
+        return None;
+    }
+    let (card, side) = crate::faces::shown(state, id)?;
+    if !is_saga_card(state.db(), card, side) {
+        return None;
+    }
+    let last = saga_final_chapter(state.db(), card, side);
+    let lost = || {
+        state
+            .evaluate_board()
+            .get(id)
+            .is_some_and(|e| e.lost_all_abilities)
+    };
+    (last > 0 && !lost()).then_some(last)
+}
+
 /// CR 704.5s: a Saga with its last chapter behind it.
 fn told_to_the_end(state: &GameState, id: ObjectId) -> bool {
-    let face_up = state.object(id).is_some_and(|o| !o.is_face_down());
-    let Some((card, side)) = crate::faces::shown(state, id).filter(|_| face_up) else {
+    let Some(last) = tells_a_story(state, id).map(u32::from) else {
         return false;
     };
-    if !is_saga_card(state.db(), card, side) {
-        return false;
-    }
-    let last = u32::from(saga_final_chapter(state.db(), card, side));
     let lore = state.db().counter_id("lore");
     let lore = lore.map_or(0, |c| state.counter_count(id, c));
     let on_stack = |e: &crate::state::StackEntry| matches!(e.kind, StackEntryKind::Triggered { source, .. } if source == id);
-    last > 0
-        && lore >= last
+    lore >= last
         && !state.stack_entries().iter().any(on_stack)
         && !state.pending_triggers().iter().any(|t| t.source == id)
 }

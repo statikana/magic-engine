@@ -4126,6 +4126,8 @@ fn apply_candidate(
                 }
                 _ => {}
             }
+            // CR 614.16: what another one of these does is an effect.
+            mods.no_effect = false;
             if !applied.contains(&sid) {
                 applied.push(sid);
             }

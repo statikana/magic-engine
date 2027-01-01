@@ -1072,8 +1072,17 @@ pub(crate) fn extra_prices(
     out
 }
 
-/// Something that may be paid on top: its place, what it's called, and whether more than once.
-type MayPay = (u16, String, bool);
+/// Something that may be paid on top: its place, what it's called, and how often.
+type MayPay = (u16, String, HowOften);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HowOften {
+    Once,
+    /// A multikicker, squad.
+    Repeatedly,
+    /// "Sacrifice any number of creatures."
+    OneForEach,
+}
 
 /// Which of the extra prices were paid, and how often. Their places come after the other optional costs.
 fn extras_paid(
@@ -1119,9 +1128,13 @@ fn collect_optional_cost_indices(
                     && (cs.gift_to.is_none() || face.gift_promised_spell_spec.is_none())
                 {
                     for c in &sp.additional_costs {
-                        if matches!(c, CostDef::Optional { .. }) {
+                        if let CostDef::Optional { cost } = c {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}"), false));
+                            let often = match crate::costs::so_many(cost, 1) {
+                                Some(_) => HowOften::OneForEach,
+                                None => HowOften::Once,
+                            };
+                            out.push((idx, format!("Pay optional cost #{idx}"), often));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -1136,9 +1149,13 @@ fn collect_optional_cost_indices(
                         .is_none_or(|cond| evaluate_condition(state, cond, &caster_ctx))
                 {
                     for c in costs {
-                        if matches!(c, CostDef::Optional { .. }) {
+                        if let CostDef::Optional { cost } = c {
                             let idx = opt_idx_counter;
-                            out.push((idx, format!("Pay optional cost #{idx}"), false));
+                            let often = match crate::costs::so_many(cost, 1) {
+                                Some(_) => HowOften::OneForEach,
+                                None => HowOften::Once,
+                            };
+                            out.push((idx, format!("Pay optional cost #{idx}"), often));
                             opt_idx_counter = opt_idx_counter.saturating_add(1);
                         }
                     }
@@ -1149,7 +1166,11 @@ fn collect_optional_cost_indices(
     }
     let extras = extra_prices(state, cs.caster, cs.object, face, cache);
     for (e, index) in extras.iter().zip(opt_idx_counter..) {
-        out.push((index, e.in_words(state), e.often));
+        let often = match e.often {
+            true => HowOften::Repeatedly,
+            false => HowOften::Once,
+        };
+        out.push((index, e.in_words(state), often));
     }
     out
 }
@@ -1162,6 +1183,37 @@ fn can_pay_optional_cost_cached(
 ) -> bool {
     let already = cs.optional_costs.contains(&cost_index);
     can_pay_optional_cost_times(state, cs, cost_index, u16::from(!already), cache)
+}
+
+/// The fewest and the most times it can be paid, if it can be cast at all. Paying more can make it
+/// cheaper, so what's too little can come before what's enough.
+fn for_each_of_any_number(
+    state: &GameState,
+    cs: &CastingState,
+    cost_index: u16,
+    cache: &LayerCache,
+) -> Option<(u16, u16)> {
+    let can = |n: &u16| can_pay_optional_cost_times(state, cs, cost_index, *n, cache);
+    let mut all = (0..=at_most_of_anything(state, cs.caster)).filter(can);
+    let least = all.next()?;
+    Some((least, all.last().unwrap_or(least)))
+}
+
+/// Nobody can give up more things than they have.
+pub(crate) fn at_most_of_anything(state: &GameState, player: PlayerId) -> u16 {
+    let theirs = state.player(player);
+    let things = theirs.map_or(0, |p| {
+        p.battlefield.len().max(p.hand.len()).max(p.graveyard.len())
+    });
+    let counters = |id: &ObjectId| {
+        state
+            .counters(*id)
+            .iter()
+            .map(|c| c.1 as usize)
+            .sum::<usize>()
+    };
+    let counters: usize = theirs.map_or(0, |p| p.battlefield.iter().map(counters).sum());
+    things.max(counters).min(100) as u16
 }
 
 /// So many times more than now.
@@ -2288,23 +2340,33 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
             CastStep::ChooseOptionalCosts => {
                 let cache = state.evaluate_board();
                 let opt_list = collect_optional_cost_indices(state, &cs, cache);
-                if let Some((idx, label, often)) = opt_list.into_iter().find(|(idx, ..)| {
-                    usize::from(*idx) >= cs.optional_cost_cursor
-                        && !cs.optional_costs.contains(idx)
-                        && can_pay_optional_cost_cached(state, &cs, *idx, cache)
-                }) {
-                    let most = match often {
-                        true => (1..=100)
-                            .take_while(|&n| can_pay_optional_cost_times(state, &cs, idx, n, cache))
-                            .last()
-                            .unwrap_or(0),
-                        false => 0,
+                let next = opt_list.into_iter().find_map(|(idx, label, often)| {
+                    if usize::from(idx) < cs.optional_cost_cursor
+                        || cs.optional_costs.contains(&idx)
+                    {
+                        return None;
+                    }
+                    let (least, most) = match often {
+                        HowOften::OneForEach => {
+                            let some = for_each_of_any_number(state, &cs, idx, cache);
+                            some.filter(|(_, most)| *most > 0)?
+                        }
+                        _ if !can_pay_optional_cost_cached(state, &cs, idx, cache) => return None,
+                        HowOften::Once => (0, 0),
+                        HowOften::Repeatedly => {
+                            let can =
+                                |n: &u16| can_pay_optional_cost_times(state, &cs, idx, *n, cache);
+                            (0, (1..=100).take_while(can).last().unwrap_or(0))
+                        }
                     };
+                    Some((idx, label, least, most))
+                });
+                if let Some((idx, label, least, most)) = next {
                     let prompt_id = state.allocate_prompt_id();
-                    let req = if often {
+                    let req = if most > 0 {
                         ChoiceRequest::ChooseNumber {
                             prompt_id,
-                            min: 0,
+                            min: i32::from(least),
                             max: i32::from(most),
                         }
                     } else {
@@ -2321,6 +2383,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                             cost_index: idx,
                             label,
+                            least,
                             most,
                         }),
                     }));
@@ -3319,13 +3382,16 @@ pub fn resume_casting_prompt(
             advance_casting_state_machine(state)
         }
         CastingPromptKind::CastOptionalCost {
-            cost_index, most, ..
+            cost_index,
+            least,
+            most,
+            ..
         } if *most > 0 => {
             let times = match answer {
                 ChoiceAnswer::PickNumber { value } => u16::try_from(value).ok(),
                 _ => None,
             };
-            let Some(times) = times.filter(|n| n <= most) else {
+            let Some(times) = times.filter(|n| (*least..=*most).contains(n)) else {
                 return Err(EngineError::IllegalAction(
                     "that's no number of times to pay it".into(),
                 ));
@@ -11162,6 +11228,7 @@ mod tests {
                 owner: PromptOwner::Casting(CastingPromptKind::CastOptionalCost {
                     cost_index: 0,
                     label: "Pay optional cost #0".into(),
+                    least: 0,
                     most: 0,
                 }),
             }));

@@ -16,8 +16,7 @@ use crate::effects::cast_now;
 use crate::eval::{BoardView, EvalContext, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
-    face_opts_for_object, for_each_active_ability_with_card_on_faces, is_saga_card,
-    resolve_object_faces,
+    face_opts_for_object, for_each_active_ability_with_card_on_faces, resolve_object_faces,
 };
 use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
@@ -1627,10 +1626,8 @@ fn advance_saga_lore_counters(state: &mut GameState, active: PlayerId) -> Result
                 .iter()
                 .copied()
                 .filter(|&id| {
-                    state.object(id).is_some_and(|o| {
-                        !o.is_phased_out()
-                            && is_saga_card(state.db(), o.card_def, o.active_face_index)
-                    })
+                    let there = state.object(id).is_some_and(|o| !o.is_phased_out());
+                    there && crate::sba::tells_a_story(state, id).is_some()
                 })
                 .collect()
         })

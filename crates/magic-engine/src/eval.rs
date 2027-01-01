@@ -135,6 +135,8 @@ pub struct EvalContext<'a> {
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
     pub defending_player: Option<PlayerId>,
+    /// While a cost is added up: how many it'll be that are sacrificed, exiled or removed for it.
+    pub will_pay: Option<u32>,
     pub chosen_opponent: Option<PlayerId>,
     pub each_loop_player: Option<PlayerId>,
     pub bindings: &'a [ResolutionBinding],
@@ -166,6 +168,7 @@ impl<'a> EvalContext<'a> {
             event_player: None,
             event_amount: None,
             defending_player: None,
+            will_pay: None,
             chosen_opponent: None,
             each_loop_player: None,
             bindings: &[],
@@ -3366,6 +3369,7 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                     .sum()
             })
         }
+        Amount::CostPaidCount { .. } if let Some(many) = child_ctx.will_pay => many as i32,
         Amount::CostPaidCount { kind } => match kind {
             magic_ir::CostPaidCountKind::Sacrificed => child_ctx.cost_lki().len() as i32,
             magic_ir::CostPaidCountKind::RemovedCounters => {

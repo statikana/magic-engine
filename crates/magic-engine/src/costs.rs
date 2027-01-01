@@ -586,6 +586,8 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
     let mut additional_mana = ManaCost::default();
     let mut non_mana_costs: Vec<CostDef> = Vec::new();
     let mut optional_costs: Vec<(u16, Vec<CostDef>)> = Vec::new();
+    // "Sacrifice any number of creatures": its place comes once for each.
+    let mut for_each: Option<(u16, Vec<CostDef>)> = None;
     // The optional costs that are paid. A multikicker's comes once for each time (CR 702.33c).
     let mut chosen_costs: Vec<CostDef> = Vec::new();
     let mut allows_convoke = false;
@@ -627,6 +629,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
+                                if so_many(cost, 1).is_some() {
+                                    for_each = Some((opt_idx_counter, cost.clone()));
+                                }
                                 optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
@@ -759,6 +764,9 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
                                 x_max_one_per_color |= *xmo;
                             }
                             CostDef::Optional { cost } => {
+                                if so_many(cost, 1).is_some() {
+                                    for_each = Some((opt_idx_counter, cost.clone()));
+                                }
                                 optional_costs.push((opt_idx_counter, cost.clone()));
                                 opt_idx_counter = opt_idx_counter.saturating_add(1);
                             }
@@ -809,11 +817,25 @@ pub(crate) fn compute_effective_spell_cost_with_modes_cached(
             optional_costs.push((index, extra.price));
         }
     }
+    let times = |of: u16| chosen_optional.iter().filter(|id| **id == of).count() as u32;
+    let caster_ctx = EvalContext {
+        will_pay: for_each.as_ref().map(|(of, _)| times(*of)),
+        ..caster_ctx
+    };
     for id in chosen_optional {
+        // All of them together.
+        if for_each.as_ref().is_some_and(|(of, _)| of == id) {
+            continue;
+        }
         let mut all = optional_costs.iter();
         if let Some((_, costs)) = all.find(|(of, _)| of == id) {
             chosen_costs.extend(costs.iter().cloned());
         }
+    }
+    if let Some((of, price)) = &for_each
+        && times(*of) > 0
+    {
+        chosen_costs.extend(so_many(price, times(*of) as i32));
     }
     for cost in chosen_costs {
         if let CostDef::Mana { cost, .. } = &cost {
@@ -2142,6 +2164,65 @@ pub(crate) fn cost_uses_x(cost: &CostDef) -> bool {
         CostDef::Optional { cost } => cost.iter().any(cost_uses_x),
         _ => false,
     }
+}
+
+/// The place of such a price among the optional ones of the card, if the spell costs less for each.
+pub(crate) fn pays_any_number(state: &GameState, spell: ObjectId, opt: &CastOption) -> Option<u16> {
+    let card = state.db().get(state.object(spell)?.card_def)?;
+    let face = card.faces.get(usize::from(opt.face_idx))?;
+    let less = |ab: &AbilityDef| match ab {
+        AbilityDef::Static(st) => matches!(
+            &st.static_def.body,
+            StaticBody::CostModifier {
+                affects: SpellOrAbilityFilter::SelfObj,
+                ..
+            }
+        ),
+        _ => false,
+    };
+    if !face.abilities.iter().any(less) {
+        return None;
+    }
+    let prices = face.abilities.iter().flat_map(|ab| match ab {
+        AbilityDef::Spell(sp) => &sp.additional_costs[..],
+        AbilityDef::Static(st) => match &st.static_def.body {
+            StaticBody::AdditionalCastCost { costs } => &costs[..],
+            _ => &[],
+        },
+        _ => &[],
+    });
+    let optional = prices.filter_map(|c| match c {
+        CostDef::Optional { cost } => Some(cost),
+        _ => None,
+    });
+    let at = optional
+        .into_iter()
+        .position(|cost| so_many(cost, 1).is_some())?;
+    Some(at as u16)
+}
+
+/// "You may sacrifice any number of creatures": so many of them. Nothing for another kind of price.
+pub(crate) fn so_many(price: &[CostDef], many: i32) -> Option<CostDef> {
+    let [one] = price else { return None };
+    let mut one = one.clone();
+    let count = match &mut one {
+        CostDef::Sacrifice { count, .. }
+        | CostDef::Discard { count, .. }
+        | CostDef::TapOthers { count, .. }
+        | CostDef::RemoveCounters { count, .. }
+        | CostDef::ExileFrom {
+            count,
+            min_total_mana_value: None,
+            min_total_mana_value_amount: None,
+            ..
+        } => count,
+        _ => return None,
+    };
+    if **count != Amount::AnyNumber {
+        return None;
+    }
+    **count = Amount::Const { n: many };
+    Some(one)
 }
 
 fn invert_amount_x_bound(state: &GameState, amt: &Amount, cap: i32, ctx: &EvalContext<'_>) -> i32 {

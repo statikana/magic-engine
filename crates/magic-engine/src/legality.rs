@@ -2026,6 +2026,40 @@ fn can_cast_spell_option_with_bound(
     mana_bound: Option<&PlayerManaUpperBound>,
     cache: &LayerCache,
 ) -> Option<CastOption> {
+    let can = |opt: &CastOption| {
+        let opt = opt.clone();
+        can_cast_as_it_is(
+            state,
+            player,
+            object,
+            opt,
+            reused_zone_perms,
+            mana_bound,
+            cache,
+        )
+    };
+    if let Some(ok) = can(&opt) {
+        return Some(ok);
+    }
+    // "You may sacrifice any number of creatures. Costs {2} less for each": with some it may do.
+    let index = crate::costs::pays_any_number(state, object, &opt)?;
+    let most = crate::casting::at_most_of_anything(state, player);
+    let with = |n: u16| CastOption {
+        optional_cost_indices: (0..n).map(|_| index).collect(),
+        ..opt.clone()
+    };
+    (1..=most).any(|n| can(&with(n)).is_some()).then_some(opt)
+}
+
+fn can_cast_as_it_is(
+    state: &GameState,
+    player: PlayerId,
+    object: ObjectId,
+    opt: CastOption,
+    reused_zone_perms: Option<(bool, bool)>,
+    mana_bound: Option<&PlayerManaUpperBound>,
+    cache: &LayerCache,
+) -> Option<CastOption> {
     let p_state = state.player(player)?;
     if p_state.lost {
         return None;

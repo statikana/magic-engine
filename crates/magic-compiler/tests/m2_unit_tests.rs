@@ -1307,14 +1307,25 @@ fn test_m2_r2_cost_modifiers_and_additional_costs() {
         "Legendary Creature — Zombie Turtle",
         "As an additional cost to cast this spell, you may exile any number of creature cards from your graveyard. This spell costs {2} less to cast for each card exiled this way.",
     );
-    assert!(matches!(
-        &gorex.faces[0].abilities[0],
-        AbilityDef::Static(sa) if matches!(
-            &sa.static_def.body,
-            StaticBody::CostModifier { affects: magic_ir::SpellOrAbilityFilter::SelfObj, delta, .. }
-            if !delta.additional_costs.is_empty() && delta.per.is_some()
-        )
-    ));
+    let bodies: Vec<_> = gorex.faces[0]
+        .abilities
+        .iter()
+        .filter_map(|ab| match ab {
+            AbilityDef::Static(sa) => Some(&sa.static_def.body),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            bodies[..],
+            [
+                StaticBody::AdditionalCastCost { .. },
+                StaticBody::CostModifier { delta, .. },
+                ..
+            ] if delta.per.is_some()
+        ),
+        "{bodies:?}"
+    );
 
     let (torgaar, _) = compile_single_for_test(
         "Torgaar, Famine Incarnate",
@@ -1322,7 +1333,7 @@ fn test_m2_r2_cost_modifiers_and_additional_costs() {
         "As an additional cost to cast this spell, you may sacrifice any number of creatures. This spell costs {2} less to cast for each creature sacrificed this way.",
     );
     assert!(matches!(
-        &torgaar.faces[0].abilities[0],
+        &torgaar.faces[0].abilities[1],
         AbilityDef::Static(sa) if matches!(
             &sa.static_def.body,
             StaticBody::CostModifier { affects: magic_ir::SpellOrAbilityFilter::SelfObj, .. }

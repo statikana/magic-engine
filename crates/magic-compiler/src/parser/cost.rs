@@ -5089,55 +5089,6 @@ fn parse_cost_modifier_sentence_inner(sentence: &str, ctx: &mut ParseCtx<'_>) ->
             return Some(d_static);
         }
 
-        // 3b. Combined pitch + reduction: "As an additional cost to cast (~|this spell), ... . (~|this spell) costs {N} less to cast for each <metric>"
-        if let Some(dot_tok_idx) = tokens.iter().position(|t| t.is_punct(Punct::Period))
-            && dot_tok_idx > 0
-            && dot_tok_idx + 1 < tokens.len()
-        {
-            let dot_byte = tokens[dot_tok_idx].span.start as usize;
-            let sent1 = text[..dot_byte].trim();
-            let sent2_toks = &tokens[dot_tok_idx + 1..];
-            let cp_3b = sub_ctx.interner.checkpoint();
-            if let Some(add_cp) = parse_additional_cost_sentence(sent1, 0, false, &mut sub_ctx)
-                && add_cp.unparsed.is_empty()
-                && !add_cp.defs.is_empty()
-            {
-                let mut s2c = TokenCursor::new(sent2_toks);
-                let is_self = s2c.eat_words(&["this", "spell"])
-                    || (s2c
-                        .peek()
-                        .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-                        && s2c.bump().is_some());
-                if is_self
-                    && s2c.eat_ci("costs")
-                    && let Some((mut delta, rest)) = take_delta_and_mode(s2c.remaining())
-                    && delta.mode == CostDeltaMode::Reduce
-                {
-                    let mut rc = TokenCursor::new(rest);
-                    if rc.eat_words(&["to", "cast", "for", "each"])
-                        && let Some(per) =
-                            parse_cost_metric_amount_tokens(rc.remaining(), &mut sub_ctx)
-                    {
-                        delta.per = Some(Box::new(per));
-                        delta.additional_costs = add_cp.defs;
-                        return Some(StaticDef {
-                            body: StaticBody::CostModifier {
-                                affects: SpellOrAbilityFilter::SelfObj,
-                                delta,
-                                who: PlayerFilter {
-                                    relation: PlayerRelation::You,
-                                },
-                                who_enchanted_player: false,
-                                active_zones: ZoneMask::empty(),
-                            },
-                            condition: turn_prefix_cond.map(Box::new),
-                        });
-                    }
-                }
-            }
-            sub_ctx.interner.rollback(cp_3b);
-        }
-
         // 3c. Single-sentence non-legacy AdditionalCastCost ("As an additional cost to cast [~|this spell], ...")
         if !tokens.iter().any(|t| t.is_punct(Punct::Period)) {
             let cp_3c = sub_ctx.interner.checkpoint();

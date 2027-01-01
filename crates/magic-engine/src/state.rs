@@ -1711,6 +1711,8 @@ pub enum CastingPromptKind {
         cost_index: u16,
         label: String,
         #[serde(default)]
+        least: u16,
+        #[serde(default)]
         most: u16,
     },
     CostObjectSelection {
