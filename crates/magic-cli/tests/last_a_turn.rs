@@ -255,3 +255,51 @@ fn the_graveyard_can_be_played_from_this_turn() {
         assert!(t.offered(ME, there).is_empty(), "{id}: the turn is over");
     }
 }
+
+/// What came back in response and died again is another one (CR 400.7): "return it" doesn't find it.
+#[test]
+fn the_one_that_died_twice_stays_dead() {
+    let instant = |id: &str, name: &str, text: &str| card(id, name, "{0}", "Instant", text);
+    let cards = [
+        bear(),
+        instant("t_kill", "Test Kill", "Destroy target creature."),
+        instant(
+            "t_raise",
+            "Test Raise",
+            "Return target creature card from your graveyard to the battlefield.",
+        ),
+        instant(
+            "t_spell",
+            "Test Spell",
+            "Until end of turn, target creature gets +2/+0 and gains \"When this creature dies, return it to the battlefield under its owner's control.\"",
+        ),
+    ];
+    let mine = ["t_bear", "t_spell", "t_kill", "t_kill", "t_raise"];
+    for respond in [false, true] {
+        let mut t = Table::new(&cards, &[&mine, &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_spell", vec![object(bear)]);
+        // Only what's on top resolves.
+        let top = |t: &mut Table| {
+            for who in [ME, THEM] {
+                t.drv.step(who, magic_engine::Action::PassPriority).unwrap();
+            }
+        };
+        t.cast(ME, "t_kill", vec![object(bear)]);
+        top(&mut t);
+        assert_eq!(t.drv.session.state().stack().len(), 1, "the ability waits");
+        if respond {
+            let dead = t.in_graveyard(ME, "t_bear").unwrap();
+            t.cast(ME, "t_raise", vec![object(dead)]);
+            top(&mut t);
+            let back = t.on_table(ME, "t_bear").expect("raised");
+            t.cast(ME, "t_kill", vec![object(back)]);
+            top(&mut t);
+            assert!(t.in_graveyard(ME, "t_bear").is_some());
+        }
+        t.settle();
+        assert_eq!(t.on_table(ME, "t_bear").is_none(), respond);
+    }
+}
