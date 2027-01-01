@@ -500,7 +500,6 @@ const FINE: &[(&str, &str)] = &[
         "where it goes when nothing else is said",
     ),
     ("OptionalMode::doIfPaid", "what isn't \"unless\""),
-    ("WhoKeeps::themselves", "when it isn't you or chance"),
     ("ExileUntilHitAction::none", "it stays where it is"),
     ("ExileUntilHitAction::stayExiled", "it stays where it is"),
 ];
