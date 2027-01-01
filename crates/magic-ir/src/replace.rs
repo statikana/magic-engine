@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::effect::{CopyModificationSpec, EffectStep, TokenSpec};
+use crate::effect::{CopyModificationSpec, EffectStep, LibraryPosition, TokenSpec};
 use crate::filter::{ObjectFilter, PlayerFilter};
 use crate::static_def::Affected;
 use crate::trigger::EventPattern;
@@ -60,7 +60,7 @@ pub struct LifeGainScaleSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DrawScaleSpec {
+pub struct CountScaleSpec {
     #[serde(default)]
     pub factor: Option<u16>,
     #[serde(default)]
@@ -180,6 +180,9 @@ pub struct EntersWith {
 pub struct ZoneChangeMod {
     #[serde(default)]
     pub to: Option<Zone>,
+    /// Where in its owner's library it goes.
+    #[serde(default)]
+    pub library: Option<LibraryPosition>,
     #[serde(default)]
     pub shuffle_into_library: bool,
     #[serde(default)]
@@ -229,6 +232,9 @@ pub struct ZoneChangeMod {
     pub counters_for: Option<(CounterId, CountersFor)>,
     #[serde(default)]
     pub only_for: Option<OnlyFor>,
+    /// "Instead exile it and …": what more is done, once it's there.
+    #[serde(default)]
+    pub then: Vec<EffectStep>,
 }
 
 /// "If this land would enter, sacrifice two untapped lands instead. If you do, put this land onto the
@@ -266,8 +272,9 @@ pub enum ReplacementWith {
     LifeGainScale {
         spec: LifeGainScaleSpec,
     },
-    DrawScale {
-        spec: DrawScaleSpec,
+    /// That many more, or times that many: cards drawn or milled, cards to scry.
+    CountScale {
+        spec: CountScaleSpec,
     },
     StealOpponentExtraDraws,
     AbundanceDrawChoice,
@@ -293,4 +300,7 @@ pub struct ReplacementDef {
     pub who: Option<PlayerFilter>,
     #[serde(default)]
     pub condition: Option<Box<Condition>>,
+    /// "You may … instead": whoever controls it says so each time.
+    #[serde(default)]
+    pub optional: bool,
 }

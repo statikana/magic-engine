@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use magic_ir::DamageInstead;
 use magic_ir::{
     AbilityDef, Affected, BASIC_LAND_TYPES, CardDefId, CardTypeMask, ColorMask,
     CopyModificationSpec, CounterId, CountersFor, DamageModMode, DamageModTarget,
@@ -83,9 +84,7 @@ enum CandidateKind {
         then: Option<Box<magic_ir::AfterPrevented>>,
         phantom_counter_removal: Option<magic_ir::PhantomCounterRemoval>,
         unpreventable_only_phantom: bool,
-    },
-    StaticRedirection {
-        redirect_target: TargetRef,
+        instead: Option<DamageInstead>,
     },
     PreventionShield {
         shield_id: u32,
@@ -112,11 +111,13 @@ pub fn resolve_replacements(
 ) -> Result<ReplacementResult, EngineError> {
     let resume_decision = state.decision().clone();
     let resume_priority_player = state.priority_player();
+    let applied = state.resolution_vms().last().map(|vm| &vm.applied);
+    let applied = applied.map_or_else(SmallVec::new, |a| a.iter().copied().collect());
     run_replacement_loop(
         state,
         event,
         mods,
-        SmallVec::new(),
+        applied,
         continuation,
         resume_decision,
         resume_priority_player,
@@ -151,9 +152,91 @@ pub fn resolve_draw(
     count: u32,
     source: Option<ObjectId>,
 ) -> Result<ReplacementResult, EngineError> {
+    resolve_draws(state, player, count, source, false)
+}
+
+/// `whole`: what's said about all the cards that are to be drawn, and not about each of them.
+pub(crate) fn resolve_draws(
+    state: &mut GameState,
+    player: PlayerId,
+    count: u32,
+    source: Option<ObjectId>,
+    whole: bool,
+) -> Result<ReplacementResult, EngineError> {
     resolve_replacements(
         state,
         ReplaceableEventKind::Draw {
+            player,
+            count,
+            source,
+            whole,
+        },
+        ReplacementAccumulatedMods::default(),
+        ReplacementContinuation::DrawEffect,
+    )
+}
+
+/// How drawing is replaced just now: whether anything asks how many cards are drawn in all, and
+/// whether anything asks it of each of them.
+pub(crate) fn how_draws_go(state: &GameState) -> (bool, bool) {
+    let cache = state.evaluate_board();
+    let (mut whole, mut each) = (false, false);
+    let mut see = |def: &ReplacementDef| {
+        if !matches!(
+            def.replaces.event,
+            EventKind::DrawReplacement | EventKind::DrawCard
+        ) {
+            return;
+        }
+        match &def.replaces.filter.detail {
+            Some(EventDetail::Draw {
+                at_least: Some(_), ..
+            }) => whole = true,
+            _ => {
+                each |= def.optional
+                    || !matches!(def.with, ReplacementWith::CountScale { .. })
+                    || def.replaces.filter.first_time_each_turn;
+            }
+        }
+    };
+    for f in state.rare_turn_state().map_or(&[][..], |r| &r.for_now) {
+        see(&f.replacement);
+    }
+    for p in state.players().iter().filter(|p| !p.lost) {
+        for &id in p.battlefield.iter().chain(p.command.iter()) {
+            let Some(object) = state.object(id) else {
+                continue;
+            };
+            if !cache.get(id).is_some_and(|e| e.lost_all_abilities) {
+                for ab in active_abilities_with_card_def(state, id, object, |_| true) {
+                    if let AbilityDef::Replacement(r) = ab.ability {
+                        see(&r.replacement);
+                    }
+                }
+            }
+            for entry in cache.extra(id).iter().flat_map(|e| &e.granted_abilities) {
+                if let Some((AbilityDef::Replacement(r), _)) = resolve_granted_ability(state, entry)
+                {
+                    see(&r.replacement);
+                }
+            }
+        }
+    }
+    (whole, each)
+}
+
+/// A player is about to do this.
+pub(crate) fn resolve_does(
+    state: &mut GameState,
+    what: EventKind,
+    player: PlayerId,
+    count: u32,
+    source: Option<ObjectId>,
+) -> Result<ReplacementResult, EngineError> {
+    resolve_replacements(
+        state,
+        ReplaceableEventKind::Does {
+            what,
             player,
             count,
             source,
@@ -918,6 +1001,20 @@ pub fn resume_pending_replacement(
                 mods.skipped = true;
             }
         }
+        PendingReplacementPrompt::Whether { source_id } => {
+            let ChoiceAnswer::YesNo { value } = answer else {
+                return Err(EngineError::IllegalAction(
+                    "it's a question of yes or no".into(),
+                ));
+            };
+            state.take_pending_replacement();
+            state.set_decision(pending.resume_decision.clone());
+            state.set_priority_player(pending.resume_priority_player);
+            match value {
+                true => mods.agreed = Some(*source_id),
+                false => applied.push(*source_id),
+            }
+        }
         PendingReplacementPrompt::AbundanceChoice { source_id } => {
             let ChoiceAnswer::YesNo { value } = answer else {
                 return Err(EngineError::IllegalAction(
@@ -1039,6 +1136,7 @@ pub fn legal_replacement_actions(state: &GameState, player: PlayerId) -> Vec<Act
             }
         }
         PendingReplacementPrompt::CommanderRedirect { .. }
+        | PendingReplacementPrompt::Whether { .. }
         | PendingReplacementPrompt::AbundanceChoice { .. } => {
             actions.push(Action::Answer {
                 prompt_id: pid,
@@ -1560,7 +1658,10 @@ fn run_replacement_loop(
         }
         if candidates.is_empty()
             && let ReplaceableEventKind::Draw {
-                player, count: 1, ..
+                player,
+                count: 1,
+                whole: false,
+                ..
             } = event
             && !mods.skipped
             && !mods.dredge_asked
@@ -1623,7 +1724,9 @@ fn run_replacement_loop(
             },
             _ => false,
         };
-        let first = tier_candidates.iter().position(picks_player);
+        let agreed = |c: &Candidate| mods.agreed == Some(c.source_id);
+        let first = tier_candidates.iter().position(agreed);
+        let first = first.or_else(|| tier_candidates.iter().position(picks_player));
         // Two Rest in Peace do the same to it, so it doesn't matter which one does.
         if tier_candidates.len() == 1 || first.is_some() || all_put_it_there(&tier_candidates) {
             let cand = tier_candidates.remove(first.unwrap_or(0));
@@ -1726,7 +1829,6 @@ fn what_it_enters_on(
     let bestowed = |o: &crate::state::GameObject| o.flags.contains(ObjectFlags::BESTOWED);
     if from.is_none_or(|from| from == Zone::Battlefield)
         || mods.skipped
-        || mods.execute_instead.is_some()
         || opts.enter_face_down.is_some()
         || !maybe
         || state.object(object).is_some_and(bestowed)
@@ -1865,6 +1967,7 @@ fn determine_chooser(state: &GameState, event: &ReplaceableEventKind) -> PlayerI
             TargetRef::Stack { .. } => state.active_player(),
         },
         ReplaceableEventKind::Draw { player, .. }
+        | ReplaceableEventKind::Does { player, .. }
         | ReplaceableEventKind::LifeGain { player, .. }
         | ReplaceableEventKind::PutPlayerCounters { player, .. }
         | ReplaceableEventKind::Proliferate { player, .. } => *player,
@@ -1889,7 +1992,6 @@ fn collect_applicable_candidates(
 ) -> Vec<Candidate> {
     // CR 616.1f / 614.7a: Once skipped/executed/terminal-replaced or reduced to 0, no further replacements apply.
     if mods.skipped
-        || mods.execute_instead.is_some()
         || mods.regenerate_instead
         || mods.damage_as_minus_counters
         || mods.damage_to_self_as_counter.is_some()
@@ -1904,6 +2006,7 @@ fn collect_applicable_candidates(
         | ReplaceableEventKind::PutPlayerCounters { count: 0, .. }
         | ReplaceableEventKind::CreateToken { count: 0, .. }
         | ReplaceableEventKind::Draw { count: 0, .. }
+        | ReplaceableEventKind::Does { count: 0, .. }
         | ReplaceableEventKind::Proliferate { count: 0, .. } => return Vec::new(),
         _ => {}
     }
@@ -2111,6 +2214,31 @@ fn collect_candidates_on_current_board(
         }
     }
 
+    for f in state.rare_turn_state().map_or(&[][..], |r| &r.for_now) {
+        let source = f.source.unwrap_or(NONE_OBJECT_ID);
+        let sid = ReplacementSourceId::non_card(ReplacementSourceKind::ForNow, source, f.id);
+        if !applied.contains(&sid)
+            && matches_replacement_def(
+                state,
+                cache,
+                source,
+                f.controller,
+                &f.replacement,
+                event,
+                mods,
+            )
+        {
+            out.push(Candidate {
+                source_id: sid,
+                tier: classify_replacement_tier(&f.replacement, source, event),
+                kind: CandidateKind::ReplacementDef {
+                    def: (*f.replacement).clone(),
+                    source_controller: f.controller,
+                },
+            });
+        }
+    }
+
     // 2. CR 614.15: Self-replacements on an off-battlefield event source (e.g., Sorcery on Stack).
     if let Some(ev_src) = event_source(event)
         && let Some(src_obj) = state.object(ev_src)
@@ -2166,7 +2294,13 @@ fn collect_candidates_on_current_board(
     {
         if from.is_some_and(|from| from != Zone::Battlefield) && *to != Zone::Battlefield {
             for ab in active_abilities_with_card_def(state, *object, mov_obj, |_| true) {
-                if let AbilityDef::Replacement(rep_ab) = ab.ability {
+                // CR 113.6: what it says of other cards it only says on the battlefield.
+                if let AbilityDef::Replacement(rep_ab) = ab.ability
+                    && let about = &rep_ab.replacement.replaces.filter
+                    && (about.or_self
+                        || rep_ab.replacement.self_replacement
+                        || matches!(about.object, Some(TriggerSubject::SelfObj)))
+                {
                     let source_id = ReplacementSourceId::printed_component(
                         ReplacementSourceKind::PrintedReplacement,
                         *object,
@@ -2287,8 +2421,11 @@ fn collect_candidates_on_current_board(
             *is_combat,
             *unpreventable_by_effect,
         );
-        if !unpreventable {
+        {
             for shield in state.prevention_shields() {
+                if unpreventable && shield.instead.is_none() {
+                    continue;
+                }
                 let sid = ReplacementSourceId::non_card(
                     ReplacementSourceKind::PreventionShield,
                     NONE_OBJECT_ID,
@@ -2303,7 +2440,13 @@ fn collect_candidates_on_current_board(
                     combat: *is_combat,
                     amount: *amount,
                 };
-                if prevention::shield_fits(state, cache, shield, damage) {
+                let whose = (shield.made_by, shield.controller);
+                let goes = shield.instead.as_ref().is_none_or(|to| {
+                    let aimed = shield.redirect_to;
+                    !matches!(to, DamageInstead::To { .. } | DamageInstead::ToWhose { .. })
+                        || prevention::goes_to(state, cache, whose, to, aimed, damage).is_some()
+                });
+                if goes && prevention::shield_fits(state, cache, shield, damage) {
                     out.push(Candidate {
                         source_id: sid,
                         tier: 5,
@@ -2314,7 +2457,8 @@ fn collect_candidates_on_current_board(
                 }
             }
 
-            if let TargetRef::Object { id: tgt_obj_id } = target
+            if !unpreventable
+                && let TargetRef::Object { id: tgt_obj_id } = target
                 && let Some(tgt_obj) = state.object(*tgt_obj_id)
                 && tgt_obj.zone == Zone::Battlefield
                 && !tgt_obj.is_phased_out()
@@ -2594,6 +2738,7 @@ fn collect_ability_candidate(
                     much,
                     phantom_counter_removal,
                     then,
+                    instead,
                 } => {
                     if let ReplaceableEventKind::Damage {
                         source: dmg_src,
@@ -2630,7 +2775,7 @@ fn collect_ability_candidate(
                             *is_combat,
                             *unpreventable_by_effect,
                         );
-                        if unpreventable && phantom_counter_removal.is_none() {
+                        if unpreventable && phantom_counter_removal.is_none() && instead.is_none() {
                             return;
                         }
                         let damage = prevention::Damage {
@@ -2648,6 +2793,20 @@ fn collect_ability_candidate(
                         {
                             return;
                         }
+                        if let Some(to @ (DamageInstead::To { .. } | DamageInstead::ToWhose { .. })) =
+                            instead
+                            && prevention::goes_to(
+                                state,
+                                cache,
+                                (Some(src_id), src_ctrl),
+                                to,
+                                None,
+                                damage,
+                            )
+                            .is_none()
+                        {
+                            return;
+                        }
                         out.push(Candidate {
                             source_id: sid,
                             tier: 5,
@@ -2656,79 +2815,10 @@ fn collect_ability_candidate(
                                 much: much.clone(),
                                 then: then.clone(),
                                 phantom_counter_removal: phantom_counter_removal.clone(),
-                                unpreventable_only_phantom: unpreventable,
+                                unpreventable_only_phantom: unpreventable && instead.is_none(),
+                                instead: instead.clone(),
                             },
                         });
-                    }
-                }
-                StaticBody::StaticDamageRedirection {
-                    include_other_controlled,
-                    to_attached,
-                } => {
-                    if let ReplaceableEventKind::Damage {
-                        target: dmg_tgt,
-                        amount: dmg_amt,
-                        ..
-                    } = event
-                        && *dmg_amt > 0
-                    {
-                        let kind = if base_kind == ReplacementSourceKind::GrantedReplacement {
-                            ReplacementSourceKind::GrantedReplacement
-                        } else {
-                            ReplacementSourceKind::StaticPrevention
-                        };
-                        let sid = ReplacementSourceId::granted(
-                            kind,
-                            grant_origin,
-                            src_id,
-                            grant_source,
-                            src_card_def,
-                            face_index,
-                            component_index,
-                            index,
-                            grant_effect_id,
-                        );
-                        if applied.contains(&sid) || out.iter().any(|c| c.source_id == sid) {
-                            return;
-                        }
-                        let redirect_target = if *to_attached {
-                            state
-                                .object(src_id)
-                                .and_then(|o| o.attached_to)
-                                .map(|id| TargetRef::Object { id })
-                        } else {
-                            Some(TargetRef::Object { id: src_id })
-                        };
-                        let Some(redir_tgt) = redirect_target else {
-                            return;
-                        };
-                        if *dmg_tgt == redir_tgt {
-                            return;
-                        }
-                        let applies = match dmg_tgt {
-                            TargetRef::Player { id } => *id == src_ctrl,
-                            TargetRef::Object { id } => {
-                                *include_other_controlled
-                                    && cache.get(*id).map_or_else(
-                                        || {
-                                            state
-                                                .object(*id)
-                                                .is_some_and(|o| o.controller == src_ctrl)
-                                        },
-                                        |e| e.controller == src_ctrl,
-                                    )
-                            }
-                            TargetRef::Stack { .. } => false,
-                        };
-                        if applies {
-                            out.push(Candidate {
-                                source_id: sid,
-                                tier: 5,
-                                kind: CandidateKind::StaticRedirection {
-                                    redirect_target: redir_tgt,
-                                },
-                            });
-                        }
                     }
                 }
                 _ => {}
@@ -3183,9 +3273,21 @@ fn matches_replacement_def(
         }
         (
             EventKind::DrawReplacement | EventKind::DrawCard,
-            ReplaceableEventKind::Draw { player, count, .. },
+            ReplaceableEventKind::Draw {
+                player,
+                count,
+                whole,
+                ..
+            },
         ) => {
             if *count == 0 {
+                return false;
+            }
+            let at_least = match &def.replaces.filter.detail {
+                Some(EventDetail::Draw { at_least, .. }) => *at_least,
+                _ => None,
+            };
+            if at_least.is_some() != *whole || at_least.is_some_and(|n| *count < u32::from(n)) {
                 return false;
             }
             if !matches_event_filter_common(
@@ -3200,6 +3302,7 @@ fn matches_replacement_def(
             }
             if let Some(EventDetail::Draw {
                 except_first_in_draw_step,
+                ..
             }) = &def.replaces.filter.detail
                 && *except_first_in_draw_step
                 && is_first_draw_in_own_draw_step(state, *player)
@@ -3367,6 +3470,20 @@ fn matches_replacement_def(
                     &ctx,
                 )
         }
+        (
+            kind,
+            ReplaceableEventKind::Does {
+                what,
+                player,
+                count,
+                ..
+            },
+        ) => {
+            let filter = &def.replaces.filter;
+            kind == *what
+                && *count > 0
+                && matches_event_filter_common(state, src_id, None, *player, filter, &ctx)
+        }
         (EventKind::BecomesUntapped, ReplaceableEventKind::Untap { object }) => {
             matches_event_filter_common(
                 state,
@@ -3528,17 +3645,75 @@ fn apply_candidate(
             def,
             source_controller,
         } => {
+            if def.optional && mods.agreed != Some(sid) {
+                let prompt_id = state.allocate_prompt_id();
+                let chooser = source_controller;
+                state.set_pending_replacement(Some(PendingReplacementState {
+                    prompt_id,
+                    chooser,
+                    event: event.clone(),
+                    applied: applied.clone(),
+                    candidates: vec![sid],
+                    prompt_kind: PendingReplacementPrompt::Whether { source_id: sid },
+                    mods: mods.clone(),
+                    continuation,
+                    resume_decision,
+                    resume_priority_player,
+                }));
+                let card = state.object(sid.object).map(|o| o.card_def);
+                let card = card.and_then(|def| state.db().get(def));
+                let name = card.map_or_else(|| "It".to_string(), |c| c.name.clone());
+                state.set_decision(DecisionState::Prompt {
+                    request: ChoiceRequest::YesNo {
+                        prompt_id,
+                        label: format!("{name}: do what it says instead?"),
+                    },
+                });
+                state.set_priority_player(chooser);
+                return Ok(ApplyStep::Paused { prompt_id, chooser });
+            }
+            mods.agreed = None;
+            if sid.kind == ReplacementSourceKind::ForNow {
+                let id = sid.index;
+                state.for_now_while(|f| f.id != id || !f.once);
+            }
+            let follows = |steps: &[magic_ir::EffectStep], applied: &[ReplacementSourceId]| {
+                let mut applied = applied.to_vec();
+                applied.push(sid);
+                let made = state.rare_turn_state().map_or(&[][..], |r| &r.for_now);
+                let made = made.iter().find(|f| f.id == sid.index);
+                let made = made.filter(|_| sid.kind == ReplacementSourceKind::ForNow);
+                let object = event_object(event);
+                crate::instead::Instead {
+                    steps: steps.to_vec(),
+                    of: def.replaces.event,
+                    controller: source_controller,
+                    source: (sid.object != NONE_OBJECT_ID).then_some(sid.object),
+                    source_lki: made.and_then(|f| f.source_lki.clone()),
+                    event_object: object,
+                    event_lki: object.and_then(|id| state.lki(id).cloned().map(Arc::new)),
+                    event_player: Some(event_player(state, event)),
+                    event_amount: event_amount(event).map(|n| n as i32),
+                    x_value: made.map_or(0, |f| f.x_value),
+                    aimed: made.map_or_else(Vec::new, |f| f.aimed.clone()),
+                    applied,
+                }
+            };
             match &def.with {
                 ReplacementWith::Skip => {
                     mods.skipped = true;
                 }
                 ReplacementWith::Execute { steps } => {
-                    mods.execute_instead = Some(steps.clone());
+                    let it = follows(steps, applied);
+                    crate::instead::later(state, it);
+                    mods.skipped = true;
                 }
                 ReplacementWith::RegenerateSelfOnDestroy => {
                     mods.regenerate_instead = true;
                 }
                 ReplacementWith::ZoneChange { mod_spec } => {
+                    let more = &mod_spec.then;
+                    let more = (!more.is_empty()).then(|| follows(more, applied));
                     let step = apply_zone_change_mod(
                         state,
                         sid,
@@ -3554,6 +3729,9 @@ fn apply_candidate(
                     match step {
                         ZoneModStep::Done => {
                             mods.reset_zone_mod_progress();
+                            if let Some(it) = more {
+                                mods.and_then.push(it);
+                            }
                         }
                         ZoneModStep::Paused { prompt_id, chooser } => {
                             return Ok(ApplyStep::Paused { prompt_id, chooser });
@@ -3599,8 +3777,10 @@ fn apply_candidate(
                         }
                     }
                 }
-                ReplacementWith::DrawScale { spec } => {
-                    if let ReplaceableEventKind::Draw { count, .. } = event {
+                ReplacementWith::CountScale { spec } => {
+                    if let ReplaceableEventKind::Draw { count, .. }
+                    | ReplaceableEventKind::Does { count, .. } = event
+                    {
                         if let Some(delta) = spec.delta {
                             *count = (*count as i32 + i32::from(delta)).max(0) as u32;
                         }
@@ -3816,6 +3996,7 @@ fn apply_candidate(
             then,
             phantom_counter_removal,
             unpreventable_only_phantom,
+            instead,
         } => {
             if let ReplaceableEventKind::Damage {
                 source,
@@ -3838,7 +4019,19 @@ fn apply_candidate(
                     return Ok(ApplyStep::Continue);
                 }
                 let mut prevented = 0u32;
-                if !unpreventable_only_phantom {
+                if let Some(instead) = &instead {
+                    prevented = would_prevent;
+                    let damage = prevention::Damage {
+                        by: *source,
+                        to: *target,
+                        combat: *is_combat,
+                        amount: *amount,
+                    };
+                    let goes = prevention::goes_to(state, board, whose, instead, None, damage);
+                    let much = (*amount, would_prevent);
+                    let left = prevention::becomes(state, board, whose, instead, much);
+                    dealt_elsewhere((target, amount), (goes, would_prevent, left), mods);
+                } else if !unpreventable_only_phantom {
                     prevented = would_prevent;
                     *amount -= prevented;
                     mods.prevented_damage = mods.prevented_damage.saturating_add(prevented);
@@ -3886,14 +4079,6 @@ fn apply_candidate(
                 applied.push(sid);
             }
         }
-        CandidateKind::StaticRedirection { redirect_target } => {
-            if let ReplaceableEventKind::Damage { target, .. } = event {
-                *target = redirect_target;
-            }
-            if !applied.contains(&sid) {
-                applied.push(sid);
-            }
-        }
         CandidateKind::PreventionShield { shield_id } => {
             if let ReplaceableEventKind::Damage {
                 source,
@@ -3917,22 +4102,27 @@ fn apply_candidate(
                         ShieldRemaining::Finite(rem) => most.min(rem),
                     }
                 };
-                *amount -= prevented;
-                mods.prevented_damage = mods.prevented_damage.saturating_add(prevented);
-                if let Some(redir) = shield.redirect_to
-                    && prevented > 0
-                {
-                    mods.redirected_damage.push((redir, prevented));
+                let damage = prevention::Damage {
+                    by: *source,
+                    to: *target,
+                    combat: *is_combat,
+                    amount: prevented,
+                };
+                if let Some(instead) = &shield.instead {
+                    let whose = (shield.made_by, shield.controller);
+                    let aimed = shield.redirect_to;
+                    let board = state.evaluate_board();
+                    let goes = prevention::goes_to(state, board, whose, instead, aimed, damage);
+                    let much = (*amount, prevented);
+                    let left = prevention::becomes(state, board, whose, instead, much);
+                    dealt_elsewhere((target, amount), (goes, prevented, left), mods);
+                } else {
+                    *amount -= prevented;
+                    mods.prevented_damage = mods.prevented_damage.saturating_add(prevented);
                 }
                 if prevented > 0
                     && let Some(then) = &shield.then
                 {
-                    let damage = prevention::Damage {
-                        by: *source,
-                        to: *target,
-                        combat: *is_combat,
-                        amount: prevented,
-                    };
                     prevention::follow_up(state, then, prevented, damage);
                 }
 
@@ -4004,6 +4194,23 @@ fn apply_candidate(
     Ok(ApplyStep::Continue)
 }
 
+/// `much` of the damage goes somewhere else, and `left` of it stays. All of it: then that's where it's
+/// going, and what's said about damage there is next (CR 616.1f).
+fn dealt_elsewhere(
+    (target, amount): (&mut TargetRef, &mut u32),
+    (goes, much, left): (Option<TargetRef>, u32, u32),
+    mods: &mut ReplacementAccumulatedMods,
+) {
+    match goes {
+        Some(to) if left == 0 => *target = to,
+        Some(to) => {
+            mods.redirected_damage.push((to, much));
+            *amount = left;
+        }
+        None => *amount = left,
+    }
+}
+
 enum ZoneModStep {
     Done,
     Paused { prompt_id: u32, chooser: PlayerId },
@@ -4042,6 +4249,14 @@ fn apply_zone_change_mod(
         }
         if mod_spec.shuffle_into_library {
             mods.shuffle_into_library = true;
+        }
+        if mod_spec.to.is_some() {
+            use magic_ir::LibraryPosition as L;
+            mods.move_opts.get_or_insert_default().position = match mod_spec.library {
+                Some(L::Bottom) => crate::zones::ZonePosition::Bottom,
+                Some(L::Top) => crate::zones::ZonePosition::Top,
+                _ => crate::zones::ZonePosition::Default,
+            };
         }
         if let Some(ex_cid) = mod_spec.exile_with_counter {
             mods.exile_with_counter = Some(ex_cid);
@@ -5825,6 +6040,7 @@ fn is_first_draw_in_own_draw_step(state: &GameState, player: PlayerId) -> bool {
 fn event_source(event: &ReplaceableEventKind) -> Option<ObjectId> {
     match event {
         ReplaceableEventKind::Draw { source, .. }
+        | ReplaceableEventKind::Does { source, .. }
         | ReplaceableEventKind::Damage { source, .. }
         | ReplaceableEventKind::LifeGain { source, .. }
         | ReplaceableEventKind::PutCounters { source, .. }
@@ -5860,6 +6076,7 @@ fn event_player(state: &GameState, event: &ReplaceableEventKind) -> PlayerId {
         ReplaceableEventKind::ZoneChange { controller, .. }
         | ReplaceableEventKind::CreateToken { controller, .. } => *controller,
         ReplaceableEventKind::Draw { player, .. }
+        | ReplaceableEventKind::Does { player, .. }
         | ReplaceableEventKind::LifeGain { player, .. }
         | ReplaceableEventKind::PutPlayerCounters { player, .. }
         | ReplaceableEventKind::Proliferate { player, .. } => *player,
@@ -5880,6 +6097,7 @@ fn event_player(state: &GameState, event: &ReplaceableEventKind) -> PlayerId {
 fn event_amount(event: &ReplaceableEventKind) -> Option<u32> {
     match event {
         ReplaceableEventKind::Draw { count, .. }
+        | ReplaceableEventKind::Does { count, .. }
         | ReplaceableEventKind::PutCounters { count, .. }
         | ReplaceableEventKind::PutPlayerCounters { count, .. }
         | ReplaceableEventKind::CreateToken { count, .. }
@@ -6258,7 +6476,7 @@ mod tests {
     use crate::config::{GameConfig, RngMode};
     use crate::zones::{MoveRawOptions, move_object, move_object_raw};
     use magic_ir::{
-        Amount, CardDatabase, CardDef, CardDefId, CardLayout, Characteristics, DrawScaleSpec,
+        Amount, CardDatabase, CardDef, CardDefId, CardLayout, Characteristics, CountScaleSpec,
         EventDetail, EventFilter, EventKind, EventPattern, IR_V2_VERSION, InternTables, IrV2Bundle,
         Layer, LayerMod, LifeGainScaleSpec, ManaCost, ObjectFilter, PlayerFilter, PlayerRelation,
         PrintedPt, RelativeControl, ReplacementAbility, StaticAbility, StaticDef, SupertypeMask,
@@ -6418,6 +6636,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let doubler = make_card(
@@ -6439,6 +6658,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -6507,6 +6727,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         let adder = make_card(
@@ -6528,6 +6749,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -6594,8 +6816,8 @@ mod tests {
                     event: EventKind::DrawCard,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: None,
                         delta: Some(1),
                     },
@@ -6605,6 +6827,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         // Card 2: Doubler enchantment (Tier 5).
@@ -6616,8 +6839,8 @@ mod tests {
                     event: EventKind::DrawCard,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: Some(2),
                         delta: None,
                     },
@@ -6627,6 +6850,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         // Card 3: Opponent steal ETB (Tier 2).
@@ -6646,6 +6870,7 @@ mod tests {
                     relation: PlayerRelation::Opponent,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         // Card 4: Clone (Tier 3 even though self_replacement=true!).
@@ -6672,6 +6897,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // Card 5: All creatures enter tapped (Tier 5).
@@ -6689,6 +6915,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -6827,6 +7054,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // Card 3: Grumgully-style static: non-Human creatures you control enter with a +1/+1 counter.
@@ -6866,6 +7094,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // Card 4: Human creature + Layer 4 turning all creatures into Goblin (not Human anymore).
@@ -6976,6 +7205,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -7122,6 +7352,7 @@ mod tests {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -7165,6 +7396,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -7311,6 +7543,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -7446,6 +7679,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let attach_exiler = make_card(
@@ -7478,6 +7712,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let cmd_tapper = make_card(
@@ -7510,6 +7745,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -7642,6 +7878,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let choice_with_trailing = make_card(
@@ -7664,6 +7901,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let competing_self_etb = make_card(
@@ -7700,6 +7938,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let granted_rep_ab = rep_ability(ReplacementDef {
@@ -7714,6 +7953,7 @@ mod tests {
             self_replacement: false,
             who: None,
             condition: None,
+            optional: false,
         });
         let rep_granter = make_card(
             "RepGranter",
@@ -7908,6 +8148,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let stealer = make_card(
@@ -7944,6 +8185,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let two_colors_card = make_card(
@@ -7960,6 +8202,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = build_db(vec![
@@ -8140,6 +8383,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let draw_doubler = make_card(
@@ -8150,8 +8394,8 @@ mod tests {
                     event: EventKind::DrawCard,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: Some(2),
                         delta: None,
                     },
@@ -8159,6 +8403,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -8379,6 +8624,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let remover = make_card(
@@ -8396,6 +8642,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db = Arc::new(
@@ -8549,6 +8796,7 @@ mod tests {
             vec![AbilityDef::Static(StaticAbility {
                 static_def: StaticDef {
                     body: StaticBody::StaticDamagePrevention {
+                        instead: None,
                         damage: magic_ir::DamageFilter {
                             to: Some(Affected::SelfObj),
                             ..Default::default()
@@ -8627,6 +8875,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let draw_doubler = make_card(
@@ -8637,8 +8886,8 @@ mod tests {
                     event: EventKind::DrawCard,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: Some(2),
                         delta: None,
                     },
@@ -8646,6 +8895,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let dmg_to_minus = make_card(
@@ -8660,6 +8910,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let dmg_doubler = make_card(
@@ -8683,6 +8934,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let player_counter_doubler = make_card(
@@ -8697,6 +8949,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let look_and_name = make_card(
@@ -8716,6 +8969,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -9033,6 +9287,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let prepared_day_color_ench = make_card(
@@ -9051,6 +9306,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -9078,6 +9334,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let creature_copier_ench = make_card(
@@ -9103,6 +9360,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -9121,6 +9379,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let exile_with_counter_ench = make_card(
@@ -9138,6 +9397,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -9162,6 +9422,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let gy_to_library_shuffle_ench = make_card(
@@ -9179,6 +9440,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -9393,6 +9655,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let stealer_plain = make_card(
@@ -9409,6 +9672,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let grant_discard_ench = make_card(
@@ -9425,6 +9689,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let db_d = Arc::new(
@@ -9550,6 +9815,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let second_clone_card = make_card(
@@ -9575,6 +9841,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let hydra_idx0 = make_card(
@@ -9591,6 +9858,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let tap_idx0 = make_card(
@@ -9607,6 +9875,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let choice_idx0 = make_card(
@@ -9625,6 +9894,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let mutate_top = make_card(
@@ -9641,6 +9911,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let mutate_bottom = make_card(
@@ -9657,6 +9928,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let split_ench_pattern = EventPattern {
@@ -9711,6 +9983,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     })],
                     has_read_ahead: false,
                     prototype_spec: None,
@@ -9744,6 +10017,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     })],
                     has_read_ahead: false,
                     prototype_spec: None,
@@ -10081,6 +10355,7 @@ mod tests {
                                     self_replacement: true,
                                     who: None,
                                     condition: None,
+                                    optional: false,
                                 })),
                             },
                             active_in_zone: None,
@@ -10117,6 +10392,7 @@ mod tests {
                                     self_replacement: false,
                                     who: None,
                                     condition: None,
+                                    optional: false,
                                 })),
                             },
                             active_in_zone: None,
@@ -10151,6 +10427,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -10241,6 +10518,7 @@ mod tests {
                                     self_replacement: true,
                                     who: None,
                                     condition: None,
+                                    optional: false,
                                 })),
                             },
                             active_in_zone: None,
@@ -10279,6 +10557,7 @@ mod tests {
                                     self_replacement: false,
                                     who: None,
                                     condition: None,
+                                    optional: false,
                                 })),
                             },
                             active_in_zone: None,
@@ -10313,6 +10592,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -10440,6 +10720,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         let clone_card = make_card(
@@ -10465,6 +10746,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 
@@ -10645,6 +10927,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         ); // CardDefId(2)
         let emblem_card = make_card(
@@ -10678,6 +10961,7 @@ mod tests {
                                 self_replacement: false,
                                 who: None,
                                 condition: None,
+                                optional: false,
                             })),
                         },
                         active_in_zone: None,
@@ -10701,6 +10985,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         ); // CardDefId(4)
         let exile_granter = make_card(
@@ -10781,6 +11066,7 @@ mod tests {
                                                 self_replacement: false,
                                                 who: None,
                                                 condition: None,
+                                                optional: false,
                                             })),
                                         },
                                         active_in_zone: None,
@@ -10836,6 +11122,7 @@ mod tests {
                         self_replacement: true,
                         who: None,
                         condition: None,
+                        optional: false,
                     })),
                 },
                 duration: magic_ir::Duration::EndOfTurn,
@@ -10874,6 +11161,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     })),
                 },
                 duration: magic_ir::Duration::EndOfTurn,
@@ -11084,6 +11372,7 @@ mod tests {
                                             self_replacement: false,
                                             who: None,
                                             condition: None,
+                                            optional: false,
                                         })),
                                     },
                                     active_in_zone: None,
@@ -11174,6 +11463,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         ); // CardDefId(1)
 
@@ -11788,6 +12078,7 @@ mod tests {
                     self_replacement: true,
                     who: None,
                     condition: None,
+                    optional: false,
                 }),
             ],
         );
@@ -11816,6 +12107,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // 6: Synth Counter Doubler (Enchantment, doubles counters placed on your permanents)
@@ -11884,6 +12176,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // 8: Synth Plain Clone ({3}{U}, 0/0 non-{X} EtbCopy)
@@ -11914,6 +12207,7 @@ mod tests {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
         // 9: Synth BF Exiler (redirects entering Battlefield from Stack to Exile)
@@ -11935,6 +12229,7 @@ mod tests {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             })],
         );
 

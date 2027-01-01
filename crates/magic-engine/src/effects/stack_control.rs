@@ -1125,14 +1125,9 @@ pub(crate) fn exec_extra_turn(
     let players = resolve_target_players(state, step);
     let turns = crate::effects::vm::resolve_step_amount(state, step, 1).max(0) as usize;
     for pid in players {
-        let skipped = state
-            .evaluate_board()
-            .player(pid)
-            .is_some_and(|ep| ep.skip_extra_turns);
-        if !skipped {
-            let queue = &mut rare_turn_state_mut(state).extra_turn_queue;
-            queue.extend(std::iter::repeat_n(pid, turns));
-        }
+        // Whether it's skipped is asked when it would begin.
+        let queue = &mut rare_turn_state_mut(state).extra_turn_queue;
+        queue.extend(std::iter::repeat_n(pid, turns));
     }
     Ok(StepExecOutcome::Done)
 }
@@ -1275,7 +1270,9 @@ pub(crate) fn exec_lose(
             .evaluate_board()
             .player(pid)
             .is_some_and(|ep| ep.cant_lose);
-        if cant_lose {
+        if cant_lose
+            || crate::instead::how_many(state, magic_ir::EventKind::PlayerLostGame, pid, 1)? == 0
+        {
             continue;
         }
         if let Some(p) = state.player_mut(pid)

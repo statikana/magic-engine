@@ -157,7 +157,7 @@ fn radiation() -> Vec<EffectStep> {
 }
 
 /// Done by whoever controls the ability.
-fn step(op: EffectOp) -> EffectStep {
+pub(crate) fn step(op: EffectOp) -> EffectStep {
     EffectStep {
         op,
         subject: Selector::PlayerRef {

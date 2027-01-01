@@ -2822,7 +2822,8 @@ fn extract_matching_subevents(
         EventKind::DrawReplacement
         | EventKind::DamageReplacement
         | EventKind::LifeGainReplacement
-        | EventKind::ProliferateReplacement => {}
+        | EventKind::ProliferateReplacement
+        | EventKind::MillReplacement => {}
     }
     out
 }
@@ -4108,6 +4109,7 @@ fn matches_event_detail(
         }
         EventDetail::Draw {
             except_first_in_draw_step,
+            ..
         } => !(*except_first_in_draw_step && sub.in_own_draw_step_ordinal == Some(1)),
         EventDetail::Transform { to_face_filter } => {
             if let Some(tff) = to_face_filter {
@@ -5352,6 +5354,9 @@ fn triggers_need_player_ordering(triggers: &[PendingTrigger]) -> bool {
 
 /// Does one of the things that nobody can answer, if there is one.
 pub(crate) fn next_at_once(state: &mut GameState) -> Result<bool, EngineError> {
+    if state.resolution_vms().is_empty() && crate::instead::next(state)? {
+        return Ok(true);
+    }
     let all = state.pending_triggers();
     let Some(at) = all.iter().position(|t| t.mode == TriggerMode::AtOnce) else {
         return Ok(false);
@@ -8208,6 +8213,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],

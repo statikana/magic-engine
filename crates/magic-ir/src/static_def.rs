@@ -5,7 +5,7 @@ use crate::card::{AbilityDef, SpellCastRestrictionKind};
 use crate::cost::{CostDef, CostDelta};
 use crate::effect::TokenSpec;
 use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl};
-use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
+use crate::prevent::{AfterPrevented, DamageFilter, DamageInstead, MuchPrevented};
 use crate::trigger::EventPattern;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId,
@@ -801,6 +801,8 @@ pub enum StaticBody {
         phantom_counter_removal: Option<PhantomCounterRemoval>,
         #[serde(default)]
         then: Option<Box<AfterPrevented>>,
+        #[serde(default)]
+        instead: Option<DamageInstead>,
     },
     EntersPrepared,
     CompanionCondition {
@@ -910,10 +912,6 @@ pub enum StaticBody {
     CastFromLibraryWhileSearching,
     SpaceSculptorSectors,
     CommanderPreGameColorChoice,
-    StaticDamageRedirection {
-        include_other_controlled: bool,
-        to_attached: bool,
-    },
     UnpreventableDamage {
         #[serde(default)]
         combat_only: bool,

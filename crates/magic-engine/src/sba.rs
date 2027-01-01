@@ -132,6 +132,11 @@ pub(crate) fn check_sbas_with_cleanup(
 
     // "If damage is prevented this way, you gain that much life": before anybody loses.
     if state.resolution_vms().is_empty() && crate::triggers::next_at_once(state)? {
+        // It may have to ask something first.
+        if let Some(asked) = state.pending_prompt() {
+            let (prompt_id, chooser) = (asked.prompt_id, asked.chooser);
+            return Ok(SbaOutcome::Paused { prompt_id, chooser });
+        }
         return check_sbas_with_cleanup(state, in_cleanup);
     }
 
@@ -330,7 +335,7 @@ fn run_sba_passes(state: &mut GameState, in_cleanup: bool) -> Result<SbaOutcome,
         }
 
         // Step 8: Simultaneous player loss SBAs (CR 704.5a-c, CR 903.10a, CR 104.3c, CR 104.4a).
-        if let Some(game_over) = check_player_loss_sbas(state, &mut any_taken) {
+        if let Some(game_over) = check_player_loss_sbas(state, in_cleanup, &mut any_taken)? {
             return Ok(game_over);
         }
 
@@ -480,9 +485,7 @@ pub fn resume_sba_after_replacement(
                     }));
                     return Ok(SbaOutcome::Paused { prompt_id, chooser });
                 }
-                MoveObjectOutcome::ExecuteInstead { .. }
-                | MoveObjectOutcome::Moved(_)
-                | MoveObjectOutcome::Skipped { .. } => {}
+                MoveObjectOutcome::Moved(_) | MoveObjectOutcome::Skipped { .. } => {}
             }
         }
         end_simultaneous_batch(state);
@@ -828,9 +831,7 @@ fn execute_sba_graveyard_batch(
                     emit_event(state, gone);
                 }
             }
-            MoveObjectOutcome::ExecuteInstead { .. }
-            | MoveObjectOutcome::Moved(_)
-            | MoveObjectOutcome::Skipped { .. } => {}
+            MoveObjectOutcome::Moved(_) | MoveObjectOutcome::Skipped { .. } => {}
         }
     }
 
@@ -1445,7 +1446,11 @@ fn find_legend_rule_violation(state: &GameState) -> Option<(PlayerId, String, Ve
     None
 }
 
-fn check_player_loss_sbas(state: &mut GameState, any_taken: &mut bool) -> Option<SbaOutcome> {
+fn check_player_loss_sbas(
+    state: &mut GameState,
+    in_cleanup: bool,
+    any_taken: &mut bool,
+) -> Result<Option<SbaOutcome>, EngineError> {
     let lethal_cmd = lethal_commander_damage_players(state);
     let mut newly_lost: SmallVec<[PlayerId; 4]> = SmallVec::new();
     {
@@ -1463,14 +1468,35 @@ fn check_player_loss_sbas(state: &mut GameState, any_taken: &mut bool) -> Option
             let lost_poison = p.poison >= 10;
             let lost_empty_lib = p.attempted_empty_library_draw;
             let lost_cmd = lethal_cmd.iter().any(|&(pid, _, _)| pid == p.id);
+            if crate::instead::saved(state, p.id) {
+                continue;
+            }
             if lost_life || lost_poison || lost_empty_lib || lost_cmd {
                 newly_lost.push(p.id);
             }
         }
     }
 
+    let mut lose = SmallVec::<[PlayerId; 4]>::new();
+    for pid in newly_lost {
+        let kind = magic_ir::EventKind::PlayerLostGame;
+        match crate::replace::resolve_does(state, kind, pid, 1, None)? {
+            crate::replace::ReplacementResult::Paused { prompt_id, chooser } => {
+                let resume = ReplacementResumeHook::SbaLoop { in_cleanup };
+                state.set_pending_replacement_resume(Some(resume));
+                return Ok(Some(SbaOutcome::Paused { prompt_id, chooser }));
+            }
+            crate::replace::ReplacementResult::Resolved(out) if out.mods.skipped => {
+                if let Some(p) = state.player_mut(pid) {
+                    p.attempted_empty_library_draw = false;
+                }
+            }
+            crate::replace::ReplacementResult::Resolved(_) => lose.push(pid),
+        }
+    }
+    let newly_lost = lose;
     if newly_lost.is_empty() {
-        return None;
+        return Ok(None);
     }
     *any_taken = true;
 
@@ -1494,7 +1520,7 @@ fn check_player_loss_sbas(state: &mut GameState, any_taken: &mut bool) -> Option
 
     if alive.is_empty() {
         state.set_decision(DecisionState::GameOver { winner: None });
-        return Some(SbaOutcome::GameOver { winner: None });
+        return Ok(Some(SbaOutcome::GameOver { winner: None }));
     }
     if alive.len() == 1 && state.players().len() >= 2 {
         let survivor = alive[0];
@@ -1513,9 +1539,9 @@ fn check_player_loss_sbas(state: &mut GameState, any_taken: &mut bool) -> Option
             state.set_decision(DecisionState::GameOver {
                 winner: Some(survivor),
             });
-            return Some(SbaOutcome::GameOver {
+            return Ok(Some(SbaOutcome::GameOver {
                 winner: Some(survivor),
-            });
+            }));
         }
     }
 
@@ -1534,7 +1560,7 @@ fn check_player_loss_sbas(state: &mut GameState, any_taken: &mut bool) -> Option
         }
     }
 
-    None
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -338,6 +338,7 @@ fn synth_cr704_5j_legend_rule_prompt_not_destroy_not_sacrifice() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let db = b.build_db();

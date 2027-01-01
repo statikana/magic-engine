@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::effect::EffectStep;
+use crate::effect::{EffectStep, Selector};
 use crate::filter::PlayerRelation;
 use crate::filter::TargetSpec;
 use crate::static_def::Affected;
@@ -29,6 +29,39 @@ pub struct DamageFilter {
     /// "3 or less damage".
     #[serde(default)]
     pub at_most: Option<u16>,
+    /// "4 or more damage".
+    #[serde(default)]
+    pub at_least: Option<u16>,
+}
+
+/// What becomes of the damage if it isn't prevented but replaced by something (CR 614.1a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum DamageInstead {
+    /// It's dealt to this one (CR 614.9).
+    To {
+        who: Selector,
+    },
+    /// It's dealt to the player whose this is: what deals it, or what it would have been dealt to.
+    ToWhose {
+        source: bool,
+        owner: bool,
+    },
+    Times {
+        n: u16,
+    },
+    /// Less, if that's below 0.
+    Plus {
+        amount: Box<Amount>,
+    },
+    Half {
+        rounded_up: bool,
+    },
+    Exactly {
+        n: u16,
+    },
+    /// Nothing: only what follows happens.
+    Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

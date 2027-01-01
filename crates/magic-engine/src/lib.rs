@@ -32,6 +32,7 @@ mod giver;
 pub mod happened;
 pub mod id;
 mod inherent;
+pub mod instead;
 pub mod keywords;
 pub mod layers;
 pub mod legality;

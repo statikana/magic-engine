@@ -2185,7 +2185,7 @@ fn t1_stat_07_replacement_damage_doubler() {
     let (def, _) = compile_supported(&card);
     assert!(def.faces[0].abilities.iter().any(|ab| matches!(
         ab,
-        AbilityDef::Replacement(r) if matches!(r.replacement.with, ReplacementWith::DamageScale { .. })
+        AbilityDef::Static(s) if matches!(s.static_def.body, magic_ir::StaticBody::StaticDamagePrevention { .. })
     )));
 }
 

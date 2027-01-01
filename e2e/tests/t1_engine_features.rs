@@ -20,9 +20,9 @@ use magic_engine::{
 };
 use magic_ir::{
     Affected, Amount, CardDefId, CardLayout, CardTypeMask, ColorMask, CompareOp, Condition,
-    CostDef, CostDelta, CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec,
-    DamageScaleSpec, DrawScaleSpec, Duration, EffectOp, EffectStep, EtbChoiceSpec, EventDetail,
-    EventFilter, EventKind, EventPattern, FilterFlags, GamePhase, Layer, LayerMod,
+    CostDef, CostDelta, CostDeltaMode, CountScaleSpec, DamageModMode, DamageModTarget,
+    DamagePreventionSpec, DamageScaleSpec, Duration, EffectOp, EffectStep, EtbChoiceSpec,
+    EventDetail, EventFilter, EventKind, EventPattern, FilterFlags, GamePhase, Layer, LayerMod,
     LifeGainScaleSpec, ManaColor, ManaSpendingRestriction, ModalDef, ModalMode, ObjectFilter,
     ObjectPredicate, OptionalMode, OptionalSpec, PlainManaFilter, PlayerFilter, PlayerRef,
     PlayerRelation, Ref, RelativeControl, ReplacementDef, ReplacementWith, SearchDestination,
@@ -2989,6 +2989,7 @@ fn t1_f09_01_zone_change_replacement_tapped_and_exile_instead_of_gy() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let bear = b.add_synth_vanilla_creature("synth_bear_21", "Synth Bear", "{W}", 2, 2);
@@ -3050,6 +3051,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let all_tapped = b.add_card("synth_alltapped_22", "Synth Orb", |c| {
@@ -3086,6 +3088,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let clone = b.add_card("synth_clone_22", "Synth Clone", |c| {
@@ -3128,6 +3131,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let double_draw = b.add_card("synth_dbldraw_22", "Synth ThoughtRef", |c| {
@@ -3138,8 +3142,8 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     event: EventKind::DrawReplacement,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: Some(2),
                         delta: None,
                     },
@@ -3149,6 +3153,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     relation: PlayerRelation::Opponent,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let self_draw = b.add_card("synth_sdraw_22", "Synth SelfDraw", |c| {
@@ -3172,8 +3177,8 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     event: EventKind::DrawReplacement,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: None,
                         delta: Some(2),
                     },
@@ -3183,6 +3188,7 @@ fn t1_f09_02_cr616_1_tier_priority_ordering() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let _ = u_land;
@@ -3418,6 +3424,7 @@ fn t1_f09_03_cr614_5_applied_once_dedup() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let salve = b.add_card("synth_salve_23", "Synth Salve", |c| {
@@ -3552,6 +3559,7 @@ fn t1_f09_04_same_tier_tie_prompts_choose_replacement() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let dbl = b.add_card("synth_dbl_24", "Synth Doubler", |c| {
@@ -3575,6 +3583,7 @@ fn t1_f09_04_same_tier_tie_prompts_choose_replacement() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let shock = b.add_synth_burn_instant("synth_shock_24", "Synth Shock", "{R}", 2);
@@ -5790,6 +5799,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let reorder = b.add_card("synth_reord_39", "Synth PonderTop", |c| {
@@ -5827,6 +5837,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let dbl_dmg = b.add_card("synth_dbl_39", "Synth Doubler", |c| {
@@ -5850,6 +5861,7 @@ fn t1_f12_04_all_6_choice_request_shapes() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let shock2 = b.add_synth_burn_instant("synth_shk_39", "Synth Shock", "{0}", 2);

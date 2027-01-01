@@ -6098,8 +6098,7 @@ pub fn execute_non_mana_cost_step(
                             },
                         );
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             Ok(CostStepOutcome::Paid)
@@ -6234,8 +6233,7 @@ pub fn execute_non_mana_cost_step(
                             },
                         );
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             Ok(CostStepOutcome::Paid)
@@ -6282,8 +6280,7 @@ pub fn execute_non_mana_cost_step(
                             },
                         );
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             Ok(CostStepOutcome::Paid)
@@ -6732,8 +6729,7 @@ pub fn execute_non_mana_cost_step(
                             state.mark_dirty(DirtyMask::EXILE);
                         }
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             if *collect_evidence {
@@ -7499,8 +7495,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                             },
                         );
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             Ok(CostStepOutcome::Paid)
@@ -7552,8 +7547,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                             },
                         );
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             Ok(CostStepOutcome::Paid)
@@ -7610,8 +7604,7 @@ pub(crate) fn resume_paused_non_mana_cost_zone_step(
                             state.mark_dirty(DirtyMask::EXILE);
                         }
                     }
-                    MoveObjectOutcome::Skipped { .. }
-                    | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                    MoveObjectOutcome::Skipped { .. } => {}
                 }
             }
             if collect_evidence {
@@ -9154,6 +9147,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 }));

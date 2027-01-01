@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 use crate::card::ModalDef;
 use crate::cost::{CostDef, ManaSpendingRestriction};
 use crate::filter::{ObjectFilter, PlayerFilter, TargetSpec};
-use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
+use crate::prevent::{AfterPrevented, DamageFilter, DamageInstead, MuchPrevented};
 use crate::trigger::TriggerDef;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, CounterTarget, Duration, KeywordId, ManaColor, ManaCost,
@@ -251,13 +251,6 @@ pub struct CopyModificationSpec {
     pub conditional_type_counters: Vec<ConditionalTypeCounter>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventRedirectTo {
-    SourceController,
-    ChosenPermanent,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DamagePreventionSpec {
@@ -283,7 +276,7 @@ pub struct DamagePreventionSpec {
     #[serde(default)]
     pub duration: Option<Duration>,
     #[serde(default)]
-    pub redirect_to: Option<PreventRedirectTo>,
+    pub instead: Option<DamageInstead>,
     #[serde(default)]
     pub then: Option<Box<AfterPrevented>>,
 }
@@ -1578,6 +1571,9 @@ pub enum EffectOp {
         #[serde(default)]
         select: SelectionMod,
     },
+    /// These very ones, if they're still in hand: "draw a card and reveal it. If it isn't a land card,
+    /// discard it".
+    DiscardThese,
     DiscardHand {
         #[serde(default)]
         draw_that_many: bool,
@@ -1687,6 +1683,15 @@ pub enum EffectOp {
     },
     PreventDamage {
         spec: Box<DamagePreventionSpec>,
+    },
+    /// "If a creature would die this turn, exile it instead": that's so from now on, for a while, or
+    /// only the next time it happens.
+    ReplaceForNow {
+        replacement: Box<crate::replace::ReplacementDef>,
+        #[serde(default)]
+        duration: Option<Duration>,
+        #[serde(default)]
+        once: bool,
     },
     ExileInsteadOfDying {
         #[serde(default)]

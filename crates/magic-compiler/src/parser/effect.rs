@@ -26,6 +26,7 @@ mod tied;
 mod token_on;
 mod until;
 mod villainous;
+pub(in crate::parser) mod would;
 
 use std::collections::HashMap;
 
@@ -41,12 +42,11 @@ use magic_ir::{
     ManaSpendingRestriction, ModalDef, ModalMode, MoveCounterSpec, ObjectFilter, ObjectPredicate,
     OpponentChoosesModal, OptionalMode, OptionalSpec, PerOpponentAttackMode, PlayFromExileDuration,
     PlayFromExileSpec, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation, PlayerRuleKind,
-    PreventRedirectTo, ProtectionColor, PunisherPlayersKind, PunisherSpec, RedirectMode,
-    RedirectTargetsSpec, Ref, ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl,
-    RoundMode, SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho,
-    StatKind, StepGate, SubtypeId, SupertypeMask, TargetKind, TargetSpec,
-    TimedCombatRestrictionKind, TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject,
-    VoteBetween, VoteSpec, Zone, ZoneMask,
+    ProtectionColor, PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
+    ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoundMode, SearchDestination,
+    SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate, SubtypeId,
+    SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind, TimedCombatRestrictionSpec,
+    TokenSpec, TriggerDef, TriggerSubject, VoteBetween, VoteSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -604,6 +604,7 @@ impl<'a> ParserState<'a> {
     fn push_step(&mut self, mut step: EffectStep, sets_it: bool) {
         self.look_again(&mut step);
         self.each_its_own(&mut step);
+        once_each(&mut step);
         if matches!(
             step.op,
             EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
@@ -7825,10 +7826,20 @@ fn parse_discard_clause(
         state.push_step(st, true);
         return true;
     }
+    // "Draw a card and reveal it. If it isn't a land card, discard it".
+    if unless_opt.is_none()
+        && ["it", "that card"].iter().any(|w| eq_ci(rest_body, w))
+        && let Some(ParsedObj::Binding(name)) =
+            parse_object_selector(rest_body, ZoneMask::HAND, ctx, state)
+    {
+        let it = ParsedObj::Binding(name).into_selector();
+        state.push_step(make_step(EffectOp::DiscardThese, it, span), true);
+        return true;
+    }
     let amt_raw = strip_suffix_word_ci(rest_body, "cards")
         .or_else(|| strip_suffix_word_ci(rest_body, "card"))
         .unwrap_or(rest_body);
-    let amt_raw = if eq_ci(amt_raw, "a") || eq_ci(amt_raw, "an") || eq_ci(amt_raw, "it") {
+    let amt_raw = if eq_ci(amt_raw, "a") || eq_ci(amt_raw, "an") {
         "1"
     } else {
         amt_raw
@@ -10579,10 +10590,11 @@ fn parse_put_clause(
 
     if let Some((dest_s, copy_src)) = strip_prefix_word_ci(rest, "~'s counters on")
         .or_else(|| strip_prefix_word_ci(rest, "all counters from ~ on"))
-        .or_else(|| strip_prefix_word_ci(rest, "its counters on"))
         .map(|d| (d, Selector::SelfObj))
         .or_else(|| {
-            strip_prefix_word_ci(rest, "those counters on").map(|d| {
+            let whose = strip_prefix_word_ci(rest, "those counters on")
+                .or_else(|| strip_prefix_word_ci(rest, "its counters on"));
+            whose.map(|d| {
                 let src = if state.in_trigger_context() {
                     Selector::EventObject
                 } else {
@@ -12756,7 +12768,9 @@ fn parse_look_clause(
         let amt_s = rest[..pos].trim();
         let after = rest[pos + " cards of your library".len()..].trim();
         if let Some(amt) = parse_amount_str(amt_s, ctx, state)
-            && after.contains("any order")
+            && let what = after.trim_start_matches(',').trim()
+            && let what = strip_prefix_word_ci(what, "then").unwrap_or(what)
+            && starts_with_word_ci(what, "put them back in any order")
         {
             let mut st = make_step(
                 EffectOp::LookAndReorder {
@@ -15209,24 +15223,6 @@ fn parse_object_predicate_tail(
         }
         let gain_dur = dur_opt.or(Some(Duration::Permanent));
         if let Some(q) = strip_outer_quotes(after_gains) {
-            let q_low = q.to_ascii_lowercase();
-            if dur_opt.is_none()
-                && q_low.contains(
-                    "would leave the battlefield, exile it instead of putting it anywhere else",
-                )
-            {
-                state.push_step(
-                    make_step(
-                        EffectOp::ExileInsteadOfDying {
-                            duration: Some(Duration::Permanent),
-                        },
-                        subj,
-                        span,
-                    ),
-                    true,
-                );
-                return true;
-            }
             state.compile_quoted(q, "Creature", ctx);
             state.push_step(
                 make_step(
@@ -20274,7 +20270,10 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         DigRestTo::Exile
     } else if rest_check.contains("top of") && !rest_part.is_empty() {
         DigRestTo::LibraryTop
-    } else if rest_part.is_empty() && keep_to == DigKeepTo::Graveyard {
+    } else if rest_part.is_empty()
+        && (keep_to == DigKeepTo::Graveyard
+            || (keep_to == DigKeepTo::Exile && !rest_low.contains("bottom")))
+    {
         // "Look at the top two cards of your library. Put one of them into your graveyard."
         DigRestTo::LibraryTop
     } else {
@@ -22323,6 +22322,28 @@ fn parse_wave10_11_sentence(
             return true;
         }
         let such = all_such(rest_dig.trim_start_matches(',').trim(), ctx, state);
+        // What follows a comma is only guessed at below: not when it isn't about some of them, and "then
+        // put one into your hand" has been made two sentences already.
+        if such.is_none() && rest_dig.starts_with(',') {
+            let what = rest_dig.trim_start_matches(',').trim();
+            let then = strip_prefix_word_ci(what, "then");
+            let what = then.unwrap_or(what);
+            let does = [
+                "put", "you may", "reveal", "exile", "choose", "cloak", "manifest",
+            ];
+            let does = does.iter().find_map(|w| strip_prefix_word_ci(what, w));
+            let one = does.is_some_and(|d| starts_with_word_ci(d, "one"));
+            let some = does.is_some_and(|d| {
+                let n = d.split(' ').next().unwrap_or("");
+                let words = [
+                    "a", "an", "up", "any", "all", "the", "that", "one", "put", "each", "X",
+                ];
+                words.iter().any(|w| eq_ci(n, w)) || parse_small_number(n).is_some()
+            });
+            if !some || (one && then.is_some()) {
+                return false;
+            }
+        }
         let mut spec = such.unwrap_or_else(|| build_dig_spec(rest_dig, ctx, state));
         if is_reveal_top {
             spec.reveal_all = true;
@@ -22377,66 +22398,6 @@ fn parse_wave10_11_sentence(
                         ..Default::default()
                     }),
                 },
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
-    // Reflect Damage: "The next time a source of your choice would deal damage this turn, that damage is dealt to that source's controller instead"
-    if starts_with_word_ci(
-        t,
-        "the next time a source of your choice would deal damage this turn",
-    ) && find_word_ci(t, "is dealt to that source's controller instead").is_some()
-    {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        chosen: true,
-                        once: true,
-                        redirect_to: Some(PreventRedirectTo::SourceController),
-                        ..Default::default()
-                    }),
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
-    // Mirror Strike: "All combat damage that would be dealt to you this turn by <obj> is dealt to its controller instead"
-    if let Some(after_by) = strip_prefix_word_ci(
-        t,
-        "all combat damage that would be dealt to you this turn by",
-    )
-    .or_else(|| {
-        strip_prefix_word_ci(
-            t,
-            "all combat damage that would be dealt this turn to you by",
-        )
-    }) && let Some(src_raw) =
-        strip_suffix_word_ci(after_by, "is dealt to its controller instead")
-        && let Some(src_obj) = parse_object_selector(src_raw, ZoneMask::BATTLEFIELD, ctx, state)
-    {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        damage: magic_ir::DamageFilter {
-                            combat: Some(true),
-                            to_player: Some(PlayerRelation::You),
-                            ..Default::default()
-                        },
-                        by_one: Some(Box::new(src_obj.into_selector())),
-                        redirect_to: Some(PreventRedirectTo::SourceController),
-                        ..Default::default()
-                    }),
-                },
-                Selector::None,
                 span,
             ),
             false,
@@ -24250,7 +24211,10 @@ fn parse_extra_precon_ops(
         return done;
     }
 
-    if prevented::prevents(t, span, ctx, state) || prevented::price_to_fight(t, span, ctx, state) {
+    if prevented::prevents(t, span, ctx, state)
+        || prevented::price_to_fight(t, span, ctx, state)
+        || would::from_now_on(t, span, ctx, state)
+    {
         return true;
     }
 
@@ -25428,6 +25392,25 @@ fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
     steps.into_iter().map(share).collect()
 }
 
+/// "Each player sacrifices a permanent unless they pay {1}": whoever doesn't pay sacrifices one, and not
+/// one for each player.
+fn once_each(step: &mut EffectStep) {
+    let EffectOp::PunisherChoice { spec } = &mut step.op else {
+        return;
+    };
+    let all = match spec.players {
+        Some(PunisherPlayersKind::EachPlayer) => LoopPlayersKind::EachPlayer,
+        Some(PunisherPlayersKind::EachOpponent) => LoopPlayersKind::EachOpponent,
+        _ => return,
+    };
+    let steps = std::mem::take(&mut spec.default_steps);
+    let theirs = steps.into_iter().flat_map(|step| match step.op {
+        EffectOp::ForEachPlayerLoop { players, steps, .. } if players == all => steps,
+        _ => vec![step],
+    });
+    spec.default_steps = theirs.collect();
+}
+
 fn parse_clauses_into(
     text: &str,
     base_offset: u32,
@@ -25774,6 +25757,10 @@ fn parse_sentences_into(
             continue;
         }
         let last_sentence = std::mem::replace(&mut steps_before, state.steps.len());
+        if would::and_later(s_text, sent.span, ctx, state) {
+            sent_idx += 1;
+            continue;
+        }
         // "... unless you pay {3} and repeat this process": only when that's paid.
         let paid_again = find_word_ci(s_text, "unless")
             .is_some_and(|at| find_word_ci(&s_text[at..], "and repeat this process").is_some());

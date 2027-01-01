@@ -623,6 +623,7 @@ fn t2_f09_01_replacement_condition_false_leaves_event_unmodified() {
                         ..Default::default()
                     }),
                 })),
+                optional: false,
             });
     });
     let shock = b.add_synth_burn_instant("synth_shock_t2_91", "Synth Shock", "{0}", 2);
@@ -699,6 +700,7 @@ fn t2_f09_02_zero_damage_does_not_trigger_add_or_consume_shield_cr614_7a() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let zero_burn = b.add_synth_burn_instant("synth_zburn_t2_92", "Synth ZeroPing", "{0}", 0);
@@ -788,6 +790,7 @@ fn t2_f09_03_choose_replacement_out_of_range_index_rejected() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let a2 = b.add_card("synth_a2_t2_93", "Synth Doubler", |c| {
@@ -811,6 +814,7 @@ fn t2_f09_03_choose_replacement_out_of_range_index_rejected() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let ping = b.add_synth_burn_instant("synth_ping_t2_93", "Synth Ping", "{0}", 2);
@@ -1071,6 +1075,7 @@ fn t2_f09_05_skip_draw_replacements_terminate_cleanly_without_prompt() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let draw1 = b.add_synth_draw_sorcery("synth_draw_t2_95", "Synth Draw", "{0}", 1);

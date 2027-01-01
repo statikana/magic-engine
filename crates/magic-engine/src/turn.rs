@@ -842,7 +842,7 @@ pub fn resume_turn_prompt(
                         },
                     );
                 }
-                MoveObjectOutcome::Skipped { .. } | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                MoveObjectOutcome::Skipped { .. } => {}
             }
             continue_cleanup_discard_or_finish(state, actor, next_rem)
         }
@@ -1557,6 +1557,12 @@ fn continue_draw_step_loop(
         .evaluate_board()
         .player(active)
         .is_some_and(|pe| pe.cant_draw_cards);
+    let (whole, each) = crate::replace::how_draws_go(state);
+    if !cant_draw && (whole || each) {
+        // It's one of those draws that can turn into anything, so it's done as an effect would.
+        crate::instead::draw_the_rest(state, active, remaining_draws);
+        return grant_priority_with_sba_and_triggers(state);
+    }
     if !cant_draw {
         match resolve_draw(state, active, 1, None)? {
             ReplacementResult::Paused { prompt_id, chooser } => {
@@ -1577,6 +1583,13 @@ fn continue_draw_step_loop(
     grant_priority_with_sba_and_triggers(state)
 }
 
+/// Which card this is that they draw in their own draw step, if it's that.
+pub(crate) fn own_draw_step(state: &GameState, drawer: PlayerId) -> Option<u16> {
+    let there = state.phase() == GamePhase::Draw && state.active_player() == drawer;
+    let before = state.player(drawer).filter(|_| there);
+    before.map(|p| p.draw_step_draws_this_turn.saturating_add(1))
+}
+
 fn apply_draw_replacement_outcome(
     state: &mut GameState,
     default_player: PlayerId,
@@ -1592,13 +1605,7 @@ fn apply_draw_replacement_outcome(
     };
     for _ in 0..count {
         if let Some(drawn_id) = draw_one_raw(state, drawer)? {
-            let in_own = if state.phase() == GamePhase::Draw && state.active_player() == drawer {
-                state
-                    .player(drawer)
-                    .map(|p| p.draw_step_draws_this_turn.saturating_add(1))
-            } else {
-                None
-            };
+            let in_own = own_draw_step(state, drawer);
             emit_event(
                 state,
                 AtomicEventKind::DrawCard {
@@ -2759,6 +2766,7 @@ mod tests {
                                 relation: magic_ir::PlayerRelation::You,
                             }),
                             detail: Some(magic_ir::EventDetail::Draw {
+                                at_least: None,
                                 except_first_in_draw_step: true,
                             }),
                             ..Default::default()

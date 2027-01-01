@@ -4000,6 +4000,7 @@ fn build_vanishing_abilities(
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             },
             span,
         }));
@@ -4143,6 +4144,7 @@ fn build_fading_abilities(n: i32, span: Span, interner: &mut Interner) -> Vec<Ab
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             },
             span,
         }));

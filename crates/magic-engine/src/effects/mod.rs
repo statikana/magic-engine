@@ -421,7 +421,14 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
 
         let pc = state.resolution_frames().last().map_or(0, |f| f.pc);
         if pc >= frame_len {
+            let in_between = state
+                .resolution_vms()
+                .last()
+                .is_some_and(|vm| vm.in_between);
             pop_active_frame(state);
+            if in_between {
+                continue;
+            }
             return Ok(FrameOutcome::Completed);
         }
 
@@ -464,6 +471,7 @@ fn do_and_go_on(
             advance_active_pc(state);
         }
     }
+    crate::instead::go_first(state);
     Ok(None)
 }
 
@@ -549,6 +557,14 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         }
         EffectOp::LoseLife => damage_life::exec_lose_life(state, step),
         EffectOp::PreventDamage { spec } => damage_life::exec_prevent_damage(state, step, spec),
+        EffectOp::ReplaceForNow {
+            replacement,
+            duration,
+            once,
+        } => {
+            crate::instead::from_now_on(state, replacement, *duration, *once);
+            Ok(StepExecOutcome::Done)
+        }
         EffectOp::Regenerate => damage_life::exec_regenerate(state, step),
         EffectOp::CantRegenerate => damage_life::exec_cant_regenerate(state, step),
         EffectOp::CopyCards { select } => copied_cards::exec(state, step, select),
@@ -576,6 +592,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Move { select, .. } => zones_tokens::exec_move(state, step, select),
         EffectOp::Sacrifice { select } => zones_tokens::exec_sacrifice(state, step, select),
         EffectOp::Discard { select } => zones_tokens::exec_discard(state, step, select),
+        EffectOp::DiscardThese => zones_tokens::discard_these(state, step),
         EffectOp::DiscardHand {
             draw_that_many,
             draw_after,
@@ -1969,6 +1986,7 @@ mod tests {
                             self_replacement: true,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -2037,6 +2055,7 @@ mod tests {
                             self_replacement: false,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -3160,6 +3179,7 @@ mod tests {
                             self_replacement: true,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -3370,6 +3390,7 @@ mod tests {
                             self_replacement: true,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -4219,6 +4240,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 },
@@ -4684,7 +4706,8 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(untapped_ev_count, 2);
+        // CR 614.6: what's replaced never happens.
+        assert_eq!(untapped_ev_count, 0);
         assert!(
             state
                 .object(c1)
@@ -7212,6 +7235,7 @@ mod tests {
                             self_replacement: false,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -7651,6 +7675,7 @@ mod tests {
                             self_replacement: false,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     },
@@ -8711,6 +8736,7 @@ mod tests {
                                 self_replacement: true,
                                 who: None,
                                 condition: None,
+                                optional: false,
                             },
                             span: Default::default(),
                         },

@@ -811,6 +811,7 @@ impl EventFilterBuilder {
                 if self.except_first_in_draw_step {
                     Some(EventDetail::Draw {
                         except_first_in_draw_step: self.except_first_in_draw_step,
+                        at_least: None,
                     })
                 } else {
                     None
@@ -11875,6 +11876,7 @@ pub fn runtime_trigger_problem(def: &TriggerDef) -> Option<&'static str> {
             | EventKind::DamageReplacement
             | EventKind::LifeGainReplacement
             | EventKind::ProliferateReplacement
+            | EventKind::MillReplacement
     ) {
         return Some("event is not emitted");
     }

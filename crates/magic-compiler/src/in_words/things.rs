@@ -791,6 +791,7 @@ impl Words<'_> {
             PlayerRelation::EachPlayer => "each player",
             PlayerRelation::Any => "a player",
             PlayerRelation::Target => "target player",
+            PlayerRelation::Chosen => "the chosen player",
         }
         .into()
     }

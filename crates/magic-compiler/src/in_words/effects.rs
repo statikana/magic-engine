@@ -1,14 +1,14 @@
 //! What a step does.
 
 use magic_ir::{
-    Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamagePreventionSpec,
-    DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo, DigRestTo, DigSpec,
-    DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
-    ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
-    ManaProduction, ManaSpendingRestriction, OptionalMode, PileSide, PlainManaFilter,
-    PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind, ProtectionColor,
-    PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate,
-    TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
+    Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamageInstead,
+    DamagePreventionSpec, DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo,
+    DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep,
+    ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind,
+    ManaChoiceKind, ManaColor, ManaProduction, ManaSpendingRestriction, OptionalMode, PileSide,
+    PlainManaFilter, PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind,
+    ProtectionColor, PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector,
+    StepGate, TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
 };
 
 use super::costs::mana;
@@ -270,6 +270,9 @@ impl Words<'_> {
             } => {
                 let up_to = mark(*up_to, "up to ");
                 let reveal = mark(*reveal_drawn, " and reveal it");
+                if *reveal_drawn {
+                    *it = "the drawn card".into();
+                }
                 does(who, &format!("draw {up_to}{}{reveal}", cards()))
             }
             EffectOp::Scry => does(who, &format!("scry {}", self.n(n))),
@@ -620,6 +623,7 @@ impl Words<'_> {
                 does(who, &format!("discard {up_to}{what}{random}"))
                     + &rest(select, "filter up_to at_random")
             }
+            EffectOp::DiscardThese => format!("discard {it}"),
             EffectOp::DiscardHand {
                 draw_that_many,
                 draw_after,
@@ -863,6 +867,18 @@ impl Words<'_> {
                 said + &extra("select look_only")
             }
             EffectOp::PreventDamage { spec } => self.prevents(spec, n, it),
+            EffectOp::ReplaceForNow {
+                replacement,
+                duration,
+                once,
+            } => {
+                let long = match (once, until(duration.as_ref().copied())) {
+                    (true, _) => " the next time this turn",
+                    (false, "") => " this turn",
+                    (false, long) => long,
+                };
+                format!("⟨{}⟩ {}", long.trim(), self.replacement(replacement))
+            }
             EffectOp::ExileInsteadOfDying { duration } => {
                 let when = duration.filter(|d| *d != Duration::EndOfTurn);
                 let when = if when.is_none() {
@@ -2243,8 +2259,36 @@ impl Words<'_> {
         if p.once {
             out += ", the next time only";
         }
-        let said = "damage much next once by_one chosen chosen_color duration then";
+        out = self.done_with(out, p.instead.as_ref());
+        let said = "damage much next once by_one chosen chosen_color duration then instead";
         out + &rest(p, said) + &self.after_prevented(p.then.as_deref())
+    }
+
+    /// "Prevent …" if it's prevented, and otherwise what becomes of it.
+    pub(super) fn done_with(&self, out: String, instead: Option<&DamageInstead>) -> String {
+        let Some(instead) = instead else {
+            return out;
+        };
+        let which = out.strip_prefix("prevent ").unwrap_or(&out);
+        let how = match instead {
+            DamageInstead::To { who } => format!("is dealt to {}", self.selector(who)),
+            DamageInstead::ToWhose { source, owner } => format!(
+                "is dealt to the {} of {}",
+                if *owner { "owner" } else { "controller" },
+                if *source {
+                    "its source"
+                } else {
+                    "what it's for"
+                },
+            ),
+            DamageInstead::Times { n } => format!("is {n} times as much"),
+            DamageInstead::Plus { amount } => format!("is that much plus {}", self.amount(amount)),
+            DamageInstead::Half { rounded_up: true } => "is half as much, rounded up".into(),
+            DamageInstead::Half { rounded_up: false } => "is half as much, rounded down".into(),
+            DamageInstead::Exactly { n } => format!("is {n} damage"),
+            DamageInstead::Nothing => "is replaced".into(),
+        };
+        format!("{which} {how} instead")
     }
 
     fn doubles(&self, d: &DoubleOrTripleSpec, it: &str) -> String {

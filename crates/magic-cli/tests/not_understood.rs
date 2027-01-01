@@ -81,11 +81,11 @@ fn what_cant_be_done_yet_is_said() {
     assert!(automatic(creature("Protection from Demons and from white")));
 }
 
-/// "Your graveyard" isn't read, and then whatever went anywhere was exiled.
+/// "Enchanted player's graveyard" isn't read, and then whatever went anywhere was exiled.
 #[test]
 fn half_a_rule_isnt_followed() {
-    let odd =
-        "If a card or token would be put into your graveyard from anywhere, exile it instead.";
+    let odd = "If a card would be put into enchanted player's graveyard from anywhere, exile it \
+               instead.";
     let bundle = magic_compiler::compile_bundle(&[artifact(odd)], vec![]).unwrap();
     let all = &bundle.cards[0].faces[0].abilities;
     assert!(matches!(all[..], [magic_ir::AbilityDef::Unsupported(_)]));

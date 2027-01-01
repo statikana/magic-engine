@@ -1353,7 +1353,8 @@ impl MatchSession {
                         !matches!(step, EtbInteractiveStep::RevealFromHandOrEnterTapped { .. });
                     (PromptPurposeView::ChooseReplacement, public)
                 }
-                PendingReplacementPrompt::AbundanceChoice { .. } => {
+                PendingReplacementPrompt::AbundanceChoice { .. }
+                | PendingReplacementPrompt::Whether { .. } => {
                     (PromptPurposeView::ChooseReplacement, false)
                 }
             };

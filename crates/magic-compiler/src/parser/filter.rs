@@ -925,6 +925,23 @@ fn ends_with_a_type(noun: &[Token<'_>]) -> bool {
     !next.is_some_and(|t| t.raw.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
+/// "Artifact card": only the type, and then a word for anything.
+fn a_type_of_thing(noun: &[Token<'_>]) -> bool {
+    let things = [
+        "card",
+        "cards",
+        "spell",
+        "spells",
+        "permanent",
+        "permanents",
+    ];
+    let [what, thing, ..] = noun else {
+        return false;
+    };
+    let is_type = !is_known_card_type_word(&what.raw.to_lowercase()).is_empty();
+    is_type && things.iter().any(|w| thing.eq_ci(w))
+}
+
 fn try_parse_top_level_disjunction(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
@@ -1165,12 +1182,23 @@ fn try_parse_top_level_disjunction(
         || !last_branch.types_all.is_empty()
         || !last_branch.subtypes_any.is_empty()
         || !last_branch.subtypes_all.is_empty();
-    if last_has_head_noun && branch_has_noun.iter().any(|&b| !b) {
+    // "Red or artifact card": a red one doesn't have to be an artifact.
+    let just_a_type = a_type_of_thing(tail_tokens);
+    if last_has_head_noun && !just_a_type && branch_has_noun.iter().any(|&b| !b) {
         let only_the_type = ends_with_a_type(&tail_tokens[..last_used]);
         for (bf, has_noun) in parsed_branches.iter_mut().zip(&branch_has_noun) {
             if !*has_noun {
-                bf.types_any |= last_branch.types_any;
-                bf.types_all |= last_branch.types_all;
+                // "Black or artifact creature": a black one is a creature, and no artifact.
+                let types = tail_tokens[..last_used].iter().rev();
+                let mut types = types.map(|t| is_known_card_type_word(&t.raw.to_lowercase()));
+                let last_type = types.find(|t| !t.is_empty());
+                let several = last_branch.types_all.bits().count_ones() > 1;
+                if let Some(t) = last_type.filter(|_| several) {
+                    bf.types_any |= t;
+                } else {
+                    bf.types_any |= last_branch.types_any;
+                    bf.types_all |= last_branch.types_all;
+                }
                 if only_the_type {
                     continue;
                 }
@@ -1190,6 +1218,24 @@ fn try_parse_top_level_disjunction(
 
     // Shared trailing qualifiers from last_branch (e.g., "a creature, Spacecraft, or Planet you control",
     // "artifact or enchantment that player controls", "artifact or enchantment card with mana value X or less from your graveyard")
+    // "Red instant or sorcery card": the sorcery is red, too.
+    let first = &parsed_branches[0];
+    let (colors_any, colors_all) = (first.colors_any, first.colors_all);
+    let how_many = first.flags & (FilterFlags::MULTICOLORED | FilterFlags::MONOCOLORED);
+    let mut last_branch = last_branch;
+    let none = |b: &ObjectFilter| b.colors_any.is_empty() && b.colors_all.is_empty();
+    if just_a_type
+        && branch_has_noun.iter().all(|&b| b)
+        && parsed_branches[1..].iter().all(none)
+        && none(&last_branch)
+    {
+        for b in parsed_branches.iter_mut().skip(1).chain([&mut last_branch]) {
+            b.colors_any = colors_any;
+            b.colors_all = colors_all;
+            b.flags |= how_many;
+        }
+    }
+
     let shared_controller = last_branch.controller;
     let shared_owner = last_branch.owner;
     let shared_zones = last_branch.zones;

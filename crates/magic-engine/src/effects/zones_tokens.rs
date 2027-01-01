@@ -335,10 +335,6 @@ pub(crate) fn move_one(
             }
             Ok(Some(now))
         }
-        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-            ask::instead(state, object, steps);
-            Ok(None)
-        }
         MoveObjectOutcome::Skipped { zone, .. } => {
             if zone != Zone::Battlefield {
                 did::note_number(state, What::LeftWhereItWas, None, 0);
@@ -882,6 +878,23 @@ pub(crate) fn exec_discard(
     discard(state, step, &ids)
 }
 
+pub(crate) fn discard_these(
+    state: &mut GameState,
+    step: &EffectStep,
+) -> Result<StepExecOutcome, Stop> {
+    let you = vm_controller(state);
+    let mut ids = super::vm::resolve_step_objects(state, step);
+    let board = state.evaluate_board();
+    ids.retain(|id| {
+        let Some(card) = state.object(*id).filter(|c| c.zone == Zone::Hand) else {
+            return false;
+        };
+        let immune = board.player(card.owner);
+        card.owner == you || !immune.is_some_and(|p| p.immune_to_opp_forced_discard)
+    });
+    discard(state, step, &ids)
+}
+
 pub(crate) fn exec_discard_hand(
     state: &mut GameState,
     step: &EffectStep,
@@ -1003,9 +1016,11 @@ pub(crate) fn exec_reveal_and_discard(
 }
 
 pub(crate) fn exec_mill(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
-    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
     let mut ids = Vec::new();
     for player in resolve_target_players(state, step) {
+        let n = crate::instead::how_many(state, magic_ir::EventKind::MillReplacement, player, n)?
+            as usize;
         ids.extend(super::library_hand::top_cards(state, player, n));
     }
     let opts = MoveRawOptions::default();
@@ -1227,7 +1242,7 @@ pub(crate) fn as_it_enters(
     };
     let mods = &how.mods;
     let host = state.object(token)?.controller;
-    if mods.skipped || mods.execute_instead.is_some() || to != Zone::Battlefield {
+    if mods.skipped || to != Zone::Battlefield {
         if let Some(p) = state.player_mut(host) {
             p.battlefield.retain(|&id| id != token);
         }

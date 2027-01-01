@@ -37,6 +37,7 @@ impl Words<'_> {
             PlayerRelation::Opponent | PlayerRelation::EachOpponent => "opponents",
             PlayerRelation::EachPlayer | PlayerRelation::Any => "players",
             PlayerRelation::Target => "target player",
+            PlayerRelation::Chosen => "the chosen player",
         });
         let to = [
             whom.map(str::to_string),
@@ -61,6 +62,9 @@ impl Words<'_> {
         }
         if let Some(n) = d.at_most {
             out += &format!(" if it's {n} or less");
+        }
+        if let Some(n) = d.at_least {
+            out += &format!(" if it's {n} or more");
         }
         out
     }

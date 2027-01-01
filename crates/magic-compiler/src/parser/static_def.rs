@@ -8,17 +8,16 @@ use smallvec::{SmallVec, smallvec};
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, ActivationRestriction, Affected, Amount,
     CardTypeMask, ColorMask, CombatRuleSpec, CompareOp, Condition, CostDef, CostDelta,
-    CostDeltaMode, CounterId, CounterTarget, CrewSaddleScope, DamageModMode, DamageModTarget,
-    DamageScaleSpec, DrawScaleSpec, EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail,
-    EventFilter, EventKind, EventPattern, FilterFlags, KeywordDef, KeywordId, Layer, LayerMod,
-    LifeCompareWho, LifeGainScaleSpec, LoyaltySign, ManaCost, ManaSourceKind, MultiplierTarget,
-    ObjectFilter, ObjectPredicate, OptionalMode, OptionalSpec, PhantomCounterRemoval, PlayerFilter,
-    PlayerRef, PlayerRelation, ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef,
-    ReplacementWith, RestrictionKind, RuleMod, SelectionMod, Selector, Span,
-    SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody,
-    StaticDef, SubTypeChoiceScope, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing,
-    TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask,
-    ZoneScopeWhose,
+    CostDeltaMode, CountScaleSpec, CounterId, CounterTarget, CrewSaddleScope, EffectOp, EffectStep,
+    EtbChoiceSpec, EtbCopySpec, EventDetail, EventFilter, EventKind, EventPattern, FilterFlags,
+    KeywordDef, KeywordId, Layer, LayerMod, LifeCompareWho, LifeGainScaleSpec, LoyaltySign,
+    ManaCost, ManaSourceKind, MultiplierTarget, ObjectFilter, ObjectPredicate, OptionalMode,
+    OptionalSpec, PhantomCounterRemoval, PlayerFilter, PlayerRef, PlayerRelation,
+    ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef, ReplacementWith,
+    RestrictionKind, RuleMod, SelectionMod, Selector, Span, SpellCastRestrictionKind,
+    SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody, StaticDef, SubTypeChoiceScope,
+    SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec, TriggerDef,
+    TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
 };
 
 pub(super) mod enters_with;
@@ -30,6 +29,7 @@ use crate::parser::cost::{
     is_cast_payable_cost, is_spell_alt_cost_compatible, lookup_counter_id,
     parse_additional_cost_sentence, parse_cost_list, parse_cost_modifier_sentence,
 };
+use crate::parser::effect::would;
 use crate::parser::effect::{
     parse_effects, parse_static_extra_token, prevented, statically_interpretable,
 };
@@ -734,6 +734,7 @@ fn make_replacement(
         self_replacement,
         who,
         condition: condition.map(Box::new),
+        optional: false,
     }
 }
 
@@ -2013,7 +2014,7 @@ impl ParserScope for AttachedStaticScope {
     }
 }
 
-fn parse_static_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condition> {
+pub(super) fn parse_static_condition(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Condition> {
     parse_static_condition_with_attached(raw, false, false, ctx)
 }
 
@@ -4085,53 +4086,6 @@ fn parse_replacement_sentence(
         )
     };
 
-    if let Some(after_dbl) = strip_prefix_ci(t, "double all damage that ")
-        && let Some((src_s, tail_s)) = split_once_ci(after_dbl, " would deal")
-    {
-        let tail_t = tail_s.trim();
-        let noncombat_only = contains_ci(tail_t, "noncombat");
-        let combat_only = !noncombat_only && contains_ci(tail_t, "combat");
-        let src_clean = src_s.trim();
-        let source_filter = if eq_ci(src_clean, "a source") || eq_ci(src_clean, "sources") {
-            None
-        } else if let Some(mut f) =
-            parse_object_with_qualifiers(src_clean, ctx, FilterOpts::default())
-        {
-            if f.zones.is_empty() {
-                f.zones = ZoneMask::BATTLEFIELD;
-            }
-            Some(Affected::Filter {
-                filter: Box::new(f),
-            })
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        let target_filter = if contains_ci(tail_t, "to a permanent an opponent controls") {
-            DamageModTarget::OpponentOrOpponentPerm
-        } else if contains_ci(tail_t, "to an opponent") {
-            DamageModTarget::Opponent
-        } else {
-            DamageModTarget::Any
-        };
-        return Some(vec![make_replacement(
-            make_simple_event_pattern(EventKind::DamageReplacement),
-            ReplacementWith::DamageScale {
-                spec: DamageScaleSpec {
-                    mode: DamageModMode::Double,
-                    add: None,
-                    noncombat_only,
-                    combat_only,
-                    source_filter,
-                    target_filter,
-                },
-            },
-            false,
-            None,
-            condition,
-        )]);
-    }
-
     // "If a creature dealt damage by ~ this turn would die, exile it instead." (Incendiary Oracle)
     if eq_ci(
         t,
@@ -4778,6 +4732,12 @@ fn parse_replacement_sentence(
             ctx.interner.rollback(cp);
         }
 
+        if let Some(said) = would::read(t, "", condition.clone(), ctx) {
+            if said.long.is_none() && !said.once && said.targets.is_empty() {
+                return Some(vec![said.replacement]);
+            }
+            ctx.interner.rollback(cp);
+        }
         if let Some(rep) = parse_if_would_zone_change_clause(
             event_part.trim(),
             rep_part.trim(),
@@ -4787,18 +4747,6 @@ fn parse_replacement_sentence(
             return Some(vec![rep]);
         }
         ctx.interner.rollback(cp);
-
-        if contains_ci(event_part, "would deal ") && contains_ci(event_part, "damage") {
-            if let Some(rep) = parse_damage_scale_replacement(
-                event_part.trim(),
-                rep_part.trim(),
-                condition.clone(),
-                ctx,
-            ) {
-                return Some(vec![rep]);
-            }
-            ctx.interner.rollback(cp);
-        }
 
         if let Some((draw_ev, draw_cond)) = split_once_ci(event_part, " while ")
             .map(|(a, b)| (a.trim(), Some(b.trim())))
@@ -4827,11 +4775,12 @@ fn parse_replacement_sentence(
             let mut draws = make_simple_event_pattern(EventKind::DrawReplacement);
             draws.filter.detail = skip_first.then_some(magic_ir::EventDetail::Draw {
                 except_first_in_draw_step: true,
+                at_least: None,
             });
             return Some(vec![make_replacement(
                 draws,
-                ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: Some(2),
                         delta: None,
                     },
@@ -5150,81 +5099,6 @@ fn parse_if_would_zone_change_clause(
     None
 }
 
-fn parse_damage_scale_replacement(
-    event_part: &str,
-    rep_part: &str,
-    condition: Option<Condition>,
-    ctx: &mut ParseCtx<'_>,
-) -> Option<ReplacementDef> {
-    let cp = ctx.interner.checkpoint();
-    let (src_str, dmg_tail) = split_once_ci(event_part, " would deal ")?;
-    let source_filter = if eq_ci(src_str.trim(), "a source you control") {
-        Some(Affected::Filter {
-            filter: Box::new(ObjectFilter {
-                controller: Some(RelativeControl::You),
-                ..Default::default()
-            }),
-        })
-    } else if !eq_ci(src_str.trim(), "a source") {
-        parse_affected(src_str, ctx)
-    } else {
-        None
-    };
-
-    let noncombat_only = contains_ci(dmg_tail, "noncombat damage");
-    let combat_only = !noncombat_only && contains_ci(dmg_tail, "combat damage");
-
-    let (mode, add) = if contains_ci(rep_part, "twice that much")
-        || contains_ci(rep_part, "double that")
-    {
-        (DamageModMode::Double, None)
-    } else if contains_ci(rep_part, "triple that") || contains_ci(rep_part, "three times that much")
-    {
-        (DamageModMode::Triple, None)
-    } else if let Some((_, expr_raw)) = split_once_ci(
-        rep_part,
-        "that much damage plus an amount of damage equal to ",
-    ) {
-        let expr_clean = strip_suffix_ci(trim_clause_punct(expr_raw), " instead")
-            .unwrap_or(trim_clause_punct(expr_raw))
-            .trim();
-        let amt = parse_count_amount(expr_clean, ctx)?;
-        (DamageModMode::Add, Some(Box::new(amt)))
-    } else if let Some((_, plus_s)) = split_once_ci(rep_part, "that much damage plus ") {
-        let num_tok = plus_s.split_whitespace().next().unwrap_or("");
-        let n = parse_num_word_or_int(num_tok)?;
-        (DamageModMode::Add, Some(Box::new(fixed_amt(n))))
-    } else {
-        ctx.interner.rollback(cp);
-        return None;
-    };
-
-    let target_filter = if contains_ci(dmg_tail, "permanent an opponent controls") {
-        DamageModTarget::OpponentOrOpponentPerm
-    } else if contains_ci(dmg_tail, "to an opponent") {
-        DamageModTarget::Opponent
-    } else {
-        DamageModTarget::Any
-    };
-
-    Some(make_replacement(
-        make_simple_event_pattern(EventKind::DamageReplacement),
-        ReplacementWith::DamageScale {
-            spec: DamageScaleSpec {
-                mode,
-                add,
-                noncombat_only,
-                combat_only,
-                source_filter,
-                target_filter,
-            },
-        },
-        false,
-        None,
-        condition,
-    ))
-}
-
 fn parse_multiplier_factor_clause(rep_part: &str) -> Option<u32> {
     if contains_ci(rep_part, "twice that") || contains_ci(rep_part, "twice as much") {
         Some(2)
@@ -5373,6 +5247,7 @@ fn prevents_or_not(
         much: said.much,
         phantom_counter_removal: phantom,
         then,
+        instead: said.instead,
     };
     Some(make_static(body, condition))
 }
@@ -6326,33 +6201,26 @@ fn parse_rule_modifier_sentence(
 
     if let Some(after_lose) =
         strip_prefix_ci(t, "if you would lose unspent mana, that mana becomes ")
-        && let Some((col_s, tail_s)) = split_once_ci(after_lose, " instead")
-        && tail_s.trim().is_empty()
-        && let Some(col_mask) = parse_color_word(col_s.trim())
+        && let Some(color) = strip_suffix_ci(after_lose, " instead")
     {
-        let convert_to = if col_mask == ColorMask::W {
-            Some(magic_ir::ManaColor::W)
-        } else if col_mask == ColorMask::U {
-            Some(magic_ir::ManaColor::U)
-        } else if col_mask == ColorMask::B {
-            Some(magic_ir::ManaColor::B)
-        } else if col_mask == ColorMask::R {
-            Some(magic_ir::ManaColor::R)
-        } else if col_mask == ColorMask::G {
-            Some(magic_ir::ManaColor::G)
-        } else {
-            None
-        };
-        if convert_to.is_some() {
-            return Some(make_static(
-                StaticBody::RetainUnspentMana {
-                    colors: ColorMask::empty(),
-                    all_players: false,
-                    convert_to,
-                },
-                condition,
-            ));
-        }
+        use magic_ir::ManaColor as M;
+        let colors = [
+            ("white", M::W),
+            ("blue", M::U),
+            ("black", M::B),
+            ("red", M::R),
+            ("green", M::G),
+            ("colorless", M::C),
+        ];
+        let (_, to) = colors.iter().find(|(name, _)| eq_ci(color.trim(), name))?;
+        return Some(make_static(
+            StaticBody::RetainUnspentMana {
+                colors: ColorMask::empty(),
+                all_players: false,
+                convert_to: Some(*to),
+            },
+            condition,
+        ));
     }
 
     if contains_ci(t, "don't lose unspent ") && contains_ci(t, "as steps and phases end") {
@@ -9759,7 +9627,6 @@ fn parse_grant_sentence(
 
 fn try_parse_wave9_whole_static(text: &str, _ctx: &mut ParseCtx<'_>) -> Option<Vec<StaticItem>> {
     if !(contains_ci(text, "land or nonland")
-        || contains_ci(text, "library has no cards")
         || contains_ci(text, "extra turn")
         || contains_ci(text, "hexproof"))
     {
@@ -9783,74 +9650,20 @@ fn try_parse_wave9_whole_static(text: &str, _ctx: &mut ParseCtx<'_>) -> Option<V
         ))]);
     }
 
-    if contains_ci(
+    let skips = strip_suffix_ci(
         t,
-        "if you would draw a card while your library has no cards in it",
-    ) {
-        let mut pat = make_simple_event_pattern(EventKind::DrawReplacement);
-        pat.filter.player = Some(PlayerFilter {
-            relation: PlayerRelation::You,
-        });
-        let cond = Some(Condition::Compare {
-            left: Box::new(Amount::CardsIn {
-                zone: Zone::Library,
-                of: PlayerRef::You,
-            }),
-            op: CompareOp::Eq,
-            right: Box::new(Amount::Const { n: 0 }),
-        });
-        if contains_ci(t, "you win the game instead") {
-            let win_step = EffectStep {
-                op: EffectOp::Win { condition: None },
-                subject: Selector::Player {
-                    filter: PlayerFilter {
-                        relation: PlayerRelation::You,
-                    },
-                },
-                actor: None,
-                amount: None,
-                optional: None,
-                gate: None,
-                bind_as: None,
-                do_this_once_per_turn: false,
-                reflexive_trigger: None,
-                span: Span::default(),
-            };
-            return Some(vec![StaticItem::Replacement(make_replacement(
-                pat,
-                ReplacementWith::Execute {
-                    steps: vec![win_step],
-                },
-                false,
-                None,
-                cond,
-            ))]);
-        }
-        return Some(vec![StaticItem::Replacement(make_replacement(
-            pat,
-            ReplacementWith::EmptyLibraryGraveyardReanimate {
-                filter: Box::new(ObjectFilter {
-                    types_any: CardTypeMask::CREATURE,
-                    ..Default::default()
-                }),
-                return_other_cards_to_hand: false,
-            },
-            false,
-            None,
-            cond,
-        ))]);
-    }
-
-    if contains_ci(
-        t,
-        "if a player would begin an extra turn, that player skips that turn instead",
-    ) {
+        " would begin an extra turn, that player skips that turn instead",
+    );
+    if let Some(who) = skips.and_then(|t| strip_prefix_ci(t, "if ")) {
+        let relation = match who {
+            w if eq_ci(w, "a player") => PlayerRelation::EachPlayer,
+            w if eq_ci(w, "an opponent") => PlayerRelation::EachOpponent,
+            _ => return None,
+        };
         return Some(vec![StaticItem::Static(make_static(
             StaticBody::RuleModifier {
                 rule: RuleMod::SkipExtraTurns,
-                who: PlayerFilter {
-                    relation: PlayerRelation::EachPlayer,
-                },
+                who: PlayerFilter { relation },
             },
             None,
         ))]);
@@ -10620,6 +10433,23 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
     let mut sentences = split_sentences(text, offset);
     if sentences.is_empty() {
         return result;
+    }
+    // "If you would draw a card, … instead. If it's a land card, …": all of that is what happens then.
+    if let [first, second, ..] = &sentences[..]
+        && starts_with_ci(first.text.trim(), "if ")
+        && contains_ci(&first.text, "instead")
+        && let Some(at) = text.find(second.text.trim())
+    {
+        let cp = ctx.interner.checkpoint();
+        let first = normalize_and_strip(first.text.trim());
+        let more = normalize_and_strip(text[at..].trim());
+        match would::read(&first, &more, None, ctx) {
+            Some(said) if said.long.is_none() && !said.once && said.targets.is_empty() => {
+                result.items = vec![StaticItem::Replacement(said.replacement)];
+                return result;
+            }
+            _ => ctx.interner.rollback(cp),
+        }
     }
     if let Some(all) = super::same::made_plain(&sentences) {
         sentences = all;

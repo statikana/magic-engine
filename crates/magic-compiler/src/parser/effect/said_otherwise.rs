@@ -324,6 +324,55 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
         {
             continue;
         }
+        // "Look at the top three cards of your library, then put one into your hand and the rest …".
+        let of_them = [
+            ", then put one into your hand and ",
+            ", then put one of them into your hand and ",
+            ", then put one of those cards into your hand and ",
+        ];
+        let of_them = of_them.iter().find_map(|then| {
+            let at = find_ascii_ci_from(text.as_bytes(), then.as_bytes(), 0)?;
+            let (look, rest) = (&text[..at], &text[at + then.len()..]);
+            strip_suffix_word_ci(look, "cards of your library")?;
+            let put = format!("Put one of them into your hand and {rest}.");
+            Some((format!("{look}."), put))
+        });
+        if let Some((look, put)) = of_them {
+            let mut first = sentence.clone();
+            first.text = look;
+            out.push(first);
+            sentence.text = put;
+            any = true;
+        }
+        // "Target opponent mills three cards. Put a land card from their graveyard onto ...": whoever was
+        // spoken of, not whoever does this.
+        let you_do = ["put", "you may put", "exile", "you may exile"];
+        if you_do.iter().any(|w| starts_with_word_ci(text, w))
+            && let Some(at) = find_word_ci(text, "from their graveyard")
+        {
+            let (before, after) = (&text[..at], &text[at + "from their graveyard".len()..]);
+            sentence.text = format!("{before}from that player's graveyard{after}.");
+            any = true;
+        }
+        // "If a creature would die this turn, exile it instead. Return it to the battlefield ...".
+        let and_then = next.filter(|n| starts_with_word_ci(n, "return it"));
+        if let Some(and_then) = and_then
+            && starts_with_word_ci(text, "if")
+            && find_word_ci(text, "would").is_some()
+            && let Some(before) = strip_suffix_word_ci(text, "exile it instead")
+        {
+            let and_then = &and_then["return".len()..];
+            sentence.text = format!("{before} instead exile it and return{and_then}.");
+            any = true;
+        } else if at > 0
+            && starts_with_word_ci(text, "return it")
+            && let before = trim_trailing_period(sentences[at - 1].text.trim())
+            && starts_with_word_ci(before, "if")
+            && find_word_ci(before, "would").is_some()
+            && strip_suffix_word_ci(before, "exile it instead").is_some()
+        {
+            continue;
+        }
         // One after the other, without the "then".
         if let Some(found) = strip_prefix_word_ci(text, "sacrifice ~, search") {
             let mut first = sentence.clone();

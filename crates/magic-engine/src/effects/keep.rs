@@ -1,7 +1,9 @@
 //! "Each player chooses a creature they control. Destroy the rest": everybody chooses in turn order,
 //! knowing what was chosen before, and then the rest goes at once (CR 101.4).
 
-use magic_ir::{ALL_PLAYERS, EffectStep, KeepSome, Kept, OTHER_PILE, ObjectFilter, WhoKeeps};
+use magic_ir::{
+    ALL_PLAYERS, EffectOp, EffectStep, KeepSome, Kept, OTHER_PILE, ObjectFilter, Selector, WhoKeeps,
+};
 
 use super::vm::{
     self, StepExecOutcome, amount_about, resolve_step_actor, resolve_target_players, with_vm_eval,
@@ -98,13 +100,36 @@ fn theirs(
         let picked = match &keep.total_power {
             Some(most) => {
                 let most = amount_about(state, most, None);
-                weak_enough(state, chooser, one, can, most)?
+                weak_enough(state, keep, chooser, one, can, most)?
             }
             None => pick(state, keep, chooser, one, can)?,
         };
         kept.extend(picked);
     }
     Ok(kept)
+}
+
+/// What's said with the question: what becomes of the others, as the steps after it have it.
+fn to_keep(state: &GameState, keep: &KeepSome, one: &Kept) -> About {
+    let steps = vm::steps_at_hand(state).iter();
+    let others = |s: &&EffectStep| match &s.subject {
+        Selector::Binding { name } => name.contains(OTHER_PILE),
+        _ => false,
+    };
+    let rest = match steps.clone().find(others).map(|s| &s.op) {
+        Some(EffectOp::Sacrifice { .. }) if keep.chosen_by == WhoKeeps::Themselves => {
+            "You sacrifice the rest"
+        }
+        Some(EffectOp::Sacrifice { .. }) => "The rest is sacrificed",
+        Some(EffectOp::Destroy { .. }) => "The rest is destroyed",
+        Some(EffectOp::Exile { .. }) => "The rest is exiled",
+        Some(EffectOp::Bounce { .. }) => "The rest goes back to its owner's hand",
+        _ => "The rest goes",
+    };
+    About::Keep {
+        what: one.word.clone(),
+        rest: rest.to_string(),
+    }
 }
 
 fn pick(
@@ -132,18 +157,13 @@ fn pick(
     } else {
         most
     };
-    ask::which(
-        state,
-        chooser,
-        About::Keep(one.word.clone()),
-        can,
-        least..=most,
-    )
+    ask::which(state, chooser, to_keep(state, keep, one), can, least..=most)
 }
 
 /// "Any number of creatures with total power 4 or less": one after the other, as long as another fits.
 fn weak_enough(
     state: &mut GameState,
+    keep: &KeepSome,
     chooser: PlayerId,
     one: &Kept,
     mut can: Vec<ObjectId>,
@@ -161,7 +181,7 @@ fn weak_enough(
             .copied()
             .filter(|&id| power(id) <= left)
             .collect();
-        let next = ask::which(state, chooser, About::Keep(one.word.clone()), fits, 0..=1)?;
+        let next = ask::which(state, chooser, to_keep(state, keep, one), fits, 0..=1)?;
         let Some(&next) = next.first() else {
             return Ok(picked);
         };
