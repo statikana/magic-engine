@@ -265,6 +265,13 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
     // may each begin the game with such a card on the battlefield, one question for each card.
     let active = first_alive_from(state, state.active_player()).unwrap_or(PlayerId(0));
     state.set_active_player(active);
+    let candidates = may_begin_with(state);
+    prompt_or_start_turn_one(state, candidates, 0)
+}
+
+/// The cards their owners may begin the game with, the starting player's first.
+fn may_begin_with(state: &GameState) -> Vec<ObjectId> {
+    let active = state.active_player();
     let n = state.players().len();
     let mut candidates = Vec::new();
     for offset in 0..n {
@@ -282,7 +289,65 @@ fn advance_mulligan_or_start_turn_one(state: &mut GameState) -> Result<bool, Eng
                 .filter(|&oid| begins_on_battlefield(state, oid, pid).is_some()),
         );
     }
-    prompt_or_start_turn_one(state, candidates, 0)
+    candidates
+}
+
+/// What's left to ask about after the card that was at `position` in `owner`'s hand.
+fn may_begin_with_after(state: &GameState, owner: PlayerId, position: u16) -> Vec<ObjectId> {
+    let n = state.players().len();
+    let turn = |p: PlayerId| (usize::from(p.0) + n - usize::from(state.active_player().0)) % n;
+    let hand = state.player(owner).map_or(&[][..], |p| &p.hand[..]);
+    let asked = &hand[..hand.len().min(usize::from(position))];
+    let mut left = may_begin_with(state);
+    left.retain(|id| {
+        let whose = state.object(*id).map_or(owner, |o| o.owner);
+        turn(whose) >= turn(owner) && !asked.contains(id)
+    });
+    left
+}
+
+/// The card is on the battlefield: its counter, the card exiled for it, and then the next one.
+fn began_with_it(
+    state: &mut GameState,
+    owner: PlayerId,
+    counter: Option<magic_ir::CounterId>,
+    exiles: bool,
+    candidates: Vec<ObjectId>,
+    next_idx: usize,
+) -> Result<TurnAdvanceOutcome, EngineError> {
+    if let Some(counter) = counter
+        && let Some(&there) = state.player(owner).and_then(|p| p.battlefield.last())
+    {
+        state.add_counter(there, counter, 1);
+    }
+    let hand = state.player(owner).map_or(Vec::new(), |p| p.hand.clone());
+    if exiles && !hand.is_empty() {
+        let prompt_id = state.allocate_prompt_id();
+        let request = ChoiceRequest::ChooseObjects {
+            prompt_id,
+            candidates: hand,
+            min: 1,
+            max: 1,
+        };
+        state.set_decision(DecisionState::Prompt {
+            request: request.clone(),
+        });
+        state.set_pending_prompt(Some(PendingPromptContext {
+            prompt_id,
+            chooser: owner,
+            request,
+            owner: PromptOwner::Turn(TurnPromptKind::BeginAndExile {
+                candidates,
+                next_idx,
+            }),
+        }));
+        return Ok(TurnAdvanceOutcome::Paused {
+            prompt_id,
+            chooser: owner,
+        });
+    }
+    prompt_or_start_turn_one(state, candidates, next_idx)?;
+    Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
 }
 
 /// Asks about the next card still in its owner's hand, or starts turn 1 when none is left.
@@ -538,6 +603,16 @@ pub fn apply_concede(
             })) => {
                 return run_cleanup_step(state);
             }
+            Some(ReplacementResumeHook::TurnStep(TurnReplacementContext::BeginOnBattlefield {
+                owner,
+                position,
+                ..
+            })) => {
+                state.set_decision(DecisionState::Mulligan);
+                let left = may_begin_with_after(state, owner, position);
+                prompt_or_start_turn_one(state, left, 0)?;
+                return Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued));
+            }
             Some(ReplacementResumeHook::TurnStep(TurnReplacementContext::DrawStep { .. }))
             | Some(ReplacementResumeHook::StackResolutionFinish { .. })
             | Some(ReplacementResumeHook::MegamorphTurnFaceUp { .. }) => {
@@ -581,9 +656,10 @@ pub fn apply_concede(
                         next_idx,
                     },
                 ) => {
-                    // Still before turn 1, so nothing triggers; go on with the others.
+                    // Still before turn 1, so nothing triggers; go on with the others. The cards of
+                    // whoever conceded are passed over.
                     state.set_decision(DecisionState::Mulligan);
-                    prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
+                    prompt_or_start_turn_one(state, candidates, next_idx)?;
                     return Ok(
                         check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued)
                     );
@@ -842,7 +918,7 @@ pub fn resume_turn_prompt(
                         },
                     );
                 }
-                MoveObjectOutcome::Skipped { .. } | MoveObjectOutcome::ExecuteInstead { .. } => {}
+                MoveObjectOutcome::Skipped { .. } => {}
             }
             continue_cleanup_discard_or_finish(state, actor, next_rem)
         }
@@ -886,7 +962,10 @@ pub fn resume_turn_prompt(
                 let owner = state.object(oid).map_or(actor, |o| o.owner);
                 let (counter, exiles) =
                     begins_on_battlefield(state, oid, owner).unwrap_or_default();
-                let _ = move_object(
+                let position = state
+                    .player(owner)
+                    .and_then(|p| p.hand.iter().position(|&id| id == oid));
+                let moved = move_object(
                     state,
                     oid,
                     Zone::Battlefield,
@@ -896,37 +975,18 @@ pub fn resume_turn_prompt(
                     },
                     None,
                 )?;
-                if let Some(counter) = counter
-                    && let Some(&there) = state.player(owner).and_then(|p| p.battlefield.last())
-                {
-                    state.add_counter(there, counter, 1);
+                if let MoveObjectOutcome::Paused { prompt_id, chooser } = moved {
+                    state.set_pending_replacement_resume(Some(ReplacementResumeHook::TurnStep(
+                        TurnReplacementContext::BeginOnBattlefield {
+                            owner,
+                            position: position.unwrap_or_default() as u16,
+                            counter,
+                            exiles,
+                        },
+                    )));
+                    return Ok(TurnAdvanceOutcome::Paused { prompt_id, chooser });
                 }
-                let hand = state.player(owner).map_or(Vec::new(), |p| p.hand.clone());
-                if exiles && !hand.is_empty() {
-                    let prompt_id = state.allocate_prompt_id();
-                    let request = ChoiceRequest::ChooseObjects {
-                        prompt_id,
-                        candidates: hand,
-                        min: 1,
-                        max: 1,
-                    };
-                    state.set_decision(DecisionState::Prompt {
-                        request: request.clone(),
-                    });
-                    state.set_pending_prompt(Some(PendingPromptContext {
-                        prompt_id,
-                        chooser: owner,
-                        request,
-                        owner: PromptOwner::Turn(TurnPromptKind::BeginAndExile {
-                            candidates,
-                            next_idx,
-                        }),
-                    }));
-                    return Ok(TurnAdvanceOutcome::Paused {
-                        prompt_id,
-                        chooser: owner,
-                    });
-                }
+                return began_with_it(state, owner, counter, exiles, candidates, next_idx + 1);
             }
             prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
             Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
@@ -939,7 +999,7 @@ pub fn resume_turn_prompt(
             if let ChoiceAnswer::PickObject { id } = answer {
                 let _ = move_object(state, id, Zone::Exile, MoveRawOptions::default(), None)?;
             }
-            prompt_or_start_turn_one(state, candidates, next_idx + 1)?;
+            prompt_or_start_turn_one(state, candidates, next_idx)?;
             Ok(check_paused_or_gameover(state).unwrap_or(TurnAdvanceOutcome::Continued))
         }
         TurnPromptKind::EndTurnMay => {
@@ -997,6 +1057,19 @@ pub fn resume_turn_after_replacement(
                 );
             }
             continue_cleanup_discard_or_finish(state, active, remaining_excess)
+        }
+        (
+            TurnReplacementContext::BeginOnBattlefield {
+                owner,
+                position,
+                counter,
+                exiles,
+            },
+            _,
+        ) => {
+            state.set_decision(DecisionState::Mulligan);
+            let left = may_begin_with_after(state, owner, position);
+            began_with_it(state, owner, counter, exiles, left, 0)
         }
         _ => grant_priority_with_sba_and_triggers(state),
     }
@@ -1557,6 +1630,12 @@ fn continue_draw_step_loop(
         .evaluate_board()
         .player(active)
         .is_some_and(|pe| pe.cant_draw_cards);
+    let (whole, each) = crate::replace::how_draws_go(state);
+    if !cant_draw && (whole || each) {
+        // It's one of those draws that can turn into anything, so it's done as an effect would.
+        crate::instead::draw_the_rest(state, active, remaining_draws);
+        return grant_priority_with_sba_and_triggers(state);
+    }
     if !cant_draw {
         match resolve_draw(state, active, 1, None)? {
             ReplacementResult::Paused { prompt_id, chooser } => {
@@ -1577,6 +1656,13 @@ fn continue_draw_step_loop(
     grant_priority_with_sba_and_triggers(state)
 }
 
+/// Which card this is that they draw in their own draw step, if it's that.
+pub(crate) fn own_draw_step(state: &GameState, drawer: PlayerId) -> Option<u16> {
+    let there = state.phase() == GamePhase::Draw && state.active_player() == drawer;
+    let before = state.player(drawer).filter(|_| there);
+    before.map(|p| p.draw_step_draws_this_turn.saturating_add(1))
+}
+
 fn apply_draw_replacement_outcome(
     state: &mut GameState,
     default_player: PlayerId,
@@ -1592,13 +1678,7 @@ fn apply_draw_replacement_outcome(
     };
     for _ in 0..count {
         if let Some(drawn_id) = draw_one_raw(state, drawer)? {
-            let in_own = if state.phase() == GamePhase::Draw && state.active_player() == drawer {
-                state
-                    .player(drawer)
-                    .map(|p| p.draw_step_draws_this_turn.saturating_add(1))
-            } else {
-                None
-            };
+            let in_own = own_draw_step(state, drawer);
             emit_event(
                 state,
                 AtomicEventKind::DrawCard {
@@ -2759,6 +2839,7 @@ mod tests {
                                 relation: magic_ir::PlayerRelation::You,
                             }),
                             detail: Some(magic_ir::EventDetail::Draw {
+                                at_least: None,
                                 except_first_in_draw_step: true,
                             }),
                             ..Default::default()

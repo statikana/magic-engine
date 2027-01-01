@@ -16,7 +16,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use magic_ir::{CostDef, EffectStep, Zone};
+use magic_ir::{CostDef, Zone};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -29,9 +29,8 @@ use crate::replace::{
     resume_and_finalize_replacement,
 };
 use crate::state::{
-    ControlFlowFrame, EngineError, GameState, GameStateSnapshot, NONE_OBJECT_ID,
-    PendingPromptContext, PendingReplacementPrompt, PromptOwner, ReplaceableEventKind,
-    ReplacementSourceId,
+    EngineError, GameState, GameStateSnapshot, NONE_OBJECT_ID, PendingPromptContext,
+    PendingReplacementPrompt, PromptOwner, ReplaceableEventKind, ReplacementSourceId,
 };
 use crate::view::PromptPurposeView;
 use crate::zones::MoveObjectOutcome;
@@ -75,6 +74,11 @@ pub enum About {
     Keep {
         what: String,
         rest: String,
+    },
+    /// "Nonland card", and what becomes of it.
+    Pick {
+        what: String,
+        then: String,
     },
     /// Whose damage is prevented (CR 609.7).
     SourceOfDamage,
@@ -126,6 +130,8 @@ pub enum About {
     Color,
     CreatureType,
     CardName,
+    CardType,
+    Number,
     Ability,
     OddOrEven,
     PowerToughness,
@@ -231,6 +237,7 @@ impl Question {
                 let up_to = if up_to { "up to one" } else { "one" };
                 return format!("Choose {up_to} {what} to keep. {rest}.");
             }
+            About::Pick { ref what, ref then } => &format!("{what}{then}"),
             About::Tap => "to tap",
             About::Untap => "to untap",
             About::CountersOn => "to put counters on",
@@ -297,6 +304,8 @@ impl About {
             Self::SourceOfDamage => "Choose whose damage is prevented.",
             Self::CreatureType => "Choose a creature type.",
             Self::CardName => "Choose a card name.",
+            Self::CardType => "Choose a card type.",
+            Self::Number => "Choose a number.",
             Self::Ability => "Choose an ability.",
             Self::OddOrEven => "Choose odd or even.",
             Self::Draw => "Draw how many cards?",
@@ -545,8 +554,6 @@ pub struct Asking {
     picked: Vec<u16>,
     /// How many events of the log have been told: they happen again.
     told: usize,
-    /// What an effect does instead of a move, once the step is done, and to what.
-    instead: Vec<(ObjectId, Vec<EffectStep>)>,
 }
 
 /// Why a step stopped before its end.
@@ -579,7 +586,6 @@ pub(crate) fn run(
             open: None,
             picked: Vec::new(),
             told: 0,
-            instead: Vec::new(),
         })));
     }
     let done = match act(state) {
@@ -601,35 +607,8 @@ pub(crate) fn run(
         }
         Err(Stop::Error(e)) => return Err(e),
     };
-    let instead = state.asking_mut().map(|a| std::mem::take(&mut a.instead));
     state.set_asking(None);
-    let instead = instead.unwrap_or_default();
-    let (Some(vm), false, StepExecOutcome::Done) = (
-        state.resolution_vms_mut().last_mut(),
-        instead.is_empty(),
-        &done,
-    ) else {
-        return Ok(done);
-    };
-    let last = instead.len() - 1;
-    for (n, (object, steps)) in instead.into_iter().enumerate().rev() {
-        vm.subframes.push(ControlFlowFrame::SubSteps {
-            steps,
-            step_pc: 0,
-            event_object: Some(object),
-            event_player: None,
-            event_amount: None,
-            ends_step: n == last,
-        });
-    }
-    Ok(StepExecOutcome::EnterSubframe)
-}
-
-/// These steps happen instead of the move that `object` was to make (CR 614.6).
-pub(crate) fn instead(state: &mut GameState, object: ObjectId, steps: Vec<EffectStep>) {
-    if let Some(asking) = state.asking_mut() {
-        asking.instead.push((object, steps));
-    }
+    Ok(done)
 }
 
 /// Which of these. No question when it's all of them or none.
@@ -971,7 +950,6 @@ fn back(state: &GameState, mut asking: Asking) -> GameState {
     let mut again = state.back_to(&asking.before);
     asking.open = None;
     asking.picked.clear();
-    asking.instead.clear();
     asking.next = 0;
     again.set_asking(Some(Box::new(asking)));
     again

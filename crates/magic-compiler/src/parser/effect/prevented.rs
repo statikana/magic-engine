@@ -43,7 +43,8 @@ pub(super) fn prevents(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
-    if find_word_ci(t, "prevent").is_none() {
+    let goes = find_word_ci(t, "instead").is_some() && find_word_ci(t, "damage").is_some();
+    if find_word_ci(t, "prevent").is_none() && !goes {
         return false;
     }
     let mark = state.mark(ctx);
@@ -71,6 +72,7 @@ fn does(said: Said, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserState<
         chosen: said.chosen,
         chosen_color: said.chosen_color,
         duration: (duration != Duration::EndOfTurn).then_some(duration),
+        instead: said.instead,
         ..Default::default()
     };
     let op = EffectOp::PreventDamage {
@@ -287,7 +289,7 @@ fn then(
 }
 
 /// "That much", "the damage prevented this way": it's what the event was about.
-fn that_much(effect: Vec<EffectStep>) -> Option<Vec<EffectStep>> {
+pub(super) fn that_much(effect: Vec<EffectStep>) -> Option<Vec<EffectStep>> {
     fn walk(v: &mut serde_json::Value, from: &[serde_json::Value], to: &serde_json::Value) {
         if from.contains(v) {
             *v = to.clone();

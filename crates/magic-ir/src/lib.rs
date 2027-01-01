@@ -1967,10 +1967,10 @@ mod tests {
             r#"{"fixed":{"symbols":["G"]}}"#,
             r#"{"fixed":{"symbols":["G"],"unknownField":1}}"#,
         );
-        // 6. effect::PartialRevealSpec
-        assert_round_trip_and_unknown_rejected::<PartialRevealSpec>(
-            r#"{"count":{"amount":{"const":{"n":2}}}}"#,
-            r#"{"count":{"amount":{"const":{"n":2}},"unknownField":1}}"#,
+        // 6. effect::Kept
+        assert_round_trip_and_unknown_rejected::<Kept>(
+            r#"{"word":"card","count":{"const":{"n":2}}}"#,
+            r#"{"word":"card","unknownField":1}"#,
         );
         // 7. effect::EffectOp
         assert_round_trip_and_unknown_rejected::<EffectOp>(

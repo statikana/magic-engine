@@ -1127,6 +1127,11 @@ pub fn matches_player_filter(
             .effective_targets()
             .iter()
             .any(|t| matches!(t, TargetRef::Player { id } if *id == candidate)),
+        PlayerRelation::Chosen => {
+            ctx.board.record_read(DirtyMask::DESIGNATIONS);
+            let chosen = ctx.source.and_then(|s| state.rare(s)?.chosen_player);
+            chosen == Some(candidate)
+        }
     }
 }
 

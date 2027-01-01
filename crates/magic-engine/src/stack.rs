@@ -292,11 +292,7 @@ pub(crate) fn counter_stack_item(
                 ..Default::default()
             };
             let moved = move_object(state, object, dest, opts, None)?;
-            if let MoveObjectOutcome::ExecuteInstead { object, steps, .. } =
-                ask::settled(state, moved)?
-            {
-                ask::instead(state, object, steps);
-            }
+            ask::settled(state, moved)?;
         }
     }
 
@@ -1983,6 +1979,7 @@ mod tests {
                             self_replacement: true,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     }),
@@ -2629,6 +2626,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],

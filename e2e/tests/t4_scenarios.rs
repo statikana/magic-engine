@@ -474,6 +474,7 @@ fn t4_03_chaos_board_layers_replacements_and_sba_fixpoint() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let anthem = b.add_synth_anthem_enchantment("synth_anth_t4_03", "Synth Anthem", "{0}", 1, 1);
@@ -883,6 +884,7 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let reorder = b.add_card("synth_reord_t4_07", "Synth PonderTop", |c| {
@@ -920,6 +922,7 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let dbl_dmg = b.add_card("synth_dbl_t4_07", "Synth Doubler", |c| {
@@ -943,6 +946,7 @@ fn t4_07_six_kind_interactive_choice_and_pausable_resolution_gauntlet() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let shock2 = b.add_synth_burn_instant("synth_shk_t4_07", "Synth Shock", "{0}", 2);

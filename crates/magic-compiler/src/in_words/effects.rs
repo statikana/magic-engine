@@ -1,19 +1,19 @@
 //! What a step does.
 
 use magic_ir::{
-    Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamagePreventionSpec,
-    DelayedInlineDuration, DelayedTriggerPayload, DiceKept, DigKeepTo, DigRestTo, DigSpec,
-    DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
-    ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
-    ManaProduction, ManaSpendingRestriction, OptionalMode, PileSide, PlainManaFilter,
-    PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind, ProtectionColor,
-    PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate,
-    TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
+    Amount, ColorMask, CompareOp, Condition, CopyModificationSpec, DamageInstead,
+    DamagePreventionSpec, DelayedInlineDuration, DelayedTriggerPayload, DesignationKind, DiceKept,
+    DigKeepTo, DigRestTo, DigSpec, DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp,
+    EffectStep, ExileUntilHitAction, ExileUntilRest, ExileUntilSpec, LibraryPosition,
+    LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaSpendingRestriction,
+    OptionalMode, PileSide, PlainManaFilter, PlayFromExileDuration, PlayFromExileSpec, PlayerRef,
+    PlayerRuleKind, ProtectionColor, PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod,
+    Selector, StepGate, TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
 };
 
 use super::costs::mana;
 use super::prevent::About;
-use super::things::{a, colors, does, list, supertypes, types, zone, zones};
+use super::things::{a, colors, does, list, name_to_choose, supertypes, types, zone, zones};
 use super::values::{in_a_table, round};
 use super::{Words, name_of, raw, rest, rest_of};
 
@@ -270,6 +270,9 @@ impl Words<'_> {
             } => {
                 let up_to = mark(*up_to, "up to ");
                 let reveal = mark(*reveal_drawn, " and reveal it");
+                if *reveal_drawn {
+                    *it = "the drawn card".into();
+                }
                 does(who, &format!("draw {up_to}{}{reveal}", cards()))
             }
             EffectOp::Scry => does(who, &format!("scry {}", self.n(n))),
@@ -620,6 +623,7 @@ impl Words<'_> {
                 does(who, &format!("discard {up_to}{what}{random}"))
                     + &rest(select, "filter up_to at_random")
             }
+            EffectOp::DiscardThese => format!("discard {it}"),
             EffectOp::DiscardHand {
                 draw_that_many,
                 draw_after,
@@ -632,34 +636,27 @@ impl Words<'_> {
                 }
                 out
             }
-            EffectOp::RevealAndDiscard {
-                spec,
-                coercive_count,
-                partial_reveal,
-                ..
-            } => {
-                let whose = if who == "you" { "your" } else { "their" };
-                let mut out = does(who, &format!("reveal {whose} hand"));
-                if let Some(p) = partial_reveal {
-                    out = does(who, "reveal cards from your hand") + &raw(p);
-                }
-                if let Some(c) = spec {
-                    let what = c.filter.as_ref();
-                    let what = what.map_or("card".into(), |f| self.kind_of(f, false, "card"));
-                    let what = match coercive_count {
-                        None => a(&what),
-                        Some(n) => format!("{} {what}", self.amount(n)),
+            EffectOp::Pick { which } => {
+                let which = which.iter().map(|one| {
+                    let of = one.of.as_ref();
+                    let Some(n) = &one.count else {
+                        return format!(
+                            "all {}",
+                            of.map_or("cards".into(), |of| self.kind(of, true))
+                        );
                     };
-                    let chooser = self.player(&c.chooser);
-                    let may = mark(c.optional_choice, "may ");
-                    let end = match c.destination {
-                        Zone::Graveyard => "discards it".into(),
-                        z => format!("puts it into {}", zone(z)),
-                    };
-                    out += &format!(". {chooser} {may}choose {what} from it. {who} {end}");
-                }
-                *it = "the discarded card".into();
-                out + &extra("spec coercive_count partial_reveal")
+                    let one_of = **n == Amount::Const { n: 1 };
+                    let what = of.map_or("card".into(), |of| self.kind_of(of, false, "card"));
+                    let up_to = mark(one.up_to, "up to ");
+                    match one_of && !one.up_to {
+                        true => a(&what),
+                        false => format!("{up_to}{} {what}", self.amount(n)),
+                    }
+                });
+                let which = which.collect::<Vec<_>>().join(" and ");
+                let out = does(who, &format!("choose {which} from {it}"));
+                *it = "the chosen card".into();
+                out
             }
             EffectOp::Tap { .. } => does(who, &format!("tap {it}")),
             EffectOp::Untap { .. } => does(who, &format!("untap {it}")),
@@ -863,6 +860,18 @@ impl Words<'_> {
                 said + &extra("select look_only")
             }
             EffectOp::PreventDamage { spec } => self.prevents(spec, n, it),
+            EffectOp::ReplaceForNow {
+                replacement,
+                duration,
+                once,
+            } => {
+                let long = match (once, until(duration.as_ref().copied())) {
+                    (true, _) => " the next time this turn",
+                    (false, "") => " this turn",
+                    (false, long) => long,
+                };
+                format!("⟨{}⟩ {}", long.trim(), self.replacement(replacement))
+            }
             EffectOp::ExileInsteadOfDying { duration } => {
                 let when = duration.filter(|d| *d != Duration::EndOfTurn);
                 let when = if when.is_none() {
@@ -964,7 +973,12 @@ impl Words<'_> {
             EffectOp::CreateEmblem { abilities } => self.emblem(abilities, who),
             EffectOp::DoubleOrTriple { spec } => self.doubles(spec, it),
             EffectOp::ChooseDesignation { kind } => {
-                does(who, &format!("choose a {}", name_of(kind)))
+                let what = match kind {
+                    DesignationKind::CardName { of } => name_to_choose(*of),
+                    DesignationKind::Number { min: 1.. } => "a number greater than 0".into(),
+                    _ => a(&name_of(kind)),
+                };
+                does(who, &format!("choose {what}"))
             }
             EffectOp::SetClassLevel { level } => format!("this Class becomes level {level}"),
             EffectOp::ForEachPlayerLoop {
@@ -2210,6 +2224,9 @@ impl Words<'_> {
         if let Some(n) = p.cost_reduction_generic {
             out += &format!(". it costs {{{n}}} less to cast");
         }
+        if p.costs_more > 0 {
+            out += &format!(". it costs {{{}}} more to cast", p.costs_more);
+        }
         if let Some(n) = &p.total_max_mv {
             out += &format!(" with total mana value {} or less", self.amount(n));
         }
@@ -2220,7 +2237,7 @@ impl Words<'_> {
             p,
             "exile_after duration one_of_them spend_mana_as_any_color spells_only \
             without_paying_mana_cost alternative_mana_cost \
-            cost_reduction_generic total_max_mv",
+            cost_reduction_generic costs_more total_max_mv",
         )
     }
 
@@ -2243,8 +2260,36 @@ impl Words<'_> {
         if p.once {
             out += ", the next time only";
         }
-        let said = "damage much next once by_one chosen chosen_color duration then";
+        out = self.done_with(out, p.instead.as_ref());
+        let said = "damage much next once by_one chosen chosen_color duration then instead";
         out + &rest(p, said) + &self.after_prevented(p.then.as_deref())
+    }
+
+    /// "Prevent …" if it's prevented, and otherwise what becomes of it.
+    pub(super) fn done_with(&self, out: String, instead: Option<&DamageInstead>) -> String {
+        let Some(instead) = instead else {
+            return out;
+        };
+        let which = out.strip_prefix("prevent ").unwrap_or(&out);
+        let how = match instead {
+            DamageInstead::To { who } => format!("is dealt to {}", self.selector(who)),
+            DamageInstead::ToWhose { source, owner } => format!(
+                "is dealt to the {} of {}",
+                if *owner { "owner" } else { "controller" },
+                if *source {
+                    "its source"
+                } else {
+                    "what it's for"
+                },
+            ),
+            DamageInstead::Times { n } => format!("is {n} times as much"),
+            DamageInstead::Plus { amount } => format!("is that much plus {}", self.amount(amount)),
+            DamageInstead::Half { rounded_up: true } => "is half as much, rounded up".into(),
+            DamageInstead::Half { rounded_up: false } => "is half as much, rounded down".into(),
+            DamageInstead::Exactly { n } => format!("is {n} damage"),
+            DamageInstead::Nothing => "is replaced".into(),
+        };
+        format!("{which} {how} instead")
     }
 
     fn doubles(&self, d: &DoubleOrTripleSpec, it: &str) -> String {

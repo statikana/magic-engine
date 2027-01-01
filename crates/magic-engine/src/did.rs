@@ -218,7 +218,9 @@ fn word(op: &EffectOp) -> Option<What> {
             to: Some(Zone::Exile),
             ..
         } => Some(What::Exiled),
-        EffectOp::Discard { .. } | EffectOp::DiscardHand { .. } => Some(What::Discarded),
+        EffectOp::Discard { .. } | EffectOp::DiscardThese | EffectOp::DiscardHand { .. } => {
+            Some(What::Discarded)
+        }
         EffectOp::Mill => Some(What::Milled),
         EffectOp::Bounce { .. } | EffectOp::Move { .. } => Some(What::Moved),
         EffectOp::Tap { .. } => Some(What::Tapped),

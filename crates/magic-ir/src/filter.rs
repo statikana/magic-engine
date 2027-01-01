@@ -24,6 +24,8 @@ pub enum PlayerRelation {
     EachPlayer,
     Any,
     Target,
+    /// "The chosen player", or the player it enchants.
+    Chosen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

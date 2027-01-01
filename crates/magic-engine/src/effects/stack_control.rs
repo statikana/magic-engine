@@ -1015,8 +1015,13 @@ pub(crate) fn exec_grant_play_from_exile(
     step: &EffectStep,
     spec: &PlayFromExileSpec,
     select: &SelectionMod,
+    more_for_opponents: u16,
 ) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
+    let more = match actor == vm_controller(state) {
+        true => 0,
+        false => more_for_opponents,
+    };
     let all = resolve_selector_objects(state, &step.subject);
     let ids = choose(state, all, select, (actor, About::Play), ZoneMask::EXILE)?;
     let turn = state.turn_number();
@@ -1040,6 +1045,7 @@ pub(crate) fn exec_grant_play_from_exile(
                     cast_with_mana_cost: alt_cost.clone(),
                     spells_only: spec.spells_only,
                     for_life: spec.pay_life_equal_mana_value,
+                    costs_more: spec.costs_more + more,
                     after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn)
                         .then_some(turn),
                     any_mana: spec.spend_mana_as_any_color,
@@ -1106,6 +1112,7 @@ pub(crate) fn exec_grant_graveyard_cast(
                     cast_with_mana_cost: alt.clone(),
                     spells_only: false,
                     for_life: false,
+                    costs_more: 0,
                     after_turn: None,
                     any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
                     exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),
@@ -1125,14 +1132,9 @@ pub(crate) fn exec_extra_turn(
     let players = resolve_target_players(state, step);
     let turns = crate::effects::vm::resolve_step_amount(state, step, 1).max(0) as usize;
     for pid in players {
-        let skipped = state
-            .evaluate_board()
-            .player(pid)
-            .is_some_and(|ep| ep.skip_extra_turns);
-        if !skipped {
-            let queue = &mut rare_turn_state_mut(state).extra_turn_queue;
-            queue.extend(std::iter::repeat_n(pid, turns));
-        }
+        // Whether it's skipped is asked when it would begin.
+        let queue = &mut rare_turn_state_mut(state).extra_turn_queue;
+        queue.extend(std::iter::repeat_n(pid, turns));
     }
     Ok(StepExecOutcome::Done)
 }
@@ -1275,7 +1277,9 @@ pub(crate) fn exec_lose(
             .evaluate_board()
             .player(pid)
             .is_some_and(|ep| ep.cant_lose);
-        if cant_lose {
+        if cant_lose
+            || crate::instead::how_many(state, magic_ir::EventKind::PlayerLostGame, pid, 1)? == 0
+        {
             continue;
         }
         if let Some(p) = state.player_mut(pid)

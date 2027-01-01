@@ -8,7 +8,7 @@ use magic_ir::{
 
 use super::costs::mana;
 use super::effects::gets;
-use super::things::{a, colors, list, relative, supertypes, types, zone, zones};
+use super::things::{a, colors, list, name_to_choose, relative, supertypes, types, zone, zones};
 use super::{Words, name_of, raw, rest, rest_of};
 
 /// "If a creature dying causes".
@@ -390,8 +390,10 @@ impl Words<'_> {
                 much,
                 then,
                 phantom_counter_removal,
+                instead,
             } => {
                 let mut out = self.prevented(damage, much, Default::default());
+                out = self.done_with(out, instead.as_ref());
                 if let Some(one) = phantom_counter_removal {
                     let n = if one.remove_that_many {
                         "that many"
@@ -406,7 +408,7 @@ impl Words<'_> {
                     let kind = self.counter_name(one.counter);
                     out += &format!("{has} and remove {n} {kind} counter from ~");
                 }
-                let said = "damage much then phantom_counter_removal";
+                let said = "damage much then phantom_counter_removal instead";
                 out + &extra(said) + &self.after_prevented(then.as_deref())
             }
             StaticBody::LoyaltyActivationsPerTurn { max } => {
@@ -843,7 +845,15 @@ impl Words<'_> {
     }
 
     pub(super) fn replacement(&self, r: &ReplacementDef) -> String {
-        let when = self.pattern(&r.replaces).replacen("whenever ", "if ", 1);
+        let does = match r.replaces.event {
+            magic_ir::EventKind::Scry => Some("scry"),
+            magic_ir::EventKind::PlayerLostGame => Some("lose the game"),
+            _ => None,
+        };
+        let when = match does {
+            Some(does) => format!("if a player would {does}"),
+            None => self.pattern(&r.replaces).replacen("whenever ", "if ", 1),
+        };
         let only = r.condition.as_ref();
         let only = only
             .map(|c| format!(" and {}", self.condition(c)))
@@ -855,7 +865,17 @@ impl Words<'_> {
             .unwrap_or_default();
         let instead = match &r.with {
             ReplacementWith::Skip => "it doesn't happen".into(),
-            ReplacementWith::Execute { steps } => format!("instead {}", self.steps(steps)),
+            ReplacementWith::Execute { steps } => {
+                let may = if r.optional { "you may " } else { "" };
+                format!("instead {may}{}", self.steps(steps))
+            }
+            ReplacementWith::CountScale {
+                spec: magic_ir::CountScaleSpec { factor, delta },
+            } => {
+                let times = factor.map_or("that many".into(), |f| format!("{f} times that many"));
+                let more = delta.map_or(String::new(), |d| format!(", {d:+}"));
+                format!("instead {times}{more}")
+            }
             ReplacementWith::ZoneChange { mod_spec } => self.changes(mod_spec),
             ReplacementWith::DamageScale { spec } => {
                 let how = match spec.mode {
@@ -893,8 +913,16 @@ impl Words<'_> {
             }
             other => raw(other),
         };
+        let said = matches!(r.with, ReplacementWith::Execute { .. });
         format!("{when}{only}{who}, {instead}.")
-            + &rest(r, "replaces with self_replacement who condition")
+            + &rest(
+                r,
+                if said {
+                    "replaces with self_replacement who condition optional"
+                } else {
+                    "replaces with self_replacement who condition"
+                },
+            )
     }
 
     /// "With two additional flying counters on it if …".
@@ -947,9 +975,28 @@ impl Words<'_> {
 
     fn changes(&self, z: &ZoneChangeMod) -> String {
         let mut out: Vec<String> = Vec::new();
-        if let Some(to) = z.to {
+        let with = z.exile_with_counter.map(|c| {
+            let kind = self.counter_name(c);
+            format!("with a {kind} counter on it")
+        });
+        let then = (!z.then.is_empty()).then(|| {
+            let then = self.steps(&z.then);
+            format!(
+                "then {}",
+                then.trim_start_matches(['.', ' ']).trim_end_matches('.')
+            )
+        });
+        let then = with.into_iter().chain(then);
+        if let Some(to) = z.to.filter(|_| !z.shuffle_into_library) {
             out.push(match to {
                 Zone::Exile => "exile it instead".into(),
+                Zone::Hand => "return it to its owner's hand instead".into(),
+                Zone::Library => match z.library {
+                    Some(magic_ir::LibraryPosition::Bottom) => {
+                        "put it on the bottom of its owner's library instead".into()
+                    }
+                    _ => "put it on top of its owner's library instead".into(),
+                },
                 to => format!("put it into {} instead", zone(to)),
             });
         }
@@ -1006,6 +1053,16 @@ impl Words<'_> {
                     opponent_only: true,
                 } => "choose an opponent".into(),
                 EtbChoiceSpec::Player { .. } => "choose a player".into(),
+                EtbChoiceSpec::CardName {
+                    of,
+                    look_at_opponent_hand,
+                } => {
+                    let name = name_to_choose(*of);
+                    match look_at_opponent_hand {
+                        true => format!("look at that player's hand, then choose {name}"),
+                        false => format!("choose {name}"),
+                    }
+                }
                 EtbChoiceSpec::AnchorWord { words } => format!("choose {}", words.join(" or ")),
                 EtbChoiceSpec::Counter { options } => {
                     let all = options.iter().map(|c| self.counter_name(*c));
@@ -1047,10 +1104,11 @@ impl Words<'_> {
                 a(&self.kind(f, false))
             ));
         }
+        out.extend(then);
         out.join(", ")
             + &rest(
                 z,
-                "to shuffle_into_library tapped counters additional_counters \
+                "then exile_with_counter linked to library shuffle_into_library tapped counters additional_counters \
             with copy etb_choices pay_life_or_enter_tapped \
             reveal_from_hand_or_enter_tapped reveal_unless_controls only_for",
             )

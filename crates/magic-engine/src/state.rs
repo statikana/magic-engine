@@ -336,6 +336,9 @@ pub struct PlayableFromExileState {
     pub spells_only: bool,
     /// Life equal to its mana value instead of its mana cost.
     pub for_life: bool,
+    /// This much generic mana on top of what it costs.
+    #[serde(default)]
+    pub costs_more: u16,
     /// Only once this turn is over (CR 702.185a).
     #[serde(default)]
     pub after_turn: Option<u32>,
@@ -949,6 +952,8 @@ pub enum ReplacementSourceKind {
     CommanderRedirect,
     KeywordAbsorb,
     ExileInsteadOfDyingEffect,
+    /// What a spell or an ability said (`instead::ForNow`).
+    ForNow,
 }
 
 /// Provenance category for a [`ReplacementSourceId`] when `kind == ReplacementSourceKind::GrantedReplacement`.
@@ -1091,6 +1096,9 @@ pub struct DamagePreventionShield {
     pub next_event_only: bool,
     pub until: crate::prevention::Until,
     pub redirect_to: Option<TargetRef>,
+    /// It isn't prevented: something else becomes of it.
+    #[serde(default)]
+    pub instead: Option<magic_ir::DamageInstead>,
     #[serde(with = "opt_arc_serde")]
     pub then: Option<Arc<crate::prevention::Follows>>,
 }
@@ -1105,6 +1113,16 @@ pub enum ReplaceableEventKind {
         controller: PlayerId,
     },
     Draw {
+        player: PlayerId,
+        count: u32,
+        source: Option<ObjectId>,
+        /// All the cards that are to be drawn, before they're drawn one by one (CR 121.2a).
+        #[serde(default)]
+        whole: bool,
+    },
+    /// A player does something, so many times or with so many cards: mills, scries, loses the game.
+    Does {
+        what: magic_ir::EventKind,
         player: PlayerId,
         count: u32,
         source: Option<ObjectId>,
@@ -1253,6 +1271,8 @@ pub enum PendingReplacementPrompt {
     },
     /// *Abundance* draw choice (Yes = land, No = nonland).
     AbundanceChoice { source_id: ReplacementSourceId },
+    /// "You may … instead".
+    Whether { source_id: ReplacementSourceId },
     /// CR 702.52a: which card comes back instead of the draw, if one does.
     Dredge { candidates: Vec<ObjectId> },
 }
@@ -1262,7 +1282,12 @@ pub struct ReplacementAccumulatedMods {
     pub skipped: bool,
     /// It's a cost or what the game itself does, and no effect (CR 118, 703).
     pub no_effect: bool,
-    pub execute_instead: Option<Vec<EffectStep>>,
+    /// Whose "you may … instead" is happening.
+    #[serde(default)]
+    pub agreed: Option<ReplacementSourceId>,
+    /// What more is done once it has moved.
+    #[serde(default)]
+    pub and_then: Vec<crate::instead::Instead>,
     pub shuffle_into_library: bool,
     pub enter_tapped: Option<bool>,
     pub enters_prepared: bool,
@@ -1884,8 +1909,20 @@ pub struct CombatState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnReplacementContext {
     UntapStep,
-    DrawStep { remaining_draws: u32 },
-    CleanupDiscard { remaining_excess: u16 },
+    DrawStep {
+        remaining_draws: u32,
+    },
+    CleanupDiscard {
+        remaining_excess: u16,
+    },
+    /// CR 103.6: `owner` begins the game with a card that asks something as it enters. It was at
+    /// `position` in their hand, so that's where the next one to ask about is.
+    BeginOnBattlefield {
+        owner: PlayerId,
+        position: u16,
+        counter: Option<magic_ir::CounterId>,
+        exiles: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1974,6 +2011,10 @@ pub struct RareTurnState {
     /// What a shield counter protects from the damage that's being dealt now, all of it.
     #[serde(default)]
     pub shielded_now: Vec<ObjectId>,
+    #[serde(default)]
+    pub instead: Vec<crate::instead::Instead>,
+    #[serde(default)]
+    pub for_now: Vec<crate::instead::ForNow>,
 }
 
 impl RareTurnState {
@@ -1997,6 +2038,8 @@ impl RareTurnState {
             && self.crewed_this_turn.is_empty()
             && self.slots_used.is_empty()
             && self.became_crewed.is_empty()
+            && self.instead.is_empty()
+            && self.for_now.is_empty()
     }
 }
 
@@ -2094,6 +2137,11 @@ pub struct ResolutionVmState {
     /// What begins now lasts for as long as what it's about has such a counter on it.
     #[serde(default)]
     pub as_long_as_it_has: Option<CounterId>,
+    /// It's in the middle of another one, which goes on after it (`instead.rs`).
+    #[serde(default)]
+    pub in_between: bool,
+    #[serde(default)]
+    pub applied: Vec<ReplacementSourceId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3550,9 +3598,18 @@ impl GameState {
 
     #[inline]
     #[allow(dead_code)]
+    /// Keeps the replacement effects this is so for.
+    pub(crate) fn for_now_while(&mut self, so: impl Fn(&crate::instead::ForNow) -> bool) {
+        let now = self.rare_turn_state().map_or(&[][..], |r| &r.for_now);
+        if !now.iter().all(&so) {
+            self.rare_turn_state_mut().for_now.retain(so);
+        }
+    }
+
     pub(crate) fn clear_eot_prevention_state(&mut self) {
         let this_turn = crate::prevention::Until::EndOfTurn;
         self.prevention_shields.retain(|s| s.until > this_turn);
+        self.for_now_while(|f| f.until > this_turn);
         self.damage_cant_be_prevented_this_turn = false;
         self.combat_damage_cant_be_prevented_this_turn = false;
         self.mark_dirty(DirtyMask::COMBAT | DirtyMask::PLAYER_STATE);
@@ -4544,6 +4601,7 @@ impl GameState {
                     push_oid(&mut keep, *object);
                 }
                 ReplaceableEventKind::Draw { source, .. }
+                | ReplaceableEventKind::Does { source, .. }
                 | ReplaceableEventKind::LifeGain { source, .. }
                 | ReplaceableEventKind::CreateToken { source, .. }
                 | ReplaceableEventKind::Proliferate { source, .. }
@@ -4620,7 +4678,8 @@ impl GameState {
                         _ => {}
                     }
                 }
-                PendingReplacementPrompt::AbundanceChoice { source_id } => {
+                PendingReplacementPrompt::AbundanceChoice { source_id }
+                | PendingReplacementPrompt::Whether { source_id } => {
                     push_oid(&mut keep, source_id.object);
                     if let Some(gs) = source_id.grant_source {
                         push_oid(&mut keep, gs);
@@ -5923,6 +5982,7 @@ mod tests {
             prompt_id: 11,
             chooser: PlayerId(0),
             event: ReplaceableEventKind::Draw {
+                whole: false,
                 player: PlayerId(0),
                 count: 1,
                 source: None,

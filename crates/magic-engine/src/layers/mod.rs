@@ -239,7 +239,6 @@ fn accumulate_static_dirty_reads(
         | StaticBody::CommanderTaxAsLife { .. }
         | StaticBody::CastFromLibraryWhileSearching
         | StaticBody::SpaceSculptorSectors
-        | StaticBody::StaticDamageRedirection { .. }
         | StaticBody::UnpreventableDamage { .. }
         | StaticBody::CantHaveCounterType { .. }
         | StaticBody::CountersRemainInNonHiddenZones

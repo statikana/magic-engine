@@ -4,8 +4,8 @@
 //! for a static ability and for what a spell does.
 
 use magic_ir::{
-    Affected, Amount, ColorMask, DamageBy, DamageFilter, Duration, MuchPrevented, ObjectFilter,
-    PlayerRelation, RelativeControl, Selector, ZoneMask,
+    Affected, Amount, ColorMask, DamageBy, DamageFilter, DamageInstead, Duration, MuchPrevented,
+    ObjectFilter, PlayerRef, PlayerRelation, RelativeControl, Selector, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -44,6 +44,8 @@ pub(super) struct Said {
     pub while_: Option<String>,
     /// "Prevent that damage and put that many +1/+1 counters on it".
     pub and: Option<String>,
+    /// It isn't prevented, but something else becomes of it.
+    pub instead: Option<DamageInstead>,
 }
 
 /// The sentence without how long it lasts.
@@ -66,8 +68,10 @@ pub(super) fn how_long(t: &str) -> (String, Option<Duration>) {
     ];
     for (words, long) in inside {
         let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric());
+        // "A creature that entered this turn" says which one, and not for how long.
         if let Some((a, b)) = split_once_ci(t, words)
             && ends(b)
+            && strip_suffix_ci(a, " entered").is_none()
         {
             return (format!("{a}{b}"), Some(long));
         }
@@ -214,6 +218,9 @@ impl Said {
             ("players", PlayerRelation::EachPlayer),
             ("a player", PlayerRelation::EachPlayer),
             ("an opponent", PlayerRelation::Opponent),
+            ("one of your opponents", PlayerRelation::Opponent),
+            ("the chosen player", PlayerRelation::Chosen),
+            ("enchanted player", PlayerRelation::Chosen),
             ("your opponents", PlayerRelation::Opponent),
             ("opponents", PlayerRelation::Opponent),
         ];
@@ -230,10 +237,24 @@ impl Said {
                 continue;
             };
             let too = no_article(too);
-            let Which::These(too) = names.which(too, ctx)? else {
+            let theirs = [" they control", " that player controls"];
+            let theirs = theirs.iter().find_map(|w| strip_suffix_ci(too, w));
+            let theirs = theirs.filter(|_| relation == PlayerRelation::Chosen);
+            let theirs = theirs.map(|what| format!("{what} the chosen player controls"));
+            let Which::These(too) = names.which(theirs.as_deref().unwrap_or(too), ctx)? else {
                 return None;
             };
             self.damage.to_player = Some(relation);
+            self.damage.to = Some(too);
+            return Some(());
+        }
+        // "~ and/or you".
+        let and_you = [" and/or you", " and you"];
+        if let Some(too) = and_you.iter().find_map(|w| strip_suffix_ci(t, w)) {
+            let Which::These(too) = names.which(too, ctx)? else {
+                return None;
+            };
+            self.damage.to_player = Some(PlayerRelation::You);
             self.damage.to = Some(too);
             return Some(());
         }
@@ -296,13 +317,25 @@ impl Said {
             return rest.is_empty().then_some(());
         }
         let (by, what) = split_once_ci(t, " would deal ")?;
-        let at_most = split_once_ci(what, " or less ");
-        let what = match at_most {
-            Some((n, rest)) => {
-                self.damage.at_most = Some(u16::try_from(parse_small_number(n)?).ok()?);
-                rest
-            }
-            None => what,
+        // "Damage to one or more players" says nothing of how much.
+        let much = |(n, rest)| (!str::contains(n, ' ')).then_some((n, rest));
+        let at_most = split_once_ci(what, " or less ").and_then(much);
+        let at_least = split_once_ci(what, " or more ").and_then(much);
+        let number = |n: &str| u16::try_from(parse_small_number(n)?).ok();
+        let what = if let Some((n, rest)) = at_most {
+            self.damage.at_most = Some(number(n)?);
+            rest
+        } else if let Some((n, rest)) = at_least {
+            self.damage.at_least = Some(number(n)?).filter(|n| *n > 1);
+            rest
+        } else if let Some((n, rest)) =
+            strip_prefix_ci(what, "exactly ").and_then(|w| w.split_once(' '))
+        {
+            self.damage.at_least = Some(number(n)?);
+            self.damage.at_most = Some(number(n)?);
+            rest
+        } else {
+            what
         };
         let (combat, to) = kind(what)?;
         self.damage.combat = combat;
@@ -402,6 +435,13 @@ fn sentence(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Option<Sa
         said.whom(to, names, ctx)?;
         return Some(said);
     }
+    let double = strip_prefix_ci(t, "double all ").is_some();
+    if double
+        || strip_suffix_ci(t, " instead").is_some()
+        || split_once_ci(t, ", instead ").is_some()
+    {
+        return instead(t, names, ctx);
+    }
     let rest = strip_prefix_ci(t, "the next time ");
     said.once = rest.is_some();
     let rest = rest.or_else(|| strip_prefix_ci(t, "if "))?;
@@ -416,10 +456,213 @@ fn sentence(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Option<Sa
     Some(said)
 }
 
+/// "All damage that would be dealt to you is dealt to ~ instead", "if a source would deal damage to you,
+/// it deals double that damage to you instead", "the next time damage would be dealt to ~, put that many
+/// counters on it instead".
+fn instead(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Option<Said> {
+    let mut said = Said::default();
+    if let Some(t) = strip_prefix_ci(t, "double all ") {
+        let (combat, rest) = kind(t)?;
+        said.damage.combat = combat;
+        let rest = strip_prefix_ci(rest, " that").unwrap_or(rest);
+        let (by, to) = split_once_ci(rest, " would deal")?;
+        said.by(by, names, ctx)?;
+        said.whom(to, names, ctx)?;
+        said.instead = Some(DamageInstead::Times { n: 2 });
+        return Some(said);
+    }
+    let all = strip_prefix_ci(t, "all ");
+    let next = strip_prefix_ci(t, "the next ").filter(|t| strip_prefix_ci(t, "time ").is_none());
+    if let Some(rest) = all.or(next) {
+        let rest = strip_suffix_ci(rest, " instead")?;
+        let (what, to) = split_once_ci(rest, " is dealt to ")?;
+        let what = match next {
+            Some(_) => {
+                let (n, what) = what.split_once(' ')?;
+                said.next = Some(names.amount(n, ctx)?);
+                what
+            }
+            None => what,
+        };
+        let (combat, rest) = kind(what)?;
+        said.damage.combat = combat;
+        let hurts = strip_prefix_ci(rest, " that would be dealt");
+        match hurts {
+            Some(rest) => said.passive(rest, names, ctx)?,
+            None => {
+                let rest = strip_prefix_ci(rest, " that ")?;
+                let (by, to) = split_once_ci(rest, " would deal")?;
+                said.by(by, names, ctx)?;
+                said.whom(to, names, ctx)?;
+            }
+        }
+        said.goes_to(to, false, names, ctx)?;
+        return Some(said);
+    }
+    let rest = strip_prefix_ci(t, "the next time ");
+    said.once = rest.is_some();
+    let rest = rest.or_else(|| strip_prefix_ci(t, "if "));
+    let rest = rest.or_else(|| strip_prefix_ci(t, "each time "))?;
+    let would = split_once_ci(rest, " would ")?.0.len();
+    let comma = rest[would..].find(", ")? + would;
+    let (when, what) = (&rest[..comma], &rest[comma + 2..]);
+    let what = match strip_prefix_ci(what, "instead ") {
+        Some(what) => what,
+        None => strip_suffix_ci(what, " instead")?,
+    };
+    let (when, while_) = match split_once_ci(when, " while ") {
+        Some((when, while_)) => (when, Some(while_)),
+        None => (when, None),
+    };
+    said.while_ = while_.map(str::to_string);
+    said.when(when, names, ctx)?;
+    if let Some(to) = strip_prefix_ci(what, "that damage is dealt to ") {
+        said.goes_to(to, true, names, ctx)?;
+        return Some(said);
+    }
+    let deals = ["it", "that source", "that spell", "that creature", "~"];
+    let deals = deals.iter().find_map(|who| {
+        let rest = strip_prefix_ci(what, who)?;
+        strip_prefix_ci(rest, " deals ")
+    });
+    let Some(deals) = deals else {
+        // "Put that many counters on it", "you may have …".
+        said.instead = Some(DamageInstead::Nothing);
+        said.and = Some(what.to_string());
+        return Some(said);
+    };
+    if let Some(to) = strip_prefix_ci(deals, "that damage to ") {
+        said.goes_to(to, true, names, ctx)?;
+        return Some(said);
+    }
+    let times = [
+        ("double that damage", 2),
+        ("twice that damage", 2),
+        ("twice that much damage", 2),
+        ("triple that damage", 3),
+        ("three times that damage", 3),
+    ];
+    let times = times.iter().find_map(|(words, n)| {
+        let rest = strip_prefix_ci(deals, words)?;
+        Some((DamageInstead::Times { n: *n }, rest))
+    });
+    let (how, rest) = if let Some(times) = times {
+        times
+    } else if let Some(rest) = strip_prefix_ci(deals, "half that damage") {
+        let half = |rounded_up| DamageInstead::Half { rounded_up };
+        match strip_prefix_ci(rest, ", rounded up") {
+            Some(rest) => (half(true), rest.trim_start_matches(',')),
+            None => {
+                let rest = strip_prefix_ci(rest, ", rounded down")?;
+                (half(false), rest.trim_start_matches(','))
+            }
+        }
+    } else if let Some(more) = strip_prefix_ci(deals, "that much damage ") {
+        let (sign, more) = match strip_prefix_ci(more, "minus ") {
+            Some(less) => (-1, less),
+            None => (1, strip_prefix_ci(more, "plus ")?),
+        };
+        let (more, x) = match split_once_ci(more, ", where x is ") {
+            Some((more, x)) => (more, Some(x)),
+            None => (more, None),
+        };
+        let more = strip_prefix_ci(more, "an amount of damage equal to ")
+            .map_or((more, x), |equal_to| ("X", Some(equal_to)));
+        let (more, x) = more;
+        let (n, rest) = match more.split_once(' ') {
+            Some((n, _)) => (n, &more[n.len()..]),
+            None => (more, ""),
+        };
+        let amount = match (n.eq_ignore_ascii_case("x"), x, sign) {
+            (true, Some(x), 1) => names.amount(x, ctx)?,
+            (true, None, 1) => names.amount("X", ctx)?,
+            (false, None, _) => Amount::Const {
+                n: parse_small_number(n)? * sign,
+            },
+            _ => return None,
+        };
+        let amount = Box::new(amount);
+        (DamageInstead::Plus { amount }, rest)
+    } else {
+        let (n, rest) = split_once_ci(deals, " damage")?;
+        let n = u16::try_from(parse_small_number(n)?).ok()?;
+        (DamageInstead::Exactly { n }, rest)
+    };
+    let rest = rest.trim();
+    let same = strip_prefix_ci(rest, "to ").is_some_and(|to| {
+        let as_before = split_once_ci(when, " to ").is_some_and(|(_, was)| {
+            let was = was.trim();
+            was.eq_ignore_ascii_case(to)
+        });
+        let words = [
+            "creature",
+            "player",
+            "permanent",
+            "planeswalker",
+            "or",
+            "battle",
+        ];
+        let that = strip_prefix_ci(to, "that ");
+        let that = that.is_some_and(|t| t.split(' ').all(|w| words.contains(&w)));
+        as_before || that
+    });
+    if !rest.is_empty() && !same {
+        return None;
+    }
+    said.instead = Some(how);
+    Some(said)
+}
+
+impl Said {
+    /// "Target creature you control", "its controller". `active`: "if a spell would deal …, it deals
+    /// that damage to its controller".
+    fn goes_to(
+        &mut self,
+        to: &str,
+        active: bool,
+        names: &mut dyn Names,
+        ctx: &mut ParseCtx<'_>,
+    ) -> Option<()> {
+        let whose = [
+            ("its controller", active, false),
+            ("that source's controller", true, false),
+            ("that spell's controller", true, false),
+            ("its owner", active, true),
+        ];
+        let whose = whose
+            .iter()
+            .find(|(words, ..)| to.eq_ignore_ascii_case(words));
+        self.instead = Some(if let Some((_, source, owner)) = whose {
+            // "Dealt to you by target creature … to its controller": that's the creature.
+            let source = *source || (self.by_one.is_some() && self.damage.to.is_none());
+            DamageInstead::ToWhose {
+                source,
+                owner: *owner,
+            }
+        } else if to.eq_ignore_ascii_case("you") {
+            let who = Selector::PlayerRef {
+                player: PlayerRef::You,
+            };
+            DamageInstead::To { who }
+        } else {
+            let who = match names.which(to, ctx)? {
+                Which::One(one) => one,
+                Which::These(Affected::SelfObj) => Selector::SelfObj,
+                Which::These(Affected::AttachedTo) => Selector::AttachedTo,
+                Which::These(_) => return None,
+            };
+            DamageInstead::To { who }
+        });
+        Some(())
+    }
+}
+
 /// Something in there may have been read before the rest turned out not to fit: that's for the caller
 /// to take back.
 pub(super) fn read(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Option<Said> {
-    let (t, duration) = how_long(t.trim().trim_end_matches('.'));
+    let t = t.trim().trim_end_matches('.');
+    let t = strip_suffix_ci(t, " (if it's still on the battlefield)").unwrap_or(t);
+    let (t, duration) = how_long(t);
     let said = sentence(&t, names, ctx)?;
     Some(Said { duration, ..said })
 }

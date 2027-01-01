@@ -791,6 +791,7 @@ impl Words<'_> {
             PlayerRelation::EachPlayer => "each player",
             PlayerRelation::Any => "a player",
             PlayerRelation::Target => "target player",
+            PlayerRelation::Chosen => "the chosen player",
         }
         .into()
     }
@@ -877,5 +878,21 @@ pub(super) fn relative(r: RelativeControl) -> &'static str {
         RelativeControl::You => "you",
         RelativeControl::Opponent | RelativeControl::Opponents => "an opponent",
         RelativeControl::All | RelativeControl::Any => "a player",
+    }
+}
+
+/// "A nonland card name".
+pub(super) fn name_to_choose(of: magic_ir::NameOf) -> String {
+    let words = |mask: CardTypeMask| {
+        let has = TYPES.iter().filter(move |(t, _)| mask.contains(*t));
+        has.map(|(_, word)| *word)
+    };
+    let not = words(of.not).map(|t| format!("non{t}"));
+    let mut kinds: Vec<_> = not.chain(words(of.types).map(String::from)).collect();
+    kinds.push("card name".into());
+    let what = a(&kinds.join(" "));
+    match of.not_basic_land {
+        true => format!("{what} other than a basic land card name"),
+        false => what,
     }
 }

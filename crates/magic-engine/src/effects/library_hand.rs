@@ -13,8 +13,10 @@ use crate::eval::{BoardView, EvalContext, evaluate_amount, object_mana_value, re
 use crate::events::{AtomicEventKind, emit_event};
 use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
+use crate::instead;
 use crate::mana;
 use crate::replace::{self, ReplacementOutcome};
+use crate::state::ReplaceableEventKind;
 use crate::state::{
     DirtyMask, DugUp, FaceDownKind, FaceDownSpec, GameState, PlayableFromExileState,
 };
@@ -134,6 +136,7 @@ fn apply_resolved_draw(
         player,
         count,
         source,
+        ..
     } = outcome.event
     else {
         return Ok(());
@@ -206,12 +209,13 @@ fn apply_resolved_draw(
                     if reveal_drawn {
                         zones::reveal_to_all(state, new_id);
                     }
+                    let in_own = crate::turn::own_draw_step(state, effective_player);
                     emit_event(
                         state,
                         AtomicEventKind::DrawCard {
                             player: effective_player,
                             object: new_id,
-                            in_own_draw_step_ordinal: None,
+                            in_own_draw_step_ordinal: in_own,
                         },
                     );
                     append_step_binding(state, bind_as, new_id, None);
@@ -239,17 +243,28 @@ pub(crate) fn draw(
         return Ok(());
     }
     let source = vm_source(state);
-    // Several cards are drawn one after another (CR 121.2), and each draw can be something else.
+    let (whole, each) = replace::how_draws_go(state);
     let mut left = count;
-    while left > 0 {
-        let n = match replace::can_dredge(state, player).is_empty() {
-            true => left,
-            false => 1,
+    if whole {
+        let out = replace::resolve_draws(state, player, count, source, true)?;
+        let out = ask::decided(state, out)?;
+        left = match out.event {
+            ReplaceableEventKind::Draw { count, .. } if !out.mods.skipped => count,
+            _ => 0,
         };
+    }
+    // Several cards are drawn one after another (CR 121.2), and each draw can be something else.
+    while left > 0 {
+        let one = each || !replace::can_dredge(state, player).is_empty();
+        let n = if one { 1 } else { left };
         let out = replace::resolve_draw(state, player, n, source)?;
         let out = ask::decided(state, out)?;
         apply_resolved_draw(state, &out, reveal_drawn, bind_as)?;
         left -= n;
+        if left > 0 && instead::waits(state) {
+            instead::draw_the_rest(state, player, left);
+            break;
+        }
     }
     Ok(())
 }
@@ -295,7 +310,8 @@ fn not_in(cards: &[ObjectId], gone: &[ObjectId]) -> Vec<ObjectId> {
 /// CR 701.22a
 pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
-    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let n = instead::how_many(state, magic_ir::EventKind::Scry, player, n)? as usize;
     // CR 701.22b: nothing happens, and nobody has scried.
     if n == 0 {
         return Ok(StepExecOutcome::Done);
@@ -312,7 +328,8 @@ pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<StepExecO
 /// CR 701.25a
 pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
-    let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    let n = resolve_step_amount(state, step, 1).max(0) as u32;
+    let n = instead::how_many(state, magic_ir::EventKind::Surveil, player, n)? as usize;
     // CR 701.25c
     if n == 0 {
         return Ok(StepExecOutcome::Done);
@@ -641,10 +658,6 @@ pub(crate) fn place(
     let moved = zones::move_object(state, id, to, opts, None)?;
     match ask::settled(state, moved)? {
         MoveObjectOutcome::Moved(raw) => Ok(Some(raw)),
-        MoveObjectOutcome::ExecuteInstead { object, steps, .. } => {
-            ask::instead(state, object, steps);
-            Ok(None)
-        }
         _ => Ok(None),
     }
 }
@@ -835,6 +848,7 @@ fn may_play(
                 cast_with_mana_cost: cost,
                 spells_only: false,
                 for_life: false,
+                costs_more: 0,
                 after_turn: None,
                 any_mana,
                 exile_after: false,

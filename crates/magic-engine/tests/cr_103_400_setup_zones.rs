@@ -321,6 +321,7 @@ fn synth_cr903_commander_tax_sba_vs_hand_library_replacement() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
 

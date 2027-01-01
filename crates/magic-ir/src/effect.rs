@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 use crate::card::ModalDef;
 use crate::cost::{CostDef, ManaSpendingRestriction};
 use crate::filter::{ObjectFilter, PlayerFilter, TargetSpec};
-use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
+use crate::prevent::{AfterPrevented, DamageFilter, DamageInstead, MuchPrevented};
 use crate::trigger::TriggerDef;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, CounterTarget, Duration, KeywordId, ManaColor, ManaCost,
@@ -251,13 +251,6 @@ pub struct CopyModificationSpec {
     pub conditional_type_counters: Vec<ConditionalTypeCounter>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventRedirectTo {
-    SourceController,
-    ChosenPermanent,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DamagePreventionSpec {
@@ -283,7 +276,7 @@ pub struct DamagePreventionSpec {
     #[serde(default)]
     pub duration: Option<Duration>,
     #[serde(default)]
-    pub redirect_to: Option<PreventRedirectTo>,
+    pub instead: Option<DamageInstead>,
     #[serde(default)]
     pub then: Option<Box<AfterPrevented>>,
 }
@@ -425,6 +418,9 @@ pub struct PlayFromExileSpec {
     pub pay_life_equal_mana_value: bool,
     #[serde(default)]
     pub cost_reduction_generic: Option<u16>,
+    /// "A spell cast this way costs {2} more to cast".
+    #[serde(default)]
+    pub costs_more: u16,
     #[serde(default)]
     pub plotted: bool,
     /// "If that spell would be put into a graveyard, exile it instead".
@@ -928,31 +924,34 @@ pub struct DieRollBranch {
     pub effect: Vec<EffectStep>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoerciveDiscardSpec {
-    pub chooser: PlayerRef,
-    #[serde(default)]
-    pub filter: Option<Box<ObjectFilter>>,
-    #[serde(default)]
-    pub optional_choice: bool,
-    pub destination: Zone,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum PartialRevealSpec {
-    RandomOne,
-    Count { amount: Box<Amount> },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DesignationKind {
     Color,
     CreatureType,
-    CardName,
-    NonlandCardName,
+    CardName {
+        #[serde(default)]
+        of: NameOf,
+    },
+    CardType,
+    Number {
+        #[serde(default)]
+        min: i32,
+    },
+}
+
+/// Which cards' names may be chosen: "a nonland card name".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameOf {
+    /// One of these types. Any at all if there are none.
+    #[serde(default)]
+    pub types: CardTypeMask,
+    #[serde(default)]
+    pub not: CardTypeMask,
+    /// A basic land's name is none of them.
+    #[serde(default)]
+    pub not_basic_land: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1578,25 +1577,19 @@ pub enum EffectOp {
         #[serde(default)]
         select: SelectionMod,
     },
+    /// These very ones, if they're still in hand: "draw a card and reveal it. If it isn't a land card,
+    /// discard it".
+    DiscardThese,
     DiscardHand {
         #[serde(default)]
         draw_that_many: bool,
         #[serde(default)]
         draw_after: Option<Box<Amount>>,
     },
-    RevealAndDiscard {
-        #[serde(default)]
-        spec: Option<CoerciveDiscardSpec>,
-        #[serde(default)]
-        partial_reveal: Option<PartialRevealSpec>,
-        #[serde(default)]
-        coercive_count: Option<Box<Amount>>,
-        #[serde(default)]
-        include_graveyard: bool,
-        #[serde(default)]
-        discard_all_matching_sacrificed_colors: bool,
-        #[serde(default)]
-        discard_all_with_chosen_name: bool,
+    /// "You choose a nonland card from it": some of these, for what's done with them next. The step's
+    /// name is for them. Of a kind without a number it's all there are.
+    Pick {
+        which: Vec<Kept>,
     },
     Tap {
         #[serde(default)]
@@ -1687,6 +1680,15 @@ pub enum EffectOp {
     },
     PreventDamage {
         spec: Box<DamagePreventionSpec>,
+    },
+    /// "If a creature would die this turn, exile it instead": that's so from now on, for a while, or
+    /// only the next time it happens.
+    ReplaceForNow {
+        replacement: Box<crate::replace::ReplacementDef>,
+        #[serde(default)]
+        duration: Option<Duration>,
+        #[serde(default)]
+        once: bool,
     },
     ExileInsteadOfDying {
         #[serde(default)]

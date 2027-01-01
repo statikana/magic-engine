@@ -186,6 +186,7 @@ pub enum EventKind {
     DamageReplacement,
     LifeGainReplacement,
     ProliferateReplacement,
+    MillReplacement,
 }
 
 /// What a trigger can ask about its event. The engine fills in what's `true` here, and the compiler
@@ -490,6 +491,10 @@ pub enum EventDetail {
     Draw {
         #[serde(default)]
         except_first_in_draw_step: bool,
+        /// "One or more", "two or more" cards: about all the cards somebody is to draw (CR 121.2a),
+        /// and not about each of them.
+        #[serde(default)]
+        at_least: Option<u16>,
     },
     Transform {
         #[serde(default)]

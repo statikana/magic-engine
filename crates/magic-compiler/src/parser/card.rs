@@ -3353,6 +3353,7 @@ fn siege_anchor_choice_group(
             self_replacement: true,
             who: None,
             condition: None,
+            optional: false,
         },
         span: group[0].span,
     }));

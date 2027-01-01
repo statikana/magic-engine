@@ -1,8 +1,8 @@
 use magic_compiler::{Interner, RawCardInput, compile_card, derive_colors_from_mana_cost};
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, DoubleTarget, EffectOp, LayerMod, LoopPlayersKind,
-    PerOpponentAttackMode, PlayerRef, PreventRedirectTo, Ref, RoundMode, RuleMod, Selector,
-    StatKind, StaticBody, StepGate, SupertypeMask, Zone,
+    PerOpponentAttackMode, PlayerRef, Ref, RoundMode, RuleMod, Selector, StatKind, StaticBody,
+    StepGate, SupertypeMask, Zone,
 };
 
 fn synth_card(id: &str, name: &str, mana: &str, type_line: &str, text: &str) -> RawCardInput {
@@ -590,7 +590,7 @@ fn test_precon_tokens_dig_protection_and_prevention() {
         EffectOp::PreventDamage { spec }
             if spec.chosen
                 && spec.once
-                && spec.redirect_to == Some(PreventRedirectTo::SourceController)
+                && matches!(spec.instead, Some(magic_ir::DamageInstead::ToWhose { source: true, owner: false }))
     ));
 }
 

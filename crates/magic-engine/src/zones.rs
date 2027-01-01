@@ -114,6 +114,21 @@ pub fn move_object_raw(
         )
     };
 
+    // CR 712.14a: a card without a back stays where it is.
+    let one_sided = opts.entered_transformed
+        && !old_flags.contains(ObjectFlags::IS_TOKEN)
+        && !crate::faces::card_is_two_sided(state.db(), card_def);
+    if dest == Zone::Battlefield && one_sided {
+        return Ok(MoveRawOutcome {
+            old_id: id,
+            new_id: Some(id),
+            from_zone,
+            to_zone: from_zone,
+            lki: None,
+            ceased_to_exist: false,
+        });
+    }
+
     // CR 304.4 / 307.4: an instant or sorcery without a permanent type cannot enter the battlefield.
     if dest == Zone::Battlefield
         && opts.enter_face_down.is_none()
@@ -288,6 +303,15 @@ pub fn move_object_raw(
         }
     }
 
+    // CR 400.7: what could be done with it there is over.
+    if from_zone == Zone::Graveyard
+        && dest != Zone::Graveyard
+        && let Some(rare) = state.rare_mut(id)
+    {
+        rare.playable.clear();
+        rare.given.clear();
+    }
+
     if from_zone == Zone::Exile && dest != Zone::Exile {
         let clear_face_down = opts.enter_face_down.is_none() && !opts.preserve_cast_state;
         if let Some(obj) = state.object_mut(id) {
@@ -426,19 +450,8 @@ pub fn move_object_raw(
 #[derive(Debug, Clone, PartialEq)]
 pub enum MoveObjectOutcome {
     Moved(MoveRawOutcome),
-    Skipped {
-        object: ObjectId,
-        zone: Zone,
-    },
-    ExecuteInstead {
-        object: ObjectId,
-        zone: Zone,
-        steps: Vec<magic_ir::EffectStep>,
-    },
-    Paused {
-        prompt_id: u32,
-        chooser: PlayerId,
-    },
+    Skipped { object: ObjectId, zone: Zone },
+    Paused { prompt_id: u32, chooser: PlayerId },
 }
 
 /// Public zone-change entry point wrapping [`move_object_raw`] with `CR 614–616` replacement
@@ -547,13 +560,6 @@ pub(crate) fn finalize_zone_move(
         state.mark_dirty(DirtyMask::TAPPED | DirtyMask::COMBAT);
         return Ok(MoveObjectOutcome::Skipped { object, zone: from });
     }
-    if let Some(steps) = mods.execute_instead {
-        return Ok(MoveObjectOutcome::ExecuteInstead {
-            object,
-            zone: from,
-            steps,
-        });
-    }
     if to == Zone::Battlefield
         && crate::replace::is_battlefield_entry_blocked_by_static(
             state, object, from, controller, &mods,
@@ -592,6 +598,14 @@ pub(crate) fn finalize_zone_move(
     let onto = final_opts.onto.take();
     let with_counters = final_opts.with_counters;
     let raw = move_object_raw(state, object, to, final_opts, mods.lki_eval.as_ref())?;
+    for it in mods.and_then {
+        let it = crate::instead::Instead {
+            event_object: raw.new_id,
+            event_lki: raw.lki.clone(),
+            ..it
+        };
+        crate::instead::later(state, it);
+    }
     if let Some(new_id) = raw.new_id.filter(|_| raw.to_zone == Zone::Battlefield) {
         crate::copying::take_on(state, new_id);
     }
@@ -3144,6 +3158,7 @@ mod tests {
                         self_replacement: true,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],
@@ -3552,6 +3567,7 @@ mod tests {
                     self_replacement: true,
                     who: None,
                     condition: None,
+                    optional: false,
                 },
                 span: Default::default(),
             })],
@@ -3816,6 +3832,7 @@ mod tests {
                         self_replacement: true,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],
@@ -3877,6 +3894,7 @@ mod tests {
                         self_replacement: true,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],

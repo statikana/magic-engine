@@ -196,6 +196,15 @@ fn whose_damage_and_how_much_of_it() {
             "If a source would deal 2 or less damage to you, prevent that damage.",
             17,
         ),
+        (
+            "If a source would deal damage to you and/or one or more creatures you control, prevent 1 \
+             of that damage.",
+            18,
+        ),
+        (
+            "If a source would deal 3 or more damage to you, prevent that damage.",
+            20,
+        ),
         ("Prevent all combat damage that would be dealt to you.", 17),
         (
             "Prevent all damage that would be dealt to you during your turn.",

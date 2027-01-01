@@ -848,6 +848,11 @@ fn parse_amount_term(
         }
         ctx.interner.rollback(cp);
         scope.truncate_targets(tlen);
+        if let Some((amt, used)) = parse_kind_in_their_zone(&tokens[cur.pos()..], ctx, scope) {
+            return Some((amt, cur.pos() + used));
+        }
+        ctx.interner.rollback(cp);
+        scope.truncate_targets(tlen);
         if let Some((amt, used)) = super::counted::counted(&tokens[cur.pos()..], ctx, scope) {
             return Some((amt, cur.pos() + used));
         }
@@ -1325,6 +1330,57 @@ fn parse_cards_in_zone(
     ))
 }
 
+/// "White cards in their hand", "Forest and green card in that player's hand": one that is either.
+fn parse_kind_in_their_zone(
+    tokens: &[Token<'_>],
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(Amount, usize)> {
+    let at = tokens.iter().take(12).position(|t| t.eq_ci("in"))?;
+    let (kind, place) = tokens.split_at(at);
+    let card = kind.iter().find(|t| t.eq_ci("card") || t.eq_ci("cards"))?;
+    let all: Vec<Token<'_>> = std::iter::once(card.clone())
+        .chain(place.iter().cloned())
+        .collect();
+    let (Amount::CardsIn { zone, of }, used) = parse_cards_in_zone(&all, scope)? else {
+        return None;
+    };
+    let zone = match zone {
+        Zone::Hand => ZoneMask::HAND,
+        Zone::Graveyard => ZoneMask::GRAVEYARD,
+        _ => return None,
+    };
+    if of == PlayerRef::You {
+        return None;
+    }
+    let mut read = |words: &[Token<'_>]| {
+        let options = FilterOpts {
+            allow_plural_and_disjunction: true,
+            strip_trailing_card: true,
+            ..Default::default()
+        };
+        let (filter, used) = parse_object_filter(words, ctx, options, scope)?;
+        (used == words.len()).then_some(filter)
+    };
+    let mut filter = match kind.iter().position(|t| t.eq_ci("and")) {
+        Some(and) => ObjectFilter {
+            extra: vec![magic_ir::ObjectPredicate::AnyOf {
+                filters: vec![read(&kind[..and])?, read(&kind[and + 1..])?],
+            }],
+            ..Default::default()
+        },
+        None => read(kind)?,
+    };
+    filter.zones = zone;
+    filter
+        .extra
+        .push(magic_ir::ObjectPredicate::ControllerRef { player: of });
+    let count = Amount::Count {
+        of: Box::new(filter),
+    };
+    Some((count, at + used - 1))
+}
+
 fn parse_the_number_of(
     tokens: &[Token<'_>],
     ctx: &mut ParseCtx<'_>,
@@ -1631,6 +1687,10 @@ fn parse_the_number_of(
         return Some(res);
     }
 
+    if let Some(res) = parse_kind_in_their_zone(tokens, ctx, scope) {
+        return Some(res);
+    }
+
     // Fallback: object filter -> Amount::Count
     if let Some((mut f, used)) = parse_object_filter(
         tokens,
@@ -1694,9 +1754,10 @@ fn parse_done_this_way(
     scope: &mut dyn ParserScope,
 ) -> Option<(CountedThisWayKind, Option<Box<ObjectFilter>>, usize)> {
     use CountedThisWayKind as K;
-    const DONE: [(&[&str], CountedThisWayKind); 13] = [
+    const DONE: [(&[&str], CountedThisWayKind); 14] = [
         (&["destroyed"], K::DestroyedThisWay),
         (&["exiled"], K::ExiledThisWay),
+        (&["exiled", "from", "their", "hand"], K::ExiledFromHand),
         (&["discarded"], K::DiscardedThisWay),
         (&["drawn"], K::DrawnThisWay),
         (&["sacrificed"], K::SacrificedThisWay),

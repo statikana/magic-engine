@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    Affected, AfterPrevented, CounterId, DamageBy, DamageFilter, DamagePreventionSpec,
-    MuchPrevented, ObjectFilter, PlayerFilter, PreventRedirectTo, ReflexiveTriggerSpec, TriggerDef,
-    Zone,
+    Affected, AfterPrevented, CardTypeMask, CounterId, DamageBy, DamageFilter, DamageInstead,
+    DamagePreventionSpec, MuchPrevented, ObjectFilter, PlayerFilter, PlayerRef,
+    ReflexiveTriggerSpec, Selector, TriggerDef, Zone,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -32,6 +32,18 @@ pub enum Until {
     TheirNextTurn {
         made: u32,
     },
+}
+
+impl Until {
+    pub(crate) fn of(state: &GameState, duration: Option<magic_ir::Duration>) -> Self {
+        match duration {
+            Some(magic_ir::Duration::UntilEndOfCombat) => Self::EndOfCombat,
+            Some(magic_ir::Duration::UntilYourNextTurn) => Self::TheirNextTurn {
+                made: state.turn_number(),
+            },
+            _ => Self::EndOfTurn,
+        }
+    }
 }
 
 /// Damage that's about to be dealt.
@@ -119,6 +131,7 @@ impl<'a> Whose<'a> {
     fn is_that(&self, damage: Damage, which: &DamageFilter) -> bool {
         if which.combat.is_some_and(|c| c != damage.combat)
             || which.at_most.is_some_and(|n| damage.amount > n.into())
+            || which.at_least.is_some_and(|n| damage.amount < n.into())
             || which
                 .by
                 .as_ref()
@@ -197,6 +210,81 @@ pub(crate) fn shield_fits(
     Whose::new(state, cache, shield.made_by, shield.controller).is_that(damage, &shield.damage)
 }
 
+/// Who the damage goes to instead, if that's what this is about. `aimed`: who a spell said it is.
+pub(crate) fn goes_to(
+    state: &GameState,
+    cache: &LayerCache,
+    (made_by, you): (Option<ObjectId>, PlayerId),
+    instead: &DamageInstead,
+    aimed: Option<TargetRef>,
+    damage: Damage,
+) -> Option<TargetRef> {
+    let to = match instead {
+        DamageInstead::To { who } => aimed.or_else(|| match who {
+            Selector::SelfObj => made_by.map(|id| TargetRef::Object { id }),
+            Selector::AttachedTo => {
+                let on = made_by.and_then(|t| state.object(t))?.attached_to?;
+                Some(TargetRef::Object { id: on })
+            }
+            Selector::PlayerRef {
+                player: PlayerRef::You,
+            } => Some(TargetRef::Player { id: you }),
+            _ => None,
+        }),
+        DamageInstead::ToWhose { source, owner } => {
+            let of = match (source, damage.to) {
+                (true, _) => damage.by?,
+                (false, TargetRef::Object { id }) => id,
+                (false, _) => return None,
+            };
+            let now = cache.get(of).map(|e| e.controller);
+            let there = state.object(of);
+            let gone = || state.lki(of).map(|l| (l.controller, l.owner));
+            let (controller, owns) = there.map(|o| (o.controller, o.owner)).or_else(gone)?;
+            let id = if *owner {
+                owns
+            } else {
+                now.unwrap_or(controller)
+            };
+            Some(TargetRef::Player { id })
+        }
+        _ => None,
+    }?;
+    // CR 614.9a: it stays where it is if it can't be dealt there.
+    let there = match to {
+        TargetRef::Player { id } => state.player(id).is_some_and(|p| !p.lost),
+        TargetRef::Object { id } => cache.get(id).is_some_and(|e| {
+            let hurt = CardTypeMask::CREATURE | CardTypeMask::PLANESWALKER | CardTypeMask::BATTLE;
+            e.types.intersects(hurt)
+        }),
+        TargetRef::Stack { .. } => false,
+    };
+    (there && to != damage.to).then_some(to)
+}
+
+/// What's left of the damage where it was going, when `much` of it is replaced.
+pub(crate) fn becomes(
+    state: &GameState,
+    cache: &LayerCache,
+    whose: (Option<ObjectId>, PlayerId),
+    instead: &DamageInstead,
+    (amount, much): (u32, u32),
+) -> u32 {
+    match instead {
+        DamageInstead::To { .. } | DamageInstead::ToWhose { .. } | DamageInstead::Nothing => {
+            amount - much
+        }
+        DamageInstead::Times { n } => amount.saturating_mul(u32::from(*n)),
+        DamageInstead::Plus { amount: more } => {
+            let about = Whose::new(state, cache, whose.0, whose.1).about;
+            amount.saturating_add_signed(evaluate_amount(state, more, &about))
+        }
+        DamageInstead::Half { rounded_up: true } => amount.div_ceil(2),
+        DamageInstead::Half { rounded_up: false } => amount / 2,
+        DamageInstead::Exactly { n } => u32::from(*n),
+    }
+}
+
 /// Sets up what a spell or ability prevents. `whom`: the one it's for, if it isn't what `spec.damage`
 /// says.
 pub fn create_prevention_shield(
@@ -211,22 +299,12 @@ pub fn create_prevention_shield(
         true if about.amount == 0 => return None,
         true => ShieldRemaining::Finite(about.amount),
     };
-    let redirect_to = match spec.redirect_to {
-        // "Is dealt to its controller instead".
-        Some(PreventRedirectTo::SourceController) => {
-            let by = about.by.and_then(|id| state.object(id));
-            by.map(|o| TargetRef::Player { id: o.controller })
-        }
-        Some(PreventRedirectTo::ChosenPermanent) => whom,
-        None => None,
-    };
-    let until = match spec.duration {
-        Some(magic_ir::Duration::UntilEndOfCombat) => Until::EndOfCombat,
-        Some(magic_ir::Duration::UntilYourNextTurn) => Until::TheirNextTurn {
-            made: state.turn_number(),
-        },
-        _ => Until::EndOfTurn,
-    };
+    // "Is dealt to target creature instead": nothing, without that creature.
+    let redirect_to = about.goes_to;
+    if matches!(spec.instead, Some(DamageInstead::To { .. })) && redirect_to.is_none() {
+        return None;
+    }
+    let until = Until::of(state, spec.duration);
     let id = state.allocate_shield_id();
     let shield = DamagePreventionShield {
         id,
@@ -240,6 +318,7 @@ pub fn create_prevention_shield(
         next_event_only: spec.once,
         until,
         redirect_to,
+        instead: spec.instead.clone(),
         then: about.then,
     };
     state.prevention_shields_mut().push(shield);
@@ -258,6 +337,8 @@ pub struct Prevention {
     /// Instead of what the ability says, when something about it was chosen.
     pub damage: Option<DamageFilter>,
     pub then: Option<Arc<Follows>>,
+    /// The one it's dealt to instead.
+    pub goes_to: Option<TargetRef>,
 }
 
 /// Every source there is to choose (CR 609.7a): permanents, spells, and what abilities are from.
@@ -338,6 +419,13 @@ pub(crate) fn exec_prevent_damage(
             did: vm.map(|v| v.did.clone()).unwrap_or_default(),
         })
     });
+    let goes_to = match &spec.instead {
+        Some(DamageInstead::To { who }) => {
+            let all = crate::effects::vm::resolve_selector_targets(state, who);
+            all.first().copied()
+        }
+        _ => None,
+    };
     for one in &whom {
         for by in &by {
             let about = Prevention {
@@ -346,6 +434,7 @@ pub(crate) fn exec_prevent_damage(
                 by: *by,
                 damage: (damage != spec.damage).then(|| damage.clone()),
                 then: then.clone(),
+                goes_to,
             };
             create_prevention_shield(state, you, spec, *one, about);
         }
@@ -384,6 +473,10 @@ pub(crate) fn follow_up(state: &mut GameState, what: &Follows, prevented: u32, d
     let source_lki = source_lki
         .unwrap_or_else(|| Arc::new(crate::picture::nothing(what.source, what.controller)));
     let event_lki = damage.by.and_then(|s| crate::picture::remembered(state, s));
+    let event_player = match damage.to {
+        TargetRef::Player { id } => Some(id),
+        _ => None,
+    };
     let mut bindings = what.bindings.clone();
     if let Some(hit) = id(damage.to) {
         bindings.push(ResolutionBinding {
@@ -424,7 +517,7 @@ pub(crate) fn follow_up(state: &mut GameState, what: &Follows, prevented: u32, d
                 },
                 event_object: damage.by,
                 event_lki,
-                event_player: None,
+                event_player,
                 event_amount: Some(n),
                 bindings,
                 x_value: what.x_value,
@@ -449,7 +542,7 @@ pub(crate) fn follow_up(state: &mut GameState, what: &Follows, prevented: u32, d
         modal: None,
         event_object: damage.by,
         event_lki,
-        event_player: None,
+        event_player,
         event_amount: Some(n),
         event_item: None,
         defending_player: None,
@@ -487,15 +580,19 @@ pub(crate) fn combat_is_over(state: &mut GameState) {
     state
         .prevention_shields_mut()
         .retain(|s| s.until != Until::EndOfCombat);
+    state.for_now_while(|f| f.until != Until::EndOfCombat);
 }
 
 /// `who` begins a turn.
 pub(crate) fn turn_begins(state: &mut GameState, who: PlayerId) {
     let now = state.turn_number();
-    state.prevention_shields_mut().retain(|s| match s.until {
-        Until::TheirNextTurn { made } => s.controller != who || made == now,
+    let goes_on = |until, of| match until {
+        Until::TheirNextTurn { made } => of != who || made == now,
         _ => true,
-    });
+    };
+    let shields = state.prevention_shields_mut();
+    shields.retain(|s| goes_on(s.until, s.controller));
+    state.for_now_while(|f| goes_on(f.until, f.controller));
 }
 
 /// "While it has a +1/+1 counter on it": or had one when this damage began to be dealt.

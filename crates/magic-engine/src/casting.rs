@@ -5193,7 +5193,7 @@ pub fn apply_play_land(
         MoveObjectOutcome::Paused { .. } => {
             state.set_pending_land_play(Some((player, from_zone)));
         }
-        MoveObjectOutcome::Skipped { .. } | MoveObjectOutcome::ExecuteInstead { .. } => {}
+        MoveObjectOutcome::Skipped { .. } => {}
     }
     Ok(())
 }
@@ -6465,6 +6465,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],
@@ -6509,6 +6510,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],

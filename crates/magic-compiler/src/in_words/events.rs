@@ -237,6 +237,7 @@ impl Words<'_> {
             K::DamageReplacement => format!("{} would deal damage", self.what(f, "a source")),
             K::LifeGainReplacement => format!("{} would gain life", self.who(f)),
             K::ProliferateReplacement => format!("{} would proliferate", self.who(f)),
+            K::MillReplacement => format!("{} would mill", self.who(f)),
             other => {
                 let who = match (&f.object, &f.player) {
                     (Some(_), Some(p)) => {
@@ -618,9 +619,15 @@ impl Words<'_> {
             }
             EventDetail::State { condition } => out += &self.condition(condition),
             EventDetail::Draw {
-                except_first_in_draw_step: true,
+                except_first_in_draw_step,
+                at_least,
             } => {
-                out += " except the first one in each of their draw steps";
+                if let Some(n) = at_least {
+                    out = out.replace("draw a card", &format!("draw {n} or more cards"));
+                }
+                if *except_first_in_draw_step {
+                    out += " except the first one in each of their draw steps";
+                }
             }
             EventDetail::Discard {
                 madness_exiled: false,

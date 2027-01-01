@@ -1420,6 +1420,20 @@ fn options_with(
             });
         }
     }
+    if let Some(more) = given.map(|given| given.costs_more).filter(|n| *n > 0) {
+        let cost = ManaCost {
+            generic: more.into(),
+            ..ManaCost::default()
+        };
+        for option in &mut out {
+            option.extra_costs.push(CostDef::Mana {
+                cost: cost.clone(),
+                x_spend_colors: magic_ir::ColorMask::empty(),
+                x_colored_only: false,
+                x_max_one_per_color: false,
+            });
+        }
+    }
     // "A permanent spell of each permanent type": as which one is up to the player.
     if let Some(slot) = base_slot.filter(|s| !s.of.is_empty()) {
         let same = |p: &&Permission| p.source == slot.source;

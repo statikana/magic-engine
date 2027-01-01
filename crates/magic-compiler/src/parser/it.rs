@@ -588,7 +588,6 @@ pub(super) fn puts_somewhere(op: &EffectOp) -> Option<Option<Zone>> {
         | EffectOp::Discard { .. }
         | EffectOp::Mill => Some(Zone::Graveyard),
         EffectOp::Exile { .. } => Some(Zone::Exile),
-        EffectOp::RevealAndDiscard { spec: Some(s), .. } => Some(s.destination),
         EffectOp::Bounce { .. } | EffectOp::Draw { .. } => Some(Zone::Hand),
         EffectOp::Move { to, .. } => *to,
         EffectOp::CreateToken { .. }

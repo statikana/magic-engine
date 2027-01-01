@@ -1532,6 +1532,7 @@ mod tests {
                             self_replacement: false,
                             who: None,
                             condition: None,
+                            optional: false,
                         },
                         span: Default::default(),
                     })],

@@ -1088,6 +1088,7 @@ fn synth_cr604_3_off_battlefield_cdas_and_layer_cache_invalidation() {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
 

@@ -8,7 +8,7 @@ use magic_compiler::{Interner, RawCardInput, compile_card};
 use magic_ir::{
     AbilityDef, Affected, Amount, CardDef, CombatRuleSpec, Condition, CounterReplacementZone,
     DealtDamageExileScope, Duration, EffectOp, EtbChoiceSpec, LayerMod, MultiplierTarget,
-    OpponentDiscardToBattlefield, ReplacementWith, RestrictionKind, RuleMod, StaticBody, Zone,
+    OpponentDiscardToBattlefield, ReplacementWith, RestrictionKind, RuleMod, StaticBody,
 };
 
 fn synth_card(
@@ -225,7 +225,7 @@ fn m4_prepared_empower_day_etb_choices_and_draft_noop() {
             &r.replacement.with,
             ReplacementWith::ZoneChange { mod_spec } if matches!(
                 mod_spec.etb_choices.as_slice(),
-                [EtbChoiceSpec::CardName { nonland_only: true, .. }]
+                [EtbChoiceSpec::CardName { of, .. }] if of.not == magic_ir::CardTypeMask::LAND
             )
         )
     ));
@@ -482,8 +482,8 @@ fn m4_effects_counter_exile_damage_exile_combat_grants_animates_and_wheel() {
     assert!(matches!(
         &d_cs.faces[0].abilities[0],
         AbilityDef::Spell(s) if matches!(
-            s.effect.first().map(|st| &st.op),
-            Some(EffectOp::RevealAndDiscard { spec: Some(sp), .. }) if sp.destination == Zone::Exile
+            &s.effect[..],
+            [_, magic_ir::EffectStep { op: EffectOp::Pick { .. }, .. }, magic_ir::EffectStep { op: EffectOp::Exile { .. }, .. }]
         )
     ));
 }

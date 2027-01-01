@@ -10,7 +10,7 @@ use magic_compiler::{Interner, replace_self_references};
 use magic_ir::{
     AbilityDef, AbilityGrantSource, Affected, AfterPrevented, Amount, CardTypeMask,
     Characteristics, ColorMask, CombatRuleSpec, Condition, CostDef, CostDeltaMode, CounterTarget,
-    DamageFilter, DamageModMode, DamageModTarget, EventKind, FilterFlags, Layer, LayerMod,
+    DamageFilter, DamageInstead, EffectOp, EffectStep, EventKind, FilterFlags, Layer, LayerMod,
     LifeCompareWho, ManaSourceKind, MuchPrevented, MultiplierTarget, ObjectPredicate, OptionalMode,
     PlayerRelation, ProtectionAttachmentExemption, RelativeControl, ReplacementWith,
     RestrictionKind, RuleMod, Selector, SlotMode, SpellCastRestrictionKind, SpellOrAbilityFilter,
@@ -441,10 +441,10 @@ fn test_replacements_and_zone_change_clauses() {
         "If ~ would be put into a graveyard from the battlefield, instead exile it and take an extra turn after this one.",
         &mut ctx,
     )
-    .expect("should parse exile_and_extra_turn_on_bf_to_gy");
+    .expect("should parse the extra turn after the exile");
     assert!(matches!(
         ugin_gy.with,
-        ReplacementWith::ZoneChange { mod_spec } if mod_spec.exile_and_extra_turn_on_bf_to_gy
+        ReplacementWith::ZoneChange { mod_spec } if matches!(mod_spec.then[..], [EffectStep { op: EffectOp::ExtraTurn, .. }])
     ));
 
     let voidwalker = parse_statics(
@@ -461,7 +461,7 @@ fn test_replacements_and_zone_change_clauses() {
         )
     ));
 
-    // DamageScale, DrawScale, LifeGainScale, ProliferateMultiplier, Wave 9 draw replacements
+    // DamageScale, CountScale, LifeGainScale, ProliferateMultiplier, Wave 9 draw replacements
     let dmg2 = parse_statics(
         "If a source you control would deal damage to an opponent, it deals twice that much damage instead.",
         0,
@@ -470,9 +470,10 @@ fn test_replacements_and_zone_change_clauses() {
     assert!(dmg2.unparsed.is_empty());
     assert!(matches!(
         &dmg2.items[0],
-        StaticItem::Replacement(r) if matches!(
-            &r.with,
-            ReplacementWith::DamageScale { spec } if spec.mode == DamageModMode::Double && spec.target_filter == DamageModTarget::Opponent
+        StaticItem::Static(s) if matches!(
+            &s.body,
+            StaticBody::StaticDamagePrevention { damage, instead: Some(DamageInstead::Times { n: 2 }), .. }
+                if damage.to_player == Some(PlayerRelation::Opponent)
         )
     ));
 
@@ -484,7 +485,7 @@ fn test_replacements_and_zone_change_clauses() {
     assert!(draw2.unparsed.is_empty());
     assert!(matches!(
         &draw2.items[0],
-        StaticItem::Replacement(r) if matches!(&r.with, ReplacementWith::DrawScale { .. })
+        StaticItem::Replacement(r) if matches!(&r.with, ReplacementWith::CountScale { .. })
     ));
 
     let life2 = parse_statics(
@@ -528,7 +529,7 @@ fn test_replacements_and_zone_change_clauses() {
     assert!(tombs.unparsed.is_empty());
     assert!(matches!(
         &tombs.items[0],
-        StaticItem::Replacement(r) if matches!(&r.with, ReplacementWith::EmptyLibraryGraveyardReanimate { .. })
+        StaticItem::Replacement(r) if matches!(&r.with, ReplacementWith::Execute { .. })
     ));
 }
 
@@ -1696,7 +1697,7 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
     assert!(matches!(
         &voidwalker.items[0],
         StaticItem::Replacement(r)
-            if r.replaces.filter.player == Some(magic_ir::PlayerFilter { relation: PlayerRelation::Opponent })
+            if matches!(&r.replaces.filter.object, Some(magic_ir::TriggerSubject::Filter { filter }) if filter.owner == Some(RelativeControl::Opponent))
                 && matches!(&r.with, ReplacementWith::ZoneChange { mod_spec } if mod_spec.exile_with_counter.is_some())
     ));
 
@@ -1729,9 +1730,10 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
     assert!(raphael.unparsed.is_empty());
     assert!(matches!(
         &raphael.items[0],
-        StaticItem::Replacement(r) if matches!(
-            &r.with,
-            ReplacementWith::DamageScale { spec } if spec.mode == DamageModMode::Double && spec.source_filter.is_some()
+        StaticItem::Static(s) if matches!(
+            &s.body,
+            StaticBody::StaticDamagePrevention { damage, instead: Some(DamageInstead::Times { n: 2 }), .. }
+                if damage.by.is_some()
         )
     ));
 
@@ -1841,10 +1843,10 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
     assert!(corridor.unparsed.is_empty());
     assert!(matches!(
         &corridor.items[0],
-        StaticItem::Replacement(r) if matches!(
-            &r.with,
-            ReplacementWith::DamageScale { spec }
-                if spec.noncombat_only && !spec.combat_only && spec.target_filter == DamageModTarget::Opponent
+        StaticItem::Static(s) if matches!(
+            &s.body,
+            StaticBody::StaticDamagePrevention { damage, instead: Some(DamageInstead::Plus { .. }), .. }
+                if damage.combat == Some(false) && damage.to_player == Some(PlayerRelation::Opponent)
         )
     ));
 
@@ -1856,11 +1858,12 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
     assert!(firepower.unparsed.is_empty());
     assert!(matches!(
         &firepower.items[0],
-        StaticItem::Replacement(r) if matches!(
-            &r.with,
-            ReplacementWith::DamageScale { spec }
-                if spec.target_filter == DamageModTarget::OpponentOrOpponentPerm
-                    && matches!(spec.add.as_deref(), Some(Amount::CountersOn { .. }))
+        StaticItem::Static(s) if matches!(
+            &s.body,
+            StaticBody::StaticDamagePrevention { damage, instead: Some(DamageInstead::Plus { amount }), .. }
+                if damage.to_player == Some(PlayerRelation::Opponent)
+                    && damage.to.is_some()
+                    && matches!(**amount, Amount::CountersOn { .. })
         )
     ));
 

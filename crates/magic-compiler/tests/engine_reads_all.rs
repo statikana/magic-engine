@@ -315,6 +315,22 @@ impl<'a> Visit<'a> for Read {
         }
         visit::visit_expr_binary(self, e);
     }
+    /// `instead::how_many(state, EventKind::MillReplacement, ...)` looks for what replaces that.
+    fn visit_expr_call(&mut self, e: &'a syn::ExprCall) {
+        if let syn::Expr::Path(f) = &*e.func
+            && f.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "how_many")
+        {
+            for a in &e.args {
+                if let syn::Expr::Path(p) = a {
+                    self.saw(&p.path);
+                }
+            }
+        }
+        visit::visit_expr_call(self, e);
+    }
     fn visit_expr_field(&mut self, e: &'a syn::ExprField) {
         if let syn::Member::Named(n) = &e.member {
             self.names.insert(n.to_string());
@@ -495,10 +511,6 @@ const FINE: &[(&str, &str)] = &[
         "types only go when set_types says so",
     ),
     ("DigRestOrder::", "nobody sees the order at the bottom"),
-    (
-        "LibraryPosition::top",
-        "where it goes when nothing else is said",
-    ),
     ("OptionalMode::doIfPaid", "what isn't \"unless\""),
     ("ExileUntilHitAction::none", "it stays where it is"),
     ("ExileUntilHitAction::stayExiled", "it stays where it is"),
@@ -667,7 +679,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (31, 8_761_378_911_323_189_042);
+const LANGUAGE: (u32, u64) = (32, 3_914_576_507_621_758_119);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

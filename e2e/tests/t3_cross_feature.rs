@@ -19,8 +19,8 @@ use magic_engine::{
 };
 use magic_ir::{
     Affected, Amount, CardDatabase, CardDefId, CardTypeMask, Compare, CompareOp, CostDelta,
-    CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec, DamageScaleSpec,
-    DrawScaleSpec, Duration, EffectOp, EffectStep, EtbCopySpec, EventDetail, EventFilter,
+    CostDeltaMode, CountScaleSpec, DamageModMode, DamageModTarget, DamagePreventionSpec,
+    DamageScaleSpec, Duration, EffectOp, EffectStep, EtbCopySpec, EventDetail, EventFilter,
     EventKind, EventPattern, FilterFlags, GamePhase, Layer, LayerMod, ManaColor,
     ManaSpendingRestriction, ObjectFilter, PlainManaFilter, PlayerFilter, PlayerRef,
     PlayerRelation, ReplacementDef, ReplacementWith, Selector, SpellOrAbilityFilter, StaticBody,
@@ -133,6 +133,7 @@ fn t3_01_layers_plus_etb_counter_replacement_cr613_cr614_12() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let flyer =
@@ -1112,6 +1113,7 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let bear = b.add_synth_vanilla_creature("synth_bear_t3_09", "Synth Bear", "{0}", 4, 4);
@@ -1155,6 +1157,7 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let self_draw = b.add_card("synth_sdraw_t3_09", "Synth SelfDraw", |c| {
@@ -1178,8 +1181,8 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                     event: EventKind::DrawReplacement,
                     filter: EventFilter::default(),
                 },
-                with: ReplacementWith::DrawScale {
-                    spec: DrawScaleSpec {
+                with: ReplacementWith::CountScale {
+                    spec: CountScaleSpec {
                         factor: None,
                         delta: Some(2),
                     },
@@ -1189,6 +1192,7 @@ fn t3_09_copy_control_etb_self_replacement_and_layer_1a_2() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let db = b.build_db();
@@ -1956,6 +1960,7 @@ fn t3_16_prevention_shield_plus_damage_doubler_and_lifelink() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let shield = b.add_card("synth_sh_t3_16", "Synth Shield2", |c| {

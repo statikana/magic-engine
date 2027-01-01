@@ -991,7 +991,8 @@ fn asked(mut way: Way, who: PlayerId, legal: &[Action], request: &ChoiceRequest)
             list.remove(at);
         }
         let mut ways: Vec<Way> = named.iter().filter_map(|a| next.act(a)).collect();
-        ways.extend(rest.iter().filter_map(|a| way.act(a)));
+        // Any card's name is 30,000 answers.
+        ways.extend(rest.iter().take(40).filter_map(|a| way.act(a)));
         return Next::Ways(ways);
     }
     // Nothing is said. Yes before no, and something before nothing.

@@ -1364,28 +1364,9 @@ fn apply_resolved_combat_damage_packet(
     else {
         return Ok(());
     };
-    if amount == 0 {
-        return Ok(());
-    }
-
-    // Handle redirect split if present, else primary target.
-    let deliveries: SmallVec<[(TargetRef, u32); 2]> = if outcome.mods.redirected_damage.is_empty() {
-        smallvec::smallvec![(target, amount)]
-    } else {
-        let mut total_redir = 0u32;
-        let mut out: SmallVec<[(TargetRef, u32); 2]> = SmallVec::new();
-        for &(rt, ra) in &outcome.mods.redirected_damage {
-            if ra > 0 {
-                out.push((rt, ra));
-                total_redir = total_redir.saturating_add(ra);
-            }
-        }
-        let rem = amount.saturating_sub(total_redir);
-        if rem > 0 {
-            out.push((target, rem));
-        }
-        out
-    };
+    let mut deliveries: SmallVec<[(TargetRef, u32); 2]> = SmallVec::new();
+    deliveries.extend(outcome.mods.redirected_damage.iter().copied());
+    deliveries.push((target, amount));
 
     let src_has_deathtouch = pkt.has_deathtouch || source.is_some_and(|s| has_deathtouch(state, s));
     let src_has_infect = pkt.has_infect || source.is_some_and(|s| has_infect(state, s));
@@ -4653,6 +4634,7 @@ mod tests {
                         self_replacement: false,
                         who: None,
                         condition: None,
+                        optional: false,
                     },
                     span: Default::default(),
                 })],

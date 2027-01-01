@@ -2,21 +2,20 @@ use std::collections::{HashMap, HashSet};
 
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, Affected, AfterPrevented, Amount,
-    BlockerExceptionSpec, CardDef, CastFreeSpec, Characteristics, CoerciveDiscardSpec,
-    CombatRuleSpec, Compare, Condition, ConditionalCopyCounter, ConditionalCostReduction,
-    ConditionalModalRange, ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta,
-    CostObjectTarget, CounterId, CounterTarget, DamageBy, DamageFilter, DamagePreventionSpec,
-    DamageScaleSpec, DelayedTriggerPayload, DieRollBranch, DigDestinationBucket, DigSpec,
-    EachCreatureDealsDamage, EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail,
-    EventFilter, EventPattern, ExchangeSpec, FaceDef, InternTables, KeywordAbility, KeywordDef,
-    KeywordId, LayerMod, LifeGainScaleSpec, ManaProduction, ModalDef, ModalMode, MoveCounterSpec,
-    MuchPrevented, ObjectFilter, ObjectPredicate, OpponentDiscardToBattlefield, OptionalSpec,
-    PartialRevealSpec, PhantomCounterRemoval, PlainManaFilter, PlayFromExileSpec, PunisherSpec,
-    ReflexiveTriggerSpec, ReplacementAbility, ReplacementDef, ReplacementWith, RuleMod, SearchSpec,
-    SelectionMod, Selector, SpellAbility, SpellOrAbilityFilter, StaticAbility, StaticBody,
-    StaticDef, StepGate, SubtypeId, SubtypeKinds, TargetSpec, TokenSpec, TriggerDef,
-    TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteBetween, ZoneChangeMod,
-    is_in_the_rules, subtype_kinds,
+    BlockerExceptionSpec, CardDef, CastFreeSpec, Characteristics, CombatRuleSpec, Compare,
+    Condition, ConditionalCopyCounter, ConditionalCostReduction, ConditionalModalRange,
+    ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta, CostObjectTarget, CounterId,
+    CounterTarget, DamageBy, DamageFilter, DamageInstead, DamagePreventionSpec, DamageScaleSpec,
+    DelayedTriggerPayload, DieRollBranch, DigDestinationBucket, DigSpec, EachCreatureDealsDamage,
+    EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail, EventFilter, EventPattern,
+    ExchangeSpec, FaceDef, InternTables, KeywordAbility, KeywordDef, KeywordId, LayerMod,
+    LifeGainScaleSpec, ManaProduction, ModalDef, ModalMode, MoveCounterSpec, MuchPrevented,
+    ObjectFilter, ObjectPredicate, OpponentDiscardToBattlefield, OptionalSpec,
+    PhantomCounterRemoval, PlainManaFilter, PlayFromExileSpec, PunisherSpec, ReflexiveTriggerSpec,
+    ReplacementAbility, ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod,
+    Selector, SpellAbility, SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDef, StepGate,
+    SubtypeId, SubtypeKinds, TargetSpec, TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility,
+    UnsupportedAbility, VoteBetween, ZoneChangeMod, is_in_the_rules, subtype_kinds,
 };
 
 use crate::error::CompileError;
@@ -1357,6 +1356,17 @@ fn remap_trigger_def_ids(
     Ok(())
 }
 
+fn remap_damage_instead(
+    instead: Option<&mut DamageInstead>,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    match instead {
+        Some(DamageInstead::To { who }) => remap_selector_ids(who, remapper),
+        Some(DamageInstead::Plus { amount }) => remap_amount_ids(amount, remapper),
+        _ => Ok(()),
+    }
+}
+
 fn remap_prevention(
     damage: &mut DamageFilter,
     much: &mut MuchPrevented,
@@ -1548,7 +1558,9 @@ fn remap_static_body_ids(
             much,
             phantom_counter_removal,
             then,
+            instead,
         } => {
+            remap_damage_instead(instead.as_mut(), remapper)?;
             remap_prevention(damage, much, then.as_deref_mut(), remapper)?;
             if let Some(PhantomCounterRemoval { counter, .. }) = phantom_counter_removal {
                 *counter = remapper.remap_counter(*counter)?;
@@ -1649,7 +1661,6 @@ fn remap_static_body_ids(
         | StaticBody::CastFromLibraryWhileSearching
         | StaticBody::SpaceSculptorSectors
         | StaticBody::CommanderPreGameColorChoice
-        | StaticBody::StaticDamageRedirection { .. }
         | StaticBody::CountersRemainInNonHiddenZones
         | StaticBody::MayLookAtExiledWithSelf
         | StaticBody::SelfGraveyardKeywordCast { .. }
@@ -1850,7 +1861,7 @@ fn remap_replacement_def_ids(
         }
         ReplacementWith::Skip
         | ReplacementWith::DamageToMinusCounters
-        | ReplacementWith::DrawScale { .. }
+        | ReplacementWith::CountScale { .. }
         | ReplacementWith::StealOpponentExtraDraws
         | ReplacementWith::AbundanceDrawChoice
         | ReplacementWith::ProliferateMultiplier { .. }
@@ -1874,6 +1885,9 @@ fn remap_zone_change_mod_ids(
     zm: &mut ZoneChangeMod,
     remapper: &mut impl IdRemapper,
 ) -> Result<(), CompileError> {
+    for s in &mut zm.then {
+        remap_effect_step_ids(s, remapper)?;
+    }
     if let Some(amt) = &mut zm.amount {
         remap_amount_ids(amt, remapper)?;
     }
@@ -2399,28 +2413,21 @@ fn remap_effect_op_ids(
             remap_rule_mod_ids(rule, remapper)
         }
         EffectOp::Fight { with, .. } => remap_selector_ids(with, remapper),
+        EffectOp::DiscardThese => Ok(()),
         EffectOp::DiscardHand { draw_after, .. } => {
             if let Some(amt) = draw_after {
                 remap_amount_ids(amt, remapper)?;
             }
             Ok(())
         }
-        EffectOp::RevealAndDiscard {
-            spec,
-            partial_reveal,
-            coercive_count,
-            ..
-        } => {
-            if let Some(CoerciveDiscardSpec { filter, .. }) = spec
-                && let Some(f) = filter
-            {
-                remap_object_filter_ids(f, remapper)?;
-            }
-            if let Some(PartialRevealSpec::Count { amount }) = partial_reveal {
-                remap_amount_ids(amount, remapper)?;
-            }
-            if let Some(amt) = coercive_count {
-                remap_amount_ids(amt, remapper)?;
+        EffectOp::Pick { which } => {
+            for one in which {
+                if let Some(of) = &mut one.of {
+                    remap_object_filter_ids(of, remapper)?;
+                }
+                if let Some(n) = &mut one.count {
+                    remap_amount_ids(n, remapper)?;
+                }
             }
             Ok(())
         }
@@ -2506,14 +2513,19 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
+        EffectOp::ReplaceForNow { replacement, .. } => {
+            remap_replacement_def_ids(replacement, remapper)
+        }
         EffectOp::PreventDamage { spec } => {
             let DamagePreventionSpec {
                 damage,
                 much,
                 by_one,
                 then,
+                instead,
                 ..
             } = spec.as_mut();
+            remap_damage_instead(instead.as_mut(), remapper)?;
             if let Some(sel) = by_one {
                 remap_selector_ids(sel, remapper)?;
             }

@@ -121,6 +121,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let dmg_dbl = b.add_card("synth_ddbl_616", "Synth DamageDoubler", |c| {
@@ -144,6 +145,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let bolt3 = b.add_synth_burn_instant("synth_bolt3_616", "Synth Bolt3", "{0}", 3);
@@ -179,6 +181,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let global_etb_counter = b.add_card("synth_etbc_616", "Synth Rhythm", |c| {
@@ -215,6 +218,7 @@ fn synth_cr616_1_affected_player_ordering_counters_and_damage() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
 
@@ -382,6 +386,7 @@ fn synth_cr614_5_chained_replacements_single_application_and_snapshot() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let life_adder = b.add_card("synth_ladd_6145", "Synth LifeAdder", |c| {
@@ -403,6 +408,7 @@ fn synth_cr614_5_chained_replacements_single_application_and_snapshot() {
                     relation: PlayerRelation::You,
                 }),
                 condition: None,
+                optional: false,
             });
     });
     let heal = b.add_card("synth_heal_6145", "Synth Salve", |c| {
@@ -529,6 +535,7 @@ fn synth_cr614_6_rest_exile_replacement_skips_dies_fires_ltb() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let dies_watch = b.add_card("synth_dies_6146", "Synth DiesWatch", |c| {
@@ -707,6 +714,7 @@ fn synth_cr615_prevention_shields_redirection_and_unpreventable() {
                 self_replacement: false,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
     let no_prev = b.add_card("synth_noprev_615", "Synth NoPrevent", |c| {
@@ -929,6 +937,7 @@ fn synth_cr614_12_etb_lookahead_zero_toughness_and_clone_triggers() {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
 
@@ -1052,6 +1061,7 @@ fn synth_cr614_12_etb_lookahead_zero_toughness_and_clone_triggers() {
                 self_replacement: true,
                 who: None,
                 condition: None,
+                optional: false,
             });
     });
 
