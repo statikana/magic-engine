@@ -4381,6 +4381,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert_eq!(
             state.evaluate_board().get(bf_id).unwrap().controller,

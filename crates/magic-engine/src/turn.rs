@@ -3093,6 +3093,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         // (b) P0 turns P0's Bear into a copy of Synth Goliath (5/5) UntilYourNextTurn.
@@ -3161,6 +3162,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         state.mark_dirty(DirtyMask::TOPOLOGY | DirtyMask::CONTINUOUS_EFFECTS);
 

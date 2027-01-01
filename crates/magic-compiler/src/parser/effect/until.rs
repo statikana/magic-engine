@@ -379,6 +379,7 @@ fn each(
         exclude_event_player: false,
         each_chooses: None,
         own_targets: Vec::new(),
+        until_one_does: false,
     };
     state.push_step(make_step(op, Selector::None, span), false);
     if let Some(name) = spoken_of {

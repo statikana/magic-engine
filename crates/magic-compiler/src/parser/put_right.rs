@@ -135,6 +135,7 @@ fn for_each(step: &mut EffectStep, players: LoopPlayersKind) {
         exclude_event_player: false,
         each_chooses: None,
         own_targets: Vec::new(),
+        until_one_does: false,
     };
     step.subject = Selector::None;
     step.amount = None;

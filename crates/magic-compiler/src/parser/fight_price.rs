@@ -39,6 +39,7 @@ pub(super) fn read(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Op
         mana: None,
         generic: None,
         life: 0,
+        never: false,
     };
     let counted = each.filter(|each| !(many && is_one_of_them(each)));
     if let Some(life) = strip_suffix_ci(price, " life") {
@@ -69,6 +70,27 @@ pub(super) fn read(t: &str, names: &mut dyn Names, ctx: &mut ParseCtx<'_>) -> Op
     Some(out)
 }
 
+/// "Those creatures can't attack you or planeswalkers you control": no price for it. Who they are is for
+/// the caller to read, and all others that can't just attack or block have their own words.
+pub(super) fn just_cant(t: &str) -> Option<(&str, PriceToFight)> {
+    let (who, what) = split_once_ci(t.trim().trim_end_matches('.'), " can't ")?;
+    let (to_attack, to_block, whom) = what_for(what)?;
+    whom?;
+    let price = PriceToFight {
+        to_attack,
+        to_block,
+        who: Affected::Filter {
+            filter: Box::default(),
+        },
+        whom,
+        mana: None,
+        generic: None,
+        life: 0,
+        never: true,
+    };
+    Some((who, price))
+}
+
 fn on_that_one(t: &str) -> Option<Amount> {
     t.eq_ignore_ascii_case("the number of counters on that creature")
         .then_some(Amount::CountersOn {
@@ -84,6 +106,14 @@ fn what_for(t: &str) -> Option<(bool, bool, Option<WhoIsAttacked>)> {
         (
             " you or planeswalkers you control",
             Some(WhoIsAttacked::YouOrYourPlaneswalkers),
+        ),
+        (
+            " you or permanents you control",
+            Some(WhoIsAttacked::YouOrYourPermanents),
+        ),
+        (
+            " you or a permanent you control",
+            Some(WhoIsAttacked::YouOrYourPermanents),
         ),
         (
             " planeswalkers you control",

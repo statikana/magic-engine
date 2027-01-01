@@ -1,7 +1,9 @@
 //! Effect step, modal, reflexive/delayed trigger, and interpretability compilation
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
+mod anyone;
 mod as_it_enters;
+mod as_long_as;
 mod both;
 mod cast;
 mod copied;
@@ -10,6 +12,7 @@ mod each;
 mod exchange;
 mod extra_phase;
 mod for_a_while;
+mod keep;
 mod mana_for;
 mod milled;
 mod own_cards;
@@ -1885,7 +1888,16 @@ fn push_rule(
 ) {
     let rule = Box::new(rule);
     state.push_step(
-        make_step(EffectOp::GiveRule { rule, duration }, who, span),
+        make_step(
+            EffectOp::GiveRule {
+                rule,
+                duration,
+                about: None,
+                until_theirs: false,
+            },
+            who,
+            span,
+        ),
         false,
     );
 }
@@ -8183,6 +8195,7 @@ fn parse_exile_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -8545,6 +8558,7 @@ fn parse_exile_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -8697,6 +8711,7 @@ fn parse_exile_clause(
                                 exclude_event_player: false,
                                 each_chooses: None,
                                 own_targets: Vec::new(),
+                                until_one_does: false,
                             },
                             Selector::None,
                             span,
@@ -9194,6 +9209,7 @@ fn parse_return_clause(
                     exclude_event_player: false,
                     each_chooses: None,
                     own_targets: Vec::new(),
+                    until_one_does: false,
                 };
                 state.push_step(make_step(who, Selector::None, span), false);
             }
@@ -9895,6 +9911,7 @@ fn parse_sacrifice_clause(
                                 exclude_event_player: false,
                                 each_chooses: None,
                                 own_targets: Vec::new(),
+                                until_one_does: false,
                             },
                             Selector::None,
                             span,
@@ -10032,6 +10049,7 @@ fn parse_sacrifice_clause(
                                     exclude_event_player: false,
                                     each_chooses: None,
                                     own_targets: Vec::new(),
+                                    until_one_does: false,
                                 },
                                 Selector::None,
                                 span,
@@ -14189,6 +14207,7 @@ fn parse_damage_or_object_predicate(
                                 exclude_event_player: false,
                                 each_chooses: None,
                                 own_targets: Vec::new(),
+                                until_one_does: false,
                             },
                             Selector::None,
                             span,
@@ -14404,6 +14423,7 @@ fn parse_damage_or_object_predicate(
                                     exclude_event_player: true,
                                     each_chooses: None,
                                     own_targets: Vec::new(),
+                                    until_one_does: false,
                                 },
                                 Selector::None,
                                 span,
@@ -14489,6 +14509,7 @@ fn parse_damage_or_object_predicate(
                                     exclude_event_player: false,
                                     each_chooses: None,
                                     own_targets: Vec::new(),
+                                    until_one_does: false,
                                 },
                                 Selector::None,
                                 span,
@@ -16424,6 +16445,7 @@ fn parse_player_or_object_subject_clause(
                         exclude_event_player: false,
                         each_chooses: None,
                         own_targets: Vec::new(),
+                        until_one_does: false,
                     },
                     Selector::None,
                     span,
@@ -16516,6 +16538,7 @@ fn parse_player_or_object_subject_clause(
                                 exclude_event_player: false,
                                 each_chooses: None,
                                 own_targets: Vec::new(),
+                                until_one_does: false,
                             },
                             Selector::None,
                             span,
@@ -16598,6 +16621,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -16703,6 +16727,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -16805,6 +16830,7 @@ fn parse_player_or_object_subject_clause(
                                     exclude_event_player: false,
                                     each_chooses: None,
                                     own_targets: Vec::new(),
+                                    until_one_does: false,
                                 },
                                 Selector::None,
                                 span,
@@ -16825,6 +16851,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -16906,6 +16933,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_event_player: false,
                             each_chooses: None,
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -16980,6 +17008,7 @@ fn parse_player_or_object_subject_clause(
                         exclude_event_player: false,
                         each_chooses: None,
                         own_targets: Vec::new(),
+                        until_one_does: false,
                     },
                     Selector::None,
                     span,
@@ -17318,6 +17347,7 @@ fn parse_player_or_object_subject_clause(
                                         exclude_event_player: false,
                                         each_chooses: None,
                                         own_targets: Vec::new(),
+                                        until_one_does: false,
                                     },
                                     Selector::None,
                                     span,
@@ -17441,6 +17471,7 @@ fn parse_player_predicate(
             exclude_event_player: false,
             each_chooses: None,
             own_targets: Vec::new(),
+            until_one_does: false,
         };
         state.push_step(make_step(each, Selector::None, span), false);
     }
@@ -18120,6 +18151,12 @@ fn parse_what_a_player_does(
     }
     if starts_with_word_ci(pred, "may") {
         let may_body = pred[3..].trim_start();
+        // It's theirs to do, and "tap" alone would be you.
+        let taps = ["tap", "untap"].into_iter().find_map(|verb| {
+            let what = strip_prefix_word_ci(may_body, verb)?;
+            (subj != you_sel()).then(|| format!("{verb}s {what}"))
+        });
+        let may_body = taps.as_deref().unwrap_or(may_body);
         let before = state.steps.len();
         let mark = state.mark(ctx);
         let parsed_may =
@@ -18653,6 +18690,7 @@ fn parse_prefixed_or_conditional_clause(
                                 you_choose: starts_with_word_ci(body_trimmed, "choose"),
                             }),
                             own_targets: Vec::new(),
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -18812,6 +18850,7 @@ fn parse_prefixed_or_conditional_clause(
                             exclude_event_player,
                             each_chooses: None,
                             own_targets,
+                            until_one_does: false,
                         },
                         Selector::None,
                         span,
@@ -22240,136 +22279,6 @@ fn parse_wave10_11_sentence(
         return true;
     }
 
-    // 9. PartitionKeepByTypes (*Single Combat*, *Cataclysmic Gearhulk*, *Liliana, Dreadhorde General*, *Divine Reckoning*)
-    if starts_with_word_ci(t, "each player chooses a creature")
-        && find_word_ci(
-            t,
-            "from among the permanents they control, then sacrifices the rest",
-        )
-        .is_some()
-    {
-        state.push_step(
-            make_step(
-                EffectOp::PartitionKeepByTypes {
-                    types: CardTypeMask::CREATURE,
-                    keep_count_per_player: Some(Box::new(Amount::Const { n: 1 })),
-                    up_to: false,
-                    chooser_you: false,
-                    all_types: false,
-                    nonland_only: false,
-                    put_vow_counter: false,
-                },
-                each_player(),
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if eq_ci(
-        t,
-        "each player chooses an artifact, a creature, an enchantment, and a planeswalker from among the nonland permanents they control, then sacrifices the rest",
-    ) {
-        state.push_step(
-            make_step(
-                EffectOp::PartitionKeepByTypes {
-                    types: CardTypeMask::from_bits_truncate(
-                        CardTypeMask::ARTIFACT.bits()
-                            | CardTypeMask::CREATURE.bits()
-                            | CardTypeMask::ENCHANTMENT.bits()
-                            | CardTypeMask::PLANESWALKER.bits(),
-                    ),
-                    keep_count_per_player: None,
-                    up_to: false,
-                    chooser_you: false,
-                    all_types: false,
-                    nonland_only: true,
-                    put_vow_counter: false,
-                },
-                each_player(),
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if eq_ci(
-        t,
-        "each opponent chooses a permanent they control of each permanent type and sacrifices the rest",
-    ) {
-        let mut st = make_step(
-            EffectOp::PartitionKeepByTypes {
-                types: CardTypeMask::empty(),
-                keep_count_per_player: None,
-                up_to: false,
-                chooser_you: false,
-                all_types: true,
-                nonland_only: false,
-                put_vow_counter: false,
-            },
-            Selector::None,
-            span,
-        );
-        st.subject = Selector::Player {
-            filter: PlayerFilter {
-                relation: PlayerRelation::EachOpponent,
-            },
-        };
-        state.push_step(st, false);
-        return true;
-    }
-    if let Some((is_event_player, after_ch)) = strip_prefix_word_ci(t, "each player chooses")
-        .map(|r| (false, r))
-        .or_else(|| strip_prefix_word_ci(t, "that player chooses").map(|r| (true, r)))
-        && let Some(keep_raw) =
-            strip_suffix_word_ci(after_ch, "they control, then sacrifices the rest")
-    {
-        let fewer = strip_prefix_word_ci(keep_raw, "up to");
-        let keep_body = fewer.unwrap_or(keep_raw);
-        let mut parts = keep_body.split_whitespace();
-        if let (Some(num_w), Some(type_w), None) = (parts.next(), parts.next(), parts.next())
-            && let Some(n) = parse_small_number(num_w)
-        {
-            let tmask = if eq_ci(type_w, "land") || eq_ci(type_w, "lands") {
-                Some(CardTypeMask::LAND)
-            } else if eq_ci(type_w, "creature") || eq_ci(type_w, "creatures") {
-                Some(CardTypeMask::CREATURE)
-            } else if eq_ci(type_w, "artifact") || eq_ci(type_w, "artifacts") {
-                Some(CardTypeMask::ARTIFACT)
-            } else if eq_ci(type_w, "enchantment") || eq_ci(type_w, "enchantments") {
-                Some(CardTypeMask::ENCHANTMENT)
-            } else if eq_ci(type_w, "planeswalker") || eq_ci(type_w, "planeswalkers") {
-                Some(CardTypeMask::PLANESWALKER)
-            } else if eq_ci(type_w, "permanent") || eq_ci(type_w, "permanents") {
-                Some(CardTypeMask::empty())
-            } else {
-                None
-            };
-            if let Some(types) = tmask {
-                let mut st = make_step(
-                    EffectOp::PartitionKeepByTypes {
-                        types,
-                        keep_count_per_player: Some(Box::new(Amount::Const { n })),
-                        up_to: fewer.is_some(),
-                        chooser_you: false,
-                        all_types: false,
-                        nonland_only: false,
-                        put_vow_counter: false,
-                    },
-                    each_player(),
-                    span,
-                );
-                if is_event_player {
-                    st.subject = Selector::PlayerRef {
-                        player: PlayerRef::EventPlayer,
-                    };
-                }
-                state.push_step(st, false);
-                return true;
-            }
-        }
-    }
-
     // 10. ReselectAttackTarget (*Portal Manipulator*, *Portal Mage*, *Misleading Signpost*)
     if let Some(after_reselect) = strip_prefix_word_ci(t, "reselect which player or planeswalker")
         .or_else(|| strip_prefix_word_ci(t, "reselect which player or permanent"))
@@ -22619,6 +22528,10 @@ fn parse_wave10_11_sentence(
                 return true;
             }
         }
+        // A cost is about whoever pays it.
+        let half = strip_prefix_word_ci(after_pay, "half their life");
+        let half = half.map(|rounded| format!("half your life{rounded}"));
+        let after_pay = half.as_deref().unwrap_or(after_pay);
         let mut cost_parse = crate::parser::cost::parse_cost_list(after_pay, span.start, ctx);
         if (cost_parse.defs.is_empty() || !cost_parse.unparsed.is_empty())
             && !starts_with_word_ci(after_pay, "pay")
@@ -24385,6 +24298,7 @@ fn parse_extra_precon_ops(
                         exclude_event_player: false,
                         each_chooses: None,
                         own_targets: Vec::new(),
+                        until_one_does: false,
                     },
                     Selector::None,
                     span,
@@ -25359,6 +25273,7 @@ fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
             exclude_event_player: false,
             each_chooses: None,
             own_targets: Vec::new(),
+            until_one_does: false,
         };
         EffectStep {
             gate,
@@ -25374,6 +25289,12 @@ fn parse_clauses_into(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    if as_long_as::it_has(text, base_offset, ctx, state)
+        || anyone::said(text, base_offset, ctx, state)
+        || keep::said(text, base_offset, ctx, state)
+    {
+        return true;
+    }
     let mark = state.mark(ctx);
     if parse_clauses_into_depth(text, base_offset, 0, ctx, state) {
         return true;
@@ -25384,7 +25305,11 @@ fn parse_clauses_into(
         end: base_offset + text.len() as u32,
     };
     let mark = state.mark(ctx);
-    let read = each::of_players(text, whole, ctx, state);
+    if each::of_players(text, whole, ctx, state) {
+        return true;
+    }
+    state.rollback(mark.clone(), ctx);
+    let read = anyone::one_by_one(text, base_offset, ctx, state);
     if !read {
         state.rollback(mark, ctx);
     }
@@ -25674,6 +25599,8 @@ fn parse_sentences_into(
     let sentences = of_piles.as_deref().unwrap_or(sentences);
     let of_cards = copied::made_plain(sentences);
     let sentences = of_cards.as_deref().unwrap_or(sentences);
+    let kept = keep::made_plain(sentences);
+    let sentences = kept.as_deref().unwrap_or(sentences);
     let rounded = each::made_plain(sentences);
     let sentences = rounded.as_deref().unwrap_or(sentences);
     let together = for_a_while::kept_together(sentences);
@@ -26001,6 +25928,7 @@ fn parse_sentences_into(
                                     exclude_event_player: false,
                                     each_chooses: None,
                                     own_targets: Vec::new(),
+                                    until_one_does: false,
                                 },
                                 Selector::None,
                                 combined_span,
@@ -26012,69 +25940,6 @@ fn parse_sentences_into(
                     }
                     ctx.interner.rollback(cp);
                 }
-            }
-            if eq_ci(
-                s0_clean,
-                "for each player, you choose from among the permanents that player controls an artifact, a creature, an enchantment, and a planeswalker",
-            ) && eq_ci(
-                s1_clean,
-                "then each player sacrifices all other nonland permanents they control",
-            ) {
-                state.push_step(
-                    make_step(
-                        EffectOp::PartitionKeepByTypes {
-                            types: CardTypeMask::from_bits_truncate(
-                                CardTypeMask::ARTIFACT.bits()
-                                    | CardTypeMask::CREATURE.bits()
-                                    | CardTypeMask::ENCHANTMENT.bits()
-                                    | CardTypeMask::PLANESWALKER.bits(),
-                            ),
-                            keep_count_per_player: None,
-                            up_to: false,
-                            chooser_you: true,
-                            all_types: false,
-                            nonland_only: true,
-                            put_vow_counter: false,
-                        },
-                        Selector::None,
-                        Span {
-                            start: sent.span.start,
-                            end: sentences[sent_idx + 1].span.end,
-                        },
-                    ),
-                    false,
-                );
-                sent_idx += 2;
-                continue;
-            }
-            if eq_ci(
-                s0_clean,
-                "each player puts a vow counter on a creature they control and sacrifices the rest",
-            ) && starts_with_word_ci(
-                s1_clean,
-                "each of those creatures can't attack you or planeswalkers you control for as long as it has a vow counter on it",
-            ) {
-                state.push_step(
-                    make_step(
-                        EffectOp::PartitionKeepByTypes {
-                            types: CardTypeMask::CREATURE,
-                            keep_count_per_player: Some(Box::new(Amount::Const { n: 1 })),
-                            up_to: false,
-                            chooser_you: false,
-                            all_types: false,
-                            nonland_only: false,
-                            put_vow_counter: true,
-                        },
-                        Selector::None,
-                        Span {
-                            start: sent.span.start,
-                            end: sentences[sent_idx + 1].span.end,
-                        },
-                    ),
-                    false,
-                );
-                sent_idx += 2;
-                continue;
             }
             if (eq_ci(s1_clean, "destroy the chosen permanents")
                 || eq_ci(s1_clean, "exile the chosen permanents"))
@@ -26161,6 +26026,7 @@ fn parse_sentences_into(
                                 exclude_event_player: false,
                                 each_chooses: None,
                                 own_targets: Vec::new(),
+                                until_one_does: false,
                             },
                             Selector::None,
                             combined_span,
@@ -27114,6 +26980,7 @@ fn parse_sentences_into(
                         exclude_event_player: false,
                         each_chooses: None,
                         own_targets: Vec::new(),
+                        until_one_does: false,
                     },
                     Selector::None,
                     sent.span,

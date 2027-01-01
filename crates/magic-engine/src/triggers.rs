@@ -6407,6 +6407,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         let ts = state.allocate_timestamp();

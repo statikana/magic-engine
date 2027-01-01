@@ -4,6 +4,7 @@ pub mod counters_mods;
 pub mod damage_life;
 pub(crate) mod exchange;
 pub mod guided;
+mod keep;
 pub mod keywords_do;
 pub mod library_hand;
 mod rolls;
@@ -290,6 +291,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         next_player_idx,
                         steps,
                         step_pc,
+                        until_one_does,
                         ..
                     } => {
                         if *next_player_idx >= players.len() {
@@ -306,9 +308,11 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                                 }
                                 nxt += 1;
                             }
+                            let over = *until_one_does
+                                && vm::did_anyone(state) == StepAcceptance::Accepted;
                             SubAction::NextPlayerOrPop {
                                 next_idx: nxt,
-                                next_player: players.get(nxt).copied(),
+                                next_player: players.get(nxt).copied().filter(|_| !over),
                             }
                         } else {
                             SubAction::ExecuteStep(Box::new(steps[*step_pc].clone()))
@@ -372,11 +376,12 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                         vm::begin_again(state);
                     } else {
                         stack_control::about_the_targets_of(state, None);
+                        let outcome = vm::did_anyone(state);
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
                             vm.each_loop_player = None;
                         }
-                        vm::note_result(state, StepAcceptance::Accepted);
+                        vm::note_result(state, outcome);
                         advance_active_pc(state);
                     }
                 }
@@ -930,6 +935,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             exclude_event_player,
             each_chooses,
             own_targets: _,
+            until_one_does: _,
         } => stack_control::exec_for_each_player_loop(
             state,
             step,
@@ -954,27 +960,19 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             exile,
             together,
         } => library_hand::exec_turn_over(state, step, until, *exile, *together),
+        EffectOp::AsLongAsItHas { counter } => {
+            if let Some(vm) = state.resolution_vms_mut().last_mut() {
+                vm.as_long_as_it_has = *counter;
+            }
+            Ok(StepExecOutcome::Done)
+        }
         EffectOp::PutLeft { to } => library_hand::exec_put_left(state, step, *to),
         EffectOp::VillainousChoice {
             options,
             labels,
             faced,
         } => stack_control::villainous_choice(state, step, options, labels, *faced),
-        EffectOp::PartitionKeepByTypes {
-            types,
-            keep_count_per_player,
-            up_to,
-            chooser_you: _,
-            all_types: _,
-            nonland_only: _,
-            put_vow_counter: _,
-        } => stack_control::exec_partition_keep_by_types(
-            state,
-            step,
-            *types,
-            keep_count_per_player.as_deref(),
-            *up_to,
-        ),
+        EffectOp::ChooseToKeep { keep: some } => keep::choose(state, step, some),
         EffectOp::DelayedTrigger {
             delayed,
             inline_delayed,
@@ -998,8 +996,16 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             mana,
             *to_tapping_player,
         ),
-        EffectOp::GiveRule { rule, duration } => {
-            Ok(stack_control::exec_give_rule(state, step, rule, *duration))
+        EffectOp::GiveRule {
+            rule,
+            duration,
+            about,
+            until_theirs,
+        } => {
+            let about = about.as_deref().map(|about| (about, *until_theirs));
+            Ok(stack_control::exec_give_rule(
+                state, step, rule, *duration, about,
+            ))
         }
         EffectOp::GrantPlayer {
             rules,
@@ -1764,6 +1770,7 @@ mod tests {
             exclude_attacked_last_combat: false,
             each_chooses: None,
             own_targets: Vec::new(),
+            until_one_does: false,
         });
 
         let p0_hand_before = state.player(PlayerId(0)).unwrap().hand.len();

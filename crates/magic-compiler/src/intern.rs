@@ -2376,7 +2376,12 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::GiveRule { rule, .. } => remap_rule_mod_ids(rule, remapper),
+        EffectOp::GiveRule { rule, about, .. } => {
+            if let Some(about) = about {
+                remap_selector_ids(about, remapper)?;
+            }
+            remap_rule_mod_ids(rule, remapper)
+        }
         EffectOp::Fight { with, .. } => remap_selector_ids(with, remapper),
         EffectOp::DiscardHand { draw_after, .. } => {
             if let Some(amt) = draw_after {
@@ -2616,14 +2621,26 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::PartitionKeepByTypes {
-            keep_count_per_player,
-            ..
-        } => {
-            if let Some(amt) = keep_count_per_player {
-                remap_amount_ids(amt, remapper)?;
+        EffectOp::ChooseToKeep { keep } => {
+            remap_object_filter_ids(&mut keep.from, remapper)?;
+            for one in &mut keep.which {
+                if let Some(of) = &mut one.of {
+                    remap_object_filter_ids(of, remapper)?;
+                }
+                if let Some(n) = &mut one.count {
+                    remap_amount_ids(n, remapper)?;
+                }
             }
-            Ok(())
+            if let Some(n) = &mut keep.total_power {
+                remap_amount_ids(n, remapper)?;
+            }
+            if let magic_ir::WhoKeeps::YouIf { condition } = &mut keep.chosen_by {
+                remap_condition_ids(condition, remapper)?;
+            }
+            match &mut keep.rest {
+                Some(rest) => remap_object_filter_ids(rest, remapper),
+                None => Ok(()),
+            }
         }
         EffectOp::RepeatSequence { steps, times } => {
             for s in steps {
@@ -2648,6 +2665,12 @@ fn remap_effect_op_ids(
             }
             for s in else_steps {
                 remap_effect_step_ids(s, remapper)?;
+            }
+            Ok(())
+        }
+        EffectOp::AsLongAsItHas { counter } => {
+            if let Some(counter) = counter {
+                *counter = remapper.remap_counter(*counter)?;
             }
             Ok(())
         }

@@ -113,10 +113,6 @@ EffectOp::meld
 EffectOp::move.choose_at_random_from_exiled_with_self
 EffectOp::move.leave_chosen_in_graveyard_rest_to_hand
 EffectOp::move.split_exiled_cost_cards_to_bottom_and_battlefield
-EffectOp::partitionKeepByTypes.all_types
-EffectOp::partitionKeepByTypes.chooser_you
-EffectOp::partitionKeepByTypes.nonland_only
-EffectOp::partitionKeepByTypes.put_vow_counter
 EffectOp::phaseOut.cant_phase_in_while_source_controlled
 EffectOp::putCounters.allow_exile_counters
 EffectOp::putCounters.cast_bolas_bonus_loyalty

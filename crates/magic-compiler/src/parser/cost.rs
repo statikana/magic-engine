@@ -6130,10 +6130,17 @@ fn try_parse_nth_spell_mod_inner(
     }
 
     let (raw_delta, tail) = take_delta_and_mode(&post_rem[costs_pos + 1..])?;
-    if tail.len() != 2 || !tail[0].eq_ci("to") || !tail[1].eq_ci("cast") {
+    let mut delta = with_floor_and_colored(raw_delta)?;
+    let mut tail = TokenCursor::new(tail);
+    if !tail.eat_words(&["to", "cast"]) {
         return None;
     }
-    let delta = with_floor_and_colored(raw_delta)?;
+    if tail.eat_words(&["for", "each"]) {
+        let per = parse_cost_metric_amount_tokens(tail.remaining(), ctx)?;
+        delta.per = Some(Box::new(per));
+    } else if !tail.is_empty() {
+        return None;
+    }
     let has_filter = f != ObjectFilter::default();
     let nth_cond = Condition::NthMatchingSpellThisTurn {
         ordinal,

@@ -863,8 +863,12 @@ impl Words<'_> {
             None => "",
             Some(Whom::You) => " you",
             Some(Whom::YouOrYourPlaneswalkers) => " you or planeswalkers you control",
+            Some(Whom::YouOrYourPermanents) => " you or permanents you control",
             Some(Whom::YourPlaneswalkers) => " planeswalkers you control",
         };
+        if p.never {
+            return format!("{} can't {what}{whom}", self.affected(&p.who));
+        }
         let mut pays = Vec::new();
         if let Some(mana) = &p.mana {
             pays.push(mana.to_string());

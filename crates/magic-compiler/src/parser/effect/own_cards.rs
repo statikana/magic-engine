@@ -158,6 +158,7 @@ pub(super) fn of_a_player(
         exclude_event_player: false,
         each_chooses: None,
         own_targets: Vec::new(),
+        until_one_does: false,
     };
     state.push_step(make_step(each, Selector::None, span), false);
     true

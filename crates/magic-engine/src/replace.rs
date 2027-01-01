@@ -10854,6 +10854,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
             state.add_continuous_effect(TimedContinuousEffect {
                 id: 2,
@@ -10891,6 +10892,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
 
             let sol_bf = put_on_battlefield(&mut state, PlayerId(1), CardDefId(1));
@@ -11107,6 +11109,7 @@ mod tests {
                     chosen_card_type: None,
                     locked_pt: None,
                     is_cda: false,
+                    while_it_has: None,
                 });
             }
 

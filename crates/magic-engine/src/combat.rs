@@ -1981,6 +1981,11 @@ impl<'a> AttackerDeclContext<'a> {
         if defender == ev.controller {
             return false;
         }
+        if self.has_any_attack_tax
+            && fight_price::to_attack(state, cache, attacker, target, defender).never
+        {
+            return false;
+        }
         if !self.target_dep_restrictions.is_empty() {
             for entry in &self.target_dep_restrictions {
                 match &entry.st.body {
@@ -4837,6 +4842,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         assert!(!can_creature_attack(
@@ -4968,6 +4974,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
     }
 
@@ -5909,6 +5916,7 @@ mod tests {
                                         mana: Some(ManaCost::parse("{1}")),
                                         generic: None,
                                         life: 0,
+                                        never: false,
                                     }),
                                 },
                                 who: magic_ir::PlayerFilter {
@@ -6413,6 +6421,7 @@ mod tests {
                                         mana: Some(ManaCost::parse("{1}")),
                                         generic: None,
                                         life: 0,
+                                        never: false,
                                     }),
                                 },
                                 who: magic_ir::PlayerFilter {
@@ -7215,6 +7224,7 @@ mod tests {
                 chosen_card_type: None,
                 locked_pt: None,
                 is_cda: false,
+                while_it_has: None,
             });
             assert!(
                 legal_combat_actions(&state, PlayerId(0)).contains(&Action::AssignAttacker {

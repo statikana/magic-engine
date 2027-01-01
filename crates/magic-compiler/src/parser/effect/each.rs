@@ -155,17 +155,8 @@ fn who<'t>(
     Some((players, None, rest))
 }
 
-/// A whole sentence that nothing else reads.
-pub(super) fn of_players(
-    text: &str,
-    span: Span,
-    ctx: &mut ParseCtx<'_>,
-    state: &mut ParserState<'_>,
-) -> bool {
-    let t = trim_trailing_period(text.trim());
-    let Some((players, only, does)) = who(t, ctx) else {
-        return one_player(t, span, ctx, state);
-    };
+/// What one of them does, in a round: "that player" is them.
+pub(super) fn inside<'a>(state: &ParserState<'a>) -> ParserState<'a> {
     let mut inner = ParserState::new(
         state.context,
         state.trigger,
@@ -180,6 +171,21 @@ pub(super) fn of_players(
     });
     inner.defined_x = state.defined_x.clone();
     inner.bind_counter = state.bind_counter;
+    inner
+}
+
+/// A whole sentence that nothing else reads.
+pub(super) fn of_players(
+    text: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let t = trim_trailing_period(text.trim());
+    let Some((players, only, does)) = who(t, ctx) else {
+        return one_player(t, span, ctx, state);
+    };
+    let mut inner = inside(state);
     let mut loops = Vec::new();
     for thing in each_thing(does) {
         // Everybody does the first thing, and then everybody does the next, unless it's about what
@@ -306,6 +312,7 @@ fn push_round(
         exclude_event_player: false,
         each_chooses: None,
         own_targets: Vec::new(),
+        until_one_does: false,
     };
     let at = state.steps.len();
     state.push_step(make_step(each, Selector::None, span), false);
@@ -369,6 +376,7 @@ pub(super) fn their_own(steps: &mut [EffectStep], targets: &[TargetSpec]) {
             exclude_event_player: false,
             each_chooses: None,
             own_targets: Vec::new(),
+            until_one_does: false,
         };
         (st.amount, st.bind_as, st.gate, st.optional) = (None, None, None, None);
     }

@@ -4500,6 +4500,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(is_target_legal_for_spec(
             &state,
@@ -4533,6 +4534,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(is_target_legal_for_spec(
             &state,

@@ -577,8 +577,19 @@ impl Words<'_> {
                 format!("{who}: {}{when}", what.join(" and "))
                     + &extra("rules duration extra_land_plays")
             }
-            EffectOp::GiveRule { rule, duration } => {
-                format!("{who}: {}{}", self.rule(rule), until(Some(*duration)))
+            EffectOp::GiveRule {
+                rule,
+                duration,
+                about,
+                until_theirs,
+            } => {
+                let about = about.as_ref().map(|about| self.selector(about));
+                let about = about.map_or(String::new(), |about| format!(" (about {about})"));
+                let until = match until_theirs {
+                    true => " until the end of their next turn",
+                    false => until(Some(*duration)),
+                };
+                format!("{who}: {}{about}{until}", self.rule(rule))
             }
             EffectOp::Fight { with, .. } => {
                 format!("{it} fights {}", self.selector(with)) + &extra("with")
@@ -653,6 +664,51 @@ impl Words<'_> {
             }
             EffectOp::Dig { spec, look_only } => self.digs(spec, *look_only, s, who, it),
             EffectOp::ExileUntil { spec } => self.exiles_until(spec, it),
+            EffectOp::ChooseToKeep { keep } => {
+                let which = keep.which.iter().map(|one| {
+                    let what = one.of.as_ref().map(|of| self.kind(of, false));
+                    let what = what.unwrap_or_else(|| "one".into());
+                    let n = one.count.as_ref().map(|n| self.amount(n));
+                    match (n, one.up_to) {
+                        (None, _) => format!("any number ({what})"),
+                        (Some(n), true) => format!("up to {n} ({what})"),
+                        (Some(n), false) => format!("{n} ({what})"),
+                    }
+                });
+                let which: Vec<_> = which.collect();
+                let by = match &keep.chosen_by {
+                    magic_ir::WhoKeeps::Themselves => "chosen by them".to_string(),
+                    magic_ir::WhoKeeps::You => "chosen by you".to_string(),
+                    magic_ir::WhoKeeps::YouIf { condition } => {
+                        format!("chosen by you if {}", self.condition(condition))
+                    }
+                    magic_ir::WhoKeeps::Chance => "at random".to_string(),
+                };
+                let mut out = format!(
+                    "{who}: of all {}, keep {}, {by}",
+                    self.kind(&keep.from, true),
+                    which.join(" and ")
+                );
+                if let Some(n) = &keep.total_power {
+                    out += &format!(", with total power {} or less", self.amount(n));
+                }
+                if keep.apart {
+                    out += ", each another one";
+                }
+                if keep.you_first {
+                    out += ", starting with you";
+                }
+                let rest = match &keep.rest {
+                    Some(rest) => format!("all other {}", self.kind(rest, true)),
+                    None => "the rest".into(),
+                };
+                *it = "what's kept".into();
+                if let Some(name) = &s.bind_as {
+                    let other = format!("{name}{}", magic_ir::OTHER_PILE);
+                    self.bound.borrow_mut().push((other, rest));
+                }
+                out
+            }
             EffectOp::PileSplit { spec } => {
                 let who = |side: &PileSide| match side {
                     PileSide::You => "you".to_string(),
@@ -895,6 +951,7 @@ impl Words<'_> {
                 steps,
                 each_chooses,
                 own_targets,
+                until_one_does,
                 ..
             } => {
                 let each = match players {
@@ -951,8 +1008,11 @@ impl Words<'_> {
                     [] => format!("for {each}: "),
                     _ => format!("for {each}, with those that are theirs: "),
                 };
-                out + &self.steps(steps)
-                    + &extra("players steps each_chooses exclude_event_player own_targets")
+                out + &mark(*until_one_does, "⟨until one does⟩ ")
+                    + &self.steps(steps)
+                    + &extra(
+                        "players steps each_chooses exclude_event_player own_targets until_one_does",
+                    )
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
             EffectOp::TurnOver { until, exile, .. } => {
@@ -969,6 +1029,13 @@ impl Words<'_> {
                 *it = "what it stopped at".into();
                 format!("{verb} cards from the top of {whose} library until {what} is there")
             }
+            EffectOp::AsLongAsItHas { counter } => match counter {
+                Some(c) => format!(
+                    "what follows lasts for as long as it has a {} counter on it",
+                    self.counter_name(*c)
+                ),
+                None => "(up to here)".into(),
+            },
             EffectOp::PutLeft { to } => {
                 let to = match to {
                     magic_ir::LeftTo::LibraryBottom { random: true } => {
@@ -1647,7 +1714,8 @@ impl Words<'_> {
         let mut out = Vec::new();
         if !is.is_empty() {
             let adds = (!add_types.is_empty() || !add_subtypes.is_empty() || *keep_existing_types)
-                && set_types.is_none();
+                && set_types.is_none()
+                && set_subtypes.is_none();
             let more = match (adds, still_a_land) {
                 (_, true) => ". it's still a land",
                 (true, _) => " in addition to its other types",

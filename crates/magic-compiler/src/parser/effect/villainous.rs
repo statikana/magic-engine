@@ -83,6 +83,7 @@ pub(super) fn choice(
             exclude_event_player: false,
             each_chooses: None,
             own_targets: Vec::new(),
+            until_one_does: false,
         };
         step = make_step(each, Selector::None, span);
     }

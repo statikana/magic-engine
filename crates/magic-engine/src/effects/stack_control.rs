@@ -213,6 +213,8 @@ pub(crate) fn exec_cast_name_lock(
         chosen_card_type: None,
         linked_exile_names: SmallVec::new(),
         spell: None,
+        about: None,
+        while_it_has: None,
     });
     Ok(StepExecOutcome::Done)
 }
@@ -329,7 +331,17 @@ pub(crate) fn exec_for_each_player_loop(
     {
         return Ok(done);
     }
-    run_player_loop(state, players, steps, picks_opponent, own_targets)
+    let out = run_player_loop(state, players, steps, picks_opponent, own_targets);
+    if let EffectOp::ForEachPlayerLoop { until_one_does, .. } = &step.op
+        && let Some(vm) = state.resolution_vms_mut().last_mut()
+        && let Some(ControlFlowFrame::ForEachPlayer {
+            until_one_does: here,
+            ..
+        }) = vm.subframes.last_mut()
+    {
+        *here = *until_one_does;
+    }
+    out
 }
 
 /// One thing for each of these players, and nothing happens to it yet.
@@ -404,6 +416,7 @@ fn run_player_loop(
             players,
             next_player_idx: 0,
             own_targets,
+            until_one_does: false,
             steps: steps.to_vec(),
             step_pc: 0,
         });
@@ -602,38 +615,6 @@ pub(crate) fn exec_punisher_choice(
         });
     }
     Ok(StepExecOutcome::EnterSubframe)
-}
-
-/// "Each player chooses three permanents they control, then sacrifices the rest." They're asked one
-/// after another, and when everyone has chosen it all goes at once (CR 101.4).
-pub(crate) fn exec_partition_keep_by_types(
-    state: &mut GameState,
-    step: &EffectStep,
-    types: CardTypeMask,
-    keep_count_per_player: Option<&magic_ir::Amount>,
-    up_to: bool,
-) -> Result<StepExecOutcome, Stop> {
-    let keep = keep_count_per_player.map_or(1, |n| {
-        with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0) as usize
-    });
-    let least = if up_to { 0 } else { keep };
-    let mut players = triggers::apnap_player_order(state).to_vec();
-    let who = resolve_target_players(state, step);
-    players.retain(|p| who.contains(p));
-    let mut rest = Vec::new();
-    for player in players {
-        let board = state.evaluate_board();
-        let mut theirs = state
-            .player(player)
-            .map_or(Vec::new(), |p| p.battlefield.clone());
-        theirs.retain(|&id| {
-            let e = board.get(id);
-            e.is_some_and(|e| types.is_empty() || e.types.intersects(types))
-        });
-        let kept = ask::which(state, player, About::Keep, theirs.clone(), least..=keep)?;
-        rest.extend(theirs.into_iter().filter(|id| !kept.contains(id)));
-    }
-    super::zones_tokens::sacrifice_these(state, step, rest)
 }
 
 pub(crate) fn exec_delayed_trigger(
@@ -869,6 +850,7 @@ pub(crate) fn exec_give_rule(
     step: &EffectStep,
     rule: &RuleMod,
     duration: Duration,
+    about: Option<(&Selector, bool)>,
 ) -> StepExecOutcome {
     let players = resolve_target_players(state, step);
     let source = vm_source(state);
@@ -889,7 +871,28 @@ pub(crate) fn exec_give_rule(
         let n = super::vm::amount_about(state, amount, None);
         **amount = magic_ir::Amount::Const { n };
     }
-    give_rule(state, source, &players, &rule, duration);
+    let Some((about, until_theirs)) = about else {
+        give_rule(state, source, &players, &rule, duration, None);
+        return StepExecOutcome::Done;
+    };
+    let mut whose = resolve_selector_targets(state, about);
+    whose.retain(|one| matches!(one, TargetRef::Player { .. }));
+    let these = resolve_selector_objects(state, about).into_iter();
+    let about: Vec<TargetRef> = whose
+        .into_iter()
+        .chain(these.map(|id| TargetRef::Object { id }))
+        .collect();
+    if until_theirs {
+        for one in about {
+            if let TargetRef::Player { id } = one {
+                let about = Some((vec![one], id));
+                give_rule(state, source, &players, &rule, duration, about);
+            }
+        }
+    } else if !about.is_empty() {
+        let about = Some((about, vm_controller(state)));
+        give_rule(state, source, &players, &rule, duration, about);
+    }
     StepExecOutcome::Done
 }
 
@@ -900,8 +903,10 @@ fn give_rule(
     players: &[PlayerId],
     rule: &RuleMod,
     duration: Duration,
+    about: Option<(Vec<TargetRef>, PlayerId)>,
 ) {
-    let giver = vm_controller(state);
+    let (about, giver) = about.unzip();
+    let giver = giver.unwrap_or_else(|| vm_controller(state));
     let (expires_turn, expires_on_player) =
         crate::state::compute_timed_expiry(state, duration, giver);
     let chosen = source.and_then(|s| state.rare(s)?.chosen_card_name.clone());
@@ -924,6 +929,8 @@ fn give_rule(
             chosen_card_type: None,
             linked_exile_names: SmallVec::new(),
             spell: None,
+            about: about.clone(),
+            while_it_has: None,
         });
     }
 }
@@ -995,7 +1002,7 @@ pub(crate) fn exec_grant_player(
                     _ => None,
                 };
                 if let Some(rule) = rm {
-                    give_rule(state, src, &players, &rule, dur);
+                    give_rule(state, src, &players, &rule, dur, None);
                 }
             }
         }

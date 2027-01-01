@@ -3304,6 +3304,7 @@ mod tests {
                 exclude_attacked_last_combat: false,
                 each_chooses: None,
                 own_targets: Vec::new(),
+                until_one_does: false,
             },
             Selector::None,
         );

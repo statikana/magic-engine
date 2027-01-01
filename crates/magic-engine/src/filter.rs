@@ -3650,6 +3650,8 @@ mod tests {
             chosen_card_type: None,
             linked_exile_names: SmallVec::new(),
             spell: None,
+            about: None,
+            while_it_has: None,
         });
 
         let colorless_creatures_in_gy = ObjectFilter {

@@ -500,6 +500,7 @@ const FINE: &[(&str, &str)] = &[
         "where it goes when nothing else is said",
     ),
     ("OptionalMode::doIfPaid", "what isn't \"unless\""),
+    ("WhoKeeps::themselves", "when it isn't you or chance"),
     ("ExileUntilHitAction::none", "it stays where it is"),
     ("ExileUntilHitAction::stayExiled", "it stays where it is"),
 ];
@@ -667,7 +668,7 @@ fn every_numbered_field_is_known() {
 
 /// `cards.bin` holds the card language field after field, without names. A file from before a change
 /// can't be read, so each change needs a new `IR_V2_VERSION`, or the error is a riddle.
-const LANGUAGE: (u32, u64) = (30, 4_037_084_639_907_637_004);
+const LANGUAGE: (u32, u64) = (31, 15_160_767_378_761_135_834);
 
 #[test]
 fn a_changed_card_language_has_a_new_version() {

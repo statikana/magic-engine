@@ -71,8 +71,8 @@ pub enum About {
     Destroy,
     Sacrifice,
     Discard,
-    /// What isn't kept is sacrificed.
-    Keep,
+    /// "Artifact", if it has to be one.
+    Keep(String),
     /// Whose damage is prevented (CR 609.7).
     SourceOfDamage,
     Tap,
@@ -222,7 +222,12 @@ impl Question {
             About::Destroy => "to destroy",
             About::Sacrifice => "to sacrifice",
             About::Discard => "to discard",
-            About::Keep => "to keep. You sacrifice the rest",
+            About::Keep(ref what) if what.is_empty() => "to keep. The rest goes",
+            About::Keep(ref what) => {
+                let up_to = matches!(self.list(), Some((_, 0, _)));
+                let up_to = if up_to { "up to one" } else { "one" };
+                return format!("Choose {up_to} {what} to keep. The rest goes.");
+            }
             About::Tap => "to tap",
             About::Untap => "to untap",
             About::CountersOn => "to put counters on",

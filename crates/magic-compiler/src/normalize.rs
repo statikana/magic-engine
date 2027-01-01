@@ -1606,7 +1606,13 @@ fn normalize_self_pronouns_segment(seg: &str) -> String {
             if let Some(len) =
                 starts_with_ci_word(rest, "he").or_else(|| starts_with_ci_word(rest, "she"))
             {
-                out.push_str(&preserve_case_it(&rest[..len], "it"));
+                // After a token, "it" would be that.
+                let line = seg[..pos].rsplit('\n').next().unwrap_or_default();
+                let it = match line.contains(" token") && line.contains('~') {
+                    true => "~".to_string(),
+                    false => preserve_case_it(&rest[..len], "it"),
+                };
+                out.push_str(&it);
                 pos += len;
                 continue;
             }

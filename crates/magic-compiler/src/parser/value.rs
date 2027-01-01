@@ -2789,6 +2789,14 @@ fn parse_leaf_condition(
         let TokenKind::ManaSymbol(ManaSymbolKind::Colored(color)) = tok.kind else {
             return None;
         };
+        // "{B}{R}": both of them.
+        let second = c.peek().and_then(|t| match t.kind {
+            TokenKind::ManaSymbol(ManaSymbolKind::Colored(color)) => Some(color),
+            _ => None,
+        });
+        if second.is_some() {
+            c.bump();
+        }
         if !c.eat_words(&["was", "spent", "to", "cast"]) {
             return None;
         }
@@ -2803,13 +2811,18 @@ fn parse_leaf_condition(
         {
             return None;
         }
-        Some((
-            Condition::SameColorManaSpentAtLeast {
-                min: 1,
-                color: Some(color),
+        let spent = |color, min| Condition::SameColorManaSpentAtLeast {
+            min,
+            color: Some(color),
+        };
+        let all = match second {
+            None => spent(color, 1),
+            Some(same) if same == color => spent(color, 2),
+            Some(other) => Condition::And {
+                of: vec![spent(color, 1), spent(other, 1)],
             },
-            c.pos(),
-        ))
+        };
+        Some((all, c.pos()))
     }) {
         return Some((cond, used));
     }

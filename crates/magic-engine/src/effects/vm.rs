@@ -246,6 +246,24 @@ fn place(state: &GameState) -> Option<(u8, u16)> {
     Some((vm.subframes.len() as u8, step as u16))
 }
 
+/// A round in which everybody may do something is over: whether anybody did. Any other just happened.
+pub(crate) fn did_anyone(state: &GameState) -> StepAcceptance {
+    let round = state.resolution_vms().last().and_then(|vm| {
+        let deep = vm.subframes.len() as u8;
+        let Some(ControlFlowFrame::ForEachPlayer { steps, .. }) = vm.subframes.last() else {
+            return None;
+        };
+        let may = steps.iter().position(|s| s.optional.is_some())? as u16;
+        let here = vm.step_results.iter().rev().take_while(|r| r.0 >= deep);
+        let mut asked = here.filter(|r| (r.0, r.1) == (deep, may));
+        Some(asked.any(|r| r.2 == StepAcceptance::Accepted))
+    });
+    match round {
+        Some(false) => StepAcceptance::Declined,
+        _ => StepAcceptance::Accepted,
+    }
+}
+
 pub(crate) fn note_result(state: &mut GameState, acc: StepAcceptance) {
     if let Some((deep, step)) = place(state)
         && let Some(vm) = state.resolution_vms_mut().last_mut()

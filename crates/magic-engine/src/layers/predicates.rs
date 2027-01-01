@@ -41,6 +41,9 @@ pub struct TimedContinuousEffect {
     pub chosen_card_type: Option<CardTypeMask>,
     pub locked_pt: Option<PowerToughness>,
     pub is_cda: bool,
+    /// It ends for whatever has none of these on it any more.
+    #[serde(default)]
+    pub while_it_has: Option<CounterId>,
 }
 
 /// Active player-facing continuous rule modifier (`CR 613.11`) created by a resolved spell/ability.
@@ -61,6 +64,12 @@ pub struct PlayerContinuousEffect {
     /// [`RuleMod::NextSpell`]: which one that was.
     #[serde(default)]
     pub spell: Option<ObjectId>,
+    /// A rule about fighting: which creatures, or whose.
+    #[serde(default)]
+    pub about: Option<Vec<crate::action::TargetRef>>,
+    /// It ends for whatever has none of these on it any more.
+    #[serde(default)]
+    pub while_it_has: Option<CounterId>,
 }
 
 /// Origin category for a static effect in layer evaluation.
@@ -176,6 +185,7 @@ pub struct ActiveRuleModEntry {
     pub chosen_card_type: Option<CardTypeMask>,
     pub linked_exile_names: SmallVec<[String; 2]>,
     pub spell: Option<ObjectId>,
+    pub about: Option<Vec<crate::action::TargetRef>>,
 }
 
 /// Layer 613.11 evaluated player continuous rule state (`CR 613.10–613.11`).

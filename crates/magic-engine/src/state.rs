@@ -2015,6 +2015,7 @@ pub enum ControlFlowFrame {
         next_player_idx: usize,
         /// Which targets were each of theirs when it began, and all of them for afterwards.
         own_targets: Vec<OwnTargets>,
+        until_one_does: bool,
         steps: Vec<EffectStep>,
         step_pc: usize,
     },
@@ -2080,6 +2081,9 @@ pub struct ResolutionVmState {
     pub cast_so_far: Vec<u32>,
     /// What this step has exiled so far to cast one of it: the one it stopped at, and the others.
     pub dug_up: Option<Box<DugUp>>,
+    /// What begins now lasts for as long as what it's about has such a counter on it.
+    #[serde(default)]
+    pub as_long_as_it_has: Option<CounterId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3120,7 +3124,8 @@ impl GameState {
         };
         let removed = list[idx].1.min(delta);
         list[idx].1 -= removed;
-        if list[idx].1 == 0 {
+        let last = list[idx].1 == 0;
+        if last {
             list.remove(idx);
         }
         if list.is_empty() {
@@ -3129,10 +3134,44 @@ impl GameState {
                 obj_mut.aux_flags &= !AUX_HAS_COUNTERS;
             }
         }
+        if last {
+            self.ends_without(id, Some(counter));
+        }
         if removed > 0 {
             self.mark_dirty(DirtyMask::COUNTERS);
         }
         removed
+    }
+
+    /// It has no such counter any more, or none at all: that's the end of what lasted as long as it did.
+    fn ends_without(&mut self, id: ObjectId, counter: Option<CounterId>) {
+        use crate::action::TargetRef;
+        use crate::layers::predicates::ContinuousTarget;
+        let over = |lasts: Option<CounterId>| {
+            lasts.is_some_and(|c| counter.is_none_or(|counter| c == counter))
+        };
+        let of_things = self.continuous_effects.iter().any(|e| over(e.while_it_has));
+        let rules = &self.player_continuous_effects;
+        if !of_things && !rules.iter().any(|e| over(e.while_it_has)) {
+            return;
+        }
+        self.continuous_effects
+            .retain_mut(|e| match &mut e.affected {
+                ContinuousTarget::Objects(on) if over(e.while_it_has) => {
+                    on.retain(|on| *on != id);
+                    !on.is_empty()
+                }
+                _ => true,
+            });
+        self.player_continuous_effects
+            .retain_mut(|e| match &mut e.about {
+                Some(about) if over(e.while_it_has) => {
+                    about.retain(|one| *one != TargetRef::Object { id });
+                    !about.is_empty()
+                }
+                _ => true,
+            });
+        self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }
 
     pub(crate) fn clear_counters(&mut self, id: ObjectId) {
@@ -3150,6 +3189,7 @@ impl GameState {
             self.object_counters.remove(pos);
             self.mark_dirty(DirtyMask::COUNTERS);
         }
+        self.ends_without(id, None);
     }
 
     pub(crate) fn insert_object(
@@ -4028,8 +4068,20 @@ impl GameState {
     #[allow(dead_code)]
     pub(crate) fn add_continuous_effect(
         &mut self,
-        effect: crate::layers::predicates::TimedContinuousEffect,
+        mut effect: crate::layers::predicates::TimedContinuousEffect,
     ) {
+        let vm = self.resolution_vms.last();
+        if let Some(counter) = vm.and_then(|vm| vm.as_long_as_it_has) {
+            effect.while_it_has = Some(counter);
+            effect.duration = magic_ir::Duration::Permanent;
+            (effect.expires_turn, effect.expires_on_player) = (None, None);
+            if let crate::layers::predicates::ContinuousTarget::Objects(on) = &mut effect.affected {
+                on.retain(|id| self.counter_count(*id, counter) > 0);
+                if on.is_empty() {
+                    return;
+                }
+            }
+        }
         self.continuous_effects.push(effect);
         self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS);
     }
@@ -4037,8 +4089,23 @@ impl GameState {
     #[allow(dead_code)]
     pub(crate) fn add_player_continuous_effect(
         &mut self,
-        effect: crate::layers::predicates::PlayerContinuousEffect,
+        mut effect: crate::layers::predicates::PlayerContinuousEffect,
     ) {
+        let vm = self.resolution_vms.last();
+        if let Some(counter) = vm.and_then(|vm| vm.as_long_as_it_has) {
+            effect.while_it_has = Some(counter);
+            effect.duration = magic_ir::Duration::Permanent;
+            (effect.expires_turn, effect.expires_on_player) = (None, None);
+            if let Some(about) = &mut effect.about {
+                about.retain(|one| match *one {
+                    crate::action::TargetRef::Object { id } => self.counter_count(id, counter) > 0,
+                    _ => true,
+                });
+                if about.is_empty() {
+                    return;
+                }
+            }
+        }
         self.player_continuous_effects.push(effect);
         self.mark_dirty(DirtyMask::CONTINUOUS_EFFECTS | DirtyMask::PLAYER_STATE);
     }

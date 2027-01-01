@@ -3053,6 +3053,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_flying(&state, p0_flyer));
         assert!(check_evasion_can_block(&state, p1_bear, p0_flyer).is_ok());
@@ -3130,6 +3131,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         let ce2 = state.allocate_continuous_effect_id();
         let ts2 = state.allocate_timestamp();
@@ -3153,6 +3155,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_deathtouch(&state, atk));
         assert!(has_trample(&state, atk));
@@ -3442,6 +3445,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
         assert!(!has_protection_from(&state, p0_knight, p1_black, false));
     }

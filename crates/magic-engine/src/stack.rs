@@ -2990,6 +2990,7 @@ mod tests {
             chosen_card_type: None,
             locked_pt: None,
             is_cda: false,
+            while_it_has: None,
         });
 
         assert!(resolve_top_of_stack(&mut state).unwrap());

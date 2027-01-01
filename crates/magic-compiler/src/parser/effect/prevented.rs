@@ -100,6 +100,9 @@ pub(super) fn price_to_fight(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    if just_cant(t, span, ctx, state).is_some() {
+        return true;
+    }
     let (t, Some(duration)) = prevent::how_long(t) else {
         return false;
     };
@@ -112,6 +115,55 @@ pub(super) fn price_to_fight(
     let rule = magic_ir::RuleMod::PriceToFight { price };
     push_rule(rule, you_sel(), duration, span, state);
     true
+}
+
+/// "Those creatures can't attack you until your next turn", "that player can't attack you or permanents
+/// you control during their next turn".
+fn just_cant(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> Option<()> {
+    let theirs = strip_suffix_word_ci(trim_trailing_period(t), "during their next turn");
+    let (t, duration) = match theirs {
+        Some(t) => (t.to_string(), Duration::UntilEndOfYourNextTurn),
+        None => match prevent::how_long(t) {
+            (t, Some(duration)) => (t, duration),
+            _ => return None,
+        },
+    };
+    let (who, mut price) = fight_price::just_cant(&t)?;
+    let mark = state.mark(ctx);
+    // "Creatures that player controls": what they'll have by then, too.
+    let whose =
+        strip_suffix_word_ci(who, "controls").or_else(|| strip_suffix_word_ci(who, "control"));
+    let whose = whose.and_then(|who| strip_prefix_word_ci(who, "creatures"));
+    let mut about = parse_player_selector(whose.unwrap_or(who).trim(), ctx, state);
+    if about.is_none() && theirs.is_none() {
+        state.rollback(mark.clone(), ctx);
+        match (InEffect { state }).which(who, ctx) {
+            Some(Which::These(who)) => price.who = who,
+            Some(Which::One(one)) => about = Some(one),
+            None => {
+                state.rollback(mark, ctx);
+                return None;
+            }
+        }
+    }
+    if theirs.is_some() && about.is_none() {
+        state.rollback(mark, ctx);
+        return None;
+    }
+    let price = Box::new(price);
+    let op = EffectOp::GiveRule {
+        rule: Box::new(magic_ir::RuleMod::PriceToFight { price }),
+        duration,
+        about: about.map(Box::new),
+        until_theirs: theirs.is_some(),
+    };
+    state.push_step(make_step(op, you_sel(), span), false);
+    Some(())
 }
 
 /// "The damage can't be prevented": what the last step deals.
