@@ -151,3 +151,53 @@ fn it_comes_back_from_exile_as_well() {
         assert_eq!(t.hand(ME), hand, "{goes}: one card played, one back");
     }
 }
+
+/// The first "until end of turn" says how long, and "this turn" at the end what's counted.
+#[test]
+fn for_each_of_what_happened_this_turn() {
+    for text in [
+        "Draw two cards. Target creature gets +1/+0 until end of turn for each card you've drawn this turn.",
+        "Draw two cards. Target creature gains lifelink and gets +1/+0 until end of turn for each card you've drawn this turn.",
+        "Draw two cards. Until end of turn, target creature gains lifelink and gets +1/+0 for each card you've drawn this turn.",
+    ] {
+        let mut t = at_the_table(text);
+        let mine = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_spell", vec![object(mine)]);
+        // One in the draw step, and two now.
+        assert_eq!(t.size(mine), (5, 2), "{text}");
+        let life = t.life(ME);
+        t.attack(&[mine]);
+        t.settle();
+        t.block(&[]);
+        t.main(4);
+        let gained = if text.contains("lifelink") { 5 } else { 0 };
+        assert_eq!(t.life(ME), life + gained, "{text}");
+        assert_eq!(t.size(mine), (2, 2), "{text}");
+        let life = t.life(ME);
+        t.main(5);
+        t.attack(&[mine]);
+        t.settle();
+        t.block(&[]);
+        t.main(6);
+        assert_eq!(t.life(ME), life, "no lifelink any more: {text}");
+    }
+}
+
+#[test]
+fn a_bonus_a_keyword_and_an_ability_in_quotes() {
+    let mut t = at_the_table(
+        "Until end of turn, target creature gets +1/+0, gains lifelink, and gains \"When this creature dies, you gain 10 life.\"",
+    );
+    let (mine, theirs) = (
+        t.on_table(ME, "t_bear").unwrap(),
+        t.on_table(THEM, "t_bear").unwrap(),
+    );
+    t.play(ME, "t_spell", vec![object(mine)]);
+    assert_eq!(t.size(mine), (3, 2));
+    let life = t.life(ME);
+    t.attack(&[mine]);
+    t.settle();
+    t.block(&[(theirs, mine)]);
+    t.main(4);
+    assert_eq!(t.life(ME), life + 13);
+}
