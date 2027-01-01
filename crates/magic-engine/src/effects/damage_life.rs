@@ -1,6 +1,6 @@
 use magic_ir::{
     CardTypeMask, DamagePreventionSpec, EachCreatureDealsDamage, EffectStep, ManaColor,
-    OnPreventedKind, PlayerFilter, PlayerRef, PreventReflectTarget, Selector,
+    PlayerFilter, PlayerRef, Selector,
 };
 use smallvec::SmallVec;
 
@@ -13,15 +13,12 @@ use crate::filter::{find_objects, matches_player_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{has_deathtouch, has_infect, has_lifelink, has_trample, has_wither};
 use crate::replace::{self, ReplacementOutcome};
-use crate::state::{
-    DamagePreventionShield, DirtyMask, EngineError, GameState, ResolutionBinding, ShieldRemaining,
-};
+use crate::state::{DirtyMask, EngineError, GameState, ResolutionBinding, ShieldRemaining};
 
-use super::library_hand::draw;
 use super::vm::{
     StepExecOutcome, amount_for_each, done, rare_turn_state_mut, resolve_selector_objects,
     resolve_selector_targets, resolve_step_amount, resolve_target_players, vm_controller,
-    vm_source, vm_stack_item, with_vm_eval,
+    vm_source, with_vm_eval,
 };
 
 fn apply_resolved_life_gain(state: &mut GameState, player: PlayerId, outcome: &ReplacementOutcome) {
@@ -90,10 +87,6 @@ fn apply_resolved_damage(state: &mut GameState, outcome: &ReplacementOutcome) ->
     };
     let mods = &outcome.mods;
 
-    // Handle prevented-damage riders first (before skipping remaining damage).
-    for (shield, prevented) in mods.prevented_riders.iter().filter(|r| r.1 > 0) {
-        after_prevented(state, shield, *prevented, source, target)?;
-    }
     for &(target, amount) in &mods.redirected_damage {
         apply_single_damage_packet(state, source, target, amount, is_combat, mods)?;
     }
@@ -101,59 +94,6 @@ fn apply_resolved_damage(state: &mut GameState, outcome: &ReplacementOutcome) ->
         return Ok(());
     }
     apply_single_damage_packet(state, source, target, amount, is_combat, mods)
-}
-
-/// "If damage is prevented this way, you gain that much life", and the like.
-fn after_prevented(
-    state: &mut GameState,
-    shield: &DamagePreventionShield,
-    prevented: u32,
-    source: Option<ObjectId>,
-    target: TargetRef,
-) -> Result<(), Stop> {
-    let sources_controller = |state: &GameState| {
-        let source = source.and_then(|s| state.object(s));
-        source.map(|o| TargetRef::Player { id: o.controller })
-    };
-    if let Some(rider) = &shield.on_prevented {
-        let you = shield.controller;
-        let recipient = if shield.on_prevented_to_damage_source_controller {
-            sources_controller(state)
-        } else {
-            Some(TargetRef::Player { id: you })
-        };
-        match (rider.kind, recipient) {
-            (OnPreventedKind::GainLifeEqual, Some(TargetRef::Player { id })) => {
-                gain_life(state, id, prevented, source)?;
-            }
-            (OnPreventedKind::DealDamageEqual, Some(target)) => {
-                hit(state, (source, target, prevented))?;
-            }
-            (OnPreventedKind::PutCountersEqual, _) => {
-                if let (Some(counter), TargetRef::Object { id }) = (rider.counter, target) {
-                    crate::events::put_counters(state, id, counter, prevented, Some(you));
-                }
-            }
-            (OnPreventedKind::DrawEqual, _) => draw(state, you, prevented, false, None)?,
-            (OnPreventedKind::DrawOne, _) => draw(state, you, 1, false, None)?,
-            _ => {}
-        }
-    }
-    let types = source.and_then(|s| state.evaluate_board().get(s).map(|e| e.types));
-    let reflect = match types.map(|t| t.contains(CardTypeMask::CREATURE)) {
-        Some(true) => shield.on_prevented_creature,
-        Some(false) => shield.on_prevented_noncreature,
-        None => None,
-    };
-    let back = match reflect {
-        Some(PreventReflectTarget::SourceCreature) => source.map(|id| TargetRef::Object { id }),
-        Some(PreventReflectTarget::SourceController) => sources_controller(state),
-        None => None,
-    };
-    if let Some(back) = back {
-        hit(state, (source, back, prevented))?;
-    }
-    Ok(())
 }
 
 fn apply_single_damage_packet(
@@ -350,6 +290,7 @@ pub(crate) fn exec_damage(
     or_planeswalker_controlled_by: Option<&PlayerRef>,
     damage_attacked_target_by_self: bool,
     each_creature_deals: Option<&EachCreatureDealsDamage>,
+    cant_be_prevented: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = vm_controller(state);
     // "Each of those creatures deals 1 damage": every one of them.
@@ -392,7 +333,7 @@ pub(crate) fn exec_damage(
                 (Some(cid), tgt, amt as u32)
             })
             .collect();
-        let done = deal(state, packets, false)?;
+        let done = deal(state, packets, false, cant_be_prevented)?;
         name_the_damaged(state);
         return Ok(done);
     }
@@ -461,7 +402,7 @@ pub(crate) fn exec_damage(
 
     let src_has_trample = dmg_source.is_some_and(|s| has_trample(state, s));
     let do_excess = excess_to_controller || (excess_to_controller_if_trample && src_has_trample);
-    let done = deal(state, packets, do_excess)?;
+    let done = deal(state, packets, do_excess, cant_be_prevented)?;
     name_the_damaged(state);
     Ok(done)
 }
@@ -489,8 +430,12 @@ fn mana_for_excess(state: &mut GameState, color: ManaColor) -> Result<(), Engine
 /// From what, to whom, and how much.
 pub(crate) type Hit = (Option<ObjectId>, TargetRef, u32);
 
-fn hit(state: &mut GameState, (source, target, amount): Hit) -> Result<(), Stop> {
-    let out = replace::resolve_damage(state, source, target, amount, false, false)?;
+fn hit(
+    state: &mut GameState,
+    (source, target, amount): Hit,
+    cant_be_prevented: bool,
+) -> Result<(), Stop> {
+    let out = replace::resolve_damage(state, source, target, amount, false, cant_be_prevented)?;
     let out = ask::decided(state, out)?;
     apply_resolved_damage(state, &out)
 }
@@ -499,17 +444,19 @@ pub(crate) fn deal(
     state: &mut GameState,
     hits: Vec<Hit>,
     excess_to_controller: bool,
+    cant_be_prevented: bool,
 ) -> Result<StepExecOutcome, Stop> {
     crate::triggers::damage_begins(state);
     for one in hits {
-        hit(state, one)?;
+        hit(state, one, cant_be_prevented)?;
         let (source, target, _) = one;
         if excess_to_controller
             && let TargetRef::Object { id } = target
             && let Some(id) = state.object(id).map(|o| o.controller)
             && let rest @ 1.. = excess(state)
         {
-            hit(state, (source, TargetRef::Player { id }, rest))?;
+            let more = (source, TargetRef::Player { id }, rest);
+            hit(state, more, cant_be_prevented)?;
         }
     }
     replace::no_shields_now(state);
@@ -580,13 +527,13 @@ pub(crate) fn exec_fight(
         return Ok(StepExecOutcome::Done);
     }
     if a_pow > 0 {
-        hit(state, (Some(a), TargetRef::Object { id: b }, a_pow))?;
+        hit(state, (Some(a), TargetRef::Object { id: b }, a_pow), false)?;
         if let Some(color) = excess_damage_to_mana {
             mana_for_excess(state, color)?;
         }
     }
     if b_pow > 0 {
-        hit(state, (Some(b), TargetRef::Object { id: a }, b_pow))?;
+        hit(state, (Some(b), TargetRef::Object { id: a }, b_pow), false)?;
     }
     replace::no_shields_now(state);
     Ok(StepExecOutcome::Done)
@@ -659,41 +606,17 @@ pub(crate) fn exec_prevent_damage(
     step: &EffectStep,
     spec: &DamagePreventionSpec,
 ) -> Result<StepExecOutcome, Stop> {
-    let ctrl = vm_controller(state);
-    let mut about = replace::Prevention {
-        amount: resolve_step_amount(state, step, 0).max(0) as u32,
-        stack_item: vm_stack_item(state),
-        made_by: vm_source(state),
-        ..replace::Prevention::default()
-    };
-    match spec.from_source.as_deref() {
-        None => {}
-        Some(Selector::All { filter }) => about.from_filter = Some(filter.clone()),
-        Some(one) => {
-            about.from_object = resolve_selector_objects(state, one).first().copied();
-            if about.from_object.is_none() {
-                return Ok(StepExecOutcome::Done);
-            }
-        }
-    }
-    let each = spec.scope == magic_ir::PreventScope::Subject
-        && !spec.you_and_planeswalkers_you_control
-        && !spec.all_damage_to_you_and_perms;
-    let whom: Vec<Option<TargetRef>> = match &step.subject {
-        _ if !each => vec![None],
+    let amount = resolve_step_amount(state, step, 0).max(0) as u32;
+    let by = spec.by_one.as_deref();
+    let by = by.map(|by| resolve_selector_objects(state, by));
+    let whom = match &step.subject {
         Selector::None => vec![None],
-        Selector::All { filter } if spec.mode == magic_ir::PreventMode::All => {
-            about.to_filter = Some(filter.clone());
-            vec![None]
-        }
         who => {
             let all = resolve_selector_targets(state, who).into_iter();
             all.map(Some).collect()
         }
     };
-    for one in whom {
-        replace::create_prevention_shield(state, ctrl, spec, one, about.clone());
-    }
+    crate::prevention::exec_prevent_damage(state, spec, amount, whom, by)?;
     Ok(StepExecOutcome::Done)
 }
 

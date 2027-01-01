@@ -721,6 +721,17 @@ fn parse_amount_term(
         return Some((Amount::LastEffectAmount, cur.pos()));
     }
 
+    let prevented = ["the damage", "the amount of damage"];
+    if let Some(amount) = cur.try_parse(|c| {
+        let the = prevented.iter().any(|w| {
+            let words: Vec<&str> = w.split(' ').collect();
+            c.eat_words(&words)
+        });
+        (the && c.eat_words(&["prevented", "this", "way"])).then(super::counted::prevented)
+    }) {
+        return Some((amount, cur.pos()));
+    }
+
     if let Some(amt) = cur.try_parse(|c| {
         let _ = c.eat_words(&["the", "amount", "of"]);
         if !c.eat_words(&["damage", "dealt", "to"]) {

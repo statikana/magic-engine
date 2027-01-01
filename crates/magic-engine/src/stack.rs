@@ -2811,6 +2811,7 @@ mod tests {
                             or_planeswalker_controlled_by: None,
                             damage_attacked_target_by_self: false,
                             soulfire_exile_damage_per_target: false,
+                            cant_be_prevented: false,
                             each_creature_deals: None,
                         },
                         subject: magic_ir::Selector::Target { index: 0 },

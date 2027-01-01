@@ -30,6 +30,8 @@ pub enum Noun {
     Spell,
     Card,
     Token,
+    /// What deals damage.
+    Source,
     Other,
 }
 
@@ -46,6 +48,7 @@ impl Noun {
             "spell" => Noun::Spell,
             "card" => Noun::Card,
             "token" => Noun::Token,
+            "source" => Noun::Source,
             _ => Noun::Other,
         }
     }
@@ -104,6 +107,8 @@ pub(crate) struct Is {
     zone: Option<Zone>,
     many: bool,
     token: bool,
+    /// It would have dealt damage.
+    source: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +152,7 @@ impl Is {
                 Noun::Spell => there(Zone::Stack),
                 Noun::Card => !self.token && self.zone != Some(Zone::Battlefield),
                 Noun::Token => self.token || self.types.is_empty(),
+                Noun::Source => self.source,
                 Noun::Other => true,
             },
         };
@@ -168,6 +174,7 @@ fn of_filter(types: CardTypeMask, zones: ZoneMask, token: bool) -> Is {
         zone: zone.iter().find(|(m, _)| *m == zones).map(|(_, z)| *z),
         many: false,
         token,
+        source: false,
     }
 }
 
@@ -254,6 +261,7 @@ impl Mentions {
                 zone: to,
                 many: t.filter.one_or_more,
                 token: false,
+                source: matches!(t.event, EventKind::DealsDamage | EventKind::DealtDamage),
             },
         };
         let mut before = Vec::new();
@@ -377,6 +385,40 @@ impl Mentions {
     }
 
     /// An ability that waits for something else goes on speaking of the same things.
+    /// After damage was prevented: this, what would have dealt it, and what it was for.
+    pub(super) fn about_prevented(&self, hit: Option<(Ref, CardTypeMask)>, anew: bool) -> Self {
+        let there = Is {
+            zone: Some(Zone::Battlefield),
+            ..Is::default()
+        };
+        let source = Mention {
+            of: Ref::EventObject,
+            is: Is {
+                source: true,
+                zone: None,
+                ..there
+            },
+            step: 0,
+        };
+        let hit = hit.map(|(of, types)| Mention {
+            of,
+            is: Is { types, ..there },
+            step: 0,
+        });
+        let this = self.before.iter().find(|m| m.of == Ref::SelfObj).cloned();
+        // "If damage would be dealt to ~, prevent that damage and put that many counters on it".
+        let itself = hit.as_ref().is_some_and(|m| m.of == Ref::SelfObj);
+        let (first, last) = match this {
+            this if itself => (None, this.or(hit)),
+            this => (this, hit),
+        };
+        Self {
+            before: first.into_iter().chain([source]).chain(last).collect(),
+            all: if anew { Vec::new() } else { self.all.clone() },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn go_on_from(&mut self, outer: &Self) {
         self.all.clone_from(&outer.all);
         let known = |m: &Mention, all: &[Mention]| all.iter().any(|k| k.of == m.of);
@@ -468,6 +510,7 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
                 zone: None,
                 many: more_than_one,
                 token: true,
+                source: false,
             };
         }
         EffectOp::TurnOver { until, exile, .. } => {
@@ -476,6 +519,7 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
                 zone: Some(if *exile { Zone::Exile } else { Zone::Library }),
                 many: more_than_one,
                 token: false,
+                source: false,
             };
         }
         EffectOp::CopyPermanent { .. } => {

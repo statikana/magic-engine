@@ -5039,6 +5039,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

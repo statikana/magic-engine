@@ -24,9 +24,8 @@ use crate::keywords::{has_keyword, has_phasing};
 use crate::layers::predicates::GrantedAbilityEntry;
 use crate::mana::{clear_mana_pools_at_cleanup, empty_mana_pools_for_step};
 use crate::replace::{
-    ReplacementOutcome, ReplacementResult, clear_eot_prevention_shields,
-    prune_stale_prevention_shields, resolve_draw, resolve_put_counters_without_effect,
-    resolve_untap,
+    ReplacementOutcome, ReplacementResult, clear_eot_prevention_shields, resolve_draw,
+    resolve_put_counters_without_effect, resolve_untap,
 };
 use crate::sba::{SbaOutcome, check_sbas, check_sbas_with_cleanup, cleanup_eliminated_player};
 use crate::stack::resolve_top_of_stack;
@@ -1092,6 +1091,7 @@ pub(crate) fn advance_phase_or_step(
     if prev_phase == GamePhase::EndCombat {
         // Expire `UntilEndOfCombat` effects and leave combat.
         expire_effects_for_duration(state, Duration::UntilEndOfCombat);
+        crate::prevention::combat_is_over(state);
         let _ = end_combat_phase_immediately(state)?;
     }
 
@@ -1176,7 +1176,8 @@ fn enter_phase(state: &mut GameState, phase: GamePhase) -> Result<TurnAdvanceOut
     if phase == GamePhase::Untap {
         expire_until_next_turn_effects_for(state, active);
         end_play_permissions(state, active, GamePhase::Untap);
-        prune_stale_prevention_shields(state);
+        crate::prevention::turn_begins(state, active);
+        crate::prevention::prune_stale_prevention_shields(state);
     }
 
     emit_event(

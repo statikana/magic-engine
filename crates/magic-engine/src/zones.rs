@@ -47,6 +47,9 @@ pub struct MoveRawOptions {
     pub discard_caused_by: Option<PlayerId>,
     /// What it may enter attached to. `None` when nobody said: then an Aura's controller chooses.
     pub onto: Option<Vec<TargetRef>>,
+    /// "Return it to the battlefield with a +1/+1 counter on it": one event with the others it enters
+    /// with (CR 122.6).
+    pub with_counters: Option<(magic_ir::CounterId, u32)>,
     /// What moves at the same time, itself included. An Aura can't go on any of it.
     pub together: Vec<ObjectId>,
 }
@@ -585,6 +588,7 @@ pub(crate) fn finalize_zone_move(
     };
 
     let onto = final_opts.onto.take();
+    let with_counters = final_opts.with_counters;
     let raw = move_object_raw(state, object, to, final_opts, mods.lki_eval.as_ref())?;
     if let Some(new_id) = raw.new_id.filter(|_| raw.to_zone == Zone::Battlefield) {
         crate::copying::take_on(state, new_id);
@@ -617,7 +621,7 @@ pub(crate) fn finalize_zone_move(
         }
 
         let mut etb_counters = compute_intrinsic_etb_counters(state, new_id);
-        for (cid, cnt) in mods.extra_counters {
+        for (cid, cnt) in mods.extra_counters.into_iter().chain(with_counters) {
             push_etb_counter(&mut etb_counters, cid, cnt);
         }
         let said = state.rare(new_id).map(|r| r.enters_with.clone());

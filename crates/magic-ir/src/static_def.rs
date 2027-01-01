@@ -4,7 +4,8 @@ use smallvec::SmallVec;
 use crate::card::{AbilityDef, SpellCastRestrictionKind};
 use crate::cost::{CostDef, CostDelta};
 use crate::effect::TokenSpec;
-use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl, TargetSpec};
+use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl};
+use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
 use crate::trigger::EventPattern;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId,
@@ -511,58 +512,12 @@ pub enum SlotMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageAmount {
-    Fixed { n: u16 },
-    All,
-    HalfRoundedUp,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageTarget {
-    SelfObj,
-    AttachedTo,
-    You,
-    YouAndControlled,
-    Any,
-    Filter { filter: Box<ObjectFilter> },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageSourceFilter {
-    Filter { filter: Box<ObjectFilter> },
-    BlockingOrBlockedBySelf,
-    BlockingSelf,
-    BlockedBySelf,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhantomCounterRemoval {
     pub counter: CounterId,
     pub remove_that_many: bool,
     #[serde(default)]
     pub require_counter_present: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventedToAmount {
-    Prevented,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticOnPrevented {
-    PutPlusCountersPerDamage,
-    ShuffleTargetIntoLibrary,
-    ReflexiveDamageTrigger {
-        target: Box<TargetSpec>,
-        #[serde(default)]
-        to_amount: Option<PreventedToAmount>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -817,27 +772,15 @@ pub enum StaticBody {
         /// `None` means any number of copies (e.g. Relentless Rats).
         limit: Option<u16>,
     },
+    /// To `damage.to` or a player, always with the sources `damage.by`.
     StaticDamagePrevention {
+        damage: DamageFilter,
         #[serde(default)]
-        combat_only: bool,
-        #[serde(default)]
-        noncombat_only: bool,
-        amount: StaticDamageAmount,
-        target: StaticDamageTarget,
-        #[serde(default)]
-        also_prevent_dealt_by: bool,
-        #[serde(default)]
-        dealt_by_only: Option<Affected>,
-        #[serde(default)]
-        dealt_by_target_filter: Option<Box<ObjectFilter>>,
-        #[serde(default)]
-        source_filter: Option<StaticDamageSourceFilter>,
+        much: MuchPrevented,
         #[serde(default)]
         phantom_counter_removal: Option<PhantomCounterRemoval>,
         #[serde(default)]
-        on_prevented: Option<StaticOnPrevented>,
-        #[serde(default)]
-        prevent_opponent_only: bool,
+        then: Option<Box<AfterPrevented>>,
     },
     EntersPrepared,
     CompanionCondition {

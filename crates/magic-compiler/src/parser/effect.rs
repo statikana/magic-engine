@@ -14,6 +14,7 @@ mod mana_for;
 mod milled;
 mod own_cards;
 mod piles;
+pub(in crate::parser) mod prevented;
 mod said_otherwise;
 mod until;
 mod villainous;
@@ -32,13 +33,12 @@ use magic_ir::{
     ManaSpendingRestriction, ModalDef, ModalMode, MoveCounterSpec, ObjectFilter, ObjectPredicate,
     OpponentChoosesModal, OptionalMode, OptionalSpec, PerOpponentAttackMode, PlayFromExileDuration,
     PlayFromExileSpec, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation, PlayerRuleKind,
-    PreventMode, PreventRedirectTo, PreventReflectTarget, PreventScope, ProtectionColor,
-    PunisherPlayersKind, PunisherSpec, RedirectMode, RedirectTargetsSpec, Ref,
-    ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl, RoleTokenKind, RoundMode,
-    SearchDestination, SearchSpec, SelectionMod, Selector, Span, SpellsCastWho, StatKind, StepGate,
-    SubtypeId, SupertypeMask, TargetKind, TargetSpec, TimedCombatRestrictionKind,
-    TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject, VoteBetween, VoteSpec, Zone,
-    ZoneMask,
+    PreventRedirectTo, ProtectionColor, PunisherPlayersKind, PunisherSpec, RedirectMode,
+    RedirectTargetsSpec, Ref, ReflexiveEventFilter, ReflexiveTriggerSpec, RelativeControl,
+    RoleTokenKind, RoundMode, SearchDestination, SearchSpec, SelectionMod, Selector, Span,
+    SpellsCastWho, StatKind, StepGate, SubtypeId, SupertypeMask, TargetKind, TargetSpec,
+    TimedCombatRestrictionKind, TimedCombatRestrictionSpec, TokenSpec, TriggerDef, TriggerSubject,
+    VoteBetween, VoteSpec, Zone, ZoneMask,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -484,6 +484,10 @@ impl<'a> ParserState<'a> {
         let mut words = first.filter(|w| !w.is_empty());
         let word = match words.next()?.to_ascii_lowercase().as_str() {
             "that" => Word::That(it::Noun::of(words.next()?)),
+            "the" => match it::Noun::of(words.next()?) {
+                it::Noun::Source => Word::That(it::Noun::Source),
+                _ => Word::It,
+            },
             _ => Word::It,
         };
         self.now().meant(word, Need::Nothing, None)
@@ -3027,6 +3031,8 @@ fn parse_player_selector(
         || eq_ci(t, "that land's controller")
         || eq_ci(t, "that card's controller")
         || eq_ci(t, "that spell's controller")
+        || eq_ci(t, "that source's controller")
+        || eq_ci(t, "the source's controller")
     {
         if let Some(r) = state.whose(t) {
             let sel = Selector::PlayerRef {
@@ -7203,7 +7209,7 @@ fn parse_core_imperative_inner(
             }
         }
         "prevent" => {
-            if parse_prevent_damage_clause(t, span, ctx, state) {
+            if prevented::prevents(t, span, ctx, state) {
                 return true;
             }
         }
@@ -8037,6 +8043,18 @@ fn parse_destroy_clause(
     true
 }
 
+/// "The owner of target permanent shuffles it into their library", "its owner shuffles it into their
+/// library": of what.
+fn owner_does<'a>(t: &'a str, does: &str) -> Option<&'a str> {
+    let who = strip_suffix_word_ci(t, does)?.trim();
+    if let Some(of) = strip_prefix_word_ci(who, "the owner of") {
+        return Some(of);
+    }
+    eq_ci(who, "its owner")
+        .then_some("it")
+        .or_else(|| strip_suffix_ci(who, "'s owner"))
+}
+
 fn parse_exile_clause(
     t: &str,
     span: Span,
@@ -8106,6 +8124,7 @@ fn parse_exile_clause(
             }
         } else if let Some(after_num) =
             strip_prefix_word_ci(rest_fd, "a number of cards from the top of")
+                .or_else(|| strip_prefix_word_ci(rest_fd, "cards from the top of"))
             && let Some(eq_pos) = find_word_ci(after_num, " equal to ")
         {
             Some((
@@ -8113,6 +8132,10 @@ fn parse_exile_clause(
                 after_num[..eq_pos].trim(),
                 false,
             ))
+        } else if let Some((many, from)) = rest_fd.split_once(" cards from the top of ")
+            && (!many.contains(' ') || eq_ci(many, "that many"))
+        {
+            Some((many, from, false))
         } else {
             None
         }
@@ -12192,347 +12215,6 @@ fn parse_gain_control_clause(
     true
 }
 
-fn parse_prevent_damage_clause(
-    t: &str,
-    span: Span,
-    ctx: &mut ParseCtx<'_>,
-    state: &mut ParserState<'_>,
-) -> bool {
-    let Some(rest) = strip_prefix_word_ci(t, "prevent") else {
-        return false;
-    };
-    let low = rest.to_ascii_lowercase();
-    if low
-        == "all damage that would be dealt to you and planeswalkers you control this turn by sources you don't control"
-        || low
-            == "all damage that would be dealt this turn to you and planeswalkers you control by sources you don't control"
-    {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: false,
-                        scope: PreventScope::Subject,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: None,
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: true,
-                        from_sources_you_dont_control: true,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if low == "that damage" {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: false,
-                        scope: PreventScope::Any,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: None,
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if low == "all combat damage that would be dealt this turn"
-        || low == "all damage that would be dealt this turn"
-    {
-        let combat_only = low.starts_with("all combat");
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only,
-                        scope: PreventScope::Any,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: None,
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                Selector::None,
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-    if let Some((combat_only, after_wbd, from_source_colors)) =
-        strip_prefix_word_ci(rest, "all combat damage that")
-            .map(|r| (true, r))
-            .or_else(|| strip_prefix_word_ci(rest, "all damage that").map(|r| (false, r)))
-            .and_then(|(co, after_that)| {
-                if let Some(wbd) = strip_prefix_word_ci(after_that, "would be dealt") {
-                    Some((co, wbd, ColorMask::empty()))
-                } else if let Some((src_s, wbd)) = find_word_ci(after_that, "sources would deal")
-                    .map(|p| {
-                        (
-                            after_that[..p].trim(),
-                            after_that[p + "sources would deal".len()..].trim(),
-                        )
-                    })
-                    .or_else(|| {
-                        find_word_ci(after_that, "source would deal").map(|p| {
-                            (
-                                after_that[..p].trim(),
-                                after_that[p + "source would deal".len()..].trim(),
-                            )
-                        })
-                    })
-                {
-                    let mut cm = ColorMask::empty();
-                    let mut ok = !src_s.is_empty();
-                    for tok in src_s.split(|c: char| !c.is_ascii_alphabetic()) {
-                        if tok.is_empty() || eq_ci(tok, "and") || eq_ci(tok, "or") {
-                            continue;
-                        }
-                        if eq_ci(tok, "white") {
-                            cm |= ColorMask::W;
-                        } else if eq_ci(tok, "blue") {
-                            cm |= ColorMask::U;
-                        } else if eq_ci(tok, "black") {
-                            cm |= ColorMask::B;
-                        } else if eq_ci(tok, "red") {
-                            cm |= ColorMask::R;
-                        } else if eq_ci(tok, "green") {
-                            cm |= ColorMask::G;
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok && !cm.is_empty() {
-                        Some((co, wbd, cm))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-    {
-        let without_lead_turn = strip_prefix_word_ci(after_wbd, "this turn").unwrap_or(after_wbd);
-        if let Some(after_to) = strip_prefix_word_ci(without_lead_turn, "to") {
-            let (subj_part, from_source) = if let Some(by_pos) = find_word_ci(after_to, " by ") {
-                let s_raw = after_to[..by_pos].trim();
-                let src_raw = after_to[by_pos + 4..].trim();
-                let src_clean = strip_suffix_word_ci(src_raw, "this turn").unwrap_or(src_raw);
-                let src_sel = parse_object_selector(src_clean, ZoneMask::BATTLEFIELD, ctx, state)
-                    .map(|p| Box::new(p.into_selector()));
-                (s_raw, src_sel)
-            } else {
-                (after_to, None)
-            };
-            let subj_clean = strip_suffix_word_ci(subj_part, "this turn").unwrap_or(subj_part);
-            let mark = state.mark(ctx);
-            if let Some(subj) = parse_any_recipient_selector(subj_clean, ctx, state) {
-                state.push_step(
-                    make_step(
-                        EffectOp::PreventDamage {
-                            spec: Box::new(DamagePreventionSpec {
-                                mode: PreventMode::All,
-                                combat_only,
-                                scope: PreventScope::Subject,
-                                from_source,
-                                also_prevent_dealt_by_subject: false,
-                                choose_source: false,
-                                next_damage_event_only: false,
-                                on_prevented: None,
-                                redirect_to: None,
-                                redirect_source_color_filter: ColorMask::empty(),
-                                redirect_source_kind: None,
-                                min_life_floor: None,
-                                all_damage_to_you_and_perms: false,
-                                you_and_planeswalkers_you_control: false,
-                                from_sources_you_dont_control: false,
-                                from_source_colors,
-                                from_source_not_subtypes: SmallVec::new(),
-                                on_prevented_creature: None,
-                                on_prevented_noncreature: None,
-                                on_prevented_to_damage_source_controller: false,
-                            }),
-                        },
-                        subj,
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-            state.rollback(mark, ctx);
-        } else if let Some(after_by) = strip_prefix_word_ci(without_lead_turn, "by") {
-            let src_clean = strip_suffix_word_ci(after_by, "this turn").unwrap_or(after_by);
-            let mark = state.mark(ctx);
-            if let Some(src_sel) =
-                parse_object_selector(src_clean, ZoneMask::BATTLEFIELD, ctx, state)
-            {
-                let (from_source, from_source_not_subtypes) = match &src_sel {
-                    ParsedObj::All(f)
-                        if f.types_any == CardTypeMask::CREATURE
-                            && f.types_all.is_empty()
-                            && f.types_none.is_empty()
-                            && f.supertypes_any.is_empty()
-                            && f.supertypes_none.is_empty()
-                            && f.colors_any.is_empty()
-                            && f.colors_all.is_empty()
-                            && f.colors_none.is_empty()
-                            && f.subtypes_any.is_empty()
-                            && f.subtypes_all.is_empty()
-                            && !f.subtypes_none.is_empty()
-                            && f.controller.is_none()
-                            && f.owner.is_none()
-                            && f.flags.is_empty()
-                            && f.extra.is_empty() =>
-                    {
-                        (None, f.subtypes_none.clone())
-                    }
-                    _ => (Some(Box::new(src_sel.into_selector())), SmallVec::new()),
-                };
-                let target_idx = match &from_source {
-                    Some(b) if matches!(**b, Selector::Target { .. }) => match **b {
-                        Selector::Target { index } => Some(index),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                state.push_step(
-                    make_step(
-                        EffectOp::PreventDamage {
-                            spec: Box::new(DamagePreventionSpec {
-                                mode: PreventMode::All,
-                                combat_only,
-                                scope: PreventScope::Any,
-                                from_source,
-                                also_prevent_dealt_by_subject: false,
-                                choose_source: false,
-                                next_damage_event_only: false,
-                                on_prevented: None,
-                                redirect_to: None,
-                                redirect_source_color_filter: ColorMask::empty(),
-                                redirect_source_kind: None,
-                                min_life_floor: None,
-                                all_damage_to_you_and_perms: false,
-                                you_and_planeswalkers_you_control: false,
-                                from_sources_you_dont_control: false,
-                                from_source_colors: ColorMask::empty(),
-                                from_source_not_subtypes,
-                                on_prevented_creature: None,
-                                on_prevented_noncreature: None,
-                                on_prevented_to_damage_source_controller: false,
-                            }),
-                        },
-                        Selector::None,
-                        span,
-                    ),
-                    false,
-                );
-                if let Some(index) = target_idx {
-                    state.set_last(Some((Ref::Target { index }, state.steps.len() - 1)));
-                }
-                return true;
-            }
-            state.rollback(mark, ctx);
-        }
-    }
-    if let Some(after_next) = strip_prefix_word_ci(rest, "the next")
-        && let Some(pos) = find_word_ci(after_next, " damage that would be dealt to ")
-    {
-        let amt_s = after_next[..pos].trim();
-        let after_to = after_next[pos + " damage that would be dealt to ".len()..].trim();
-        let subj_s = strip_suffix_word_ci(after_to, "this turn").unwrap_or(after_to);
-        if let Some(amt) = parse_amount_str(amt_s, ctx, state)
-            && let Some(subj) = parse_any_recipient_selector(subj_s, ctx, state)
-        {
-            let mut st = make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::Next,
-                        combat_only: false,
-                        scope: PreventScope::Subject,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: None,
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                subj,
-                span,
-            );
-            st.amount = Some(Box::new(amt));
-            state.push_step(st, false);
-            return true;
-        }
-    }
-    false
-}
-
 fn parse_shuffle_clause(
     t: &str,
     span: Span,
@@ -14321,6 +14003,7 @@ fn parse_damage_or_object_predicate(
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: Some(EachCreatureDealsDamage {
                             filter: Box::new(filter),
                             to_controller,
@@ -14428,6 +14111,7 @@ fn parse_damage_or_object_predicate(
                         or_planeswalker_controlled_by: or_pw,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     recip_sel,
@@ -14486,6 +14170,7 @@ fn parse_damage_or_object_predicate(
                             or_planeswalker_controlled_by: None,
                             damage_attacked_target_by_self: false,
                             soulfire_exile_damage_per_target: false,
+                            cant_be_prevented: false,
                             each_creature_deals: None,
                         },
                         Selector::PlayerRef {
@@ -14529,6 +14214,7 @@ fn parse_damage_or_object_predicate(
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     recip_sel,
@@ -14573,6 +14259,7 @@ fn parse_damage_or_object_predicate(
                                 or_planeswalker_controlled_by: None,
                                 damage_attacked_target_by_self: false,
                                 soulfire_exile_damage_per_target: false,
+                                cant_be_prevented: false,
                                 each_creature_deals: None,
                             },
                             Selector::Target { index: idx },
@@ -14698,6 +14385,7 @@ fn parse_damage_or_object_predicate(
                                 or_planeswalker_controlled_by: None,
                                 damage_attacked_target_by_self: false,
                                 soulfire_exile_damage_per_target: false,
+                                cant_be_prevented: false,
                                 each_creature_deals: None,
                             },
                             Selector::PlayerRef {
@@ -14744,6 +14432,7 @@ fn parse_damage_or_object_predicate(
                                 or_planeswalker_controlled_by: None,
                                 damage_attacked_target_by_self: true,
                                 soulfire_exile_damage_per_target: false,
+                                cant_be_prevented: false,
                                 each_creature_deals: None,
                             },
                             Selector::None,
@@ -14778,6 +14467,7 @@ fn parse_damage_or_object_predicate(
                                 or_planeswalker_controlled_by: None,
                                 damage_attacked_target_by_self: false,
                                 soulfire_exile_damage_per_target: false,
+                                cant_be_prevented: false,
                                 each_creature_deals: None,
                             },
                             Selector::PlayerRef {
@@ -14836,6 +14526,7 @@ fn parse_damage_or_object_predicate(
                             or_planeswalker_controlled_by: None,
                             damage_attacked_target_by_self: false,
                             soulfire_exile_damage_per_target: false,
+                            cant_be_prevented: false,
                             each_creature_deals: None,
                         },
                         recip_sel,
@@ -17354,6 +17045,8 @@ fn parse_player_or_object_subject_clause(
             "that land's controller",
             "that card's controller",
             "that spell's controller",
+            "that source's controller",
+            "the source's controller",
             "its owner",
             "their owner",
             "that creature's owner",
@@ -17842,10 +17535,13 @@ fn parse_what_a_player_does(
         );
         return true;
     }
-    if starts_with_ci(pred, "can't cast ")
+    if starts_with_ci(pred, "can't ")
         && !contains_word_ci(pred, "same name")
         && let (what, Some(duration)) = parse_duration_suffix(pred)
-        && let Some(rule) = super::locks::cant_cast(what, ctx)
+        && let Some(rule) = match eq_ci(what, "can't gain life") {
+            true => Some(magic_ir::RuleMod::CantGainLife),
+            false => super::locks::cant_cast(what, ctx),
+        }
     {
         let who = match subj {
             Selector::Target { index } => Selector::PlayerRef {
@@ -19146,6 +18842,7 @@ fn parse_prefixed_or_conditional_clause(
                     or_planeswalker_controlled_by: None,
                     damage_attacked_target_by_self: false,
                     soulfire_exile_damage_per_target: true,
+                    cant_be_prevented: false,
                     each_creature_deals: None,
                 },
                 Selector::Target { index: idx },
@@ -20617,6 +20314,10 @@ fn try_complete_pending_dig(
     state: &mut ParserState<'_>,
 ) -> bool {
     let clean = trim_trailing_period(s_text);
+    if prevented::says_what_follows(clean, ctx, state) || prevented::cant_be(clean, state) {
+        return true;
+    }
+
     if let Some(idx) = state.pending_dig.take() {
         let is_optional_dig = state.steps.get(idx).is_some_and(|s| s.optional.is_some());
         let clean_dig =
@@ -20953,29 +20654,6 @@ fn try_complete_pending_dig(
             }
         }
         if any {
-            return true;
-        }
-    }
-
-    if let Some(last_step) = state.steps.last_mut()
-        && let EffectOp::PreventDamage { spec } = &mut last_step.op
-    {
-        if starts_with_ci(
-            clean,
-            "if damage from a creature source is prevented this way",
-        ) && contains_ascii_ci(clean.as_bytes(), b"deals that much damage to that creature")
-        {
-            spec.on_prevented_creature = Some(PreventReflectTarget::SourceCreature);
-            return true;
-        }
-        if starts_with_ci(
-            clean,
-            "if damage from a noncreature source is prevented this way",
-        ) && contains_ascii_ci(
-            clean.as_bytes(),
-            b"deals that much damage to the source's controller",
-        ) {
-            spec.on_prevented_noncreature = Some(PreventReflectTarget::SourceController);
             return true;
         }
     }
@@ -22512,26 +22190,10 @@ fn parse_wave10_11_sentence(
             make_step(
                 EffectOp::PreventDamage {
                     spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: false,
-                        scope: PreventScope::Any,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: true,
-                        next_damage_event_only: true,
-                        on_prevented: None,
+                        chosen: true,
+                        once: true,
                         redirect_to: Some(PreventRedirectTo::SourceController),
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
+                        ..Default::default()
                     }),
                 },
                 Selector::None,
@@ -22560,29 +22222,17 @@ fn parse_wave10_11_sentence(
             make_step(
                 EffectOp::PreventDamage {
                     spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: true,
-                        scope: PreventScope::Subject,
-                        from_source: Some(Box::new(src_obj.into_selector())),
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: None,
+                        damage: magic_ir::DamageFilter {
+                            combat: Some(true),
+                            to_player: Some(PlayerRelation::You),
+                            ..Default::default()
+                        },
+                        by_one: Some(Box::new(src_obj.into_selector())),
                         redirect_to: Some(PreventRedirectTo::SourceController),
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
+                        ..Default::default()
                     }),
                 },
-                you_sel(),
+                Selector::None,
                 span,
             ),
             false,
@@ -24415,26 +24065,8 @@ fn parse_extra_precon_ops(
                 make_step(
                     EffectOp::PreventDamage {
                         spec: Box::new(DamagePreventionSpec {
-                            mode: PreventMode::All,
-                            combat_only: false,
-                            scope: PreventScope::Subject,
-                            from_source: None,
-                            also_prevent_dealt_by_subject: false,
-                            choose_source: false,
-                            next_damage_event_only: false,
-                            on_prevented: None,
-                            redirect_to: None,
-                            redirect_source_color_filter: ColorMask::empty(),
-                            redirect_source_kind: None,
                             min_life_floor: Some(floor_n),
-                            all_damage_to_you_and_perms: false,
-                            you_and_planeswalkers_you_control: false,
-                            from_sources_you_dont_control: false,
-                            from_source_colors: ColorMask::empty(),
-                            from_source_not_subtypes: SmallVec::new(),
-                            on_prevented_creature: None,
-                            on_prevented_noncreature: None,
-                            on_prevented_to_damage_source_controller: false,
+                            ..Default::default()
                         }),
                     },
                     you_sel(),
@@ -24564,6 +24196,15 @@ fn parse_extra_precon_ops(
         }
     }
 
+    if let (body, Some(duration)) = parse_duration_suffix(t)
+        && let Some((filter, what)) = super::locks::who(body)
+        && eq_ci(what, "can't gain life")
+    {
+        let rule = magic_ir::RuleMod::CantGainLife;
+        push_rule(rule, Selector::Player { filter }, duration, span, state);
+        return true;
+    }
+
     // "You and permanents you control gain hexproof until end of turn".
     if let (body, Some(duration)) = parse_duration_suffix(t)
         && let Some(at) = find_word_ci(body, " gain ")
@@ -24589,173 +24230,17 @@ fn parse_extra_precon_ops(
         return done;
     }
 
-    // Reverse Damage: "The next time a source of your choice would deal damage to you this turn, prevent that damage"
-    if eq_ci(
-        t,
-        "the next time a source of your choice would deal damage to you this turn, prevent that damage",
-    ) {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: false,
-                        scope: PreventScope::Subject,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: true,
-                        next_damage_event_only: true,
-                        on_prevented: None,
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                you_sel(),
-                span,
-            ),
-            false,
-        );
-        return true;
-    }
-
-    if eq_ci(t, "you gain life equal to the damage prevented this way")
-        && let Some(last) = state.steps.last_mut()
-        && let EffectOp::PreventDamage { spec } = &mut last.op
-        && spec.on_prevented.is_none()
-    {
-        spec.on_prevented = Some(magic_ir::OnPreventedRider {
-            kind: magic_ir::OnPreventedKind::GainLifeEqual,
-            counter: None,
-            recipient: None,
-        });
-        return true;
-    }
-
-    // Gatta and Luzzu: "If damage would be dealt to <subj> this turn, prevent that damage and put that many +1/+1 counters on it"
-    if let Some(after_if) = strip_prefix_word_ci(t, "if damage would be dealt to")
-        && let Some((subj_raw, tail)) = split_at_top_level_comma(after_if)
-            .and_then(|(l, r)| strip_suffix_word_ci(l.trim(), "this turn").map(|s| (s, r.trim())))
-        && (eq_ci(
-            tail,
-            "prevent that damage and put that many +1/+1 counters on it",
-        ) || eq_ci(
-            tail,
-            "prevent that damage and put that many +1/+1 counters on that creature",
-        ))
-        && let Some(obj) = parse_object_selector(subj_raw, ZoneMask::BATTLEFIELD, ctx, state)
-    {
-        state.push_step(
-            make_step(
-                EffectOp::PreventDamage {
-                    spec: Box::new(DamagePreventionSpec {
-                        mode: PreventMode::All,
-                        combat_only: false,
-                        scope: PreventScope::Subject,
-                        from_source: None,
-                        also_prevent_dealt_by_subject: false,
-                        choose_source: false,
-                        next_damage_event_only: false,
-                        on_prevented: Some(magic_ir::OnPreventedRider {
-                            kind: magic_ir::OnPreventedKind::PutCountersEqual,
-                            counter: Some(ctx.interner.intern_counter("+1/+1")),
-                            recipient: None,
-                        }),
-                        redirect_to: None,
-                        redirect_source_color_filter: ColorMask::empty(),
-                        redirect_source_kind: None,
-                        min_life_floor: None,
-                        all_damage_to_you_and_perms: false,
-                        you_and_planeswalkers_you_control: false,
-                        from_sources_you_dont_control: false,
-                        from_source_colors: ColorMask::empty(),
-                        from_source_not_subtypes: SmallVec::new(),
-                        on_prevented_creature: None,
-                        on_prevented_noncreature: None,
-                        on_prevented_to_damage_source_controller: false,
-                    }),
-                },
-                obj.into_selector(),
-                span,
-            ),
-            false,
-        );
+    if prevented::prevents(t, span, ctx, state) {
         return true;
     }
 
     // Endless Detour: "The owner of <target> puts it on their choice of the top or bottom of their library"
-    if let Some(after_own) = strip_prefix_word_ci(t, "the owner of")
-        && let Some(pos) = find_word_ci(
-            after_own,
-            " puts it on their choice of the top or bottom of their library",
-        )
+    let choice = "puts it on their choice of the top or bottom of their library";
+    if let Some(obj_s) = owner_does(t, choice)
+        && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
     {
-        let obj_s = after_own[..pos].trim();
-        let tail = after_own
-            [pos + " puts it on their choice of the top or bottom of their library".len()..]
-            .trim();
-        if tail.is_empty()
-            && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            state.push_step(
-                make_step(
-                    EffectOp::Move {
-                        from: None,
-                        to: Some(Zone::Library),
-                        select: SelectionMod::default(),
-                        tapped: false,
-                        under_your_control: false,
-                        topmost_only: false,
-                        may_shuffle: false,
-                        position: Some(magic_ir::LibraryPosition::TopOrBottom),
-                        from_top: None,
-                        random_order: false,
-                        entered_transformed: false,
-                        entered_flipped: false,
-                        enters_tapped_and_attacking: false,
-                        unearth: false,
-                        with_counters: None,
-                        attached_to: None,
-                        condition: None,
-                        choose_at_random_from_exiled_with_self: false,
-                        leave_chosen_in_graveyard_rest_to_hand: false,
-                        split_exiled_cost_cards_to_bottom_and_battlefield: false,
-                    },
-                    obj.into_selector(),
-                    span,
-                ),
-                false,
-            );
-            return true;
-        }
-    }
-
-    // Chaos Warp: "The owner of <target> shuffles it into their library" / "reveals the top card of their library" / "If it's a permanent card, they put it onto the battlefield"
-    if let Some(after_own) = strip_prefix_word_ci(t, "the owner of")
-        && let Some(pos) = find_word_ci(after_own, " shuffles it into their library")
-    {
-        let obj_s = after_own[..pos].trim();
-        let tail = after_own[pos + " shuffles it into their library".len()..].trim();
-        if tail.is_empty()
-            && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
-        {
-            let owner_ref = match &obj {
-                ParsedObj::Target(index) => Ref::Target { index: *index },
-                ParsedObj::Binding(name) => Ref::Binding { name: name.clone() },
-                ParsedObj::SelfObj => Ref::SelfObj,
-                ParsedObj::EventObject => Ref::EventObject,
-                _ => Ref::Target { index: 0 },
-            };
-            let mut st = make_step(
+        state.push_step(
+            make_step(
                 EffectOp::Move {
                     from: None,
                     to: Some(Zone::Library),
@@ -24763,8 +24248,8 @@ fn parse_extra_precon_ops(
                     tapped: false,
                     under_your_control: false,
                     topmost_only: false,
-                    may_shuffle: true,
-                    position: None,
+                    may_shuffle: false,
+                    position: Some(magic_ir::LibraryPosition::TopOrBottom),
                     from_top: None,
                     random_order: false,
                     entered_transformed: false,
@@ -24780,13 +24265,54 @@ fn parse_extra_precon_ops(
                 },
                 obj.into_selector(),
                 span,
-            );
-            st.actor = Some(PlayerRef::OwnerOf {
-                of: Box::new(owner_ref),
-            });
-            state.push_step(st, false);
-            return true;
-        }
+            ),
+            false,
+        );
+        return true;
+    }
+
+    // Chaos Warp: "The owner of <target> shuffles it into their library" / "reveals the top card of their library" / "If it's a permanent card, they put it onto the battlefield"
+    if let Some(obj_s) = owner_does(t, "shuffles it into their library")
+        && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
+    {
+        let owner_ref = match &obj {
+            ParsedObj::Target(index) => Ref::Target { index: *index },
+            ParsedObj::Binding(name) => Ref::Binding { name: name.clone() },
+            ParsedObj::SelfObj => Ref::SelfObj,
+            ParsedObj::EventObject => Ref::EventObject,
+            _ => Ref::Target { index: 0 },
+        };
+        let mut st = make_step(
+            EffectOp::Move {
+                from: None,
+                to: Some(Zone::Library),
+                select: SelectionMod::default(),
+                tapped: false,
+                under_your_control: false,
+                topmost_only: false,
+                may_shuffle: true,
+                position: None,
+                from_top: None,
+                random_order: false,
+                entered_transformed: false,
+                entered_flipped: false,
+                enters_tapped_and_attacking: false,
+                unearth: false,
+                with_counters: None,
+                attached_to: None,
+                condition: None,
+                choose_at_random_from_exiled_with_self: false,
+                leave_chosen_in_graveyard_rest_to_hand: false,
+                split_exiled_cost_cards_to_bottom_and_battlefield: false,
+            },
+            obj.into_selector(),
+            span,
+        );
+        st.actor = Some(PlayerRef::OwnerOf {
+            of: Box::new(owner_ref),
+        });
+        state.push_step(st, false);
+        return true;
     }
     if eq_ci(t, "reveals the top card of their library")
         && let Some(prev) = state.steps.last()
@@ -25651,6 +25177,7 @@ fn parse_batch3_effect_ops(
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     sel,
@@ -25686,64 +25213,6 @@ fn parse_batch3_effect_ops(
             false,
         );
         return true;
-    }
-
-    // 8. "Prevent all [combat ]damage that would be dealt to and dealt by <obj> this turn" (Maze of Ith)
-    if let Some(after_prev) = strip_prefix_word_ci(t, "prevent all") {
-        let (combat_only, rest) = if let Some(r) = strip_prefix_word_ci(
-            after_prev,
-            "combat damage that would be dealt to and dealt by",
-        ) {
-            (true, Some(r))
-        } else if let Some(r) =
-            strip_prefix_word_ci(after_prev, "damage that would be dealt to and dealt by")
-        {
-            (false, Some(r))
-        } else {
-            (false, None)
-        };
-        if let Some(r) = rest
-            && let Some(subj_s) = strip_suffix_word_ci(r.trim(), "this turn")
-        {
-            let mark = state.mark(ctx);
-            if let Some(obj) =
-                parse_object_selector(subj_s.trim(), ZoneMask::BATTLEFIELD, ctx, state)
-            {
-                state.push_step(
-                    make_step(
-                        EffectOp::PreventDamage {
-                            spec: Box::new(DamagePreventionSpec {
-                                mode: PreventMode::All,
-                                combat_only,
-                                scope: PreventScope::Subject,
-                                from_source: None,
-                                also_prevent_dealt_by_subject: true,
-                                choose_source: false,
-                                next_damage_event_only: false,
-                                on_prevented: None,
-                                redirect_to: None,
-                                redirect_source_color_filter: ColorMask::empty(),
-                                redirect_source_kind: None,
-                                min_life_floor: None,
-                                all_damage_to_you_and_perms: false,
-                                you_and_planeswalkers_you_control: false,
-                                from_sources_you_dont_control: false,
-                                from_source_colors: ColorMask::empty(),
-                                from_source_not_subtypes: SmallVec::new(),
-                                on_prevented_creature: None,
-                                on_prevented_noncreature: None,
-                                on_prevented_to_damage_source_controller: false,
-                            }),
-                        },
-                        obj.into_selector(),
-                        span,
-                    ),
-                    false,
-                );
-                return true;
-            }
-            state.rollback(mark, ctx);
-        }
     }
 
     // 9. "collect evidence N" / "you collect evidence N"
@@ -26476,73 +25945,6 @@ fn parse_sentences_into(
         if sent_idx + 1 < sentences.len() {
             let s0_clean = trim_trailing_period(s_text);
             let s1_clean = trim_trailing_period(sentences[sent_idx + 1].text.trim());
-            if let Some(after_next) = strip_prefix_word_ci(
-                s0_clean,
-                "the next time a source of your choice would deal damage to",
-            ) && let Some(to_pos) = find_word_ci(after_next, "this turn, prevent that damage")
-                && after_next[to_pos + "this turn, prevent that damage".len()..]
-                    .trim()
-                    .is_empty()
-                && starts_with_word_ci(s1_clean, "if damage")
-                && find_word_ci(s1_clean, "is prevented this way,").is_some()
-                && (strip_suffix_word_ci(s1_clean, "to that source's controller").is_some()
-                    || strip_suffix_word_ci(s1_clean, "to the source's controller").is_some())
-            {
-                let subj_s = after_next[..to_pos].trim();
-                let color_filter = if let Some(after_from) =
-                    strip_prefix_word_ci(s1_clean, "if damage from a")
-                        .or_else(|| strip_prefix_word_ci(s1_clean, "if damage from an"))
-                {
-                    let cw = after_from.split_whitespace().next().unwrap_or("");
-                    parse_color_word(cw).unwrap_or(ColorMask::empty())
-                } else {
-                    ColorMask::empty()
-                };
-                let mark_dp = state.mark(ctx);
-                if let Some(subj) = parse_any_recipient_selector(subj_s, ctx, state) {
-                    state.push_step(
-                        make_step(
-                            EffectOp::PreventDamage {
-                                spec: Box::new(DamagePreventionSpec {
-                                    mode: PreventMode::All,
-                                    combat_only: false,
-                                    scope: PreventScope::Subject,
-                                    from_source: None,
-                                    also_prevent_dealt_by_subject: false,
-                                    choose_source: true,
-                                    next_damage_event_only: true,
-                                    on_prevented: Some(magic_ir::OnPreventedRider {
-                                        kind: magic_ir::OnPreventedKind::DealDamageEqual,
-                                        counter: None,
-                                        recipient: None,
-                                    }),
-                                    redirect_to: None,
-                                    redirect_source_color_filter: color_filter,
-                                    redirect_source_kind: None,
-                                    min_life_floor: None,
-                                    all_damage_to_you_and_perms: false,
-                                    you_and_planeswalkers_you_control: false,
-                                    from_sources_you_dont_control: false,
-                                    from_source_colors: ColorMask::empty(),
-                                    from_source_not_subtypes: SmallVec::new(),
-                                    on_prevented_creature: None,
-                                    on_prevented_noncreature: None,
-                                    on_prevented_to_damage_source_controller: true,
-                                }),
-                            },
-                            subj,
-                            Span {
-                                start: sent.span.start,
-                                end: sentences[sent_idx + 1].span.end,
-                            },
-                        ),
-                        false,
-                    );
-                    sent_idx += 2;
-                    continue;
-                }
-                state.rollback(mark_dp, ctx);
-            }
             if let Some(choose_rhs) = strip_prefix_word_ci(s0_clean, "each opponent chooses")
                 && starts_with_word_ci(s1_clean, "return those")
                 && (strip_suffix_word_ci(s1_clean, "to their owners' hands").is_some()

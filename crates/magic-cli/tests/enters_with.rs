@@ -221,3 +221,36 @@ fn when_it_comes_back() {
         assert_eq!(with(&t, back, "+1/+1"), n, "{id}");
     }
 }
+
+/// All of it is one event (CR 122.6, 614.5): what adds one more does so once.
+#[test]
+fn whoever_says_so_its_put_on_it_at_once() {
+    let back = card(
+        "t_back",
+        "Test Back",
+        "{0}",
+        "Sorcery",
+        "Return target creature card from your graveyard to the battlefield. That creature enters with an additional +1/+1 counter on it.",
+    );
+    let more = artifact(
+        "more",
+        "Each other creature you control enters with an additional +1/+1 counter on it.",
+    );
+    let scales = artifact(
+        "scales",
+        "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+    );
+    let cards = [back, more, scales, bear(), kill()];
+    let hand = ["t_back", "more", "scales", "t_bear", "t_kill"];
+    let mut t = Table::new(&cards, &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(it)]);
+    t.play(ME, "more", vec![]);
+    t.play(ME, "scales", vec![]);
+    let it = t.in_graveyard(ME, "t_bear").unwrap();
+    t.play(ME, "t_back", vec![object(it)]);
+    let it = t.on_table(ME, "t_bear").unwrap();
+    assert_eq!(with(&t, it, "+1/+1"), 3);
+}

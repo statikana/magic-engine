@@ -1,21 +1,21 @@
 use std::collections::{HashMap, HashSet};
 
 use magic_ir::{
-    AbilityDef, AbilityGrantSource, ActivatedAbility, Affected, Amount, BlockerExceptionSpec,
-    CardDef, CastFreeSpec, Characteristics, CoerciveDiscardSpec, CombatRuleSpec, Compare,
-    Condition, ConditionalCopyCounter, ConditionalCostReduction, ConditionalModalRange,
-    ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta, CostObjectTarget, CounterId,
-    CounterTarget, DamagePreventionSpec, DamageScaleSpec, DelayedTriggerPayload, DieRollBranch,
-    DigDestinationBucket, DigSpec, EachCreatureDealsDamage, EffectOp, EffectStep, EtbChoiceSpec,
-    EtbCopySpec, EventDetail, EventFilter, EventPattern, ExchangeSpec, FaceDef, InternTables,
-    KeywordAbility, KeywordDef, KeywordId, LayerMod, LifeGainScaleSpec, ManaProduction, ModalDef,
-    ModalMode, MoveCounterSpec, ObjectFilter, ObjectPredicate, OnPreventedRider,
-    OpponentDiscardToBattlefield, OptionalSpec, PartialRevealSpec, PhantomCounterRemoval,
-    PlainManaFilter, PlayFromExileSpec, PunisherSpec, ReflexiveTriggerSpec, ReplacementAbility,
-    ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod, Selector, SpellAbility,
-    SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDamageSourceFilter, StaticDamageTarget,
-    StaticDef, StaticOnPrevented, StepGate, SubtypeId, SubtypeKinds, TargetSpec, TokenSpec,
-    TriggerDef, TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteBetween, ZoneChangeMod,
+    AbilityDef, AbilityGrantSource, ActivatedAbility, Affected, AfterPrevented, Amount,
+    BlockerExceptionSpec, CardDef, CastFreeSpec, Characteristics, CoerciveDiscardSpec,
+    CombatRuleSpec, Compare, Condition, ConditionalCopyCounter, ConditionalCostReduction,
+    ConditionalModalRange, ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta,
+    CostObjectTarget, CounterId, CounterTarget, DamageBy, DamageFilter, DamagePreventionSpec,
+    DamageScaleSpec, DelayedTriggerPayload, DieRollBranch, DigDestinationBucket, DigSpec,
+    EachCreatureDealsDamage, EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail,
+    EventFilter, EventPattern, ExchangeSpec, FaceDef, InternTables, KeywordAbility, KeywordDef,
+    KeywordId, LayerMod, LifeGainScaleSpec, ManaProduction, ModalDef, ModalMode, MoveCounterSpec,
+    MuchPrevented, ObjectFilter, ObjectPredicate, OpponentDiscardToBattlefield, OptionalSpec,
+    PartialRevealSpec, PhantomCounterRemoval, PlainManaFilter, PlayFromExileSpec, PunisherSpec,
+    ReflexiveTriggerSpec, ReplacementAbility, ReplacementDef, ReplacementWith, RuleMod, SearchSpec,
+    SelectionMod, Selector, SpellAbility, SpellOrAbilityFilter, StaticAbility, StaticBody,
+    StaticDef, StepGate, SubtypeId, SubtypeKinds, TargetSpec, TokenSpec, TriggerDef,
+    TriggerSubject, TriggeredAbility, UnsupportedAbility, VoteBetween, ZoneChangeMod,
     is_in_the_rules, subtype_kinds,
 };
 
@@ -1346,6 +1346,32 @@ fn remap_trigger_def_ids(
     Ok(())
 }
 
+fn remap_prevention(
+    damage: &mut DamageFilter,
+    much: &mut MuchPrevented,
+    then: Option<&mut AfterPrevented>,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    if let Some(DamageBy::These { affected }) = &mut damage.by {
+        remap_affected_ids(affected, remapper)?;
+    }
+    if let Some(to) = &mut damage.to {
+        remap_affected_ids(to, remapper)?;
+    }
+    if let MuchPrevented::UpTo { amount } = much {
+        remap_amount_ids(amount, remapper)?;
+    }
+    if let Some(then) = then {
+        for step in &mut then.effect {
+            remap_effect_step_ids(step, remapper)?;
+        }
+        for target in &mut then.targets {
+            remap_target_spec_ids(target, remapper)?;
+        }
+    }
+    Ok(())
+}
+
 fn remap_affected_ids(
     aff: &mut Affected,
     remapper: &mut impl IdRemapper,
@@ -1507,31 +1533,14 @@ fn remap_static_body_ids(
             }
         }
         StaticBody::StaticDamagePrevention {
-            target,
-            dealt_by_only,
-            dealt_by_target_filter,
-            source_filter,
+            damage,
+            much,
             phantom_counter_removal,
-            on_prevented,
-            ..
+            then,
         } => {
-            if let StaticDamageTarget::Filter { filter } = target {
-                remap_object_filter_ids(filter, remapper)?;
-            }
-            if let Some(aff) = dealt_by_only {
-                remap_affected_ids(aff, remapper)?;
-            }
-            if let Some(f) = dealt_by_target_filter {
-                remap_object_filter_ids(f, remapper)?;
-            }
-            if let Some(StaticDamageSourceFilter::Filter { filter }) = source_filter {
-                remap_object_filter_ids(filter, remapper)?;
-            }
+            remap_prevention(damage, much, then.as_deref_mut(), remapper)?;
             if let Some(PhantomCounterRemoval { counter, .. }) = phantom_counter_removal {
                 *counter = remapper.remap_counter(*counter)?;
-            }
-            if let Some(StaticOnPrevented::ReflexiveDamageTrigger { target, .. }) = on_prevented {
-                remap_target_spec_ids(target, remapper)?;
             }
         }
         StaticBody::Offering { filter, .. }
@@ -2485,29 +2494,16 @@ fn remap_effect_op_ids(
         }
         EffectOp::PreventDamage { spec } => {
             let DamagePreventionSpec {
-                from_source,
-                on_prevented,
-                from_source_not_subtypes,
+                damage,
+                much,
+                by_one,
+                then,
                 ..
             } = spec.as_mut();
-            if let Some(sel) = from_source {
+            if let Some(sel) = by_one {
                 remap_selector_ids(sel, remapper)?;
             }
-            if let Some(OnPreventedRider {
-                counter, recipient, ..
-            }) = on_prevented
-            {
-                if let Some(c) = counter {
-                    *c = remapper.remap_counter(*c)?;
-                }
-                if let Some(sel) = recipient {
-                    remap_selector_ids(sel, remapper)?;
-                }
-            }
-            for st in from_source_not_subtypes {
-                *st = remapper.remap_subtype(*st)?;
-            }
-            Ok(())
+            remap_prevention(damage, much, then.as_deref_mut(), remapper)
         }
         EffectOp::CombatRestriction { spec, .. } => {
             if let Some(s) = spec

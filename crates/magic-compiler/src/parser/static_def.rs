@@ -16,9 +16,9 @@ use magic_ir::{
     PlayerRef, PlayerRelation, ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef,
     ReplacementWith, RestrictionKind, RuleMod, SelectionMod, Selector, Span,
     SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody,
-    StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented, SubTypeChoiceScope,
-    SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec, TriggerDef,
-    TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
+    StaticDef, SubTypeChoiceScope, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing,
+    TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask,
+    ZoneScopeWhose,
 };
 
 pub(super) mod enters_with;
@@ -30,7 +30,9 @@ use crate::parser::cost::{
     is_cast_payable_cost, is_spell_alt_cost_compatible, lookup_counter_id,
     parse_additional_cost_sentence, parse_cost_list, parse_cost_modifier_sentence,
 };
-use crate::parser::effect::{parse_effects, parse_static_extra_token, statically_interpretable};
+use crate::parser::effect::{
+    parse_effects, parse_static_extra_token, prevented, statically_interpretable,
+};
 use crate::parser::filter::{
     FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, is_known_card_type_word,
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
@@ -39,6 +41,7 @@ use crate::parser::filter::{
 use crate::parser::giver;
 use crate::parser::it::{Need, Word};
 use crate::parser::keyword::{get_keyword_spec, is_known_keyword, make_empty_kw_def};
+use crate::parser::prevent::{self, Later, Names, Which};
 use crate::parser::trigger::{
     ActivatedExtraRestriction, parse_activated_if_condition_sentence, parse_trigger_header,
     runtime_trigger_problem,
@@ -1262,7 +1265,7 @@ pub(super) fn parse_object_with_qualifiers(
     Some(f)
 }
 
-fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
+pub(super) fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
     let t = trim_clause_punct(raw);
     if t.is_empty() {
         return None;
@@ -5242,327 +5245,108 @@ fn parse_damage_prevention_sentence(
         ctx.interner.rollback(cp);
     }
 
-    if let Some(rest) = strip_prefix_ci(t, "prevent all ") {
-        let (combat_only, noncombat_only, after_dmg) =
-            if let Some(r) = strip_prefix_ci(rest, "combat damage ") {
-                (true, false, r.trim())
-            } else if let Some(r) = strip_prefix_ci(rest, "noncombat damage ") {
-                (false, true, r.trim())
-            } else {
-                let r = strip_prefix_ci(rest, "damage ")?;
-                (false, false, r.trim())
-            };
+    prevents(t, condition, ctx)
+}
 
-        if let Some(target_s) = strip_prefix_ci(after_dmg, "that would be dealt to ") {
-            let target_clean = strip_suffix_ci(target_s, " this turn")
-                .unwrap_or(target_s)
-                .trim();
-            if let Some(rest_after_you) = strip_prefix_ci(target_clean, "you and ")
-                && let Some(mut f) =
-                    parse_object_with_qualifiers(rest_after_you.trim(), ctx, FilterOpts::default())
-            {
-                f.zones = ZoneMask::empty();
-                return Some(vec![
-                    make_static(
-                        StaticBody::StaticDamagePrevention {
-                            amount: StaticDamageAmount::All,
-                            combat_only,
-                            noncombat_only,
-                            target: StaticDamageTarget::You,
-                            also_prevent_dealt_by: false,
-                            dealt_by_only: None,
-                            dealt_by_target_filter: None,
-                            source_filter: None,
-                            on_prevented: None,
-                            phantom_counter_removal: None,
-                            prevent_opponent_only: false,
-                        },
-                        condition.clone(),
-                    ),
-                    make_static(
-                        StaticBody::StaticDamagePrevention {
-                            amount: StaticDamageAmount::All,
-                            combat_only,
-                            noncombat_only,
-                            target: StaticDamageTarget::Filter {
-                                filter: Box::new(f),
-                            },
-                            also_prevent_dealt_by: false,
-                            dealt_by_only: None,
-                            dealt_by_target_filter: None,
-                            source_filter: None,
-                            on_prevented: None,
-                            phantom_counter_removal: None,
-                            prevent_opponent_only: false,
-                        },
-                        condition,
-                    ),
-                ]);
-            }
-            let target = if is_self_phrase(target_clean) {
-                StaticDamageTarget::SelfObj
-            } else if eq_ci(target_clean, "you") {
-                StaticDamageTarget::You
-            } else if let Some(mut f) =
-                parse_object_with_qualifiers(target_clean, ctx, FilterOpts::default())
-            {
-                f.zones = ZoneMask::empty();
-                StaticDamageTarget::Filter {
-                    filter: Box::new(f),
-                }
-            } else {
-                ctx.interner.rollback(cp);
-                return None;
-            };
-            return Some(vec![make_static(
-                StaticBody::StaticDamagePrevention {
-                    amount: StaticDamageAmount::All,
-                    combat_only,
-                    noncombat_only,
-                    target,
-                    also_prevent_dealt_by: false,
-                    dealt_by_only: None,
-                    dealt_by_target_filter: None,
-                    source_filter: None,
-                    on_prevented: None,
-                    phantom_counter_removal: None,
-                    prevent_opponent_only: false,
-                },
-                condition,
-            )]);
-        }
+struct InStatic;
+
+impl Names for InStatic {
+    fn which(&mut self, t: &str, ctx: &mut ParseCtx<'_>) -> Option<Which> {
+        parse_affected(t, ctx).map(Which::These)
     }
 
-    if let Some(after_if) = strip_prefix_ci(t, "if ~ would deal ")
-        .or_else(|| strip_prefix_ci(t, "if this creature would deal "))
-    {
-        let (combat_only, after_dmg) =
-            if let Some(r) = strip_prefix_ci(after_if, "combat damage to ") {
-                (true, r)
-            } else if let Some(r) = strip_prefix_ci(after_if, "damage to ") {
-                (false, r)
-            } else {
-                (false, "")
-            };
-        if !after_dmg.is_empty()
-            && let Some((targ_s, rep_s)) = split_once_ci(after_dmg, ", ")
-            && contains_ci(rep_s, "prevent that damage")
-            && contains_ci(rep_s, "shuffles it into their library")
-            && let Some(mut f) = parse_object_with_qualifiers(
-                strip_leading_article(targ_s.trim()),
-                ctx,
-                FilterOpts::default(),
-            )
-        {
-            f.zones = ZoneMask::empty();
-            return Some(vec![make_static(
-                StaticBody::StaticDamagePrevention {
-                    amount: StaticDamageAmount::All,
-                    combat_only,
-                    noncombat_only: false,
-                    target: StaticDamageTarget::Filter {
-                        filter: Box::new(f),
-                    },
-                    also_prevent_dealt_by: false,
-                    dealt_by_only: Some(Affected::SelfObj),
-                    dealt_by_target_filter: None,
-                    source_filter: None,
-                    on_prevented: Some(StaticOnPrevented::ShuffleTargetIntoLibrary),
-                    phantom_counter_removal: None,
-                    prevent_opponent_only: false,
-                },
-                condition,
-            )]);
-        }
+    fn amount(&mut self, t: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
+        parse_count_amount(t, ctx)
     }
+}
 
-    if let Some(rest) = strip_prefix_ci(t, "if a source would deal damage to ")
-        && let Some((targ_s, rep_s)) = split_once_ci(rest, ", ")
-        && eq_ci(targ_s.trim(), "you or a permanent you control")
-        && contains_ci(rep_s, "prevent half that damage, rounded up")
-    {
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::HalfRoundedUp,
-                combat_only: false,
-                noncombat_only: false,
-                target: StaticDamageTarget::YouAndControlled,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
+fn prevents(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let before = ctx.interner.checkpoint();
+    let read = prevents_or_not(t, condition, ctx);
+    if read.is_none() {
+        ctx.interner.rollback(before);
     }
+    read.map(|one| vec![one])
+}
 
-    if let Some(rest) = strip_prefix_ci(t, "if damage would be dealt to ")
-        && let Some((targ_s, rep_s)) = split_once_ci(rest, ", ")
-        && contains_ci(rep_s, "prevent that damage")
+fn prevents_or_not(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<StaticDef> {
+    let yours = strip_suffix_ci(t, " during your turn");
+    let condition = match (yours, condition) {
+        (Some(_), None) => Some(Condition::IsYourTurn),
+        (Some(_), Some(_)) => return None,
+        (None, condition) => condition,
+    };
+    let said = prevent::read(yours.unwrap_or(t), &mut InStatic, ctx)?;
+    // That's for what a spell does.
+    if said.duration.is_some()
+        || said.once
+        || said.chosen
+        || said.chosen_color
+        || said.next.is_some()
     {
-        let target = if is_self_phrase(targ_s.trim()) {
-            StaticDamageTarget::SelfObj
-        } else if let Some(f) =
-            parse_object_with_qualifiers(targ_s.trim(), ctx, FilterOpts::default())
-        {
-            StaticDamageTarget::Filter {
-                filter: Box::new(f),
-            }
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
+        return None;
+    }
+    let mut and = said.and.as_deref();
+    let mut phantom = None;
+    let mut while_ = said.while_.as_deref();
+    let this = ["it", "~"];
+    for that_many in [false, true] {
+        let n = if that_many { "that many" } else { "a" };
+        let removes = |t: &str| {
+            let kind = strip_prefix_ci(strip_prefix_ci(t, "remove ")?, n)?;
+            let (kind, from) = split_once_ci(kind.trim(), " counter")?;
+            let from = from.strip_prefix('s').unwrap_or(from);
+            let from = strip_prefix_ci(from, " from ")?;
+            this.iter()
+                .any(|w| eq_ci(from, w))
+                .then(|| kind.to_string())
         };
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::All,
-                combat_only: false,
-                noncombat_only: false,
-                target,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
-    }
-
-    if let Some(rest) = strip_prefix_ci(t, "prevent ")
-        && let Some((num_s, tail_s)) = split_once_ci(rest, " of the damage that would be dealt to ")
-        && let Some(n) = parse_num_word_or_int(num_s)
-    {
-        let target = if is_self_phrase(tail_s.trim()) {
-            StaticDamageTarget::SelfObj
-        } else if let Some(f) =
-            parse_object_with_qualifiers(tail_s.trim(), ctx, FilterOpts::default())
-        {
-            StaticDamageTarget::Filter {
-                filter: Box::new(f),
+        if let Some(kind) = and.and_then(removes) {
+            let has = format!("it has a {kind} counter on it");
+            let require = while_.is_some_and(|w| eq_ci(w, &has));
+            if require {
+                while_ = None;
             }
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::Fixed { n: n as u16 },
-                combat_only: false,
-                noncombat_only: false,
-                target,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
+            and = None;
+            phantom = Some(PhantomCounterRemoval {
+                counter: ctx.interner.intern_counter(&kind),
+                remove_that_many: that_many,
+                require_counter_present: require,
+            });
+        }
     }
-
-    // "Prevent all [combat|noncombat] damage that would be dealt [to and dealt by | by | to] <subject>"
-    if let Some(after_prev) = strip_prefix_ci(t, "prevent all ") {
-        let (combat_only, noncombat_only, rest) =
-            if let Some(r) = strip_prefix_ci(after_prev, "combat damage ") {
-                (true, false, r)
-            } else if let Some(r) = strip_prefix_ci(after_prev, "noncombat damage ") {
-                (false, true, r)
-            } else if let Some(r) = strip_prefix_ci(after_prev, "damage ") {
-                (false, false, r)
-            } else {
-                (false, false, "")
+    let condition = match (while_, condition) {
+        (None, condition) => condition,
+        (Some(t), None) => Some(parse_static_condition(t, ctx)?),
+        _ => return None,
+    };
+    let then = match and {
+        Some(does) => {
+            let later = Later {
+                triggers: false,
+                by: None,
+                does,
             };
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt to and dealt by ") {
-            if let Some(aff) = parse_affected(subj.trim(), ctx) {
-                let target = match aff {
-                    Affected::SelfObj => StaticDamageTarget::SelfObj,
-                    Affected::AttachedTo => StaticDamageTarget::AttachedTo,
-                    Affected::Filter { filter } => StaticDamageTarget::Filter { filter },
-                };
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target,
-                        also_prevent_dealt_by: true,
-                        dealt_by_only: None,
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
+            let to = said.damage.to.as_ref();
+            Some(Box::new(prevented::for_static(later, to, ctx)?))
         }
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt by ") {
-            if let Some(aff) = parse_affected(subj.trim(), ctx) {
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target: StaticDamageTarget::Any,
-                        also_prevent_dealt_by: false,
-                        dealt_by_only: Some(aff),
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
-        }
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt to ") {
-            let s_trim = subj.trim();
-            let target_opt = if eq_ci(s_trim, "you") {
-                Some(StaticDamageTarget::You)
-            } else if eq_ci(s_trim, "you and permanents you control") {
-                Some(StaticDamageTarget::YouAndControlled)
-            } else {
-                parse_affected(s_trim, ctx).map(|aff| match aff {
-                    Affected::SelfObj => StaticDamageTarget::SelfObj,
-                    Affected::AttachedTo => StaticDamageTarget::AttachedTo,
-                    Affected::Filter { filter } => StaticDamageTarget::Filter { filter },
-                })
-            };
-            if let Some(target) = target_opt {
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target,
-                        also_prevent_dealt_by: false,
-                        dealt_by_only: None,
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-
-    ctx.interner.rollback(cp);
-    None
+        None => None,
+    };
+    let body = StaticBody::StaticDamagePrevention {
+        damage: said.damage,
+        much: said.much,
+        phantom_counter_removal: phantom,
+        then,
+    };
+    Some(make_static(body, condition))
 }
 
 // ============================================================================
@@ -10944,35 +10728,13 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                 continue;
             }
 
-            // Multi-sentence fusion 2b: Phyrexian Vindicator reflexive damage on prevented
-            if (starts_with_ci(s_norm, "when damage is prevented this way, ")
-                || starts_with_ci(s_norm, "whenever damage is prevented this way, "))
-                && let Some((_, dmg_tail)) = split_once_ci(s_norm, " that much damage to ")
-                && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::StaticDamagePrevention { on_prevented, .. } = &mut st.body
+            if let Some(StaticItem::Static(st)) = result.items.last_mut()
+                && let StaticBody::StaticDamagePrevention { damage, then, .. } = &mut st.body
+                && then.is_none()
+                && let Some(later) = prevent::later(s_norm, ctx)
+                && let Some(more) = prevented::for_static(later, damage.to.as_ref(), ctx)
             {
-                let toks = tokenize(dmg_tail.trim(), 0);
-                let mut scope = NullScope;
-                if let Some((ts, used)) = parse_target_spec(&toks, ctx, &mut scope)
-                    && used == toks.len()
-                {
-                    *on_prevented = Some(StaticOnPrevented::ReflexiveDamageTrigger {
-                        target: Box::new(ts),
-                        to_amount: Some(magic_ir::PreventedToAmount::Prevented),
-                    });
-                    i += 1;
-                    continue;
-                }
-            }
-
-            // Multi-sentence fusion 2c: Vigor +1/+1 counters per damage prevented
-            if contains_ci(
-                s_norm,
-                "put a +1/+1 counter on that creature for each 1 damage prevented this way",
-            ) && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::StaticDamagePrevention { on_prevented, .. } = &mut st.body
-            {
-                *on_prevented = Some(StaticOnPrevented::PutPlusCountersPerDamage);
+                *then = Some(Box::new(more));
                 i += 1;
                 continue;
             }

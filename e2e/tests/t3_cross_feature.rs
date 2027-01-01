@@ -18,14 +18,13 @@ use magic_engine::{
     RngState, TargetRef,
 };
 use magic_ir::{
-    Affected, Amount, CardDatabase, CardDefId, CardTypeMask, ColorMask, Compare, CompareOp,
-    CostDelta, CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec,
-    DamageScaleSpec, DrawScaleSpec, Duration, EffectOp, EffectStep, EtbCopySpec, EventDetail,
-    EventFilter, EventKind, EventPattern, FilterFlags, GamePhase, Layer, LayerMod, ManaColor,
+    Affected, Amount, CardDatabase, CardDefId, CardTypeMask, Compare, CompareOp, CostDelta,
+    CostDeltaMode, DamageModMode, DamageModTarget, DamagePreventionSpec, DamageScaleSpec,
+    DrawScaleSpec, Duration, EffectOp, EffectStep, EtbCopySpec, EventDetail, EventFilter,
+    EventKind, EventPattern, FilterFlags, GamePhase, Layer, LayerMod, ManaColor,
     ManaSpendingRestriction, ObjectFilter, PlainManaFilter, PlayerFilter, PlayerRef,
-    PlayerRelation, PreventMode, PreventScope, ReplacementDef, ReplacementWith, Selector,
-    SpellOrAbilityFilter, StaticBody, StaticDef, SupertypeMask, TargetKind, TargetSpec, Zone,
-    ZoneChangeMod, ZoneMask,
+    PlayerRelation, ReplacementDef, ReplacementWith, Selector, SpellOrAbilityFilter, StaticBody,
+    StaticDef, SupertypeMask, TargetKind, TargetSpec, Zone, ZoneChangeMod, ZoneMask,
 };
 
 fn build_60_pair(land: CardDefId, filler: CardDefId, specials: &[CardDefId]) -> Vec<DeckSpec> {
@@ -1967,26 +1966,8 @@ fn t3_16_prevention_shield_plus_damage_doubler_and_lifelink() {
                 vec![effect_step(
                     EffectOp::PreventDamage {
                         spec: Box::new(DamagePreventionSpec {
-                            mode: PreventMode::Next,
-                            combat_only: false,
-                            scope: PreventScope::Subject,
-                            from_source: None,
-                            also_prevent_dealt_by_subject: false,
-                            choose_source: false,
-                            next_damage_event_only: false,
-                            on_prevented: None,
-                            redirect_to: None,
-                            redirect_source_color_filter: ColorMask::empty(),
-                            redirect_source_kind: None,
-                            min_life_floor: None,
-                            all_damage_to_you_and_perms: false,
-                            you_and_planeswalkers_you_control: false,
-                            from_sources_you_dont_control: false,
-                            from_source_colors: ColorMask::empty(),
-                            from_source_not_subtypes: Default::default(),
-                            on_prevented_creature: None,
-                            on_prevented_noncreature: None,
-                            on_prevented_to_damage_source_controller: false,
+                            next: true,
+                            ..Default::default()
                         }),
                     },
                     Selector::Target { index: 0 },

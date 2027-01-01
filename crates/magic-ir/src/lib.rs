@@ -9,6 +9,7 @@ pub mod cost;
 pub mod dungeon;
 pub mod effect;
 pub mod filter;
+pub mod prevent;
 pub mod replace;
 pub mod static_def;
 pub mod subtypes;
@@ -25,6 +26,7 @@ pub use card::*;
 pub use cost::*;
 pub use effect::*;
 pub use filter::*;
+pub use prevent::*;
 pub use replace::*;
 pub use static_def::*;
 pub use subtypes::*;
@@ -1630,7 +1632,7 @@ mod tests {
                 .unwrap();
         assert_eq!(unsup.cost_keyword, Some(KeywordId(3)));
 
-        // StaticBody::Multiplier factor 0.5, AltCastPermission.use_printed_mana_cost, StaticOnPrevented.to_amount
+        // StaticBody::Multiplier factor 0.5, AltCastPermission.use_printed_mana_cost
         let mult: StaticDef = serde_json::from_str(
             r#"{"body":{"multiplier":{"what":"counters","factor":0.5,"round":"down","who_places":"opponents"}},"condition":null}"#,
         )
@@ -1645,16 +1647,6 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<StaticDef>(&postcard::to_allocvec(&alt).unwrap()).unwrap(),
             alt
-        );
-
-        let prev: StaticOnPrevented = serde_json::from_str(
-            r#"{"reflexiveDamageTrigger":{"target":{"kind":"object","min":1,"max":1},"to_amount":"prevented"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            postcard::from_bytes::<StaticOnPrevented>(&postcard::to_allocvec(&prev).unwrap())
-                .unwrap(),
-            prev
         );
 
         // DigSpec.rest_order
@@ -2006,25 +1998,14 @@ mod tests {
             r#"{"maxBlockers":{"max":2}}"#,
             r#"{"maxBlockers":{"max":2,"unknownField":1}}"#,
         );
-        // 18. static_def::StaticDamageAmount
-        assert_round_trip_and_unknown_rejected::<StaticDamageAmount>(
-            r#"{"fixed":{"n":3}}"#,
-            r#"{"fixed":{"n":3,"unknownField":1}}"#,
+        // 18. prevent::MuchPrevented, and which damage
+        assert_round_trip_and_unknown_rejected::<MuchPrevented>(
+            r#"{"allBut":{"n":3}}"#,
+            r#"{"allBut":{"n":3,"unknownField":1}}"#,
         );
-        // 19. static_def::StaticDamageTarget
-        assert_round_trip_and_unknown_rejected::<StaticDamageTarget>(
-            r#"{"filter":{"filter":{"types_any":2}}}"#,
-            r#"{"filter":{"filter":{"types_any":2},"unknownField":1}}"#,
-        );
-        // 20. static_def::StaticDamageSourceFilter
-        assert_round_trip_and_unknown_rejected::<StaticDamageSourceFilter>(
-            r#"{"filter":{"filter":{"types_any":2}}}"#,
-            r#"{"filter":{"filter":{"types_any":2},"unknownField":1}}"#,
-        );
-        // 21. static_def::StaticOnPrevented
-        assert_round_trip_and_unknown_rejected::<StaticOnPrevented>(
-            r#"{"reflexiveDamageTrigger":{"target":{"kind":"object","min":1,"max":1}}}"#,
-            r#"{"reflexiveDamageTrigger":{"target":{"kind":"object","min":1,"max":1},"unknownField":1}}"#,
+        assert_round_trip_and_unknown_rejected::<DamageFilter>(
+            r#"{"combat":true,"to_player":"you","by":"blockingThis"}"#,
+            r#"{"combat":true,"to_player":"you","unknownField":1}"#,
         );
         // 22. static_def::StaticBody
         assert_round_trip_and_unknown_rejected::<StaticBody>(

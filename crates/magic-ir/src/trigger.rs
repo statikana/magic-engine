@@ -565,3 +565,22 @@ pub struct TriggerDef {
     #[serde(default)]
     pub spell_delayed: Option<SpellDelayedDuration>,
 }
+
+impl TriggerDef {
+    /// Whenever that happens, from the battlefield.
+    pub fn of(event: EventKind) -> Self {
+        Self {
+            event,
+            filter: EventFilter::default(),
+            scope: None,
+            from_zones: None,
+            only_once_per_turn: false,
+            do_this_once_per_turn: false,
+            is_state_trigger: false,
+            or: Vec::new(),
+            chapter_numbers: SmallVec::new(),
+            is_chapter_ability: false,
+            spell_delayed: None,
+        }
+    }
+}

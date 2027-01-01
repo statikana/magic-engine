@@ -2874,7 +2874,9 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
         Amount::ColorsOfManaSpentToCast { of } => {
             let mask = match of {
                 Some(of) => resolve_ref(state, of, &child_ctx)
-                    .map_or(ColorMask::empty(), |it| colors_paid_for(state, it)),
+                    .map_or(ColorMask::empty(), |it| {
+                        colors_paid_for(state, it, &child_ctx)
+                    }),
                 None => paid_mana_colors_for_ctx(state, &child_ctx),
             };
             mask.color_count() as i32
@@ -2884,10 +2886,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 Some(of) => resolve_ref(state, of, &child_ctx),
                 None => child_ctx.source,
             };
-            let spent = spell.and_then(|id| state.rare(id));
-            spent.map_or(0, |r| match from {
-                Some(from) => r.mana_spent_from[*from as usize],
-                None => r.mana_spent_count,
+            let spent = spell.map(|id| mana_spent_on(state, id, &child_ctx));
+            spent.map_or(0, |s| match from {
+                Some(from) => s.from[*from as usize],
+                None => s.count,
             }) as i32
         }
         Amount::DistinctCardTypesInZone { zone, whose } => {
@@ -4274,8 +4276,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             if let Some(min) = min_total {
                 let spent = child_ctx
                     .source
-                    .and_then(|id| state.rare(id).map(|r| r.mana_spent_count))
-                    .unwrap_or(0);
+                    .map_or(0, |id| mana_spent_on(state, id, &child_ctx).count);
                 if spent < u32::from(*min) {
                     return false;
                 }
@@ -4285,8 +4286,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::SameColorManaSpentAtLeast { min, color } => {
             let spent = child_ctx
                 .source
-                .and_then(|id| state.rare(id))
-                .map_or([0; 6], |r| r.mana_spent_counts);
+                .map_or([0; 6], |id| mana_spent_on(state, id, &child_ctx).of_each);
             let most = match color {
                 Some(c) => spent[*c as usize],
                 // Colorless isn't a color.
@@ -5098,15 +5098,14 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             .event_object
             .is_some_and(|id| state.rare(id).is_some_and(|r| r.kicked_count > 0)),
         Condition::EventSpellNoColoredManaSpent => child_ctx.event_object.is_some_and(|id| {
-            state
-                .rare(id)
-                .is_none_or(|r| (r.paid_mana_colors & ColorMask::ALL_COLORS).is_empty())
+            let colors = mana_spent_on(state, id, &child_ctx).colors;
+            (colors & ColorMask::ALL_COLORS).is_empty()
         }),
         Condition::EventSpellManaSpentLessThanMv => {
             let Some(ev_id) = child_ctx.event_object else {
                 return false;
             };
-            let spent = state.rare(ev_id).map_or(0, |r| r.mana_spent_count);
+            let spent = mana_spent_on(state, ev_id, &child_ctx).count;
             let mv = object_mana_value(state, ev_id, &child_ctx);
             spent < mv
         }
@@ -5955,15 +5954,23 @@ fn paid_mana_colors_for_ctx(state: &GameState, ctx: &EvalContext<'_>) -> ColorMa
         return s.paid_mana_colors;
     }
     ctx.source
-        .map_or(ColorMask::empty(), |it| colors_paid_for(state, it))
+        .map_or(ColorMask::empty(), |it| colors_paid_for(state, it, ctx))
 }
 
-fn colors_paid_for(state: &GameState, it: ObjectId) -> ColorMask {
+fn mana_spent_on(
+    state: &GameState,
+    id: ObjectId,
+    ctx: &EvalContext<'_>,
+) -> crate::mana_from::ManaSpent {
+    let known = [ctx.source_lki(), ctx.event_lki];
+    let last = known.into_iter().flatten().find(|l| l.object_id == id);
+    crate::mana_from::spent_on(state, id, last)
+}
+
+fn colors_paid_for(state: &GameState, it: ObjectId, ctx: &EvalContext<'_>) -> ColorMask {
     let entry = stack_entry_for_object(state, it);
     let entry = entry.map(|e| e.paid_mana_colors).filter(|c| !c.is_empty());
-    entry
-        .or_else(|| state.rare(it).map(|r| r.paid_mana_colors))
-        .unwrap_or_default()
+    entry.unwrap_or_else(|| mana_spent_on(state, it, ctx).colors)
 }
 
 fn eval_stat_ref(
@@ -7679,6 +7686,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::from_slice(&[eq]),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

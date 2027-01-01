@@ -173,7 +173,9 @@ fn after_the_move(state: &mut GameState, op: &EffectOp, id: ObjectId, raw: &Move
     if *unearth && let Some(o) = state.object_mut(id) {
         o.flags.insert(ObjectFlags::EXILED_IF_IT_LEAVES);
     }
-    if let Some((counter, n)) = *with_counters {
+    if let Some((counter, n)) = *with_counters
+        && raw.to_zone != Zone::Battlefield
+    {
         crate::events::put_counters(state, id, counter, u32::from(n), Some(ctrl));
     }
     if raw.to_zone != Zone::Battlefield {
@@ -406,6 +408,7 @@ fn move_these(
         entered_flipped,
         enters_tapped_and_attacking,
         attached_to,
+        with_counters,
         ..
     } = &step.op
     else {
@@ -418,6 +421,7 @@ fn move_these(
         to_player: under_your_control.then(|| vm_controller(state)),
         entered_transformed: *entered_transformed,
         entered_flipped: *entered_flipped,
+        with_counters: with_counters.map(|(c, n)| (c, u32::from(n))),
         together: ids.clone(),
         ..Default::default()
     };

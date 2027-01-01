@@ -255,6 +255,9 @@ pub struct PendingTrigger {
     /// "One or more": what else happens at the same time is counted in here.
     #[serde(default)]
     pub batch: Option<BatchTriggerKey>,
+    /// What was targeted before, by each of the targets, for what's done `AtOnce`.
+    #[serde(default)]
+    pub aimed: Vec<Vec<TargetRef>>,
     /// What the ability that set it up had moved, and done.
     pub became: Vec<(ObjectId, ObjectId)>,
     pub did: Vec<crate::did::Did>,
@@ -4598,6 +4601,7 @@ fn record_pending_trigger(
             x_value: x_for(cand, sub),
             bindings: cand.bindings.clone(),
             batch,
+            aimed: Vec::new(),
             became: first.became.clone(),
             did: first.did.clone(),
         });
@@ -5168,6 +5172,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
             x_value: 0,
             bindings: Vec::new(),
             batch: None,
+            aimed: Vec::new(),
         });
     }
     added
@@ -5335,6 +5340,18 @@ fn triggers_need_player_ordering(triggers: &[PendingTrigger]) -> bool {
     !all_identical_simple
 }
 
+/// Does one of the things that nobody can answer, if there is one.
+pub(crate) fn next_at_once(state: &mut GameState) -> Result<bool, EngineError> {
+    let all = state.pending_triggers();
+    let Some(at) = all.iter().position(|t| t.mode == TriggerMode::AtOnce) else {
+        return Ok(false);
+    };
+    let it = state.pending_triggers_mut().remove(at);
+    push_pending_trigger_to_stack(state, &it);
+    crate::stack::resolve_top_of_stack(state)?;
+    Ok(true)
+}
+
 /// Flushes all pending `Stack` triggers and `PendingReflexiveTrigger`s onto the stack in APNAP
 /// order (`CR 603.3b`, `CR 603.3d`, `CR 603.12`), executing `Inline` mana triggers first.
 ///
@@ -5370,15 +5387,10 @@ pub fn flush_triggers(state: &mut GameState) {
         // 1. Run inline triggered mana abilities before stack triggers (`CR 605.4a`).
         flush_inline_triggers(state);
 
-        let all = state.pending_triggers();
-        if let Some(at) = all.iter().position(|t| t.mode == TriggerMode::AtOnce) {
-            let it = state.pending_triggers_mut().remove(at);
-            push_pending_trigger_to_stack(state, &it);
-            // None of these asks anything.
-            if crate::stack::resolve_top_of_stack(state).is_err() {
-                return;
-            }
-            continue;
+        match next_at_once(state) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(_) => return,
         }
 
         // 2. Drain `Stack` triggers and push in APNAP order (`CR 603.3b`).
@@ -5535,9 +5547,12 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
         choices: StackChoices {
             became: t.became.clone(),
             did: t.did.clone(),
+            targets_by_spec: t.aimed.clone(),
+            // Nothing is checked again that isn't an ability.
+            resolution_started: t.mode == TriggerMode::AtOnce,
             ..StackChoices::default()
         },
-        targets: Vec::new(),
+        targets: t.aimed.iter().flatten().copied().collect(),
         x_value: t.x_value,
         paid_mana_colors: ColorMask::empty(),
     });
@@ -9992,6 +10007,7 @@ mod tests {
 
         let make_pt = |order: u64, step: EffectStep| PendingTrigger {
             event_item: None,
+            aimed: Vec::new(),
             became: Vec::new(),
             did: Vec::new(),
             order,
@@ -10155,6 +10171,7 @@ mod tests {
         let make_pt = |order: u64, step: EffectStep, lki: Arc<LkiSnapshot>, is_look_back: bool| {
             PendingTrigger {
                 event_item: None,
+                aimed: Vec::new(),
                 became: Vec::new(),
                 did: Vec::new(),
                 order,

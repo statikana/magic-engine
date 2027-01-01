@@ -3,12 +3,10 @@ use std::sync::Arc;
 use magic_ir::{
     AbilityDef, Affected, BASIC_LAND_TYPES, CardDefId, CardTypeMask, ColorMask,
     CopyModificationSpec, CounterId, CountersFor, DamageModMode, DamageModTarget,
-    DamagePreventionSpec, DealtDamageExileScope, EtbChoiceSpec, EventDetail, EventKind,
-    FilterFlags, GamePhase, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, PlayerCounterKind,
-    PreventMode, PreventRedirectTo, PreventScope, ReplacementDef, ReplacementWith, RoundMode,
-    SourceKindFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter, StaticDamageTarget,
-    SubTypeChoiceScope, SubtypeId, SubtypeKinds, SupertypeMask, TokenSpec, TriggerSubject, Zone,
-    ZoneMask,
+    DealtDamageExileScope, EtbChoiceSpec, EventDetail, EventKind, FilterFlags, GamePhase,
+    KeywordId, ManaColor, ObjectFilter, ObjectPredicate, PlayerCounterKind, ReplacementDef,
+    ReplacementWith, RoundMode, StaticBody, SubTypeChoiceScope, SubtypeId, SubtypeKinds,
+    SupertypeMask, TokenSpec, TriggerSubject, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -22,14 +20,14 @@ use crate::faces::{
 use crate::filter::{
     find_objects, matches_object_filter, matches_player_filter, matches_relative_control,
 };
-use crate::id::{ObjectId, PlayerId, StackItemId};
+use crate::id::{ObjectId, PlayerId};
 use crate::layers::predicates::{GrantedAbilityEntry, StaticGrantOrigin};
+use crate::prevention::{self, prune_stale_prevention_shields};
 use crate::state::{
-    DamagePreventionShield, DirtyMask, EngineError, EtbInteractiveStep, GameState, LayerCache,
-    NONE_OBJECT_ID, ObjectFlags, PendingReplacementPrompt, PendingReplacementState,
-    ReplaceableEventKind, ReplacementAccumulatedMods, ReplacementContinuation,
-    ReplacementGrantOrigin, ReplacementSourceId, ReplacementSourceKind, ShieldRemaining,
-    ShieldTarget, evaluate_token_spec_base,
+    DirtyMask, EngineError, EtbInteractiveStep, GameState, LayerCache, NONE_OBJECT_ID, ObjectFlags,
+    PendingReplacementPrompt, PendingReplacementState, ReplaceableEventKind,
+    ReplacementAccumulatedMods, ReplacementContinuation, ReplacementGrantOrigin,
+    ReplacementSourceId, ReplacementSourceKind, ShieldRemaining, evaluate_token_spec_base,
 };
 use crate::zones::{CreateTokenOptions, MoveObjectOutcome, finalize_zone_move};
 
@@ -80,8 +78,9 @@ enum CandidateKind {
         extra_token_matching_count: bool,
     },
     StaticPrevention {
-        amount: StaticDamageAmount,
-        on_prevented: Option<magic_ir::StaticOnPrevented>,
+        source_controller: PlayerId,
+        much: magic_ir::MuchPrevented,
+        then: Option<Box<magic_ir::AfterPrevented>>,
         phantom_counter_removal: Option<magic_ir::PhantomCounterRemoval>,
         unpreventable_only_phantom: bool,
     },
@@ -1327,129 +1326,6 @@ pub fn is_damage_unpreventable(
     false
 }
 
-/// What a prevention is about, as it resolves.
-#[derive(Debug, Clone, Default)]
-pub struct Prevention {
-    /// Of a "next 3 damage".
-    pub amount: u32,
-    pub stack_item: Option<StackItemId>,
-    pub made_by: Option<ObjectId>,
-    /// The one whose damage it is, and what kind of thing.
-    pub from_object: Option<ObjectId>,
-    pub from_filter: Option<Box<magic_ir::ObjectFilter>>,
-    pub to_filter: Option<Box<magic_ir::ObjectFilter>>,
-}
-
-/// Creates a `DamagePreventionShield` from `spec` for one that would be dealt damage, and returns its
-/// id.
-pub fn create_prevention_shield(
-    state: &mut GameState,
-    controller: PlayerId,
-    spec: &DamagePreventionSpec,
-    whom: Option<TargetRef>,
-    about: Prevention,
-) -> Option<u32> {
-    let remaining = match spec.mode {
-        PreventMode::All => ShieldRemaining::Infinite,
-        PreventMode::Next => {
-            if about.amount == 0 {
-                return None;
-            }
-            ShieldRemaining::Finite(about.amount)
-        }
-    };
-
-    let target = if spec.you_and_planeswalkers_you_control {
-        ShieldTarget::YouAndPlaneswalkersYouControl(controller)
-    } else if spec.all_damage_to_you_and_perms {
-        ShieldTarget::PlayerAndPermanentsControlledBy {
-            player: controller,
-            types: CardTypeMask::PERMANENT,
-        }
-    } else {
-        match spec.scope {
-            PreventScope::Any => ShieldTarget::Any,
-            PreventScope::YouAndCreaturesYouControl => {
-                ShieldTarget::PlayerAndPermanentsControlledBy {
-                    player: controller,
-                    types: CardTypeMask::CREATURE,
-                }
-            }
-            PreventScope::Subject => match whom {
-                _ if about.to_filter.is_some() => ShieldTarget::Matching,
-                Some(TargetRef::Player { id }) => ShieldTarget::Player(id),
-                Some(TargetRef::Object { id }) => ShieldTarget::Permanent(id),
-                Some(TargetRef::Stack { .. }) | None => ShieldTarget::Player(controller),
-            },
-        }
-    };
-
-    let redirect_to = match spec.redirect_to {
-        // "Is dealt to its controller instead".
-        Some(PreventRedirectTo::SourceController) => {
-            let by = about.from_object.and_then(|id| state.object(id));
-            by.map(|o| TargetRef::Player { id: o.controller })
-        }
-        Some(PreventRedirectTo::ChosenPermanent) => whom,
-        None => None,
-    };
-
-    let id = state.allocate_shield_id();
-    let shield = DamagePreventionShield {
-        id,
-        controller,
-        target,
-        remaining,
-        combat_only: spec.combat_only,
-        next_event_only: spec.next_damage_event_only,
-        also_prevent_dealt_by_target: spec.also_prevent_dealt_by_subject,
-        from_source_object: about.from_object,
-        from_source_stack_item: about.stack_item,
-        from_filter: about.from_filter,
-        to_filter: about.to_filter,
-        made_by: about.made_by,
-        from_attacking_only: false,
-        from_source_types: match spec.redirect_source_kind {
-            Some(SourceKindFilter::Creature) => CardTypeMask::CREATURE,
-            _ => CardTypeMask::empty(),
-        },
-        from_source_colors: spec.from_source_colors | spec.redirect_source_color_filter,
-        from_source_not_subtypes: spec.from_source_not_subtypes.clone(),
-        from_sources_you_dont_control: spec.from_sources_you_dont_control,
-        redirect_to,
-        min_life_floor: spec.min_life_floor,
-        on_prevented: spec.on_prevented.clone(),
-        on_prevented_creature: spec.on_prevented_creature,
-        on_prevented_noncreature: spec.on_prevented_noncreature,
-        on_prevented_to_damage_source_controller: spec.on_prevented_to_damage_source_controller,
-    };
-    state.prevention_shields_mut().push(shield);
-    state.mark_dirty(DirtyMask::COMBAT | DirtyMask::PLAYER_STATE);
-    Some(id)
-}
-
-/// Removes depleted shields or shields targeting objects that left the battlefield (`CR 400.7`).
-pub fn prune_stale_prevention_shields(state: &mut GameState) {
-    let mut shields = std::mem::take(state.prevention_shields_mut());
-    shields.retain(|s| {
-        if matches!(s.remaining, ShieldRemaining::Finite(0)) {
-            return false;
-        }
-        if let ShieldTarget::Permanent(id) = s.target
-            && state.object(id).is_none_or(|o| o.zone != Zone::Battlefield)
-        {
-            return false;
-        }
-        if let Some(src) = s.from_source_object
-            && state.object(src).is_none()
-        {
-            return false;
-        }
-        true
-    });
-    *state.prevention_shields_mut() = shields;
-}
-
 /// Clears end-of-turn prevention shields and turn-wide unpreventable flags (cleanup step).
 pub fn clear_eot_prevention_shields(state: &mut GameState) {
     state.clear_eot_prevention_state();
@@ -2421,7 +2297,13 @@ fn collect_candidates_on_current_board(
                 if applied.contains(&sid) {
                     continue;
                 }
-                if shield_matches_damage(state, cache, shield, *source, *target, *is_combat) {
+                let damage = prevention::Damage {
+                    by: *source,
+                    to: *target,
+                    combat: *is_combat,
+                    amount: *amount,
+                };
+                if prevention::shield_fits(state, cache, shield, damage) {
                     out.push(Candidate {
                         source_id: sid,
                         tier: 5,
@@ -2708,17 +2590,10 @@ fn collect_ability_candidate(
                     }
                 }
                 StaticBody::StaticDamagePrevention {
-                    combat_only,
-                    noncombat_only,
-                    amount,
-                    target: prev_target,
-                    also_prevent_dealt_by,
-                    dealt_by_only,
-                    dealt_by_target_filter,
-                    source_filter,
+                    damage: which,
+                    much,
                     phantom_counter_removal,
-                    on_prevented,
-                    prevent_opponent_only,
+                    then,
                 } => {
                     if let ReplaceableEventKind::Damage {
                         source: dmg_src,
@@ -2758,36 +2633,13 @@ fn collect_ability_candidate(
                         if unpreventable && phantom_counter_removal.is_none() {
                             return;
                         }
-                        if *combat_only && !*is_combat {
-                            return;
-                        }
-                        if *noncombat_only && *is_combat {
-                            return;
-                        }
-                        if *prevent_opponent_only
-                            && dmg_src.is_some_and(|s| {
-                                cache.get(s).map_or_else(
-                                    || state.object(s).is_some_and(|o| o.controller == src_ctrl),
-                                    |e| e.controller == src_ctrl,
-                                )
-                            })
-                        {
-                            return;
-                        }
-                        if !static_prevention_matches(
-                            state,
-                            cache,
-                            src_id,
-                            src_ctrl,
-                            prev_target,
-                            *also_prevent_dealt_by,
-                            dealt_by_only.as_ref(),
-                            dealt_by_target_filter.as_deref(),
-                            source_filter.as_ref(),
-                            *dmg_src,
-                            *dmg_tgt,
-                            &ctx,
-                        ) {
+                        let damage = prevention::Damage {
+                            by: *dmg_src,
+                            to: *dmg_tgt,
+                            combat: *is_combat,
+                            amount: *dmg_amt,
+                        };
+                        if !prevention::fits(state, cache, (src_id, src_ctrl), which, damage) {
                             return;
                         }
                         if let Some(phantom) = phantom_counter_removal
@@ -2803,8 +2655,9 @@ fn collect_ability_candidate(
                             source_id: sid,
                             tier: 5,
                             kind: CandidateKind::StaticPrevention {
-                                amount: amount.clone(),
-                                on_prevented: on_prevented.clone(),
+                                source_controller: src_ctrl,
+                                much: much.clone(),
+                                then: then.clone(),
                                 phantom_counter_removal: phantom_counter_removal.clone(),
                                 unpreventable_only_phantom: unpreventable,
                             },
@@ -3654,244 +3507,6 @@ fn matches_event_filter_common(
     true
 }
 
-fn shield_matches_damage(
-    state: &GameState,
-    cache: &LayerCache,
-    shield: &DamagePreventionShield,
-    source: Option<ObjectId>,
-    target: TargetRef,
-    is_combat: bool,
-) -> bool {
-    if matches!(shield.remaining, ShieldRemaining::Finite(0)) {
-        return false;
-    }
-    if shield.combat_only && !is_combat {
-        return false;
-    }
-    let about = EvalContext {
-        source: shield.made_by,
-        ..EvalContext::new(shield.controller).with_board(BoardView::Cached(cache))
-    };
-    let fits = |id: ObjectId, filter: &magic_ir::ObjectFilter| match state.lki(id) {
-        Some(gone) if cache.get(id).is_none() => {
-            crate::filter::matches_lki_filter(state, gone, filter, &about)
-        }
-        _ => matches_object_filter(state, id, filter, &about),
-    };
-    if let Some(filter) = shield.from_filter.as_deref()
-        && !source.is_some_and(|id| fits(id, filter))
-    {
-        return false;
-    }
-    let target_ok = match shield.target {
-        ShieldTarget::Any => true,
-        ShieldTarget::Matching => match (target, shield.to_filter.as_deref()) {
-            (TargetRef::Object { id }, Some(filter)) => fits(id, filter),
-            _ => false,
-        },
-        ShieldTarget::Player(p) => target == TargetRef::Player { id: p },
-        ShieldTarget::Permanent(oid) => {
-            target == TargetRef::Object { id: oid }
-                || (shield.also_prevent_dealt_by_target && source == Some(oid))
-        }
-        ShieldTarget::PermanentsControlledBy { controller, types } => {
-            if let TargetRef::Object { id } = target {
-                let eval = cache.get(id);
-                let obj_ctrl = eval
-                    .map(|e| e.controller)
-                    .or_else(|| state.object(id).map(|o| o.controller));
-                let obj_types = eval.map_or(CardTypeMask::empty(), |e| e.types);
-                obj_ctrl == Some(controller) && (types.is_empty() || obj_types.intersects(types))
-            } else {
-                false
-            }
-        }
-        ShieldTarget::PlayerAndPermanentsControlledBy { player, types } => match target {
-            TargetRef::Player { id } => id == player,
-            TargetRef::Object { id } => {
-                let eval = cache.get(id);
-                let obj_ctrl = eval
-                    .map(|e| e.controller)
-                    .or_else(|| state.object(id).map(|o| o.controller));
-                let obj_types = eval.map_or(CardTypeMask::empty(), |e| e.types);
-                obj_ctrl == Some(player) && (types.is_empty() || obj_types.intersects(types))
-            }
-            TargetRef::Stack { .. } => false,
-        },
-        ShieldTarget::YouAndPlaneswalkersYouControl(player) => match target {
-            TargetRef::Player { id } => id == player,
-            TargetRef::Object { id } => {
-                let eval = cache.get(id);
-                let obj_ctrl = eval
-                    .map(|e| e.controller)
-                    .or_else(|| state.object(id).map(|o| o.controller));
-                let obj_types = eval.map_or(CardTypeMask::empty(), |e| e.types);
-                obj_ctrl == Some(player) && obj_types.contains(CardTypeMask::PLANESWALKER)
-            }
-            TargetRef::Stack { .. } => false,
-        },
-    };
-    if !target_ok {
-        return false;
-    }
-
-    if let Some(req_src) = shield.from_source_object
-        && source != Some(req_src)
-    {
-        return false;
-    }
-    if shield.from_attacking_only {
-        let is_att =
-            source.is_some_and(|s| state.combat().attackers.iter().any(|a| a.attacker == s));
-        if !is_att {
-            return false;
-        }
-    }
-    if !shield.from_source_types.is_empty() {
-        let Some(src_id) = source else {
-            return false;
-        };
-        let src_types = cache
-            .get(src_id)
-            .map(|e| e.types)
-            .unwrap_or_else(|| base_types_quick(state, src_id));
-        if !src_types.intersects(shield.from_source_types) {
-            return false;
-        }
-    }
-    if !shield.from_source_colors.is_empty() {
-        let Some(src_id) = source else {
-            return false;
-        };
-        let src_colors = cache
-            .get(src_id)
-            .map(|e| e.colors)
-            .unwrap_or(ColorMask::empty());
-        if !src_colors.intersects(shield.from_source_colors) {
-            return false;
-        }
-    }
-    if !shield.from_source_not_subtypes.is_empty()
-        && let Some(src_id) = source
-        && let Some(eval) = cache.get(src_id)
-    {
-        for st in &shield.from_source_not_subtypes {
-            if eval.subtypes.contains(st) {
-                return false;
-            }
-        }
-    }
-    !(shield.from_sources_you_dont_control
-        && source.is_some_and(|s| {
-            cache.get(s).map_or_else(
-                || {
-                    state
-                        .object(s)
-                        .is_some_and(|o| o.controller == shield.controller)
-                },
-                |e| e.controller == shield.controller,
-            )
-        }))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn static_prevention_matches(
-    state: &GameState,
-    cache: &LayerCache,
-    src_id: ObjectId,
-    src_ctrl: PlayerId,
-    target_spec: &StaticDamageTarget,
-    also_dealt_by: bool,
-    dealt_by_only: Option<&Affected>,
-    dealt_by_target_filter: Option<&magic_ir::ObjectFilter>,
-    source_filter: Option<&StaticDamageSourceFilter>,
-    dmg_src: Option<ObjectId>,
-    dmg_tgt: TargetRef,
-    ctx: &EvalContext<'_>,
-) -> bool {
-    let tgt_ok = match target_spec {
-        StaticDamageTarget::SelfObj => {
-            dmg_tgt == TargetRef::Object { id: src_id }
-                || (also_dealt_by && dmg_src == Some(src_id))
-        }
-        StaticDamageTarget::AttachedTo => {
-            let host = state.object(src_id).and_then(|o| o.attached_to);
-            host.is_some_and(|h| {
-                dmg_tgt == TargetRef::Object { id: h } || (also_dealt_by && dmg_src == Some(h))
-            })
-        }
-        StaticDamageTarget::You => dmg_tgt == TargetRef::Player { id: src_ctrl },
-        StaticDamageTarget::YouAndControlled => match dmg_tgt {
-            TargetRef::Player { id } => id == src_ctrl,
-            TargetRef::Object { id } => cache.get(id).map_or_else(
-                || state.object(id).is_some_and(|o| o.controller == src_ctrl),
-                |e| e.controller == src_ctrl,
-            ),
-            TargetRef::Stack { .. } => false,
-        },
-        StaticDamageTarget::Any => true,
-        StaticDamageTarget::Filter { filter } => match dmg_tgt {
-            TargetRef::Object { id } => {
-                matches_object_filter(state, id, filter, ctx)
-                    || (also_dealt_by
-                        && dmg_src.is_some_and(|s| matches_object_filter(state, s, filter, ctx)))
-            }
-            _ => false,
-        },
-    };
-    if !tgt_ok {
-        return false;
-    }
-    if let Some(aff) = dealt_by_only {
-        let Some(s) = dmg_src else {
-            return false;
-        };
-        if !matches_affected(state, s, aff, ctx) {
-            return false;
-        }
-    }
-    if let Some(tf) = dealt_by_target_filter {
-        match dmg_tgt {
-            TargetRef::Object { id } => {
-                if !matches_object_filter(state, id, tf, ctx) {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    if let Some(sf) = source_filter {
-        let Some(s) = dmg_src else {
-            return false;
-        };
-        let sf_ok = match sf {
-            StaticDamageSourceFilter::Filter { filter } => {
-                matches_object_filter(state, s, filter, ctx)
-            }
-            StaticDamageSourceFilter::BlockingOrBlockedBySelf => {
-                state.combat().blockers.iter().any(|b| {
-                    (b.attacker == src_id && b.blocker == s)
-                        || (b.blocker == src_id && b.attacker == s)
-                })
-            }
-            StaticDamageSourceFilter::BlockingSelf => state
-                .combat()
-                .blockers
-                .iter()
-                .any(|b| b.attacker == src_id && b.blocker == s),
-            StaticDamageSourceFilter::BlockedBySelf => state
-                .combat()
-                .blockers
-                .iter()
-                .any(|b| b.blocker == src_id && b.attacker == s),
-        };
-        if !sf_ok {
-            return false;
-        }
-    }
-    true
-}
-
 // ---- Candidate Application ---------------------------------------------------------------------
 
 enum ApplyStep {
@@ -4199,17 +3814,23 @@ fn apply_candidate(
             }
         }
         CandidateKind::StaticPrevention {
-            amount: prev_amt,
-            on_prevented,
+            source_controller,
+            much,
+            then,
             phantom_counter_removal,
             unpreventable_only_phantom,
         } => {
-            if let ReplaceableEventKind::Damage { amount, target, .. } = event {
-                let would_prevent = match prev_amt {
-                    StaticDamageAmount::Fixed { n } => (*amount).min(u32::from(n)),
-                    StaticDamageAmount::All => *amount,
-                    StaticDamageAmount::HalfRoundedUp => (*amount).div_ceil(2),
-                };
+            if let ReplaceableEventKind::Damage {
+                source,
+                amount,
+                target,
+                is_combat,
+                ..
+            } = event
+            {
+                let whose = (Some(sid.object), source_controller);
+                let board = state.evaluate_board();
+                let would_prevent = prevention::much(state, board, whose, &much, *amount);
                 if let Some(phantom) = &phantom_counter_removal
                     && phantom.require_counter_present
                     && !matches!(
@@ -4256,14 +3877,16 @@ fn apply_candidate(
                     }
                 }
                 if prevented > 0
-                    && let Some(rider) = on_prevented
+                    && let Some(then) = then
                 {
-                    // Record synthetic rider if needed; counters handled directly on permanent if applicable.
-                    if matches!(rider, magic_ir::StaticOnPrevented::PutPlusCountersPerDamage)
-                        && let Some(plus_cid) = state.db().counter_id("+1/+1")
-                    {
-                        crate::events::put_counters(state, sid.object, plus_cid, prevented, None);
-                    }
+                    let damage = prevention::Damage {
+                        by: *source,
+                        to: *target,
+                        combat: *is_combat,
+                        amount: prevented,
+                    };
+                    let what = prevention::of_static(state, &then, sid.object, source_controller);
+                    prevention::follow_up(state, &what, prevented, damage);
                 }
             }
             if !applied.contains(&sid) {
@@ -4279,7 +3902,13 @@ fn apply_candidate(
             }
         }
         CandidateKind::PreventionShield { shield_id } => {
-            if let ReplaceableEventKind::Damage { amount, target, .. } = event
+            if let ReplaceableEventKind::Damage {
+                source,
+                amount,
+                target,
+                is_combat,
+                ..
+            } = event
                 && let Some(pos) = state
                     .prevention_shields()
                     .iter()
@@ -4296,9 +3925,12 @@ fn apply_candidate(
                         0
                     }
                 } else {
+                    let whose = (shield.made_by, shield.controller);
+                    let board = state.evaluate_board();
+                    let most = prevention::much(state, board, whose, &shield.much, *amount);
                     match shield.remaining {
-                        ShieldRemaining::Infinite => *amount,
-                        ShieldRemaining::Finite(rem) => (*amount).min(rem),
+                        ShieldRemaining::Infinite => most,
+                        ShieldRemaining::Finite(rem) => most.min(rem),
                     }
                 };
                 *amount -= prevented;
@@ -4309,11 +3941,15 @@ fn apply_candidate(
                     mods.redirected_damage.push((redir, prevented));
                 }
                 if prevented > 0
-                    && (shield.on_prevented.is_some()
-                        || shield.on_prevented_creature.is_some()
-                        || shield.on_prevented_noncreature.is_some())
+                    && let Some(then) = &shield.then
                 {
-                    mods.prevented_riders.push((shield.clone(), prevented));
+                    let damage = prevention::Damage {
+                        by: *source,
+                        to: *target,
+                        combat: *is_combat,
+                        amount: prevented,
+                    };
+                    prevention::follow_up(state, then, prevented, damage);
                 }
 
                 let remove_shield = shield.next_event_only
@@ -7365,37 +7001,19 @@ mod tests {
         let src = put_on_battlefield(&mut state, PlayerId(0), CardDefId(0));
         put_on_battlefield(&mut state, PlayerId(0), CardDefId(1)); // FurnaceDoubler
 
-        let prev_spec = DamagePreventionSpec {
-            mode: PreventMode::Next,
-            combat_only: false,
-            scope: PreventScope::Subject,
-            from_source: None,
-            also_prevent_dealt_by_subject: false,
-            choose_source: false,
-            next_damage_event_only: false,
-            on_prevented: None,
-            redirect_to: None,
-            redirect_source_color_filter: ColorMask::empty(),
-            redirect_source_kind: None,
-            min_life_floor: None,
-            all_damage_to_you_and_perms: false,
-            you_and_planeswalkers_you_control: false,
-            from_sources_you_dont_control: false,
-            from_source_colors: ColorMask::empty(),
-            from_source_not_subtypes: SmallVec::new(),
-            on_prevented_creature: None,
-            on_prevented_noncreature: None,
-            on_prevented_to_damage_source_controller: false,
+        let prev_spec = magic_ir::DamagePreventionSpec {
+            next: true,
+            ..Default::default()
         };
         // Shield prevents 2 damage to Player 1.
-        let s_id = create_prevention_shield(
+        let s_id = prevention::create_prevention_shield(
             &mut state,
             PlayerId(1),
             &prev_spec,
             Some(TargetRef::Player { id: PlayerId(1) }),
-            Prevention {
+            prevention::Prevention {
                 amount: 2,
-                ..Prevention::default()
+                ..Default::default()
             },
         )
         .unwrap();
@@ -8946,21 +8564,17 @@ mod tests {
             vec![AbilityDef::Static(StaticAbility {
                 static_def: StaticDef {
                     body: StaticBody::StaticDamagePrevention {
-                        combat_only: false,
-                        noncombat_only: false,
-                        amount: StaticDamageAmount::All,
-                        target: StaticDamageTarget::SelfObj,
-                        also_prevent_dealt_by: false,
-                        dealt_by_only: None,
-                        dealt_by_target_filter: None,
-                        source_filter: None,
+                        damage: magic_ir::DamageFilter {
+                            to: Some(Affected::SelfObj),
+                            ..Default::default()
+                        },
+                        much: Default::default(),
                         phantom_counter_removal: Some(magic_ir::PhantomCounterRemoval {
                             counter: CounterId(0),
                             remove_that_many: true,
                             require_counter_present: true,
                         }),
-                        on_prevented: None,
-                        prevent_opponent_only: false,
+                        then: None,
                     },
                     condition: None,
                 },

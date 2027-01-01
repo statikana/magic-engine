@@ -42,6 +42,7 @@ pub mod payment;
 mod picture;
 pub mod pointing;
 mod prepared;
+pub mod prevention;
 mod prices;
 pub mod remembers;
 pub mod replace;

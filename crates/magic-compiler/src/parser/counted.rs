@@ -2,9 +2,9 @@
 //! permanents you control". One place for both, for costs and for effects.
 
 use magic_ir::{
-    Amount, CardTypeMask, CompareOp, Condition, CounterTarget, ManaSourceKind, ObjectFilter,
-    ObjectPredicate, PlayerCounterKind, PlayerCounterScope, PlayerRef, RelativeControl,
-    SpellsCastWho, Zone, ZoneMask,
+    Amount, CardTypeMask, CompareOp, Condition, CountedThisWayKind, CounterTarget, ManaSourceKind,
+    ObjectFilter, ObjectPredicate, PlayerCounterKind, PlayerCounterScope, PlayerRef,
+    RelativeControl, SpellsCastWho, Zone, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -592,6 +592,16 @@ fn different_among(
     Some((Amount::DistinctNamesCount { of }, n + used))
 }
 
+/// "The damage prevented this way".
+pub(super) fn prevented() -> Amount {
+    Amount::CountedThisWay {
+        kind: CountedThisWayKind::DamagePrevented,
+        whose: None,
+        of: None,
+        sharing: None,
+    }
+}
+
 /// "The life they lost this turn".
 pub(super) fn life_lost(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
     let the = says(tokens, "the life").or_else(|| says(tokens, "the amount of life"))?;
@@ -637,7 +647,10 @@ pub(super) fn counted(
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
-    said_as_it_is(tokens)
+    let just_prevented = says(tokens, "1 damage prevented this way");
+    just_prevented
+        .map(|n| (prevented(), n))
+        .or_else(|| said_as_it_is(tokens))
         .or_else(|| theirs(tokens, scope))
         .or_else(|| colors_spent(tokens, scope))
         .or_else(|| mana_spent_from(tokens, scope))

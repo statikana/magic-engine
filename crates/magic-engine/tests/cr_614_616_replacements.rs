@@ -12,12 +12,11 @@ use magic_engine::{
     PowerToughness, TargetRef,
 };
 use magic_ir::{
-    Amount, CardTypeMask, ColorMask, Compare, CompareOp, DamageModMode, DamageModTarget,
-    DamagePreventionSpec, DamageScaleSpec, EffectOp, EtbCopySpec, EventDetail, EventFilter,
-    EventKind, EventPattern, GamePhase, LifeGainScaleSpec, ManaColor, MultiplierTarget,
-    ObjectFilter, PlayerFilter, PlayerRef, PlayerRelation, PreventMode, PreventScope,
-    RelativeControl, ReplacementDef, ReplacementWith, RuleMod, Selector, StaticBody, StaticDef,
-    TriggerSubject, Zone, ZoneChangeMod, ZoneMask,
+    Amount, CardTypeMask, Compare, CompareOp, DamageModMode, DamageModTarget, DamagePreventionSpec,
+    DamageScaleSpec, EffectOp, EtbCopySpec, EventDetail, EventFilter, EventKind, EventPattern,
+    GamePhase, LifeGainScaleSpec, ManaColor, MultiplierTarget, ObjectFilter, PlayerFilter,
+    PlayerRef, PlayerRelation, RelativeControl, ReplacementDef, ReplacementWith, RuleMod, Selector,
+    StaticBody, StaticDef, TriggerSubject, Zone, ZoneChangeMod, ZoneMask,
 };
 
 #[test]
@@ -678,26 +677,8 @@ fn synth_cr615_prevention_shields_redirection_and_unpreventable() {
                 vec![effect_step(
                     EffectOp::PreventDamage {
                         spec: Box::new(DamagePreventionSpec {
-                            mode: PreventMode::Next,
-                            combat_only: false,
-                            scope: PreventScope::Subject,
-                            from_source: None,
-                            also_prevent_dealt_by_subject: false,
-                            choose_source: false,
-                            next_damage_event_only: false,
-                            on_prevented: None,
-                            redirect_to: None,
-                            redirect_source_color_filter: ColorMask::empty(),
-                            redirect_source_kind: None,
-                            min_life_floor: None,
-                            all_damage_to_you_and_perms: false,
-                            you_and_planeswalkers_you_control: false,
-                            from_sources_you_dont_control: false,
-                            from_source_colors: ColorMask::empty(),
-                            from_source_not_subtypes: Default::default(),
-                            on_prevented_creature: None,
-                            on_prevented_noncreature: None,
-                            on_prevented_to_damage_source_controller: false,
+                            next: true,
+                            ..Default::default()
                         }),
                     },
                     Selector::Target { index: 0 },

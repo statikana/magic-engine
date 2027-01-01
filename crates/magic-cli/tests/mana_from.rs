@@ -138,3 +138,12 @@ fn what_it_was_spent_on_cant_be_countered() {
         assert_eq!(t.life(ME), life, "{spell}");
     }
 }
+
+/// CR 608.2h: what it was cast with is still known when it's gone.
+#[test]
+fn what_was_spent_on_something_thats_gone() {
+    let text = "When this creature enters, sacrifice it. You gain life equal to the amount of mana spent to cast it.";
+    let it = creature("t_it", "Test It", "2", text);
+    let t = paid_with(it, ["t_rock", "t_rock"]);
+    assert_eq!((t.on_table(ME, "t_it"), t.life(ME)), (None, 22));
+}

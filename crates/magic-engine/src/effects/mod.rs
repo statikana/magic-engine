@@ -521,6 +521,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             damage_attacked_target_by_self,
             soulfire_exile_damage_per_target: _,
             each_creature_deals,
+            cant_be_prevented,
         } => damage_life::exec_damage(
             state,
             step,
@@ -532,6 +533,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             or_planeswalker_controlled_by.as_ref(),
             *damage_attacked_target_by_self,
             each_creature_deals.as_ref(),
+            *cant_be_prevented,
         ),
         EffectOp::Fight {
             with,
@@ -1595,6 +1597,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg.subject = Selector::Player {
@@ -5192,6 +5195,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_p0.subject = Selector::Target { index: 0 };
@@ -5529,6 +5533,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_step.subject = Selector::Target { index: 0 };
@@ -5673,6 +5678,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_2b.subject = Selector::Target { index: 0 };
@@ -5738,6 +5744,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_player.subject = Selector::Target { index: 0 };
@@ -5885,6 +5892,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

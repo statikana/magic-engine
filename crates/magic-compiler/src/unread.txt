@@ -64,7 +64,6 @@ CostDef::unattachOther.filter
 CountedThisWayKind::convokedCreaturesCount
 CountedThisWayKind::damagePrevented
 CountedThisWayKind::manaPaidJoinForces
-DamagePreventionSpec.choose_source
 DigSpec.choose_one_of_exiled
 DigSpec.destination_buckets
 DigSpec.keep_attacking_player
@@ -180,7 +179,6 @@ ObjectPredicate::enteredGraveyardFromBattlefieldThisTurn
 ObjectPredicate::pairedWithSource
 ObjectPredicate::playerOnly
 ObjectPredicate::putIntoGraveyardFromNonBattlefieldThisTurn
-OnPreventedRider.recipient
 OpponentChoosesModal::opponent
 OpponentChoosesModal::targetOpponent
 OpponentDiscardToBattlefield::plain
@@ -189,7 +187,6 @@ PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic
 PlayFromExileSpec.plotted
 PlayerCounterKind::ticket
-PreventedToAmount::prevented
 PunisherSpec.track_done_kind
 PunisherSpec.track_not_done_kind
 ReflexiveTriggerSpec.object_filter
@@ -208,8 +205,6 @@ RuleMod::searchControl.grant_play_from_exile
 RuleMod::searchControl.spend_mana_as_any_color
 SearchSpec.cast_free
 SearchSpec.target_controller_as_actor
-SourceKindFilter::any
-SourceKindFilter::noncreature
 SpecialRevealTag::necromancyFlashCleanup
 SpecialRevealTag::sacrificeSelfCleanup
 SpecialRevealTag::spaceSectorCounters
@@ -234,7 +229,5 @@ StaticBody::spaceSculptorSectors
 StaticBody::spellGrantKeyword.cascade_count
 StaticBody::spellGrantKeyword.param_n
 StaticBody::zonePlayPermission.enters_tapped
-StaticOnPrevented::reflexiveDamageTrigger
-StaticOnPrevented::shuffleTargetIntoLibrary
 TargetSpec.chosen_by_event_player
 ZoneChangeMod.amount

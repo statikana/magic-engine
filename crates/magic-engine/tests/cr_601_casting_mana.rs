@@ -76,6 +76,7 @@ fn synth_cr601_2_sequential_cast_modal_x_kicker_division_and_targets() {
                                     or_planeswalker_controlled_by: None,
                                     damage_attacked_target_by_self: false,
                                     soulfire_exile_damage_per_target: false,
+                                    cant_be_prevented: false,
                                     each_creature_deals: None,
                                 },
                                 Selector::Target { index: 0 },
@@ -752,6 +753,7 @@ fn synth_cr601_alt_costs_foretell_plot_bestow_prototype_overload() {
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     Selector::All {
@@ -1053,6 +1055,7 @@ fn synth_cr115_target_legality_flagbearer_ward_and_resolution_recheck() {
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     Selector::Target { index: 0 },

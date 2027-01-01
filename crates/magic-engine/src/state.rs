@@ -803,6 +803,9 @@ pub struct LkiSnapshot {
     pub copiable: Option<Arc<CopiableState>>,
     #[serde(with = "opt_arc_serde")]
     pub token_spec: Option<Arc<TokenSpec>>,
+    /// Only if there was any.
+    #[serde(default, with = "opt_arc_serde")]
+    pub mana_spent: Option<Arc<crate::mana_from::ManaSpent>>,
 }
 
 /// An ability its source was given in quotes. It's found by its text (`CardDatabase::quoted`) when
@@ -1067,54 +1070,24 @@ pub enum ShieldRemaining {
     Infinite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ShieldTarget {
-    Any,
-    Player(PlayerId),
-    Permanent(ObjectId),
-    PermanentsControlledBy {
-        controller: PlayerId,
-        types: CardTypeMask,
-    },
-    PlayerAndPermanentsControlledBy {
-        player: PlayerId,
-        types: CardTypeMask,
-    },
-    YouAndPlaneswalkersYouControl(PlayerId),
-    /// Whatever fits `to_filter` when it would be dealt damage (CR 611.2c).
-    Matching,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DamagePreventionShield {
     pub id: u32,
     pub controller: PlayerId,
-    pub target: ShieldTarget,
-    pub remaining: ShieldRemaining,
-    pub combat_only: bool,
-    pub next_event_only: bool,
-    pub also_prevent_dealt_by_target: bool,
-    pub from_source_object: Option<ObjectId>,
-    pub from_source_stack_item: Option<StackItemId>,
-    /// "By attacking creatures without flying".
-    #[serde(default)]
-    pub from_filter: Option<Box<magic_ir::ObjectFilter>>,
-    #[serde(default)]
-    pub to_filter: Option<Box<magic_ir::ObjectFilter>>,
-    /// Whose ability it is, for "other creatures" in those.
-    #[serde(default)]
+    /// Whose ability it is, for "other creatures" in what damage it's about.
     pub made_by: Option<ObjectId>,
-    pub from_attacking_only: bool,
-    pub from_source_types: CardTypeMask,
-    pub from_source_colors: ColorMask,
-    pub from_source_not_subtypes: SmallVec<[SubtypeId; 2]>,
-    pub from_sources_you_dont_control: bool,
+    pub damage: magic_ir::DamageFilter,
+    /// Only to this one, and only by this one.
+    pub to: Option<TargetRef>,
+    pub by: Option<ObjectId>,
+    pub much: magic_ir::MuchPrevented,
+    pub remaining: ShieldRemaining,
+    pub next_event_only: bool,
+    pub until: crate::prevention::Until,
     pub redirect_to: Option<TargetRef>,
     pub min_life_floor: Option<i32>,
-    pub on_prevented: Option<magic_ir::OnPreventedRider>,
-    pub on_prevented_creature: Option<magic_ir::PreventReflectTarget>,
-    pub on_prevented_noncreature: Option<magic_ir::PreventReflectTarget>,
-    pub on_prevented_to_damage_source_controller: bool,
+    #[serde(with = "opt_arc_serde")]
+    pub then: Option<Arc<crate::prevention::Follows>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1297,7 +1270,6 @@ pub struct ReplacementAccumulatedMods {
     pub replace_tokens: Vec<(TokenSpec, u32)>,
     pub redirected_damage: Vec<(TargetRef, u32)>,
     pub prevented_damage: u32,
-    pub prevented_riders: Vec<(DamagePreventionShield, u32)>,
     pub damage_as_minus_counters: bool,
     pub damage_to_self_as_counter: Option<CounterId>,
     pub draw_stealer: Option<PlayerId>,
@@ -3521,7 +3493,8 @@ impl GameState {
     #[inline]
     #[allow(dead_code)]
     pub(crate) fn clear_eot_prevention_state(&mut self) {
-        self.prevention_shields.clear();
+        let this_turn = crate::prevention::Until::EndOfTurn;
+        self.prevention_shields.retain(|s| s.until > this_turn);
         self.damage_cant_be_prevented_this_turn = false;
         self.combat_damage_cant_be_prevented_this_turn = false;
         self.mark_dirty(DirtyMask::COMBAT | DirtyMask::PLAYER_STATE);
@@ -5466,6 +5439,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -5936,6 +5910,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -6042,6 +6017,7 @@ mod tests {
                 has_all_creature_types: false,
                 attached_ids,
                 attached_to: None,
+                mana_spent: None,
                 chosen_color: None,
                 chosen_subtype: None,
                 chosen_card_name: None,
@@ -6129,6 +6105,7 @@ mod tests {
                 x_value: 0,
                 bindings: Vec::new(),
                 batch: None,
+                aimed: Vec::new(),
             });
         state.pending_prompt = Some(Box::new(PendingPromptContext {
             prompt_id: 77,

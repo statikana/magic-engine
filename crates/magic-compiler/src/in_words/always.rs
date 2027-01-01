@@ -3,8 +3,7 @@
 use magic_ir::{
     AbilityGrantSource, Affected, CombatRuleSpec, DamageModMode, DamageModTarget, EtbChoiceSpec,
     LayerMod, MultiplierTarget, ReplacementDef, ReplacementWith, RestrictionKind, RuleMod,
-    SlotMode, SpellOrAbilityFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter,
-    StaticDamageTarget, StaticDef, Zone, ZoneChangeMod,
+    SlotMode, SpellOrAbilityFilter, StaticBody, StaticDef, Zone, ZoneChangeMod,
 };
 
 use super::costs::mana;
@@ -31,7 +30,7 @@ fn b_cause(words: &Words<'_>, b: &StaticBody) -> String {
 }
 
 impl Words<'_> {
-    fn affected(&self, x: &Affected) -> String {
+    pub(super) fn affected(&self, x: &Affected) -> String {
         match x {
             Affected::SelfObj => "~".into(),
             Affected::AttachedTo => self.host.clone(),
@@ -381,56 +380,28 @@ impl Words<'_> {
                 format!("a deck can have {n} cards named ~")
             }
             StaticBody::StaticDamagePrevention {
-                combat_only,
-                noncombat_only,
-                amount,
-                target,
-                also_prevent_dealt_by,
-                dealt_by_only,
-                source_filter,
-                ..
+                damage,
+                much,
+                then,
+                phantom_counter_removal,
             } => {
-                let kind = match (combat_only, noncombat_only) {
-                    (true, _) => "combat damage",
-                    (_, true) => "noncombat damage",
-                    _ => "damage",
-                };
-                let n = match amount {
-                    StaticDamageAmount::All => format!("all {kind}"),
-                    StaticDamageAmount::Fixed { n } => format!("{n} of the {kind}"),
-                    StaticDamageAmount::HalfRoundedUp => format!("half the {kind}, rounded up,"),
-                };
-                let to = match target {
-                    StaticDamageTarget::SelfObj => " to ~".into(),
-                    StaticDamageTarget::AttachedTo => format!(" to {}", self.host),
-                    StaticDamageTarget::You => " to you".into(),
-                    StaticDamageTarget::YouAndControlled => {
-                        " to you and permanents you control".into()
-                    }
-                    StaticDamageTarget::Any => String::new(),
-                    StaticDamageTarget::Filter { filter } => {
-                        format!(" to {}", self.kind(filter, true))
-                    }
-                };
-                let mut out = format!("prevent {n} that would be dealt{to}");
-                if *also_prevent_dealt_by {
-                    out += " and dealt by it";
-                }
-                if let Some(by) = dealt_by_only {
-                    out += &format!(" by {}", self.affected(by));
-                }
-                if let Some(s) = source_filter {
-                    out += &match s {
-                        StaticDamageSourceFilter::Filter { filter } => {
-                            format!(" by {}", self.kind(filter, true))
-                        }
-                        s => format!(" by creatures ⟨{}⟩", name_of(s)),
+                let mut out = self.prevented(damage, much, Default::default());
+                if let Some(one) = phantom_counter_removal {
+                    let n = if one.remove_that_many {
+                        "that many"
+                    } else {
+                        "a"
                     };
+                    let has = if one.require_counter_present {
+                        ", while there is one,"
+                    } else {
+                        ""
+                    };
+                    let kind = self.counter_name(one.counter);
+                    out += &format!("{has} and remove {n} {kind} counter from ~");
                 }
-                out + &extra(
-                    "combat_only noncombat_only amount target also_prevent_dealt_by \
-            dealt_by_only source_filter",
-                )
+                let said = "damage much then phantom_counter_removal";
+                out + &extra(said) + &self.after_prevented(then.as_deref())
             }
             StaticBody::LoyaltyActivationsPerTurn { max } => {
                 format!("you may activate loyalty abilities {max} times each turn")

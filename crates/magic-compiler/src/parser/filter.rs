@@ -955,6 +955,7 @@ fn try_parse_top_level_disjunction(
             || tok.is_punct(Punct::Semicolon)
             || tok.eq_ci("you")
             || tok.eq_ci("an") && tokens.get(i + 1).is_some_and(|n| n.eq_ci("opponent"))
+            || tok.eq_ci("other") && tokens.get(i + 1).is_some_and(|n| n.eq_ci("than"))
             || tok.eq_ci("in")
             || tok.eq_ci("on")
             || tok.eq_ci("from")
@@ -3256,7 +3257,8 @@ fn parse_trailing_qualifiers(
         // "that's <subtype>" / "except for <subtypes>"
         if let Some(()) = cur.try_parse(|c| {
             let cp = ctx.interner.checkpoint();
-            if !c.eat_words(&["except", "for"]) && !c.eat_ci("except") {
+            let but = [&["except", "for"][..], &["except"], &["other", "than"]];
+            if !but.iter().any(|w| c.eat_words(w)) {
                 return None;
             }
             let Some(first_id) = eat_subtype(c, ctx.interner) else {
@@ -3451,6 +3453,7 @@ fn parse_counter_predicate(
     if !is_with && !is_without {
         return None;
     }
+    let is_with = is_with && !cur.eat_ci("no");
     let _ = cur.eat_ci("a") || cur.eat_ci("an") || cur.eat_words(&["one", "or", "more"]);
     let mut parts: Vec<&str> = Vec::new();
     let mut saw_counter_word = false;

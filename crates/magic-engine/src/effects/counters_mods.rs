@@ -1006,7 +1006,7 @@ const COLORS: [(&str, ColorMask); 5] = [
     ("green", ColorMask::G),
 ];
 
-fn choose_color(state: &mut GameState, player: PlayerId) -> Result<ColorMask, Stop> {
+pub(crate) fn choose_color(state: &mut GameState, player: PlayerId) -> Result<ColorMask, Stop> {
     let names = COLORS.map(|(name, _)| name.to_string()).to_vec();
     Ok(COLORS[ask::word(state, player, About::Color, names)?].1)
 }

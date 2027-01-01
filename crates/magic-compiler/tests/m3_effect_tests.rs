@@ -12,8 +12,8 @@ use magic_ir::{
     DelayedInlineDuration, DesignationKind, DigKeepTo, DoubleTarget, Duration, EffectOp, EventKind,
     LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaRestrictionTag, OptionalMode,
     PlayFromExileDuration, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation,
-    PreventScope, ReflexiveEventFilter, RelativeControl, RoleTokenKind, Selector, Span,
-    SpellAbility, SpellDelayedDuration, StepGate, TriggerScope, ZoneMask,
+    ReflexiveEventFilter, RelativeControl, RoleTokenKind, Selector, Span, SpellAbility,
+    SpellDelayedDuration, StepGate, TriggerScope, ZoneMask,
 };
 
 fn default_ch() -> Characteristics {
@@ -1129,7 +1129,8 @@ fn test_round2_batch5_to_6_effect_parity() {
     assert!(matches!(
         &prev.steps[0].op,
         EffectOp::PreventDamage { spec }
-            if !spec.combat_only && spec.scope == PreventScope::Subject
+            if spec.damage.combat.is_none()
+                && spec.damage.to_player == Some(magic_ir::PlayerRelation::You)
     ));
 
     let sevinne = parse_ok(

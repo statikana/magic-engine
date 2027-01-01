@@ -130,6 +130,11 @@ pub(crate) fn check_sbas_with_cleanup(
         return Ok(SbaOutcome::Done);
     }
 
+    // "If damage is prevented this way, you gain that much life": before anybody loses.
+    if state.resolution_vms().is_empty() && crate::triggers::next_at_once(state)? {
+        return check_sbas_with_cleanup(state, in_cleanup);
+    }
+
     crate::zones::settle_control(state);
     ascend(state);
     start_engines(state);

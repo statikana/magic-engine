@@ -6,10 +6,39 @@
 
 use magic_ir::ManaSourceKind;
 
-use crate::state::PlayerManaState;
+use crate::id::ObjectId;
+use crate::state::{GameState, LkiSnapshot, PlayerManaState, RareObjectState};
 
 /// How much of each `ManaSourceKind` there was. Mana from a Treasure is also from an artifact.
 pub type SpentFrom = [u32; 6];
+
+/// The mana that was spent to cast something.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManaSpent {
+    pub count: u32,
+    pub colors: magic_ir::ColorMask,
+    pub of_each: [u32; 6],
+    pub from: SpentFrom,
+}
+
+/// On this, or on what it was before it went away (CR 608.2h).
+pub(crate) fn spent_on(state: &GameState, id: ObjectId, last: Option<&LkiSnapshot>) -> ManaSpent {
+    if state.object(id).is_some() {
+        return state.rare(id).map(on_it).unwrap_or_default();
+    }
+    let last = last.filter(|l| l.object_id == id).or_else(|| state.lki(id));
+    let spent = last.and_then(|l| l.mana_spent.as_deref());
+    spent.cloned().unwrap_or_default()
+}
+
+pub(crate) fn on_it(r: &RareObjectState) -> ManaSpent {
+    ManaSpent {
+        count: r.mana_spent_count,
+        colors: r.paid_mana_colors,
+        of_each: r.mana_spent_counts,
+        from: r.mana_spent_from,
+    }
+}
 
 /// The same bits as in `RestrictedManaBucket::source_kind_flags`.
 const BITS: [(ManaSourceKind, u8); 6] = [

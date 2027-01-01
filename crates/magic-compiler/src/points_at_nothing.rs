@@ -357,11 +357,17 @@ fn uses(v: &Value, name: &str) -> bool {
         Value::String(s) => s == name,
         Value::Object(m) => m.iter().any(|(k, x)| {
             !["trigger", "reflexive_trigger", "text"].contains(&k.as_str())
+                && !follows_prevented(x)
                 && (k == name || uses(x, name))
         }),
         Value::Array(a) => a.iter().any(|x| uses(x, name)),
         _ => false,
     }
+}
+
+/// What's done when damage is prevented: the damage is its event.
+fn follows_prevented(v: &Value) -> bool {
+    v.get("triggers").is_some() && v.get("effect").is_some()
 }
 
 /// Every step, in modes and loops too, but not those of a trigger that's set up: it has an event of
@@ -374,7 +380,7 @@ fn steps<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
             }
             let own = ["reflexive_trigger", "delayed"];
             m.iter()
-                .filter(|(k, _)| !own.contains(&k.as_str()))
+                .filter(|(k, x)| !own.contains(&k.as_str()) && !follows_prevented(x))
                 .for_each(|(_, x)| steps(x, out));
         }
         Value::Array(a) => a.iter().for_each(|x| steps(x, out)),
@@ -525,6 +531,11 @@ fn means_nobody(ability: &Value, has_event: bool) -> bool {
     }
     fn walk(v: &Value, has_event: bool, names: &[String]) -> bool {
         const OF_AN_EVENT: [&str; 3] = ["eventPlayer", "eventObject", "eventAmount"];
+        if follows_prevented(v) {
+            let hit = magic_ir::AfterPrevented::HIT.to_string();
+            let names = [names, &[hit]].concat();
+            return walk(&v["effect"], true, &names) || walk(&v["targets"], true, &names);
+        }
         match v {
             // A trigger in it has an event of its own.
             Value::Object(m) if m.contains_key("trigger") && !has_event => walk(v, true, names),

@@ -8,13 +8,13 @@ use magic_compiler::parser::static_def::{
 };
 use magic_compiler::{Interner, replace_self_references};
 use magic_ir::{
-    AbilityDef, AbilityGrantSource, Affected, Amount, CardTypeMask, Characteristics, ColorMask,
-    CombatRuleSpec, Condition, CostDef, CostDeltaMode, CounterTarget, DamageModMode,
-    DamageModTarget, EventKind, FilterFlags, Layer, LayerMod, LifeCompareWho, ManaSourceKind,
-    MultiplierTarget, ObjectPredicate, OptionalMode, PlayerRelation, ProtectionAttachmentExemption,
-    RelativeControl, ReplacementWith, RestrictionKind, RuleMod, SlotMode, SpellCastRestrictionKind,
-    SpellOrAbilityFilter, StatKind, StaticBody, StaticDamageAmount, StaticDamageTarget,
-    StaticOnPrevented, SupertypeMask, Timing, Zone, ZoneMask, ZoneScopeWhose,
+    AbilityDef, AbilityGrantSource, Affected, AfterPrevented, Amount, CardTypeMask,
+    Characteristics, ColorMask, CombatRuleSpec, Condition, CostDef, CostDeltaMode, CounterTarget,
+    DamageFilter, DamageModMode, DamageModTarget, EventKind, FilterFlags, Layer, LayerMod,
+    LifeCompareWho, ManaSourceKind, MuchPrevented, MultiplierTarget, ObjectPredicate, OptionalMode,
+    PlayerRelation, ProtectionAttachmentExemption, RelativeControl, ReplacementWith,
+    RestrictionKind, RuleMod, Selector, SlotMode, SpellCastRestrictionKind, SpellOrAbilityFilter,
+    StatKind, StaticBody, SupertypeMask, Timing, Zone, ZoneMask, ZoneScopeWhose,
 };
 
 fn new_ctx(interner: &mut Interner) -> ParseCtx<'_> {
@@ -621,11 +621,11 @@ fn test_rule_modifiers_multipliers_prevention_combat_and_cost() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::All,
-                target: StaticDamageTarget::SelfObj,
+                damage,
+                much: MuchPrevented::All,
                 phantom_counter_removal: Some(pcr),
                 ..
-            } if pcr.require_counter_present
+            } if pcr.require_counter_present && damage.to == Some(Affected::SelfObj)
         )
     ));
 
@@ -1954,9 +1954,9 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::StaticDamagePrevention {
-                on_prevented: Some(StaticOnPrevented::ReflexiveDamageTrigger { .. }),
+                then: Some(then),
                 ..
-            }
+            } if then.triggers && then.targets.len() == 1
         )
     ));
 
@@ -1971,10 +1971,16 @@ fn test_iter2_s8_and_r5_fixes_and_invariance() {
         StaticItem::Static(s) if matches!(
             &s.body,
             StaticBody::StaticDamagePrevention {
-                target: StaticDamageTarget::Filter { .. },
-                on_prevented: Some(StaticOnPrevented::PutPlusCountersPerDamage),
+                damage: DamageFilter {
+                    to: Some(Affected::Filter { .. }),
+                    ..
+                },
+                then: Some(then),
                 ..
-            }
+            } if matches!(
+                &then.effect[0].subject,
+                Selector::Binding { name } if name == AfterPrevented::HIT
+            )
         )
     ));
 

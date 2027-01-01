@@ -1,9 +1,8 @@
 use magic_compiler::{Interner, RawCardInput, compile_card, derive_colors_from_mana_cost};
 use magic_ir::{
     AbilityDef, Amount, CardTypeMask, DoubleTarget, EffectOp, LayerMod, LoopPlayersKind,
-    PerOpponentAttackMode, PlayerRef, PreventMode, PreventRedirectTo, PreventReflectTarget,
-    PreventScope, Ref, RoundMode, RuleMod, Selector, StatKind, StaticBody, StepGate, SupertypeMask,
-    Zone,
+    PerOpponentAttackMode, PlayerRef, PreventRedirectTo, Ref, RoundMode, RuleMod, Selector,
+    StatKind, StaticBody, StepGate, SupertypeMask, Zone,
 };
 
 fn synth_card(id: &str, name: &str, mana: &str, type_line: &str, text: &str) -> RawCardInput {
@@ -195,6 +194,7 @@ fn test_precon_solar_blaze_and_wrath_cant_be_regenerated() {
     assert!(matches!(
         &ssp.effect[0].op,
         EffectOp::Damage {
+            cant_be_prevented: false,
             each_creature_deals: Some(_),
             ..
         }
@@ -564,11 +564,10 @@ fn test_precon_tokens_dig_protection_and_prevention() {
     assert!(matches!(
         &csp.effect[0].op,
         EffectOp::PreventDamage { spec }
-            if spec.mode == PreventMode::All
-                && spec.you_and_planeswalkers_you_control
-                && spec.from_sources_you_dont_control
-                && spec.on_prevented_creature == Some(PreventReflectTarget::SourceCreature)
-                && spec.on_prevented_noncreature == Some(PreventReflectTarget::SourceController)
+            if spec.damage.to_player == Some(magic_ir::PlayerRelation::You)
+                && spec.damage.to.is_some()
+                && spec.damage.by.is_some()
+                && spec.then.as_ref().is_some_and(|then| !then.triggers && then.effect.len() == 2)
     ));
 
     let reflect = synth_card(
@@ -585,9 +584,8 @@ fn test_precon_tokens_dig_protection_and_prevention() {
     assert!(matches!(
         &rsp.effect[0].op,
         EffectOp::PreventDamage { spec }
-            if spec.choose_source
-                && spec.next_damage_event_only
-                && spec.scope == PreventScope::Any
+            if spec.chosen
+                && spec.once
                 && spec.redirect_to == Some(PreventRedirectTo::SourceController)
     ));
 }
@@ -1707,8 +1705,11 @@ fn test_m3_wave2c_batch1() {
     else {
         panic!("expected PreventDamage");
     };
-    let rider = spec.on_prevented.as_ref().expect("expected on_prevented");
-    let cid = rider.counter.expect("expected counter id");
+    let then = spec.then.as_ref().expect("something follows");
+    let magic_ir::EffectOp::PutCounters { counter, .. } = &then.effect[0].op else {
+        panic!("expected counters");
+    };
+    let cid = counter.expect("expected counter id");
     assert_eq!(g_int.counter_name(cid), Some("+1/+1"));
 
     // 11. Colossal Grave-Reaver: put onto the battlefield under your control

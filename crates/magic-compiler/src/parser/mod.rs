@@ -12,6 +12,7 @@ pub mod it;
 pub mod keyword;
 mod locks;
 mod more_counters;
+mod prevent;
 mod put_right;
 pub(crate) mod rolls;
 mod shielded;
