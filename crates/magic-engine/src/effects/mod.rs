@@ -341,6 +341,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                     }
                 }
                 SubAction::PopAndAdvanceParent => {
+                    stack_control::about_the_targets_of(state, None);
                     if let Some(vm) = state.resolution_vms_mut().last_mut() {
                         vm.subframes.pop();
                         if vm.subframes.is_empty() {
@@ -367,7 +368,10 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                                 *step_pc = 0;
                             }
                         }
+                        stack_control::about_the_targets_of(state, Some(next_p));
+                        vm::begin_again(state);
                     } else {
+                        stack_control::about_the_targets_of(state, None);
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
                             vm.each_loop_player = None;
@@ -392,6 +396,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                             *again = false;
                             *did_before = vm.did.len();
                         }
+                        vm::begin_again(state);
                     } else {
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
@@ -516,6 +521,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             damage_attacked_target_by_self,
             soulfire_exile_damage_per_target: _,
             each_creature_deals,
+            cant_be_prevented,
         } => damage_life::exec_damage(
             state,
             step,
@@ -527,6 +533,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             or_planeswalker_controlled_by.as_ref(),
             *damage_attacked_target_by_self,
             each_creature_deals.as_ref(),
+            *cant_be_prevented,
         ),
         EffectOp::Fight {
             with,
@@ -788,6 +795,12 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::FreezeUntap { duration } => {
             counters_mods::exec_freeze_untap(state, step, *duration)
         }
+        EffectOp::CantBeCountered => {
+            let spells = crate::vm::resolve_selector_objects(state, &step.subject);
+            crate::stack::cant_be_countered(state, &spells);
+            Ok(StepExecOutcome::Done)
+        }
+        EffectOp::EntersWith { with } => counters_mods::enters_with(state, step, with),
         EffectOp::Goad { duration } => counters_mods::exec_goad(state, step, *duration),
         EffectOp::CombatRestriction {
             spec,
@@ -916,6 +929,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             exclude_attacked_last_combat: _,
             exclude_event_player,
             each_chooses,
+            own_targets: _,
         } => stack_control::exec_for_each_player_loop(
             state,
             step,
@@ -994,7 +1008,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             spend_mana_as_any_color_top_of_library: _,
             steal_opponent_entering_creatures_until_eot: _,
             opponents_spells_cost_more_until_next_turn: _,
-            attack_tax_until_your_next_turn: _,
             double_tokens_this_turn: _,
             flash_cast_condition: _,
             extra_loyalty_activations_this_turn: _,
@@ -1583,6 +1596,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg.subject = Selector::Player {
@@ -1749,6 +1763,7 @@ mod tests {
             exclude_event_player: false,
             exclude_attacked_last_combat: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         });
 
         let p0_hand_before = state.player(PlayerId(0)).unwrap().hand.len();
@@ -5099,7 +5114,6 @@ mod tests {
             spend_mana_as_any_color_top_of_library: false,
             steal_opponent_entering_creatures_until_eot: false,
             opponents_spells_cost_more_until_next_turn: None,
-            attack_tax_until_your_next_turn: None,
             double_tokens_this_turn: false,
             flash_cast_condition: None,
             extra_loyalty_activations_this_turn: None,
@@ -5179,6 +5193,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_p0.subject = Selector::Target { index: 0 };
@@ -5219,6 +5234,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -5515,6 +5531,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_step.subject = Selector::Target { index: 0 };
@@ -5659,6 +5676,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_2b.subject = Selector::Target { index: 0 };
@@ -5724,6 +5742,7 @@ mod tests {
             or_planeswalker_controlled_by: None,
             damage_attacked_target_by_self: false,
             soulfire_exile_damage_per_target: false,
+            cant_be_prevented: false,
             each_creature_deals: None,
         });
         dmg_player.subject = Selector::Target { index: 0 };
@@ -5871,6 +5890,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

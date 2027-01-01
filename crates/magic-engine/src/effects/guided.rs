@@ -33,7 +33,7 @@ fn do_one(state: &mut GameState, op: GuidedOp) -> Result<(), Stop> {
             damage_life::lose_life(state, player, delta.unsigned_abs());
         }
         GuidedOp::Damage { target, amount } => {
-            damage_life::deal(state, vec![(source, target, amount)], false)?;
+            damage_life::deal(state, vec![(source, target, amount)], false, false)?;
         }
         GuidedOp::Mill { player, count } => {
             for id in library_hand::top_cards(state, player, count as usize) {

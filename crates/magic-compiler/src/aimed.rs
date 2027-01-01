@@ -36,7 +36,7 @@ fn known(c: &Condition) -> bool {
             Amount::X
                 | Amount::KickedCount { .. }
                 | Amount::ManaSpentToCast { .. }
-                | Amount::ColorsOfManaSpentToCast
+                | Amount::ColorsOfManaSpentToCast { .. }
                 | Amount::CostPaidCount { .. }
         ),
         _ => matches!(
@@ -49,7 +49,6 @@ fn known(c: &Condition) -> bool {
                 | Condition::PaidNamedAltCost { .. }
                 | Condition::ManaColorSpentToCast { .. }
                 | Condition::SameColorManaSpentAtLeast { .. }
-                | Condition::TreasureManaSpentToCast
         ),
     }
 }

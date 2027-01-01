@@ -680,7 +680,14 @@ fn test_all_precon_intervening_if_conditions_and_inline_while() {
         ),
         (
             "if mana from a treasure was spent to cast it",
-            Condition::TreasureManaSpentToCast,
+            Condition::Compare {
+                left: Box::new(Amount::ManaSpentToCast {
+                    of: Some(magic_ir::Ref::EventObject),
+                    from: Some(magic_ir::ManaSourceKind::Treasure),
+                }),
+                op: CompareOp::Ge,
+                right: Box::new(Amount::Const { n: 1 }),
+            },
         ),
         (
             "if there are cards exiled with it",

@@ -103,6 +103,7 @@ pub(crate) fn nothing(object_id: ObjectId, controller: PlayerId) -> LkiSnapshot 
         active_face_index: 0,
         copiable: None,
         token_spec: None,
+        mana_spent: None,
     }
 }
 
@@ -193,6 +194,9 @@ fn itself(state: &GameState, id: ObjectId) -> Option<LkiSnapshot> {
         active_face_index: obj.active_face_index(),
         copiable,
         token_spec,
+        mana_spent: rare
+            .filter(|r| r.mana_spent_count > 0)
+            .map(|r| Arc::new(crate::mana_from::on_it(r))),
         ..nothing(id, obj.controller)
     })
 }

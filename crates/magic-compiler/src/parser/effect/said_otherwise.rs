@@ -162,6 +162,21 @@ fn damage_twice(text: &str) -> Option<(usize, String)> {
     Some((at, format!("{who} deals {n} damage to each of {to}.")))
 }
 
+/// "Create a green Saproling creature token", and nothing said of what it has yet.
+fn makes_one(t: &str) -> bool {
+    let creates = find_word_ci(t, "create").or_else(|| find_word_ci(t, "creates"));
+    let Some(token) = creates.and_then(|at| t[at..].split_once(' ')) else {
+        return false;
+    };
+    let token = token.1;
+    let one = strip_prefix_word_ci(token, "a").or_else(|| strip_prefix_word_ci(token, "an"));
+    let Some((_, after)) = one.and_then(|one| one.split_once(" token")) else {
+        return false;
+    };
+    let named = strip_prefix_word_ci(after.trim(), "named");
+    after.is_empty() || named.is_some_and(|name| !name.contains(" with "))
+}
+
 /// "Pay {2}{B}. If you don't, you lose the game" is losing it unless that's paid. "An opponent gains
 /// control of ~" is choosing one, and that player gaining control of it.
 pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
@@ -182,6 +197,17 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
             let comma = if when.is_empty() { "" } else { ", " };
             let cost = trim_trailing_period(cost);
             before.text = format!("{when}{comma}you lose the game unless you pay {cost}.");
+            before.span.end = sentence.span.end;
+            any = true;
+            continue;
+        }
+        // "Create a 5/1 red Elemental creature token named Lightning Rager. It has trample and haste".
+        if let Some(has) = strip_prefix_word_ci(text, "it has")
+            && let Some(before) = out.last_mut()
+            && let token = trim_trailing_period(before.text.trim())
+            && makes_one(token)
+        {
+            before.text = format!("{token} with {has}.");
             before.span.end = sentence.span.end;
             any = true;
             continue;

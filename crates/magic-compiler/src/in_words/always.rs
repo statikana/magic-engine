@@ -3,8 +3,7 @@
 use magic_ir::{
     AbilityGrantSource, Affected, CombatRuleSpec, DamageModMode, DamageModTarget, EtbChoiceSpec,
     LayerMod, MultiplierTarget, ReplacementDef, ReplacementWith, RestrictionKind, RuleMod,
-    SlotMode, SpellOrAbilityFilter, StaticBody, StaticDamageAmount, StaticDamageSourceFilter,
-    StaticDamageTarget, StaticDef, Zone, ZoneChangeMod,
+    SlotMode, SpellOrAbilityFilter, StaticBody, StaticDef, Zone, ZoneChangeMod,
 };
 
 use super::costs::mana;
@@ -31,7 +30,7 @@ fn b_cause(words: &Words<'_>, b: &StaticBody) -> String {
 }
 
 impl Words<'_> {
-    fn affected(&self, x: &Affected) -> String {
+    pub(super) fn affected(&self, x: &Affected) -> String {
         match x {
             Affected::SelfObj => "~".into(),
             Affected::AttachedTo => self.host.clone(),
@@ -251,6 +250,7 @@ impl Words<'_> {
                 alt_cost_defs,
                 grant_flash,
                 enters_tapped,
+                enters_with,
                 ..
             } => {
                 let what = match (self_only, allow_lands, allow_spells) {
@@ -286,10 +286,13 @@ impl Words<'_> {
                 out += &mark(*enters_tapped, " and it enters tapped");
                 let gone = ". if it would be put into a graveyard, exile it instead";
                 out += &mark(*exile_if_put_into_graveyard, gone);
+                for w in enters_with {
+                    out += &format!(". it enters {}", self.with_counters(w));
+                }
                 out + &extra(
                     "zone allow_lands allow_spells spell_filter self_only \
             during_your_turn_only slot_mode exile_if_put_into_graveyard \
-            exiled_with_self spend_mana_as_any_color alt_cost_defs grant_flash \
+            exiled_with_self spend_mana_as_any_color alt_cost_defs grant_flash enters_with \
             enters_tapped",
                 )
             }
@@ -330,7 +333,6 @@ impl Words<'_> {
                 once_each_turn,
                 during_your_turn_only,
                 grant_flash,
-                enters_with_counters,
                 pay_life_equal_to_mv,
                 ..
             } => {
@@ -358,14 +360,10 @@ impl Words<'_> {
                 out += &mark(*once_each_turn, " once each turn");
                 out += &mark(*during_your_turn_only, " during your turn");
                 out += &mark(*grant_flash, " as though it had flash");
-                for (c, n) in enters_with_counters {
-                    let kind = self.counter_name(*c);
-                    out += &format!(", and it enters with {n} {kind} counters");
-                }
                 out + &extra(
                     "mana_cost use_printed_mana_cost cost_defs affected allowed_zones \
             once_each_turn during_your_turn_only grant_flash \
-            enters_with_counters pay_life_equal_to_mv",
+            pay_life_equal_to_mv",
                 )
             }
             StaticBody::MayChooseNotToUntap { affected } => {
@@ -382,56 +380,28 @@ impl Words<'_> {
                 format!("a deck can have {n} cards named ~")
             }
             StaticBody::StaticDamagePrevention {
-                combat_only,
-                noncombat_only,
-                amount,
-                target,
-                also_prevent_dealt_by,
-                dealt_by_only,
-                source_filter,
-                ..
+                damage,
+                much,
+                then,
+                phantom_counter_removal,
             } => {
-                let kind = match (combat_only, noncombat_only) {
-                    (true, _) => "combat damage",
-                    (_, true) => "noncombat damage",
-                    _ => "damage",
-                };
-                let n = match amount {
-                    StaticDamageAmount::All => format!("all {kind}"),
-                    StaticDamageAmount::Fixed { n } => format!("{n} of the {kind}"),
-                    StaticDamageAmount::HalfRoundedUp => format!("half the {kind}, rounded up,"),
-                };
-                let to = match target {
-                    StaticDamageTarget::SelfObj => " to ~".into(),
-                    StaticDamageTarget::AttachedTo => format!(" to {}", self.host),
-                    StaticDamageTarget::You => " to you".into(),
-                    StaticDamageTarget::YouAndControlled => {
-                        " to you and permanents you control".into()
-                    }
-                    StaticDamageTarget::Any => String::new(),
-                    StaticDamageTarget::Filter { filter } => {
-                        format!(" to {}", self.kind(filter, true))
-                    }
-                };
-                let mut out = format!("prevent {n} that would be dealt{to}");
-                if *also_prevent_dealt_by {
-                    out += " and dealt by it";
-                }
-                if let Some(by) = dealt_by_only {
-                    out += &format!(" by {}", self.affected(by));
-                }
-                if let Some(s) = source_filter {
-                    out += &match s {
-                        StaticDamageSourceFilter::Filter { filter } => {
-                            format!(" by {}", self.kind(filter, true))
-                        }
-                        s => format!(" by creatures ⟨{}⟩", name_of(s)),
+                let mut out = self.prevented(damage, much, Default::default());
+                if let Some(one) = phantom_counter_removal {
+                    let n = if one.remove_that_many {
+                        "that many"
+                    } else {
+                        "a"
                     };
+                    let has = if one.require_counter_present {
+                        ", while there is one,"
+                    } else {
+                        ""
+                    };
+                    let kind = self.counter_name(one.counter);
+                    out += &format!("{has} and remove {n} {kind} counter from ~");
                 }
-                out + &extra(
-                    "combat_only noncombat_only amount target also_prevent_dealt_by \
-            dealt_by_only source_filter",
-                )
+                let said = "damage much then phantom_counter_removal";
+                out + &extra(said) + &self.after_prevented(then.as_deref())
             }
             StaticBody::LoyaltyActivationsPerTurn { max } => {
                 format!("you may activate loyalty abilities {max} times each turn")
@@ -773,9 +743,7 @@ impl Words<'_> {
                 format!("may cast {what} as though they had flash")
                     + &rest_of(r, "spells self_only")
             }
-            RuleMod::AttackTax { .. } => {
-                "creatures can't attack unless their controller pays".to_string() + &rest_of(r, "")
-            }
+            RuleMod::PriceToFight { price } => self.price_to_fight(price),
             RuleMod::PlayerHexproof => "has hexproof".into(),
             RuleMod::PlayerHexproofFrom { colors: from } => {
                 format!("has hexproof from {}", list(&colors(*from), "and"))
@@ -883,6 +851,50 @@ impl Words<'_> {
             + &rest(r, "replaces with self_replacement who condition")
     }
 
+    /// "With two additional flying counters on it if …".
+    fn price_to_fight(&self, p: &magic_ir::PriceToFight) -> String {
+        use magic_ir::WhoIsAttacked as Whom;
+        let what = match (p.to_attack, p.to_block) {
+            (true, true) => "attack or block",
+            (true, false) => "attack",
+            _ => "block",
+        };
+        let whom = match p.whom {
+            None => "",
+            Some(Whom::You) => " you",
+            Some(Whom::YouOrYourPlaneswalkers) => " you or planeswalkers you control",
+            Some(Whom::YourPlaneswalkers) => " planeswalkers you control",
+        };
+        let mut pays = Vec::new();
+        if let Some(mana) = &p.mana {
+            pays.push(mana.to_string());
+        }
+        if let Some(n) = &p.generic {
+            pays.push(format!("{{{}}}", self.amount(n)));
+        }
+        if p.life > 0 {
+            pays.push(format!("{} life", p.life));
+        }
+        let who = self.affected(&p.who);
+        format!(
+            "{who} can't {what}{whom} unless their controller pays {} for each",
+            pays.join(" and ")
+        )
+    }
+
+    pub(super) fn with_counters(&self, w: &magic_ir::EntersWith) -> String {
+        let kind = self.counter_name(w.counter);
+        let (one, many) = (format!("{kind} counter"), format!("{kind} counters"));
+        let when = w.when.as_ref();
+        let when = when.map_or(String::new(), |when| {
+            format!(" if {}", self.condition(when))
+        });
+        format!(
+            "with {} on it{when}",
+            self.some(Some(&w.amount), &one, &many)
+        )
+    }
+
     fn changes(&self, z: &ZoneChangeMod) -> String {
         let mut out: Vec<String> = Vec::new();
         if let Some(to) = z.to {
@@ -912,14 +924,8 @@ impl Words<'_> {
                 self.some(Some(n), &one, &many)
             ));
         }
-        if let Some((when, c, n)) = &z.conditional_counters {
-            let kind = self.counter_name(*c);
-            let (one, many) = (format!("{kind} counter"), format!("{kind} counters"));
-            let n = self.some(Some(n), &one, &many);
-            out.push(format!(
-                "it enters with {n} on it if {}",
-                self.condition(when)
-            ));
+        for w in &z.with {
+            out.push(format!("it enters {}", self.with_counters(w)));
         }
         if let Some(c) = &z.copy {
             let may = if c.optional {
@@ -951,6 +957,11 @@ impl Words<'_> {
                 } => "choose an opponent".into(),
                 EtbChoiceSpec::Player { .. } => "choose a player".into(),
                 EtbChoiceSpec::AnchorWord { words } => format!("choose {}", words.join(" or ")),
+                EtbChoiceSpec::Counter { options } => {
+                    let all = options.iter().map(|c| self.counter_name(*c));
+                    let all: Vec<_> = all.collect();
+                    format!("it enters with a {} counter on it", all.join(" or a "))
+                }
                 other => format!("choose {}", raw(other)),
             });
         }
@@ -990,7 +1001,7 @@ impl Words<'_> {
             + &rest(
                 z,
                 "to shuffle_into_library tapped counters additional_counters \
-            conditional_counters copy etb_choices pay_life_or_enter_tapped \
+            with copy etb_choices pay_life_or_enter_tapped \
             reveal_from_hand_or_enter_tapped reveal_unless_controls only_for",
             )
     }

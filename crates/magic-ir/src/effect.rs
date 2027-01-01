@@ -4,6 +4,7 @@ use smallvec::SmallVec;
 use crate::card::ModalDef;
 use crate::cost::{CostDef, ManaSpendingRestriction};
 use crate::filter::{ObjectFilter, PlayerFilter, TargetSpec};
+use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
 use crate::trigger::TriggerDef;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, CounterTarget, Duration, KeywordId, ManaColor, ManaCost,
@@ -252,102 +253,41 @@ pub struct CopyModificationSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum PreventMode {
-    All,
-    Next,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventScope {
-    Any,
-    Subject,
-    YouAndCreaturesYouControl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum PreventRedirectTo {
     SourceController,
     ChosenPermanent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SourceKindFilter {
-    Creature,
-    Noncreature,
-    Any,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OnPreventedKind {
-    GainLifeEqual,
-    DealDamageEqual,
-    PutCountersEqual,
-    DrawEqual,
-    DrawOne,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OnPreventedRider {
-    pub kind: OnPreventedKind,
-    #[serde(default)]
-    pub counter: Option<CounterId>,
-    #[serde(default)]
-    pub recipient: Option<Box<Selector>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventReflectTarget {
-    SourceCreature,
-    SourceController,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DamagePreventionSpec {
-    pub mode: PreventMode,
+    pub damage: DamageFilter,
     #[serde(default)]
-    pub combat_only: bool,
-    pub scope: PreventScope,
+    pub much: MuchPrevented,
+    /// "The next 3 damage", and the 3 is the amount of the step.
     #[serde(default)]
-    pub from_source: Option<Box<Selector>>,
+    pub next: bool,
+    /// "The next time", and no more.
     #[serde(default)]
-    pub also_prevent_dealt_by_subject: bool,
+    pub once: bool,
+    /// Only what this deals: "target creature".
     #[serde(default)]
-    pub choose_source: bool,
+    pub by_one: Option<Box<Selector>>,
+    /// "A red source of your choice" (CR 609.7): `damage.by` says what can be chosen.
     #[serde(default)]
-    pub next_damage_event_only: bool,
+    pub chosen: bool,
+    /// "Sources of the color of your choice".
     #[serde(default)]
-    pub on_prevented: Option<OnPreventedRider>,
+    pub chosen_color: bool,
+    /// Until the end of the turn, if it doesn't say.
+    #[serde(default)]
+    pub duration: Option<Duration>,
     #[serde(default)]
     pub redirect_to: Option<PreventRedirectTo>,
     #[serde(default)]
-    pub redirect_source_color_filter: ColorMask,
-    #[serde(default)]
-    pub redirect_source_kind: Option<SourceKindFilter>,
-    #[serde(default)]
     pub min_life_floor: Option<i32>,
     #[serde(default)]
-    pub all_damage_to_you_and_perms: bool,
-    #[serde(default)]
-    pub you_and_planeswalkers_you_control: bool,
-    #[serde(default)]
-    pub from_sources_you_dont_control: bool,
-    #[serde(default)]
-    pub from_source_colors: ColorMask,
-    #[serde(default)]
-    pub from_source_not_subtypes: SmallVec<[SubtypeId; 2]>,
-    #[serde(default)]
-    pub on_prevented_creature: Option<PreventReflectTarget>,
-    #[serde(default)]
-    pub on_prevented_noncreature: Option<PreventReflectTarget>,
-    #[serde(default)]
-    pub on_prevented_to_damage_source_controller: bool,
+    pub then: Option<Box<AfterPrevented>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1122,6 +1062,10 @@ pub struct DelayedTriggerPayload {
     pub targets: Vec<TargetSpec>,
     #[serde(default)]
     pub next_turn: bool,
+    /// Not an ability, so nobody can answer it: "if that mana is spent on a creature spell, it gains
+    /// haste". Only for what mana was spent on.
+    #[serde(default)]
+    pub at_once: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1248,6 +1192,8 @@ pub enum EffectOp {
         soulfire_exile_damage_per_target: bool,
         #[serde(default)]
         each_creature_deals: Option<EachCreatureDealsDamage>,
+        #[serde(default)]
+        cant_be_prevented: bool,
     },
     GainLife {
         #[serde(default)]
@@ -1558,8 +1504,6 @@ pub enum EffectOp {
         #[serde(default)]
         opponents_spells_cost_more_until_next_turn: Option<(bool, u16)>,
         #[serde(default)]
-        attack_tax_until_your_next_turn: Option<u16>,
-        #[serde(default)]
         double_tokens_this_turn: bool,
         #[serde(default)]
         flash_cast_condition: Option<Box<Condition>>,
@@ -1655,6 +1599,12 @@ pub enum EffectOp {
     Goad {
         #[serde(default)]
         duration: Option<Duration>,
+    },
+    /// Of a spell.
+    CantBeCountered,
+    /// Of a spell: when it enters. Of what has just been put onto the battlefield: now.
+    EntersWith {
+        with: Vec<crate::replace::EntersWith>,
     },
     Explore,
     Connive {
@@ -1861,6 +1811,10 @@ pub enum EffectOp {
         exclude_event_player: bool,
         #[serde(default)]
         each_chooses: Option<EachChooses>,
+        /// "For each opponent, exile up to one target creature that player controls": of these targets,
+        /// each round is only about the ones that are that player's.
+        #[serde(default)]
+        own_targets: Vec<u16>,
     },
     PunisherChoice {
         spec: PunisherSpec,

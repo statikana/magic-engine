@@ -73,6 +73,8 @@ pub enum About {
     Discard,
     /// What isn't kept is sacrificed.
     Keep,
+    /// Whose damage is prevented (CR 609.7).
+    SourceOfDamage,
     Tap,
     Untap,
     CountersOn,
@@ -284,6 +286,7 @@ impl About {
             Self::Mode | Self::PowerToughness => "Choose one.",
             Self::CastHow => "Cast it how?",
             Self::Color => "Choose a color.",
+            Self::SourceOfDamage => "Choose whose damage is prevented.",
             Self::CreatureType => "Choose a creature type.",
             Self::CardName => "Choose a card name.",
             Self::Ability => "Choose an ability.",

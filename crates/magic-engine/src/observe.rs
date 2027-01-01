@@ -1220,6 +1220,7 @@ mod tests {
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
             mana_spent_counts: [0; 6],
+            mana_spent_from: [0; 6],
             cast_option: None,
             pre_cast_exile: None,
         }));

@@ -4,7 +4,8 @@ use smallvec::SmallVec;
 use crate::card::{AbilityDef, SpellCastRestrictionKind};
 use crate::cost::{CostDef, CostDelta};
 use crate::effect::TokenSpec;
-use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl, TargetSpec};
+use crate::filter::{ObjectFilter, PlayerFilter, RelativeControl};
+use crate::prevent::{AfterPrevented, DamageFilter, MuchPrevented};
 use crate::trigger::EventPattern;
 use crate::types::{
     CardTypeMask, ColorMask, CounterId, KeywordId, ManaColor, ManaCost, RoundMode, SubtypeId,
@@ -256,27 +257,10 @@ pub enum RuleMod {
         #[serde(default)]
         sacrifice_at_next_cleanup_if_non_sorcery: bool,
     },
-    AttackTax {
-        #[serde(default)]
-        generic: Option<u16>,
-        #[serde(default)]
-        cost: Option<ManaCost>,
-        #[serde(default)]
-        mana_symbol: Option<String>,
-        #[serde(default)]
-        dynamic_amount: Option<Box<Amount>>,
-        #[serde(default)]
-        affected: Option<Affected>,
-        #[serde(default)]
-        defending: Option<String>,
-    },
-    BlockTax {
-        #[serde(default)]
-        generic: Option<u16>,
-        #[serde(default)]
-        dynamic_amount: Option<Box<Amount>>,
-        #[serde(default)]
-        affected: Option<Affected>,
+    /// "Creatures can't attack you unless their controller pays {2} for each of those creatures".
+    /// "You" is whoever has this rule.
+    PriceToFight {
+        price: Box<PriceToFight>,
     },
     PlayerHexproof,
     /// "If an opponent would lose life, they lose twice that much life instead."
@@ -387,6 +371,35 @@ pub enum RestrictionKind {
     CantHaveCounters,
     CantBeCopied,
     CantBeSacrificed,
+}
+
+/// What a player has to pay for each of these that attacks or blocks (CR 508.1g, 509.1d).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriceToFight {
+    #[serde(default)]
+    pub to_attack: bool,
+    #[serde(default)]
+    pub to_block: bool,
+    pub who: Affected,
+    /// Whom it would attack: anyone, if nothing is said.
+    #[serde(default)]
+    pub whom: Option<WhoIsAttacked>,
+    #[serde(default)]
+    pub mana: Option<ManaCost>,
+    /// That much generic mana. `Ref::Affected` is the creature.
+    #[serde(default)]
+    pub generic: Option<Box<Amount>>,
+    #[serde(default)]
+    pub life: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhoIsAttacked {
+    You,
+    YouOrYourPlaneswalkers,
+    YourPlaneswalkers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -511,58 +524,12 @@ pub enum SlotMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageAmount {
-    Fixed { n: u16 },
-    All,
-    HalfRoundedUp,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageTarget {
-    SelfObj,
-    AttachedTo,
-    You,
-    YouAndControlled,
-    Any,
-    Filter { filter: Box<ObjectFilter> },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticDamageSourceFilter {
-    Filter { filter: Box<ObjectFilter> },
-    BlockingOrBlockedBySelf,
-    BlockingSelf,
-    BlockedBySelf,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhantomCounterRemoval {
     pub counter: CounterId,
     pub remove_that_many: bool,
     #[serde(default)]
     pub require_counter_present: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreventedToAmount {
-    Prevented,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum StaticOnPrevented {
-    PutPlusCountersPerDamage,
-    ShuffleTargetIntoLibrary,
-    ReflexiveDamageTrigger {
-        target: Box<TargetSpec>,
-        #[serde(default)]
-        to_amount: Option<PreventedToAmount>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -744,8 +711,9 @@ pub enum StaticBody {
         spend_mana_as_any_color: bool,
         #[serde(default)]
         enters_tapped: bool,
+        /// "If you cast a spell this way, that creature enters with a finality counter on it."
         #[serde(default)]
-        grant_haste_until_eot: bool,
+        enters_with: Vec<crate::replace::EntersWith>,
         #[serde(default)]
         put_into_graveyard_from_non_battlefield_this_turn: bool,
         #[serde(default)]
@@ -795,8 +763,6 @@ pub enum StaticBody {
         #[serde(default)]
         max_mv_by_controlled_count: Option<Box<ObjectFilter>>,
         #[serde(default)]
-        enters_with_counters: Vec<(CounterId, u16)>,
-        #[serde(default)]
         additional_only: bool,
         #[serde(default)]
         additional_per_metric: Option<Box<Amount>>,
@@ -818,27 +784,15 @@ pub enum StaticBody {
         /// `None` means any number of copies (e.g. Relentless Rats).
         limit: Option<u16>,
     },
+    /// To `damage.to` or a player, always with the sources `damage.by`.
     StaticDamagePrevention {
+        damage: DamageFilter,
         #[serde(default)]
-        combat_only: bool,
-        #[serde(default)]
-        noncombat_only: bool,
-        amount: StaticDamageAmount,
-        target: StaticDamageTarget,
-        #[serde(default)]
-        also_prevent_dealt_by: bool,
-        #[serde(default)]
-        dealt_by_only: Option<Affected>,
-        #[serde(default)]
-        dealt_by_target_filter: Option<Box<ObjectFilter>>,
-        #[serde(default)]
-        source_filter: Option<StaticDamageSourceFilter>,
+        much: MuchPrevented,
         #[serde(default)]
         phantom_counter_removal: Option<PhantomCounterRemoval>,
         #[serde(default)]
-        on_prevented: Option<StaticOnPrevented>,
-        #[serde(default)]
-        prevent_opponent_only: bool,
+        then: Option<Box<AfterPrevented>>,
     },
     EntersPrepared,
     CompanionCondition {

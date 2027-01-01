@@ -38,6 +38,8 @@ pub const MAX_INLINE_MANA_DEPTH: u8 = 8;
 pub enum TriggerMode {
     Stack,
     Inline,
+    /// It isn't an ability, and is done before anybody can do something.
+    AtOnce,
 }
 
 /// Identifies the origin of a triggered ability (`Innate`, Layer 6 grant, keyword, delayed, reflexive, saga).
@@ -253,6 +255,9 @@ pub struct PendingTrigger {
     /// "One or more": what else happens at the same time is counted in here.
     #[serde(default)]
     pub batch: Option<BatchTriggerKey>,
+    /// What was targeted before, by each of the targets, for what's done `AtOnce`.
+    #[serde(default)]
+    pub aimed: Vec<Vec<TargetRef>>,
     /// What the ability that set it up had moved, and done.
     pub became: Vec<(ObjectId, ObjectId)>,
     pub did: Vec<crate::did::Did>,
@@ -262,6 +267,8 @@ pub struct PendingTrigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DelayedExpiry {
     OneShot,
+    /// See `DelayedTriggerPayload::at_once`.
+    AtOnce,
     OnceThisTurn,
     ThisTurn,
     UntilYourNextTurn {
@@ -1715,6 +1722,7 @@ fn extract_matching_subevents(
                 );
                 for att in attackers {
                     let def_pid = match att.target {
+                        AttackTarget::Gone { .. } => None,
                         AttackTarget::Player { id } => Some(id),
                         AttackTarget::Planeswalker { id } => state.object(id).map(|o| o.controller),
                         AttackTarget::Battle { id } => state
@@ -2848,6 +2856,10 @@ fn damage_together(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<Target
 
 /// Damage is about to be dealt, all of it at once. What earlier damage triggered stands by itself.
 pub(crate) fn damage_begins(state: &mut GameState) {
+    if state.rare_turn_state().is_some() {
+        state.rare_turn_state_mut().shielded_by_a_counter.clear();
+        state.prune_rare_turn_state_if_empty();
+    }
     let of_damage = |k: &BatchTriggerKey| k.damage.is_some();
     state.batch_triggered_keys_mut().retain(|k| !of_damage(k));
     for p in state.pending_triggers_mut() {
@@ -3587,6 +3599,7 @@ fn matches_event_detail(
                         matches!(atk_tgt, AttackTarget::Player { id } if id == cand.source_ctrl)
                     }
                     magic_ir::AttackedTargetFilter::YouOrPlaneswalkerYouControl => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Player { id } => id == cand.source_ctrl,
                         AttackTarget::Planeswalker { id } => {
                             state.evaluate_board().get(id).is_some_and(|e| {
@@ -3601,6 +3614,7 @@ fn matches_event_detail(
                     }
                     magic_ir::AttackedTargetFilter::OpponentOrPlaneswalkerOpponentControls => {
                         match atk_tgt {
+                            AttackTarget::Gone { .. } => false,
                             AttackTarget::Player { id } => id != cand.source_ctrl,
                             AttackTarget::Planeswalker { id } => {
                                 state.evaluate_board().get(id).is_some_and(|e| {
@@ -3616,6 +3630,7 @@ fn matches_event_detail(
                             if state.rare(cand.source_id).and_then(|r| r.chosen_player) == Some(id))
                     }
                     magic_ir::AttackedTargetFilter::PlayerWithMostLife => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Player { id } => {
                             let max_life = state
                                 .players()
@@ -3635,6 +3650,7 @@ fn matches_event_detail(
                         matches!(atk_tgt, AttackTarget::Player { .. })
                     }
                     magic_ir::AttackedTargetFilter::Planeswalker => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Planeswalker { id } => state
                             .evaluate_board()
                             .get(id)
@@ -3642,6 +3658,7 @@ fn matches_event_detail(
                         AttackTarget::Player { .. } | AttackTarget::Battle { .. } => false,
                     },
                     magic_ir::AttackedTargetFilter::Battle => match atk_tgt {
+                        AttackTarget::Gone { .. } => false,
                         AttackTarget::Battle { id } => state
                             .evaluate_board()
                             .get(id)
@@ -4531,7 +4548,10 @@ fn record_pending_trigger(
     let once = matches!(
         cand.delayed_expiry,
         Some(
-            DelayedExpiry::OneShot | DelayedExpiry::OnceThisTurn | DelayedExpiry::NextUpkeep { .. }
+            DelayedExpiry::OneShot
+                | DelayedExpiry::AtOnce
+                | DelayedExpiry::OnceThisTurn
+                | DelayedExpiry::NextUpkeep { .. }
         )
     );
     if once
@@ -4545,6 +4565,8 @@ fn record_pending_trigger(
         && state.inline_mana_depth() < MAX_INLINE_MANA_DEPTH
     {
         TriggerMode::Inline
+    } else if cand.delayed_expiry == Some(DelayedExpiry::AtOnce) {
+        TriggerMode::AtOnce
     } else {
         TriggerMode::Stack
     };
@@ -4589,6 +4611,7 @@ fn record_pending_trigger(
             x_value: x_for(cand, sub),
             bindings: cand.bindings.clone(),
             batch,
+            aimed: Vec::new(),
             became: first.became.clone(),
             did: first.did.clone(),
         });
@@ -5159,6 +5182,7 @@ pub fn check_state_triggers(state: &mut GameState) -> usize {
             x_value: 0,
             bindings: Vec::new(),
             batch: None,
+            aimed: Vec::new(),
         });
     }
     added
@@ -5326,6 +5350,18 @@ fn triggers_need_player_ordering(triggers: &[PendingTrigger]) -> bool {
     !all_identical_simple
 }
 
+/// Does one of the things that nobody can answer, if there is one.
+pub(crate) fn next_at_once(state: &mut GameState) -> Result<bool, EngineError> {
+    let all = state.pending_triggers();
+    let Some(at) = all.iter().position(|t| t.mode == TriggerMode::AtOnce) else {
+        return Ok(false);
+    };
+    let it = state.pending_triggers_mut().remove(at);
+    push_pending_trigger_to_stack(state, &it);
+    crate::stack::resolve_top_of_stack(state)?;
+    Ok(true)
+}
+
 /// Flushes all pending `Stack` triggers and `PendingReflexiveTrigger`s onto the stack in APNAP
 /// order (`CR 603.3b`, `CR 603.3d`, `CR 603.12`), executing `Inline` mana triggers first.
 ///
@@ -5360,6 +5396,12 @@ pub fn flush_triggers(state: &mut GameState) {
 
         // 1. Run inline triggered mana abilities before stack triggers (`CR 605.4a`).
         flush_inline_triggers(state);
+
+        match next_at_once(state) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(_) => return,
+        }
 
         // 2. Drain `Stack` triggers and push in APNAP order (`CR 603.3b`).
         let all = std::mem::take(state.pending_triggers_mut());
@@ -5515,9 +5557,12 @@ fn push_pending_trigger_to_stack(state: &mut GameState, t: &PendingTrigger) -> S
         choices: StackChoices {
             became: t.became.clone(),
             did: t.did.clone(),
+            targets_by_spec: t.aimed.clone(),
+            // Nothing is checked again that isn't an ability.
+            resolution_started: t.mode == TriggerMode::AtOnce,
             ..StackChoices::default()
         },
-        targets: Vec::new(),
+        targets: t.aimed.iter().flatten().copied().collect(),
         x_value: t.x_value,
         paid_mana_colors: ColorMask::empty(),
     });
@@ -5699,7 +5744,7 @@ pub fn clear_turn_trigger_flags_only(state: &mut GameState) {
     state.batch_triggered_keys_mut().clear();
 
     state.delayed_triggers_mut().retain(|dt| match dt.expiry {
-        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn => false,
+        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn | DelayedExpiry::AtOnce => false,
         DelayedExpiry::UntilYourNextTurn {
             creator,
             created_turn,
@@ -6237,6 +6282,7 @@ mod tests {
                     max_total_mana_value: None,
                     also_spells: false,
                     per_opponent: false,
+                    per_player: false,
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
@@ -9543,6 +9589,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -9970,6 +10017,7 @@ mod tests {
 
         let make_pt = |order: u64, step: EffectStep| PendingTrigger {
             event_item: None,
+            aimed: Vec::new(),
             became: Vec::new(),
             did: Vec::new(),
             order,
@@ -10133,6 +10181,7 @@ mod tests {
         let make_pt = |order: u64, step: EffectStep, lki: Arc<LkiSnapshot>, is_look_back: bool| {
             PendingTrigger {
                 event_item: None,
+                aimed: Vec::new(),
                 became: Vec::new(),
                 did: Vec::new(),
                 order,

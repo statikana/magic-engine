@@ -53,7 +53,6 @@ fn synth_multiplayer_until_next_turn_vs_until_end_of_next_turn() {
             spend_mana_as_any_color_top_of_library: false,
             steal_opponent_entering_creatures_until_eot: false,
             opponents_spells_cost_more_until_next_turn: None,
-            attack_tax_until_your_next_turn: None,
             double_tokens_this_turn: false,
             flash_cast_condition: None,
             extra_loyalty_activations_this_turn: None,

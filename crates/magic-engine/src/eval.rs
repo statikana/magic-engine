@@ -874,7 +874,7 @@ fn defending_player_for(
     };
     let controller = |id| effective_controller_for_object(state, id, ctx);
     match entry.target {
-        AttackTarget::Player { id } => Some(id),
+        AttackTarget::Player { id } | AttackTarget::Gone { was: id } => Some(id),
         AttackTarget::Planeswalker { id } => controller(id),
         AttackTarget::Battle { id } => Some(crate::combat::protector(state, id, controller(id)?)),
     }
@@ -2595,7 +2595,17 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .get(usize::from(pid.0))
                 .map_or(0, |p| p.life)
         }
-        Amount::CommanderCastCount => {
+        Amount::CommanderCastCount { of: Some(of) } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let it = resolve_ref(state, of, &child_ctx);
+            let owner = it.and_then(|id| state.player(state.object(id)?.owner));
+            let times = it.zip(owner).map(|(id, p)| {
+                let all = p.commander_cast_counts.iter();
+                all.filter(|(of, _)| *of == id.index).map(|&(_, n)| i32::from(n)).sum()
+            });
+            times.unwrap_or(0)
+        }
+        Amount::CommanderCastCount { of: None } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             state
                 .players()
@@ -2861,18 +2871,26 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             .iter()
             .filter_map(|l| l.pt.map(|pt| pt.power))
             .sum(),
-        Amount::ColorsOfManaSpentToCast => {
-            let mask = paid_mana_colors_for_ctx(state, &child_ctx);
+        Amount::ColorsOfManaSpentToCast { of } => {
+            let mask = match of {
+                Some(of) => resolve_ref(state, of, &child_ctx)
+                    .map_or(ColorMask::empty(), |it| {
+                        colors_paid_for(state, it, &child_ctx)
+                    }),
+                None => paid_mana_colors_for_ctx(state, &child_ctx),
+            };
             mask.color_count() as i32
         }
-        Amount::ManaSpentToCast { of } => {
+        Amount::ManaSpentToCast { of, from } => {
             let spell = match of {
                 Some(of) => resolve_ref(state, of, &child_ctx),
                 None => child_ctx.source,
             };
-            spell
-                .and_then(|id| state.rare(id).map(|r| r.mana_spent_count as i32))
-                .unwrap_or(0)
+            let spent = spell.map(|id| mana_spent_on(state, id, &child_ctx));
+            spent.map_or(0, |s| match from {
+                Some(from) => s.from[*from as usize],
+                None => s.count,
+            }) as i32
         }
         Amount::DistinctCardTypesInZone { zone, whose } => {
             count_distinct_card_types_in_zone(state, *zone, *whose, &child_ctx)
@@ -4258,8 +4276,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             if let Some(min) = min_total {
                 let spent = child_ctx
                     .source
-                    .and_then(|id| state.rare(id).map(|r| r.mana_spent_count))
-                    .unwrap_or(0);
+                    .map_or(0, |id| mana_spent_on(state, id, &child_ctx).count);
                 if spent < u32::from(*min) {
                     return false;
                 }
@@ -4269,8 +4286,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::SameColorManaSpentAtLeast { min, color } => {
             let spent = child_ctx
                 .source
-                .and_then(|id| state.rare(id))
-                .map_or([0; 6], |r| r.mana_spent_counts);
+                .map_or([0; 6], |id| mana_spent_on(state, id, &child_ctx).of_each);
             let most = match color {
                 Some(c) => spent[*c as usize],
                 // Colorless isn't a color.
@@ -4532,6 +4548,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                 .attackers
                 .iter()
                 .filter(|a| match a.target {
+                    crate::action::AttackTarget::Gone { .. } => false,
                     crate::action::AttackTarget::Player { id } => id == child_ctx.controller,
                     crate::action::AttackTarget::Planeswalker { id }
                     | crate::action::AttackTarget::Battle { id } => {
@@ -5082,15 +5099,14 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             .event_object
             .is_some_and(|id| state.rare(id).is_some_and(|r| r.kicked_count > 0)),
         Condition::EventSpellNoColoredManaSpent => child_ctx.event_object.is_some_and(|id| {
-            state
-                .rare(id)
-                .is_none_or(|r| (r.paid_mana_colors & ColorMask::ALL_COLORS).is_empty())
+            let colors = mana_spent_on(state, id, &child_ctx).colors;
+            (colors & ColorMask::ALL_COLORS).is_empty()
         }),
         Condition::EventSpellManaSpentLessThanMv => {
             let Some(ev_id) = child_ctx.event_object else {
                 return false;
             };
-            let spent = state.rare(ev_id).map_or(0, |r| r.mana_spent_count);
+            let spent = mana_spent_on(state, ev_id, &child_ctx).count;
             let mv = object_mana_value(state, ev_id, &child_ctx);
             spent < mv
         }
@@ -5198,7 +5214,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                     .and_then(|a| match a.target {
                         crate::action::AttackTarget::Player { id } => Some(id),
                         crate::action::AttackTarget::Planeswalker { .. }
-                        | crate::action::AttackTarget::Battle { .. } => None,
+                        | crate::action::AttackTarget::Battle { .. }
+                        | crate::action::AttackTarget::Gone { .. } => None,
                     })
             });
             def_pid.is_some_and(|pid| is_player_tied_for_most_life(state, pid))
@@ -5252,7 +5269,8 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                         .and_then(|a| match a.target {
                             crate::action::AttackTarget::Player { id } => Some(id),
                             crate::action::AttackTarget::Planeswalker { .. }
-                            | crate::action::AttackTarget::Battle { .. } => None,
+                            | crate::action::AttackTarget::Battle { .. }
+                        | crate::action::AttackTarget::Gone { .. } => None,
                         })
                 });
             def_pid.is_some_and(|pid| is_player_tied_for_most_life(state, pid))
@@ -5265,6 +5283,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
             let mut attacked_opponents: SmallVec<[PlayerId; 4]> = SmallVec::new();
             for a in &state.combat().attackers {
                 let def_pid = match a.target {
+                    crate::action::AttackTarget::Gone { .. } => None,
                     crate::action::AttackTarget::Player { id } => Some(id),
                     crate::action::AttackTarget::Planeswalker { id }
                     | crate::action::AttackTarget::Battle { id } => {
@@ -5297,7 +5316,7 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
                         effective_controller_for_object(state, id, &child_ctx)
                             == Some(child_ctx.controller)
                     }
-                    crate::action::AttackTarget::Battle { .. } => false,
+                    crate::action::AttackTarget::Battle { .. } | crate::action::AttackTarget::Gone { .. } => false,
                 })
                 .count();
             count >= usize::from(*min)
@@ -5850,7 +5869,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::HasEnduringStory
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
-        | Condition::TreasureManaSpentToCast
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
@@ -5939,17 +5957,24 @@ fn paid_mana_colors_for_ctx(state: &GameState, ctx: &EvalContext<'_>) -> ColorMa
     {
         return s.paid_mana_colors;
     }
-    if let Some(src) = ctx.source {
-        if let Some(se) = stack_entry_for_object(state, src)
-            && !se.paid_mana_colors.is_empty()
-        {
-            return se.paid_mana_colors;
-        }
-        if let Some(r) = state.rare(src) {
-            return r.paid_mana_colors;
-        }
-    }
-    ColorMask::empty()
+    ctx.source
+        .map_or(ColorMask::empty(), |it| colors_paid_for(state, it, ctx))
+}
+
+fn mana_spent_on(
+    state: &GameState,
+    id: ObjectId,
+    ctx: &EvalContext<'_>,
+) -> crate::mana_from::ManaSpent {
+    let known = [ctx.source_lki(), ctx.event_lki];
+    let last = known.into_iter().flatten().find(|l| l.object_id == id);
+    crate::mana_from::spent_on(state, id, last)
+}
+
+fn colors_paid_for(state: &GameState, it: ObjectId, ctx: &EvalContext<'_>) -> ColorMask {
+    let entry = stack_entry_for_object(state, it);
+    let entry = entry.map(|e| e.paid_mana_colors).filter(|c| !c.is_empty());
+    entry.unwrap_or_else(|| mana_spent_on(state, it, ctx).colors)
 }
 
 fn eval_stat_ref(
@@ -6937,7 +6962,11 @@ mod tests {
             ..base_ctx
         };
         assert_eq!(
-            evaluate_amount(&state, &Amount::ColorsOfManaSpentToCast, &cast_ctx),
+            evaluate_amount(
+                &state,
+                &Amount::ColorsOfManaSpentToCast { of: None },
+                &cast_ctx
+            ),
             3
         );
     }
@@ -7661,6 +7690,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::from_slice(&[eq]),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

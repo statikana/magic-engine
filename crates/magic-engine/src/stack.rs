@@ -233,6 +233,14 @@ pub fn finish_or_resume_stack_resolution(state: &mut GameState) -> Result<(), En
 }
 
 /// CR 701.5: Counters a spell or ability on the stack.
+pub(crate) fn cant_be_countered(state: &mut GameState, spells: &[ObjectId]) {
+    for entry in state.stack_entries_mut() {
+        if matches!(entry.kind, StackEntryKind::Spell { object } if spells.contains(&object)) {
+            entry.choices.cant_be_countered = true;
+        }
+    }
+}
+
 pub(crate) fn counter_stack_item(
     state: &mut GameState,
     target: StackItemId,
@@ -375,6 +383,7 @@ fn copy_spell(state: &mut GameState, id: StackItemId, of: LeftStack, controller:
         r.paid_mana_colors = magic_ir::ColorMask::empty();
         r.mana_spent_count = 0;
         r.mana_spent_counts = [0; 6];
+        r.mana_spent_from = [0; 6];
         r.granted_keywords.clear();
     }
     let ts = state.allocate_timestamp();
@@ -1064,6 +1073,7 @@ fn delayed_by_spell(state: &GameState, card: magic_ir::CardDefId, face: u8) -> V
                     effect: t.effect.clone(),
                     targets: t.targets.clone(),
                     next_turn: false,
+                    at_once: false,
                 }),
                 inline_delayed: None,
                 return_target_and_sacrificed_at_upkeep: false,
@@ -1644,6 +1654,7 @@ mod tests {
                             max_total_mana_value: None,
                             also_spells: false,
                             per_opponent: false,
+                            per_player: false,
                             different_controllers: false,
                             chosen_by_event_player: false,
                             shares_card_type_with_target: None,
@@ -1831,6 +1842,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -2799,6 +2811,7 @@ mod tests {
                             or_planeswalker_controlled_by: None,
                             damage_attacked_target_by_self: false,
                             soulfire_exile_damage_per_target: false,
+                            cant_be_prevented: false,
                             each_creature_deals: None,
                         },
                         subject: magic_ir::Selector::Target { index: 0 },

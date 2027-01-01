@@ -244,6 +244,6 @@ pub fn division(state: &GameState) -> Option<Division> {
         past: attack
             .next()
             .map(|a| a.target)
-            .filter(|_| dealer.tramples(state)),
+            .filter(|t| !matches!(t, AttackTarget::Gone { .. }) && dealer.tramples(state)),
     })
 }

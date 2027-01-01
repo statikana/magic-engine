@@ -206,7 +206,11 @@ pub enum ObjectPredicate {
     AttachedToRef {
         host: AttachedHostRef,
     },
-    HasAnotherAuraAttached,
+    /// "Enchanted by an Aura you control", "with another Aura attached to it": something like this is
+    /// attached to it.
+    HasAttached {
+        filter: Box<ObjectFilter>,
+    },
     /// The player themselves, not a planeswalker or battle of theirs (CR 508.1b).
     AttackingYou,
     AttackingAnOpponent,
@@ -455,6 +459,9 @@ pub struct TargetSpec {
     pub also_spells: bool,
     #[serde(default)]
     pub per_opponent: bool,
+    /// The same with you among them: one of each player's, or none for who has nothing to target.
+    #[serde(default)]
+    pub per_player: bool,
     #[serde(default)]
     pub different_controllers: bool,
     #[serde(default)]

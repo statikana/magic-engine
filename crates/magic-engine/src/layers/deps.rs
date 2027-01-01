@@ -699,9 +699,11 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             BoardFieldsMask::ABILITIES_GRANT | BoardFieldsMask::ABILITIES_STATE
         }
 
-        ObjectPredicate::HasAnotherAuraAttached
-        | ObjectPredicate::OfChosenType
-        | ObjectPredicate::NotOfChosenType => BoardFieldsMask::TYPES_SUBTYPES,
+        ObjectPredicate::HasAttached { filter } => reads_for_filter(filter),
+
+        ObjectPredicate::OfChosenType | ObjectPredicate::NotOfChosenType => {
+            BoardFieldsMask::TYPES_SUBTYPES
+        }
 
         ObjectPredicate::SharesWith { what, .. } => match what {
             magic_ir::Shared::Color => BoardFieldsMask::COLORS,
@@ -1022,7 +1024,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::AnyNumber
         | Amount::ResultCount { .. }
         | Amount::EventAmount
-        | Amount::CommanderCastCount
+        | Amount::CommanderCastCount { .. }
         | Amount::KickedCount { .. }
         | Amount::StormCount
         | Amount::GravestormCount
@@ -1031,7 +1033,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::CountersAmongPlayersAndPermanents { .. }
         | Amount::CountersOn { .. }
         | Amount::TappedCostPower
-        | Amount::ColorsOfManaSpentToCast
+        | Amount::ColorsOfManaSpentToCast { .. }
         | Amount::ManaSpentToCast { .. }
         | Amount::Rolled { .. }
         | Amount::Votes { .. }
@@ -1252,7 +1254,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::DescendedThisTurn
         | Condition::ManaColorSpentToCast { .. }
         | Condition::SameColorManaSpentAtLeast { .. }
-        | Condition::TreasureManaSpentToCast
         | Condition::MoreCardsInHandThanEachOpponent
         | Condition::YouHaveMostLife
         | Condition::YourLifeLessThanStarting

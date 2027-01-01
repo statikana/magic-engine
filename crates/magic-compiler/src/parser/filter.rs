@@ -612,6 +612,23 @@ pub fn subtypes_among(
     Some(out)
 }
 
+pub(super) fn an_aura(
+    ctx: &mut ParseCtx<'_>,
+    flags: FilterFlags,
+    controller: Option<RelativeControl>,
+) -> ObjectPredicate {
+    let filter = ObjectFilter {
+        zones: ZoneMask::BATTLEFIELD,
+        subtypes_any: smallvec::smallvec![ctx.interner.intern_subtype("Aura")],
+        flags,
+        controller,
+        ..Default::default()
+    };
+    ObjectPredicate::HasAttached {
+        filter: Box::new(filter),
+    }
+}
+
 /// "That isn't legendary", "that's red or green", "that aren't all colors".
 fn described(c: &mut TokenCursor<'_>) -> Option<ObjectPredicate> {
     let is = ["that's", "that is", "that are"];
@@ -955,6 +972,7 @@ fn try_parse_top_level_disjunction(
             || tok.is_punct(Punct::Semicolon)
             || tok.eq_ci("you")
             || tok.eq_ci("an") && tokens.get(i + 1).is_some_and(|n| n.eq_ci("opponent"))
+            || tok.eq_ci("other") && tokens.get(i + 1).is_some_and(|n| n.eq_ci("than"))
             || tok.eq_ci("in")
             || tok.eq_ci("on")
             || tok.eq_ci("from")
@@ -3116,7 +3134,10 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::DEALT_DAMAGE_THIS_TURN;
             continue;
         }
-        if cur.eat_words(&["that", "wasn't", "cast"]) {
+        // Not "that wasn't cast from your hand": that can have been cast from somewhere else.
+        let mut after = cur;
+        let from = after.eat_words(&["that", "wasn't", "cast", "from"]);
+        if !from && cur.eat_words(&["that", "wasn't", "cast"]) {
             filter.flags |= FilterFlags::WAS_NOT_CAST;
             continue;
         }
@@ -3153,7 +3174,21 @@ fn parse_trailing_qualifiers(
         if cur.eat_words(&["with", "another", "aura", "attached", "to", "it"])
             || cur.eat_words(&["with", "another", "aura", "attached"])
         {
-            filter.extra.push(ObjectPredicate::HasAnotherAuraAttached);
+            let another = an_aura(ctx, FilterFlags::OTHER, None);
+            filter.extra.push(another);
+            continue;
+        }
+        if let Some(()) = cur.try_parse(|c| {
+            let is = [&["that's"][..], &["that", "is"], &["that", "are"], &[]];
+            let _ = is.iter().any(|w| c.eat_words(w));
+            let yours = [
+                &["enchanted", "by", "an", "aura", "you", "control"][..],
+                &["enchanted", "by", "auras", "you", "control"],
+            ];
+            yours.iter().any(|w| c.eat_words(w)).then_some(())
+        }) {
+            let yours = an_aura(ctx, FilterFlags::empty(), Some(RelativeControl::You));
+            filter.extra.push(yours);
             continue;
         }
         if cur
@@ -3253,7 +3288,8 @@ fn parse_trailing_qualifiers(
         // "that's <subtype>" / "except for <subtypes>"
         if let Some(()) = cur.try_parse(|c| {
             let cp = ctx.interner.checkpoint();
-            if !c.eat_words(&["except", "for"]) && !c.eat_ci("except") {
+            let but = [&["except", "for"][..], &["except"], &["other", "than"]];
+            if !but.iter().any(|w| c.eat_words(w)) {
                 return None;
             }
             let Some(first_id) = eat_subtype(c, ctx.interner) else {
@@ -3448,6 +3484,7 @@ fn parse_counter_predicate(
     if !is_with && !is_without {
         return None;
     }
+    let is_with = is_with && !cur.eat_ci("no");
     let _ = cur.eat_ci("a") || cur.eat_ci("an") || cur.eat_words(&["one", "or", "more"]);
     let mut parts: Vec<&str> = Vec::new();
     let mut saw_counter_word = false;
@@ -3838,6 +3875,7 @@ pub fn parse_target_spec(
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
+                per_player: false,
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
@@ -3872,6 +3910,7 @@ pub fn parse_target_spec(
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
+                per_player: false,
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
@@ -3981,6 +4020,7 @@ pub fn parse_target_spec(
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
+                per_player: false,
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
@@ -4337,6 +4377,7 @@ pub fn parse_target_spec(
             max_total_mana_value,
             also_spells,
             per_opponent,
+            per_player: false,
             different_controllers,
             chosen_by_event_player,
             shares_card_type_with_target: None,

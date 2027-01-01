@@ -900,7 +900,6 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::LacksKeywords { .. }
         | ObjectPredicate::CreatedWithSelf
         | ObjectPredicate::AttachedToRef { .. }
-        | ObjectPredicate::HasAnotherAuraAttached
         | ObjectPredicate::SameNameAsNontokenPermanent
         | ObjectPredicate::SharesTypeWithCommander
         | ObjectPredicate::Targets { .. }
@@ -972,6 +971,10 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => dirty_mask_for_amount(&cmp.value),
 
+        ObjectPredicate::HasAttached { filter } => {
+            DirtyMask::TOPOLOGY | dirty_mask_for_filter(filter)
+        }
+
         ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn => {
             DirtyMask::GRAVEYARDS | DirtyMask::TURN_HISTORY
@@ -995,7 +998,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::ResultCount { .. }
         | Amount::EventAmount
         | Amount::TappedCostPower
-        | Amount::ColorsOfManaSpentToCast
+        | Amount::ColorsOfManaSpentToCast { .. }
         | Amount::ManaSpentToCast { .. }
         | Amount::Rolled { .. }
         | Amount::Votes { .. }
@@ -1107,7 +1110,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         | Amount::OpponentsLifeLostThisTurn
         | Amount::PlayersLostLifeThisTurnCount => DirtyMask::LIFE | DirtyMask::TURN_HISTORY,
 
-        Amount::CommanderCastCount
+        Amount::CommanderCastCount { .. }
         | Amount::EnergyCount { .. }
         | Amount::PlayerCounters { .. }
         | Amount::PlayerCounterDifference { .. }
@@ -1241,8 +1244,9 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
         | Condition::SpellCastFromZone { .. }
         | Condition::EnteredWithXAtLeast { .. }
         | Condition::ManaColorSpentToCast { .. }
-        | Condition::SameColorManaSpentAtLeast { .. }
-        | Condition::TreasureManaSpentToCast => DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY,
+        | Condition::SameColorManaSpentAtLeast { .. } => {
+            DirtyMask::DESIGNATIONS | DirtyMask::TOPOLOGY
+        }
 
         Condition::IsDay
         | Condition::IsNight

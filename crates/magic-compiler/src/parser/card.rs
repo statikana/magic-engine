@@ -1275,15 +1275,11 @@ pub(crate) fn does_more_than_mana(steps: &[EffectStep]) -> bool {
 fn counts_which_mana(face: &FaceDef) -> bool {
     fn walk(v: &serde_json::Value) -> bool {
         match v {
-            serde_json::Value::String(s) => {
-                matches!(
-                    s.as_str(),
-                    "colorsOfManaSpentToCast" | "treasureManaSpentToCast"
-                )
-            }
             serde_json::Value::Array(all) => all.iter().any(walk),
             serde_json::Value::Object(m) => m.iter().any(|(k, inner)| match k.as_str() {
                 "sameColorManaSpentAtLeast" => true,
+                "colorsOfManaSpentToCast" => inner["of"].is_null(),
+                "manaSpentToCast" => !inner["from"].is_null() && inner["of"].is_null(),
                 "manaColorSpentToCast" => !inner["color"].is_null(),
                 _ => walk(inner),
             }),

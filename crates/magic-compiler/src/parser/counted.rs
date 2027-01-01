@@ -2,9 +2,9 @@
 //! permanents you control". One place for both, for costs and for effects.
 
 use magic_ir::{
-    Amount, CardTypeMask, CompareOp, Condition, CounterTarget, ObjectFilter, ObjectPredicate,
-    PlayerCounterKind, PlayerCounterScope, PlayerRef, RelativeControl, SpellsCastWho, Zone,
-    ZoneMask,
+    Amount, CardTypeMask, CompareOp, Condition, CountedThisWayKind, CounterTarget, ManaSourceKind,
+    ObjectFilter, ObjectPredicate, PlayerCounterKind, PlayerCounterScope, PlayerRef,
+    RelativeControl, SpellsCastWho, Zone, ZoneMask,
 };
 
 use super::ParseCtx;
@@ -100,7 +100,7 @@ fn said_as_it_is(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         tag: None,
         multiplier: None,
     };
-    let all: [(&str, Amount); 25] = [
+    let all: [(&str, Amount); 24] = [
         (
             "creature(s) in your party",
             Amount::PartyCount { player: you() },
@@ -122,10 +122,6 @@ fn said_as_it_is(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         (
             "nontoken creature(s) that died under your control this turn",
             nontokens(YOU),
-        ),
-        (
-            "color(s) of mana spent to cast ~|it",
-            Amount::ColorsOfManaSpentToCast,
         ),
         ("opponent(s) you have", Amount::OpponentCount),
         (
@@ -166,7 +162,7 @@ fn said_as_it_is(tokens: &[Token<'_>]) -> Option<(Amount, usize)> {
         ),
         (
             "time(s) you've cast your|a commander from the command zone this game",
-            Amount::CommanderCastCount,
+            Amount::CommanderCastCount { of: None },
         ),
         ("time(s) ~|it was kicked", kicked),
         ("spell(s) cast this turn", spells(None)),
@@ -317,6 +313,125 @@ fn compared(
         says(rest, verb)?;
         Some((what, op, many.clone(), n + 1 + says(after, said)?))
     })
+}
+
+/// "A Treasure", "an artifact source", "Caves".
+fn source_kind(words: &str) -> Option<ManaSourceKind> {
+    Some(match words {
+        "a treasure" | "treasures" => ManaSourceKind::Treasure,
+        "an artifact" | "an artifact source" | "artifacts" => ManaSourceKind::Artifact,
+        "a creature" | "creatures" => ManaSourceKind::Creature,
+        "a cave" | "caves" => ManaSourceKind::Cave,
+        "a desert" | "deserts" => ManaSourceKind::Desert,
+        "a snow source" | "snow sources" => ManaSourceKind::Snow,
+        _ => return None,
+    })
+}
+
+/// "Times it's been cast from the command zone this game".
+fn times_cast(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    let n = says(
+        tokens,
+        "times it's been cast from the command zone this game",
+    )?;
+    let of = Some(scope.meant(Word::It, Need::Nothing)?);
+    Some((Amount::CommanderCastCount { of }, n))
+}
+
+/// "Mana from a Treasure (that was) spent to cast it", "{S} spent to cast this spell".
+fn mana_spent_from(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    let (from, n) = match says(tokens, "{S}") {
+        Some(n) => (ManaSourceKind::Snow, n),
+        None => {
+            let n = says(tokens, "mana from")?;
+            (1..=3).rev().find_map(|len| {
+                let words = tokens.get(n..n + len)?.iter();
+                let words: Vec<_> = words.map(|t| t.raw.to_lowercase()).collect();
+                Some((source_kind(&words.join(" "))?, n + len))
+            })?
+        }
+    };
+    let n = n + says(&tokens[n..], "that was").unwrap_or(0);
+    spent_to_cast(tokens, n, Some(from), scope)
+}
+
+fn spent_to_cast(
+    tokens: &[Token<'_>],
+    at: usize,
+    from: Option<ManaSourceKind>,
+    scope: &dyn ParserScope,
+) -> Option<(Amount, usize)> {
+    let n = at + says(&tokens[at..], "spent to cast ~|it|them")?;
+    let it = !matches!(tokens[n - 1].kind, TokenKind::SelfRef);
+    let it = it.then(|| scope.meant(Word::It, Need::Nothing)).flatten();
+    let of = it.filter(|of| *of != magic_ir::Ref::SelfObj);
+    Some((Amount::ManaSpentToCast { of, from }, n))
+}
+
+/// "The amount of mana spent to cast it", "the amount of {S} spent to cast this spell".
+pub(super) fn amount_spent(
+    tokens: &[Token<'_>],
+    scope: &dyn ParserScope,
+) -> Option<(Amount, usize)> {
+    let the = says(tokens, "the amount of")?;
+    let rest = &tokens[the..];
+    let (amount, n) = match says(rest, "mana") {
+        Some(n) => spent_to_cast(rest, n, None, scope),
+        None => None,
+    }
+    .or_else(|| mana_spent_from(rest, scope))?;
+    Some((amount, the + n))
+}
+
+/// "If mana from a Treasure was spent to cast it", "if {S} was spent to cast this spell", "if three or
+/// more mana from creatures was spent to cast it". In small letters, without the "if".
+pub(super) fn spent_from(low: &str, said_it: Option<magic_ir::Ref>) -> Option<Condition> {
+    let (what, it) = low.split_once(" spent to cast ")?;
+    let of = match it {
+        "it" => Some(said_it?),
+        "~" | "this spell" => None,
+        _ => return None,
+    };
+    let (what, not) = match what.strip_suffix(" was") {
+        Some(what) => (what, false),
+        None => {
+            let not = [" wasn't", " was not"];
+            (not.iter().find_map(|n| what.strip_suffix(n))?, true)
+        }
+    };
+    let (at_least, what) = match what.split_once(" or more ") {
+        Some((n, what)) => (parse_small_number(n)?, what),
+        None => (1, what),
+    };
+    let from = match what {
+        "{s}" => ManaSourceKind::Snow,
+        _ => source_kind(what.strip_prefix("mana from ")?)?,
+    };
+    let spent = Amount::ManaSpentToCast {
+        of,
+        from: Some(from),
+    };
+    let compare = Condition::Compare {
+        left: Box::new(spent),
+        op: CompareOp::Ge,
+        right: Box::new(Amount::Const { n: at_least }),
+    };
+    Some(match not {
+        true => Condition::Not {
+            of: Box::new(compare),
+        },
+        false => compare,
+    })
+}
+
+/// "Color(s) of mana spent to cast it".
+fn colors_spent(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    let n = says(tokens, "color(s) of mana spent to cast ~|it")?;
+    let it = tokens[n - 1]
+        .eq_ci("it")
+        .then(|| scope.meant(Word::It, Need::Nothing));
+    let of = it.flatten().filter(|of| *of != magic_ir::Ref::SelfObj);
+    Some((Amount::ColorsOfManaSpentToCast { of }, n))
 }
 
 /// "Of its colors", "of that spell's colors", "colors that spell is".
@@ -477,6 +592,16 @@ fn different_among(
     Some((Amount::DistinctNamesCount { of }, n + used))
 }
 
+/// "The damage prevented this way".
+pub(super) fn prevented() -> Amount {
+    Amount::CountedThisWay {
+        kind: CountedThisWayKind::DamagePrevented,
+        whose: None,
+        of: None,
+        sharing: None,
+    }
+}
+
 /// "The life they lost this turn".
 pub(super) fn life_lost(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
     let the = says(tokens, "the life").or_else(|| says(tokens, "the amount of life"))?;
@@ -522,8 +647,14 @@ pub(super) fn counted(
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
-    said_as_it_is(tokens)
+    let just_prevented = says(tokens, "1 damage prevented this way");
+    just_prevented
+        .map(|n| (prevented(), n))
+        .or_else(|| said_as_it_is(tokens))
         .or_else(|| theirs(tokens, scope))
+        .or_else(|| colors_spent(tokens, scope))
+        .or_else(|| mana_spent_from(tokens, scope))
+        .or_else(|| times_cast(tokens, scope))
         .or_else(|| colors_of(tokens, scope))
         .or_else(|| opponents_who(tokens, ctx, scope))
         .or_else(|| counters(tokens, ctx, scope))

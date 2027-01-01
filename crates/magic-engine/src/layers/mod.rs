@@ -340,20 +340,11 @@ fn accumulate_rule_mod_dirty_reads(rule: &RuleMod, acc: &mut DirtyMask) {
         } => {
             *acc |= dirty_mask_for_filter(f);
         }
-        RuleMod::AttackTax {
-            dynamic_amount,
-            affected,
-            ..
-        }
-        | RuleMod::BlockTax {
-            dynamic_amount,
-            affected,
-            ..
-        } => {
-            if let Some(amt) = dynamic_amount {
+        RuleMod::PriceToFight { price } => {
+            if let Some(amt) = &price.generic {
                 *acc |= dirty_mask_for_amount(amt);
             }
-            if let Some(magic_ir::Affected::Filter { filter }) = affected {
+            if let magic_ir::Affected::Filter { filter } = &price.who {
                 *acc |= dirty_mask_for_filter(filter);
             }
         }
@@ -778,8 +769,7 @@ fn apply_rule_mod(
         RuleMod::FilteredSpellCapPerTurn { .. }
         | RuleMod::CastAsThoughFlash { .. }
         | RuleMod::LosesTwiceTheLife
-        | RuleMod::AttackTax { .. }
-        | RuleMod::BlockTax { .. }
+        | RuleMod::PriceToFight { .. }
         | RuleMod::SearchControl { .. }
         | RuleMod::SpendManaAsAnyColor { .. }
         | RuleMod::SpellsCantBeCountered { .. }
@@ -7128,7 +7118,7 @@ mod tests {
                     card_owner: None,
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: vec![],
                     grant_flash: false,
@@ -7157,7 +7147,6 @@ mod tests {
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_self_counters: None,
                     max_mv_by_controlled_count: None,
-                    enters_with_counters: vec![],
                     additional_only: false,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -7396,7 +7385,7 @@ mod tests {
                         card_owner: None,
                         spend_mana_as_any_color: false,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: vec![],
                         grant_flash: false,

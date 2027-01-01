@@ -296,6 +296,10 @@ fn not_in(cards: &[ObjectId], gone: &[ObjectId]) -> Vec<ObjectId> {
 pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    // CR 701.22b: nothing happens, and nobody has scried.
+    if n == 0 {
+        return Ok(StepExecOutcome::Done);
+    }
     let cards = top_cards(state, player, n);
     let below = ask::which(state, player, About::Scry, cards.clone(), 0..=n)?;
     let top = ask::order(state, player, About::OnTop, not_in(&cards, &below))?;
@@ -309,6 +313,10 @@ pub(crate) fn scry(state: &mut GameState, step: &EffectStep) -> Result<StepExecO
 pub(crate) fn surveil(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let n = resolve_step_amount(state, step, 1).max(0) as usize;
+    // CR 701.25c
+    if n == 0 {
+        return Ok(StepExecOutcome::Done);
+    }
     let cards = top_cards(state, player, n);
     let gone = ask::which(state, player, About::Surveil, cards.clone(), 0..=n)?;
     let top = ask::order(state, player, About::OnTop, not_in(&cards, &gone))?;

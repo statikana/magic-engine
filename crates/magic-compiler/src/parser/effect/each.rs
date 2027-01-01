@@ -305,6 +305,7 @@ fn push_round(
         exclude_attacked_last_combat: false,
         exclude_event_player: false,
         each_chooses: None,
+        own_targets: Vec::new(),
     };
     let at = state.steps.len();
     state.push_step(make_step(each, Selector::None, span), false);
@@ -367,6 +368,7 @@ pub(super) fn their_own(steps: &mut [EffectStep], targets: &[TargetSpec]) {
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         };
         (st.amount, st.bind_as, st.gate, st.optional) = (None, None, None, None);
     }
@@ -510,4 +512,35 @@ pub(super) fn whole_hand(who: &Selector, does: &str, span: Span) -> Option<Effec
     };
     let filter = Box::new(filter);
     Some(make_step(op, Selector::All { filter }, span))
+}
+
+/// "For each opponent, exile up to one target creature that player controls": all of them are chosen
+/// together (CR 601.2c), each another player's. False if it isn't about that player's things.
+pub(super) fn has_one_of_theirs(spec: &mut TargetSpec, players: LoopPlayersKind) -> bool {
+    let theirs = |p: &ObjectPredicate| {
+        let (ObjectPredicate::ControllerRef { player } | ObjectPredicate::OwnerRef { player }) = p
+        else {
+            return false;
+        };
+        *player == PlayerRef::EachLoopPlayer
+    };
+    let Some(at) = spec.filter.extra.iter().position(theirs) else {
+        return false;
+    };
+    let in_graveyard = matches!(spec.filter.extra[at], ObjectPredicate::OwnerRef { .. });
+    match players {
+        LoopPlayersKind::EachOpponent => {
+            spec.per_opponent = true;
+            let whose = Some(RelativeControl::Opponent);
+            match in_graveyard {
+                true => spec.filter.owner = whose,
+                false => spec.filter.controller = whose,
+            }
+        }
+        LoopPlayersKind::EachPlayer => spec.per_player = true,
+        _ => return false,
+    }
+    spec.filter.extra.remove(at);
+    spec.max = 99;
+    true
 }

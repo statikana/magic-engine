@@ -335,6 +335,7 @@ pub fn parse_player_ref(
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
+                per_player: false,
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
@@ -720,6 +721,17 @@ fn parse_amount_term(
         return Some((Amount::LastEffectAmount, cur.pos()));
     }
 
+    let prevented = ["the damage", "the amount of damage"];
+    if let Some(amount) = cur.try_parse(|c| {
+        let the = prevented.iter().any(|w| {
+            let words: Vec<&str> = w.split(' ').collect();
+            c.eat_words(&words)
+        });
+        (the && c.eat_words(&["prevented", "this", "way"])).then(super::counted::prevented)
+    }) {
+        return Some((amount, cur.pos()));
+    }
+
     if let Some(amt) = cur.try_parse(|c| {
         let _ = c.eat_words(&["the", "amount", "of"]);
         if !c.eat_words(&["damage", "dealt", "to"]) {
@@ -791,7 +803,9 @@ fn parse_amount_term(
         return Some((Amount::OpponentsLifeLostThisTurn, cur.pos()));
     }
 
-    if let Some((amt, used)) = super::counted::life_lost(cur.remaining(), scope) {
+    let said = super::counted::life_lost(cur.remaining(), scope);
+    let said = said.or_else(|| super::counted::amount_spent(cur.remaining(), scope));
+    if let Some((amt, used)) = said {
         return Some((amt, cur.pos() + used));
     }
 
@@ -1559,7 +1573,7 @@ fn parse_the_number_of(
         "game",
     ]) || cur.eat_words(&["times", "you've", "cast", "your", "commander"])
     {
-        return Some((Amount::CommanderCastCount, cur.pos()));
+        return Some((Amount::CommanderCastCount { of: None }, cur.pos()));
     }
     if cur.eat_words(&["basic", "land", "types", "among", "lands", "you", "control"]) {
         return Some((
@@ -1734,6 +1748,7 @@ fn parse_the_number_of(
                 max_total_mana_value: None,
                 also_spells: false,
                 per_opponent: false,
+                per_player: false,
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,

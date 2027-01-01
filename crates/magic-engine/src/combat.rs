@@ -1,6 +1,6 @@
 use magic_ir::{
     AbilityDef, Affected, CardDatabase, CardDefId, CardLayout, CardTypeMask, CombatRuleSpec,
-    KeywordId, ManaCost, RestrictionKind, RuleMod, StaticBody, Zone,
+    KeywordId, RestrictionKind, StaticBody, Zone,
 };
 use smallvec::SmallVec;
 
@@ -14,6 +14,7 @@ use crate::events::{AtomicEventKind, emit_event};
 use crate::faces::{
     face_opts_for_game_object, for_each_active_ability_with_card_on_faces, resolve_object_faces,
 };
+use crate::fight_price::{self, FightPrice};
 use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::{
@@ -21,7 +22,6 @@ use crate::keywords::{
     has_lifelink, has_protection_from, has_trample, has_trample_over_planeswalkers, has_wither,
 };
 use crate::layers::predicates::GrantedAbilityEntry;
-use crate::mana::{ManaSpendContext, ManaSpendContextKind};
 use crate::replace::{ReplacementOutcome, ReplacementResult, resolve_damage, resolve_life_gain};
 use crate::sba::{SbaOutcome, check_sbas};
 use crate::state::{
@@ -176,6 +176,26 @@ pub(crate) fn stops_attacking(state: &mut GameState, id: ObjectId) {
             player,
             target,
         });
+}
+
+/// This planeswalker or battle isn't attacked any more. Its attackers go on attacking nothing.
+/// `was`: who controlled it, if that's changing.
+pub(crate) fn stops_being_attacked(state: &mut GameState, id: ObjectId, was: Option<PlayerId>) {
+    let of = |t: &AttackTarget| attack_target_to_ref(*t) == Some(TargetRef::Object { id });
+    let attacked = state.combat().attackers.iter().map(|a| a.target).find(of);
+    let Some(target) = attacked else {
+        return;
+    };
+    let was = match (target, was) {
+        (AttackTarget::Planeswalker { .. }, Some(was)) => was,
+        _ => attack_target_defender(state, target),
+    };
+    for a in &mut state.combat_mut().attackers {
+        if of(&a.target) {
+            a.target = AttackTarget::Gone { was };
+        }
+    }
+    state.mark_dirty(DirtyMask::COMBAT);
 }
 
 pub fn remove_from_combat(state: &mut GameState, id: ObjectId) {
@@ -441,7 +461,7 @@ pub fn apply_combat_action(
                 let ctx = AttackerDeclContext::build(state, cache, player);
                 validate_attackers_confirmation_with_ctx(state, cache, &ctx)?
             };
-            pay_combat_tax_mana(state, player, &tax)?;
+            fight_price::pay(state, player, &tax)?;
 
             let declared = state.combat().attackers.clone();
             let mut to_tap: SmallVec<[ObjectId; 8]> = SmallVec::new();
@@ -578,7 +598,7 @@ pub fn apply_combat_action(
                 let cache = state.evaluate_board();
                 validate_blockers_confirmation(state, cache, player)?
             };
-            pay_combat_tax_mana(state, player, &tax)?;
+            fight_price::pay(state, player, &tax)?;
 
             if !state.combat().declared_blockers_players.contains(&player) {
                 state.combat_mut().declared_blockers_players.push(player);
@@ -1049,15 +1069,8 @@ fn continue_combat_damage_assignment(
                 && matches!(entry.target, AttackTarget::Planeswalker { .. })
             {
                 push_trample_packet_for_attacker(state, &mut pending, atk, strike_power);
-            } else {
-                let pkt = make_combat_packet(
-                    state,
-                    atk,
-                    atk_ctrl,
-                    attack_target_to_ref(entry.target),
-                    strike_power,
-                    is_cmdr,
-                );
+            } else if let Some(to) = attack_target_to_ref(entry.target) {
+                let pkt = make_combat_packet(state, atk, atk_ctrl, to, strike_power, is_cmdr);
                 pending.packets.push(pkt);
             }
             pending.attacker_cursor += 1;
@@ -1071,15 +1084,8 @@ fn continue_combat_damage_assignment(
                     && matches!(entry.target, AttackTarget::Planeswalker { .. })
                 {
                     push_trample_packet_for_attacker(state, &mut pending, atk, strike_power);
-                } else {
-                    let pkt = make_combat_packet(
-                        state,
-                        atk,
-                        atk_ctrl,
-                        attack_target_to_ref(entry.target),
-                        strike_power,
-                        is_cmdr,
-                    );
+                } else if let Some(to) = attack_target_to_ref(entry.target) {
+                    let pkt = make_combat_packet(state, atk, atk_ctrl, to, strike_power, is_cmdr);
                     pending.packets.push(pkt);
                 }
             }
@@ -1125,15 +1131,9 @@ fn continue_combat_damage_assignment(
                         && matches!(entry.target, AttackTarget::Planeswalker { .. })
                     {
                         push_trample_packet_for_attacker(state, &mut pending, atk, strike_power);
-                    } else {
-                        let pkt = make_combat_packet(
-                            state,
-                            atk,
-                            atk_ctrl,
-                            attack_target_to_ref(entry.target),
-                            strike_power,
-                            is_cmdr,
-                        );
+                    } else if let Some(to) = attack_target_to_ref(entry.target) {
+                        let pkt =
+                            make_combat_packet(state, atk, atk_ctrl, to, strike_power, is_cmdr);
                         pending.packets.push(pkt);
                     }
                     pending.attacker_cursor += 1;
@@ -1754,13 +1754,7 @@ impl<'a> AttackerDeclContext<'a> {
         let db = state.db();
         let haste_kw = resolve_keyword_id_ci(db, "haste");
         let defender_kw = resolve_keyword_id_ci(db, "defender");
-        let has_any_attack_tax = state.players().iter().any(|p| {
-            cache.player(p.id).is_some_and(|pe| {
-                pe.active_rule_mods
-                    .iter()
-                    .any(|rm| matches!(rm.rule, RuleMod::AttackTax { .. }))
-            })
-        });
+        let has_any_attack_tax = fight_price::any(state, cache);
         let has_rts_forced = state.rare_turn_state().is_some_and(|rts| {
             !rts.must_attack_next_combat.is_empty() || !rts.must_attack_player_this_turn.is_empty()
         });
@@ -2115,7 +2109,7 @@ impl<'a> AttackerDeclContext<'a> {
         id: ObjectId,
         target: AttackTarget,
     ) -> bool {
-        !self.has_any_attack_tax || mana_cost_is_zero(&attack_tax_for(state, cache, id, target))
+        !self.has_any_attack_tax || attack_tax_for(state, cache, id, target).is_free()
     }
 
     fn has_cant_attack_alone(&self, state: &GameState, cache: &LayerCache, id: ObjectId) -> bool {
@@ -2274,7 +2268,7 @@ pub fn attackers_that_must(state: &GameState) -> Vec<ObjectId> {
 }
 
 /// What each creature that can attack would have to pay for it, and where. Only where it isn't free.
-pub fn attack_costs(state: &GameState) -> Vec<(ObjectId, AttackTarget, ManaCost)> {
+pub fn attack_costs(state: &GameState) -> Vec<(ObjectId, AttackTarget, FightPrice)> {
     let cache = state.evaluate_board();
     let ctx = AttackerDeclContext::build(state, cache, state.active_player());
     let Some(p) = state.player(ctx.active).filter(|_| ctx.has_any_attack_tax) else {
@@ -2289,7 +2283,7 @@ pub fn attack_costs(state: &GameState) -> Vec<(ObjectId, AttackTarget, ManaCost)
         .filter(can)
         .flat_map(|&id| ctx.targets.iter().map(move |&t| (id, t)))
         .map(|(id, t)| (id, t, attack_tax_for(state, cache, id, t)))
-        .filter(|(_, _, cost)| !mana_cost_is_zero(cost))
+        .filter(|(_, _, cost)| !cost.is_free())
         .collect()
 }
 
@@ -2336,7 +2330,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
     state: &GameState,
     cache: &'a LayerCache,
     ctx: &AttackerDeclContext<'a>,
-) -> Result<ManaCost, EngineError> {
+) -> Result<FightPrice, EngineError> {
     let attackers = &state.combat().attackers;
     let has_forced_candidates = !ctx.forced_attack_statics.is_empty()
         || !ctx.goad_statics.is_empty()
@@ -2348,7 +2342,7 @@ fn validate_attackers_confirmation_with_ctx<'a>(
         });
 
     if attackers.is_empty() && !has_forced_candidates {
-        return Ok(ManaCost::default());
+        return Ok(FightPrice::default());
     }
 
     if attackers.len() == 1 && ctx.has_cant_attack_alone(state, cache, attackers[0].attacker) {
@@ -2518,9 +2512,9 @@ fn validate_attackers_confirmation_with_ctx<'a>(
     let tax = if ctx.has_any_attack_tax && !attackers.is_empty() {
         compute_attack_tax(state, cache, attackers)
     } else {
-        ManaCost::default()
+        FightPrice::default()
     };
-    if !can_afford_mana_cost(state, cache, ctx.active, &tax) {
+    if !fight_price::could_pay(state, cache, ctx.active, &tax) {
         return Err(EngineError::IllegalAction(
             "cannot pay mana cost required to attack".into(),
         ));
@@ -2544,7 +2538,7 @@ struct BlkBlockInfo {
     max_blocks: Option<u16>,
     cant_block_alone: bool,
     forced: bool,
-    tax: ManaCost,
+    tax: FightPrice,
     tax_is_zero: bool,
 }
 
@@ -2696,7 +2690,7 @@ fn build_defender_block_context(
                     max_blocks: Some(1),
                     cant_block_alone: false,
                     forced: false,
-                    tax: ManaCost::default(),
+                    tax: FightPrice::default(),
                     tax_is_zero: true,
                 });
             }
@@ -2806,43 +2800,11 @@ fn build_defender_block_context(
     }
 
     let mut has_any_block_tax = false;
-    if let Some(pe) = cache.player(defender) {
-        for rm in &pe.active_rule_mods {
-            if let RuleMod::BlockTax {
-                generic,
-                dynamic_amount,
-                affected,
-            } = &rm.rule
-            {
-                let mut dyn_n: Option<u32> = None;
-                for (bi, &blk) in blockers.iter().enumerate() {
-                    if let Some(aff) = affected
-                        && let Some(src_id) = rm.source
-                        && !affected_matches(state, cache, src_id, rm.controller, aff, blk)
-                    {
-                        continue;
-                    }
-                    if let Some(g) = generic {
-                        blk_info[bi].tax.generic =
-                            blk_info[bi].tax.generic.saturating_add(u32::from(*g));
-                    }
-                    if let Some(amt) = dynamic_amount {
-                        let n = *dyn_n.get_or_insert_with(|| {
-                            let ctx = match rm.source {
-                                Some(src) => EvalContext::for_source(rm.controller, src),
-                                None => EvalContext::new(rm.controller),
-                            }
-                            .with_board(BoardView::Cached(cache));
-                            evaluate_amount(state, amt, &ctx).max(0) as u32
-                        });
-                        blk_info[bi].tax.generic = blk_info[bi].tax.generic.saturating_add(n);
-                    }
-                    blk_info[bi].tax_is_zero = mana_cost_is_zero(&blk_info[bi].tax);
-                    if !blk_info[bi].tax_is_zero {
-                        has_any_block_tax = true;
-                    }
-                }
-            }
+    if fight_price::any(state, cache) {
+        for (info, &blocker) in blk_info.iter_mut().zip(&blockers) {
+            info.tax = fight_price::to_block(state, cache, blocker);
+            info.tax_is_zero = info.tax.is_free();
+            has_any_block_tax |= !info.tax_is_zero;
         }
     }
 
@@ -2889,14 +2851,14 @@ fn build_defender_block_context(
     }
 }
 
-fn state_block_tax(ctx: &DefenderBlockContext, st: &BlockAssignState) -> ManaCost {
-    let mut tax = ManaCost::default();
+fn state_block_tax(ctx: &DefenderBlockContext, st: &BlockAssignState) -> FightPrice {
+    let mut tax = FightPrice::default();
     if !ctx.has_any_block_tax {
         return tax;
     }
     for &bi in &st.unique_blockers {
         if !ctx.blk_info[bi].tax_is_zero {
-            add_mana_cost(&mut tax, &ctx.blk_info[bi].tax);
+            tax.add(&ctx.blk_info[bi].tax);
         }
     }
     tax
@@ -2908,7 +2870,7 @@ fn check_hard_restrictions(
     cache: &LayerCache,
     defender: PlayerId,
     st: &BlockAssignState,
-) -> Result<ManaCost, EngineError> {
+) -> Result<FightPrice, EngineError> {
     if st.unique_blockers.len() == 1 && ctx.blk_info[st.unique_blockers[0]].cant_block_alone {
         return Err(EngineError::IllegalAction(
             "creature cannot block alone".into(),
@@ -2945,7 +2907,7 @@ fn check_hard_restrictions(
         }
     }
     let tax = state_block_tax(ctx, st);
-    if !mana_cost_is_zero(&tax) && !can_afford_mana_cost(state, cache, defender, &tax) {
+    if !fight_price::could_pay(state, cache, defender, &tax) {
         return Err(EngineError::IllegalAction(
             "cannot pay mana cost required to block".into(),
         ));
@@ -2986,8 +2948,8 @@ fn can_assign_edge_monotonic(
         }
         if ctx.has_any_block_tax && !ctx.blk_info[bi].tax_is_zero {
             let mut next_tax = state_block_tax(ctx, st);
-            add_mana_cost(&mut next_tax, &ctx.blk_info[bi].tax);
-            if !can_afford_mana_cost(state, cache, defender, &next_tax) {
+            next_tax.add(&ctx.blk_info[bi].tax);
+            if !fight_price::could_pay(state, cache, defender, &next_tax) {
                 return false;
             }
         }
@@ -3032,7 +2994,7 @@ fn quick_bounds_feasible(
     }
     if ctx.has_any_block_tax {
         let tax = state_block_tax(ctx, st);
-        if !mana_cost_is_zero(&tax) && !can_afford_mana_cost(state, cache, defender, &tax) {
+        if !fight_price::could_pay(state, cache, defender, &tax) {
             return false;
         }
     }
@@ -3468,7 +3430,7 @@ fn validate_confirmation_on_state(
     defender: PlayerId,
     st: &BlockAssignState,
     min_reqs: u16,
-) -> Result<ManaCost, EngineError> {
+) -> Result<FightPrice, EngineError> {
     let tax = check_hard_restrictions(ctx, state, cache, defender, st)?;
     if ctx.satisfied_reqs(st) < min_reqs {
         for (ri, req) in ctx.reqs.iter().enumerate() {
@@ -3494,7 +3456,7 @@ fn validate_blockers_confirmation(
     state: &GameState,
     cache: &LayerCache,
     defender: PlayerId,
-) -> Result<ManaCost, EngineError> {
+) -> Result<FightPrice, EngineError> {
     let ctx = build_defender_block_context(state, cache, defender);
     let cur = ctx.initial_state(state);
     let min_reqs = max_satisfiable_reqs(&ctx, state, cache, defender);
@@ -3567,9 +3529,8 @@ pub(crate) fn push_trample_packet_for_attacker(
         }
         return;
     }
-    let target = match entry.target {
-        AttackTarget::Player { id } => TargetRef::Player { id },
-        AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => TargetRef::Object { id },
+    let Some(target) = attack_target_to_ref(entry.target) else {
+        return;
     };
     let pkt = make_combat_packet(state, attacker, atk_ctrl, target, amount, is_cmdr);
     pending.packets.push(pkt);
@@ -3635,10 +3596,13 @@ fn current_controller_with_cache(state: &GameState, cache: &LayerCache, id: Obje
 }
 
 #[inline]
-pub(crate) fn attack_target_to_ref(t: AttackTarget) -> TargetRef {
+pub(crate) fn attack_target_to_ref(t: AttackTarget) -> Option<TargetRef> {
     match t {
-        AttackTarget::Player { id } => TargetRef::Player { id },
-        AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => TargetRef::Object { id },
+        AttackTarget::Player { id } => Some(TargetRef::Player { id }),
+        AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => {
+            Some(TargetRef::Object { id })
+        }
+        AttackTarget::Gone { .. } => None,
     }
 }
 
@@ -3658,7 +3622,7 @@ pub(crate) fn protector(state: &GameState, battle: ObjectId, controller: PlayerI
 #[inline]
 fn attack_target_defender(state: &GameState, t: AttackTarget) -> PlayerId {
     match t {
-        AttackTarget::Player { id } => id,
+        AttackTarget::Player { id } | AttackTarget::Gone { was: id } => id,
         AttackTarget::Planeswalker { id } => current_controller(state, id),
         AttackTarget::Battle { id } => protector(state, id, current_controller(state, id)),
     }
@@ -3671,7 +3635,7 @@ fn attack_target_defender_with_cache(
     t: AttackTarget,
 ) -> PlayerId {
     match t {
-        AttackTarget::Player { id } => id,
+        AttackTarget::Player { id } | AttackTarget::Gone { was: id } => id,
         AttackTarget::Planeswalker { id } => current_controller_with_cache(state, cache, id),
         AttackTarget::Battle { id } => {
             protector(state, id, current_controller_with_cache(state, cache, id))
@@ -3737,6 +3701,7 @@ fn is_valid_attack_target_with_cache(
     target: AttackTarget,
 ) -> bool {
     match target {
+        AttackTarget::Gone { .. } => false,
         AttackTarget::Player { id } => id != active && state.player(id).is_some_and(|p| !p.lost),
         AttackTarget::Planeswalker { id } => {
             let Some(obj) = state.object(id) else {
@@ -3808,118 +3773,26 @@ fn attackers_facing_defender(state: &GameState, defender: PlayerId) -> Vec<Objec
         .collect()
 }
 
-#[inline]
-fn mana_cost_is_zero(cost: &ManaCost) -> bool {
-    cost.generic == 0 && cost.pips.is_empty()
-}
-
-fn can_afford_mana_cost(
-    state: &GameState,
-    cache: &LayerCache,
-    player: PlayerId,
-    cost: &ManaCost,
-) -> bool {
-    if mana_cost_is_zero(cost) {
-        return true;
-    }
-    let ctx = ManaSpendContext {
-        player,
-        kind: ManaSpendContextKind::WardOrCost,
-        ..Default::default()
-    };
-    let _ = cache;
-    crate::auto_tap::could_pay(state, player, cost, &ctx)
-}
-
-fn pay_combat_tax_mana(
-    state: &mut GameState,
-    player: PlayerId,
-    cost: &ManaCost,
-) -> Result<(), EngineError> {
-    if mana_cost_is_zero(cost) {
-        return Ok(());
-    }
-    let ctx = ManaSpendContext {
-        player,
-        kind: ManaSpendContextKind::WardOrCost,
-        ..Default::default()
-    };
-    crate::auto_tap::pay_or_tap(state, player, cost, &ctx)
-}
-
 fn compute_attack_tax(
     state: &GameState,
     cache: &LayerCache,
     attackers: &[AttackerEntry],
-) -> ManaCost {
-    let mut total = ManaCost::default();
+) -> FightPrice {
+    let mut total = FightPrice::default();
     for entry in attackers {
-        add_mana_cost(
-            &mut total,
-            &attack_tax_for(state, cache, entry.attacker, entry.target),
-        );
+        total.add(&attack_tax_for(state, cache, entry.attacker, entry.target));
     }
     total
 }
 
-/// CR 508.1g: what has to be paid for this one to attack there. It's a rule of whoever is attacked,
-/// and it counts for their planeswalkers only if it says so.
 fn attack_tax_for(
     state: &GameState,
     cache: &LayerCache,
     attacker: ObjectId,
     target: AttackTarget,
-) -> ManaCost {
-    let mut total = ManaCost::default();
+) -> FightPrice {
     let defender = attack_target_defender_with_cache(state, cache, target);
-    let Some(pe) = cache.player(defender) else {
-        return total;
-    };
-    for rm in &pe.active_rule_mods {
-        if let RuleMod::AttackTax {
-            generic,
-            cost,
-            mana_symbol: _,
-            dynamic_amount,
-            affected,
-            defending,
-        } = &rm.rule
-        {
-            let covered = matches!(target, AttackTarget::Player { .. })
-                || (matches!(target, AttackTarget::Planeswalker { .. })
-                    && defending.as_deref() == Some("youOrPlaneswalkersYouControl"));
-            if rm.controller != defender || !covered {
-                continue;
-            }
-            if let Some(aff) = affected
-                && let Some(src_id) = rm.source
-                && !affected_matches(state, cache, src_id, rm.controller, aff, attacker)
-            {
-                continue;
-            }
-            if let Some(g) = generic {
-                total.generic = total.generic.saturating_add(u32::from(*g));
-            }
-            if let Some(c) = cost {
-                add_mana_cost(&mut total, c);
-            }
-            if let Some(amt) = dynamic_amount {
-                let ctx = match rm.source {
-                    Some(src) => EvalContext::for_source(rm.controller, src),
-                    None => EvalContext::new(rm.controller),
-                }
-                .with_board(BoardView::Cached(cache));
-                let n = evaluate_amount(state, amt, &ctx).max(0) as u32;
-                total.generic = total.generic.saturating_add(n);
-            }
-        }
-    }
-    total
-}
-
-fn add_mana_cost(acc: &mut ManaCost, add: &ManaCost) {
-    acc.generic = acc.generic.saturating_add(add.generic);
-    acc.pips.extend(add.pips.iter().cloned());
+    fight_price::to_attack(state, cache, attacker, target, defender)
 }
 
 fn assign_damage_by_toughness(state: &GameState, cache: &LayerCache, id: ObjectId) -> bool {
@@ -5967,7 +5840,7 @@ mod tests {
             );
         }
 
-        // 4. BlockTax(1) with 1 mana vs Menace -> AssignBlocker omitted; vs normal -> 1st offered, 2nd omitted, confirms paying {1}.
+        // 4. {1} to block with 1 mana vs Menace -> AssignBlocker omitted; vs normal -> 1st offered, 2nd omitted, confirms paying {1}.
         {
             let mut tables = InternTables::default();
             let kw_men = magic_ir::KeywordId(0);
@@ -6025,10 +5898,18 @@ mod tests {
                         static_def: magic_ir::StaticDef {
                             condition: None,
                             body: StaticBody::RuleModifier {
-                                rule: RuleMod::BlockTax {
-                                    generic: Some(1),
-                                    dynamic_amount: None,
-                                    affected: None,
+                                rule: magic_ir::RuleMod::PriceToFight {
+                                    price: Box::new(magic_ir::PriceToFight {
+                                        to_attack: false,
+                                        to_block: true,
+                                        who: Affected::Filter {
+                                            filter: Box::default(),
+                                        },
+                                        whom: None,
+                                        mana: Some(ManaCost::parse("{1}")),
+                                        generic: None,
+                                        life: 0,
+                                    }),
                                 },
                                 who: magic_ir::PlayerFilter {
                                     relation: magic_ir::PlayerRelation::Opponent,
@@ -6073,7 +5954,7 @@ mod tests {
                 sideboard: vec![],
             };
 
-            // (a) BlockTax(1) with 1 mana vs Menace -> AssignBlocker omitted
+            // (a) {1} to block with 1 mana vs Menace -> AssignBlocker omitted
             let mut state_m = GameState::new(
                 Arc::clone(&db),
                 GameConfig::standard_1v1(),
@@ -6124,7 +6005,7 @@ mod tests {
                 vec![Action::ConfirmBlockers]
             );
 
-            // (b) BlockTax(1) with 1 mana vs normal attacker -> 1st offered, 2nd omitted, confirms paying {1}
+            // (b) {1} to block with 1 mana vs normal attacker -> 1st offered, 2nd omitted, confirms paying {1}
             let mut state_n =
                 GameState::new(db, GameConfig::standard_1v1(), &[p0_deck, p1_deck], 32).unwrap();
             let toll_id2 = state_n.players()[0]
@@ -6521,13 +6402,18 @@ mod tests {
                         static_def: magic_ir::StaticDef {
                             condition: None,
                             body: StaticBody::RuleModifier {
-                                rule: RuleMod::AttackTax {
-                                    generic: Some(1),
-                                    cost: None,
-                                    mana_symbol: None,
-                                    dynamic_amount: None,
-                                    affected: None,
-                                    defending: None,
+                                rule: magic_ir::RuleMod::PriceToFight {
+                                    price: Box::new(magic_ir::PriceToFight {
+                                        to_attack: true,
+                                        to_block: false,
+                                        who: Affected::Filter {
+                                            filter: Box::default(),
+                                        },
+                                        whom: Some(magic_ir::WhoIsAttacked::You),
+                                        mana: Some(ManaCost::parse("{1}")),
+                                        generic: None,
+                                        life: 0,
+                                    }),
                                 },
                                 who: magic_ir::PlayerFilter {
                                     relation: magic_ir::PlayerRelation::You,
@@ -6928,7 +6814,7 @@ mod tests {
             );
         }
 
-        // (f) RuleMod::AttackTax: blocks unpaid confirmation and excuses forced attackers when tax > 0.
+        // (f) {1} to attack: blocks unpaid confirmation and excuses forced attackers when tax > 0.
         {
             let (mut state, _, _) = make_4p_state(107, true);
             let forced = spawn_creature(&mut state, PlayerId(0), "Synth Charger", 2, 2, &[]);
@@ -6942,7 +6828,7 @@ mod tests {
                 },
             );
             enter_declare_attackers_step(&mut state).unwrap();
-            // Forced attacker is excused when every opponent has AttackTax > 0 and P0 has 0 mana.
+            // Forced attacker is excused when attacking any opponent costs something and P0 has 0 mana.
             assert!(legal_combat_actions(&state, PlayerId(0)).contains(&Action::ConfirmAttackers));
 
             // Assigning forced attacker to P1 with 0 mana blocks ConfirmAttackers.

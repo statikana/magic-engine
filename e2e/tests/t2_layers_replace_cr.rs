@@ -14,9 +14,8 @@ use magic_ir::{
     Affected, Amount, CardDefId, CardTypeMask, ColorMask, CompareOp, Condition, DamageModMode,
     DamageModTarget, DamagePreventionSpec, DamageScaleSpec, Duration, EffectOp, EventDetail,
     EventFilter, EventKind, EventPattern, GamePhase, Layer, LayerMod, ManaColor, ObjectFilter,
-    PlayerFilter, PlayerRef, PlayerRelation, PreventMode, PreventScope, RelativeControl,
-    ReplacementDef, ReplacementWith, Selector, StaticBody, StaticDef, SupertypeMask, TargetKind,
-    TargetSpec, Zone, ZoneMask,
+    PlayerFilter, PlayerRef, PlayerRelation, RelativeControl, ReplacementDef, ReplacementWith,
+    Selector, StaticBody, StaticDef, SupertypeMask, TargetKind, TargetSpec, Zone, ZoneMask,
 };
 
 fn build_60_pair(land: CardDefId, filler: CardDefId, specials: &[CardDefId]) -> Vec<DeckSpec> {
@@ -910,26 +909,8 @@ fn t2_f09_04_unpreventable_damage_does_not_deplete_finite_shield_cr615_12() {
                 vec![effect_step(
                     EffectOp::PreventDamage {
                         spec: Box::new(DamagePreventionSpec {
-                            mode: PreventMode::Next,
-                            combat_only: false,
-                            scope: PreventScope::Subject,
-                            from_source: None,
-                            also_prevent_dealt_by_subject: false,
-                            choose_source: false,
-                            next_damage_event_only: false,
-                            on_prevented: None,
-                            redirect_to: None,
-                            redirect_source_color_filter: ColorMask::empty(),
-                            redirect_source_kind: None,
-                            min_life_floor: None,
-                            all_damage_to_you_and_perms: false,
-                            you_and_planeswalkers_you_control: false,
-                            from_sources_you_dont_control: false,
-                            from_source_colors: ColorMask::empty(),
-                            from_source_not_subtypes: Default::default(),
-                            on_prevented_creature: None,
-                            on_prevented_noncreature: None,
-                            on_prevented_to_damage_source_controller: false,
+                            next: true,
+                            ..Default::default()
                         }),
                     },
                     Selector::Target { index: 0 },
@@ -1602,6 +1583,7 @@ fn t2_f10_05_delayed_trigger_expires_after_one_firing_cr603_7() {
                             )],
                             targets: vec![],
                             next_turn: false,
+                            at_once: false,
                         }),
                         inline_delayed: None,
                         return_target_and_sacrificed_at_upkeep: false,

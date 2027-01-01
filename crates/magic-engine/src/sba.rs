@@ -130,6 +130,11 @@ pub(crate) fn check_sbas_with_cleanup(
         return Ok(SbaOutcome::Done);
     }
 
+    // "If damage is prevented this way, you gain that much life": before anybody loses.
+    if state.resolution_vms().is_empty() && crate::triggers::next_at_once(state)? {
+        return check_sbas_with_cleanup(state, in_cleanup);
+    }
+
     crate::zones::settle_control(state);
     ascend(state);
     start_engines(state);
@@ -552,7 +557,9 @@ pub fn cleanup_eliminated_player(state: &mut GameState, eliminated: PlayerId) {
                     .object(a.attacker)
                     .is_some_and(|o| o.controller == eliminated || o.owner == eliminated);
                 let target_elim = match a.target {
-                    AttackTarget::Player { id } => id == eliminated,
+                    AttackTarget::Player { id } | AttackTarget::Gone { was: id } => {
+                        id == eliminated
+                    }
                     AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } => state
                         .object(id)
                         .is_some_and(|o| o.controller == eliminated || o.owner == eliminated),
@@ -845,7 +852,7 @@ fn prune_invalid_combat_entries(state: &mut GameState) -> bool {
                         .is_some_and(|e| e.types.contains(CardTypeMask::CREATURE))
             });
             let valid_tgt = match a.target {
-                AttackTarget::Player { id } => state.player(id).is_some_and(|p| !p.lost),
+                AttackTarget::Gone { .. } | AttackTarget::Player { .. } => true,
                 AttackTarget::Planeswalker { id } => state.object(id).is_some_and(|o| {
                     o.zone == Zone::Battlefield
                         && !o.is_phased_out()
@@ -863,8 +870,10 @@ fn prune_invalid_combat_entries(state: &mut GameState) -> bool {
             };
             if !valid_atk {
                 invalid_ids.push(a.attacker);
-            } else if !valid_tgt {
-                invalid_targets.push(a.attacker);
+            } else if !valid_tgt
+                && let AttackTarget::Planeswalker { id } | AttackTarget::Battle { id } = a.target
+            {
+                invalid_targets.push(id);
             }
         }
         for b in &state.combat().blockers {
@@ -884,10 +893,13 @@ fn prune_invalid_combat_entries(state: &mut GameState) -> bool {
     if invalid_ids.is_empty() && invalid_targets.is_empty() {
         return false;
     }
+    for id in invalid_targets {
+        crate::combat::stops_being_attacked(state, id, None);
+    }
     let combat = state.combat_mut();
     combat
         .attackers
-        .retain(|a| !invalid_ids.contains(&a.attacker) && !invalid_targets.contains(&a.attacker));
+        .retain(|a| !invalid_ids.contains(&a.attacker));
     combat
         .blockers
         .retain(|b| !invalid_ids.contains(&b.blocker) && !invalid_ids.contains(&b.attacker));

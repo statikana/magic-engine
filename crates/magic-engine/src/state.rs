@@ -435,6 +435,8 @@ pub struct RareObjectState {
     pub paid_mana_colors: ColorMask,
     pub mana_spent_count: u32,
     pub mana_spent_counts: [u32; 6],
+    #[serde(default)]
+    pub mana_spent_from: crate::mana_from::SpentFrom,
     pub kicked_count: u16,
     pub gift_to: Option<PlayerId>,
     pub chosen_color: Option<ColorMask>,
@@ -487,6 +489,9 @@ pub struct RareObjectState {
     pub devoured: Vec<Arc<LkiSnapshot>>,
     #[serde(default)]
     pub tribute_paid: bool,
+    /// What was said of it as a spell. The amounts are numbers.
+    #[serde(default)]
+    pub enters_with: Vec<magic_ir::EntersWith>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
     /// When it last transformed: the ids the next thing on the stack and the next delayed trigger got
@@ -561,6 +566,7 @@ impl RareObjectState {
             && self.extras_paid.is_empty()
             && self.devoured.is_empty()
             && !self.tribute_paid
+            && self.enters_with.is_empty()
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
             && self.transformed_before.is_none()
@@ -797,6 +803,9 @@ pub struct LkiSnapshot {
     pub copiable: Option<Arc<CopiableState>>,
     #[serde(with = "opt_arc_serde")]
     pub token_spec: Option<Arc<TokenSpec>>,
+    /// Only if there was any.
+    #[serde(default, with = "opt_arc_serde")]
+    pub mana_spent: Option<Arc<crate::mana_from::ManaSpent>>,
 }
 
 /// An ability its source was given in quotes. It's found by its text (`CardDatabase::quoted`) when
@@ -1061,54 +1070,24 @@ pub enum ShieldRemaining {
     Infinite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ShieldTarget {
-    Any,
-    Player(PlayerId),
-    Permanent(ObjectId),
-    PermanentsControlledBy {
-        controller: PlayerId,
-        types: CardTypeMask,
-    },
-    PlayerAndPermanentsControlledBy {
-        player: PlayerId,
-        types: CardTypeMask,
-    },
-    YouAndPlaneswalkersYouControl(PlayerId),
-    /// Whatever fits `to_filter` when it would be dealt damage (CR 611.2c).
-    Matching,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DamagePreventionShield {
     pub id: u32,
     pub controller: PlayerId,
-    pub target: ShieldTarget,
-    pub remaining: ShieldRemaining,
-    pub combat_only: bool,
-    pub next_event_only: bool,
-    pub also_prevent_dealt_by_target: bool,
-    pub from_source_object: Option<ObjectId>,
-    pub from_source_stack_item: Option<StackItemId>,
-    /// "By attacking creatures without flying".
-    #[serde(default)]
-    pub from_filter: Option<Box<magic_ir::ObjectFilter>>,
-    #[serde(default)]
-    pub to_filter: Option<Box<magic_ir::ObjectFilter>>,
-    /// Whose ability it is, for "other creatures" in those.
-    #[serde(default)]
+    /// Whose ability it is, for "other creatures" in what damage it's about.
     pub made_by: Option<ObjectId>,
-    pub from_attacking_only: bool,
-    pub from_source_types: CardTypeMask,
-    pub from_source_colors: ColorMask,
-    pub from_source_not_subtypes: SmallVec<[SubtypeId; 2]>,
-    pub from_sources_you_dont_control: bool,
+    pub damage: magic_ir::DamageFilter,
+    /// Only to this one, and only by this one.
+    pub to: Option<TargetRef>,
+    pub by: Option<ObjectId>,
+    pub much: magic_ir::MuchPrevented,
+    pub remaining: ShieldRemaining,
+    pub next_event_only: bool,
+    pub until: crate::prevention::Until,
     pub redirect_to: Option<TargetRef>,
     pub min_life_floor: Option<i32>,
-    pub on_prevented: Option<magic_ir::OnPreventedRider>,
-    pub on_prevented_creature: Option<magic_ir::PreventReflectTarget>,
-    pub on_prevented_noncreature: Option<magic_ir::PreventReflectTarget>,
-    pub on_prevented_to_damage_source_controller: bool,
+    #[serde(with = "opt_arc_serde")]
+    pub then: Option<Arc<crate::prevention::Follows>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1291,7 +1270,6 @@ pub struct ReplacementAccumulatedMods {
     pub replace_tokens: Vec<(TokenSpec, u32)>,
     pub redirected_damage: Vec<(TargetRef, u32)>,
     pub prevented_damage: u32,
-    pub prevented_riders: Vec<(DamagePreventionShield, u32)>,
     pub damage_as_minus_counters: bool,
     pub damage_to_self_as_counter: Option<CounterId>,
     pub draw_stealer: Option<PlayerId>,
@@ -1367,7 +1345,7 @@ pub struct RestrictedManaBucket {
     pub restriction: Arc<ManaSpendingRestriction>,
     pub source_id: Option<ObjectId>,
     pub source_tag: Option<ManaRestrictionTag>,
-    pub source_kind_flags: u8, // bit 0=Creature, 1=BasicLand, 2=Snow, 3=Treasure, 4=ChosenColor
+    pub source_kind_flags: u8, // bit 0=Creature, 1=BasicLand, 2=Snow, 3=Treasure, 4=ChosenColor, 5=Artifact, 6=Cave, 7=Desert
     pub is_snow: bool,
     pub retain_until_eot: bool,
     #[serde(with = "opt_arc_serde")]
@@ -1467,6 +1445,8 @@ pub struct CastOption {
     pub any_mana: bool,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_after: bool,
+    #[serde(default)]
+    pub enters_with: Vec<magic_ir::EntersWith>,
     /// "You may cast one of them": the number they share.
     #[serde(default)]
     pub one_of: Option<u64>,
@@ -1594,6 +1574,8 @@ pub struct CastingState {
     pub mana_spent_total: u32,
     /// How much of each: W, U, B, R, G, colorless.
     pub mana_spent_counts: [u32; 6],
+    #[serde(default)]
+    pub mana_spent_from: crate::mana_from::SpentFrom,
     pub cast_option: Option<Box<CastOption>>,
     pub pre_cast_exile: Option<PreCastExileState>,
     /// See `StackChoices::given_ability`.
@@ -1948,6 +1930,10 @@ pub struct ToldToBlock {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RareTurnState {
+    /// What had one of these counters taken off it for the damage that's being dealt now. All of that
+    /// is one event, and takes one of them.
+    #[serde(default)]
+    pub shielded_by_a_counter: Vec<(ObjectId, CounterId)>,
     #[serde(default)]
     pub told_to_block: Vec<ToldToBlock>,
     /// Who voted for what in the last vote. Only which votes are equal means something.
@@ -1987,6 +1973,7 @@ impl RareTurnState {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.extra_turn_queue.is_empty()
+            && self.shielded_by_a_counter.is_empty()
             && self.skip_next_combat_phases.is_empty()
             && self.extra_phases.is_empty()
             && !self.second_main_over
@@ -2014,12 +2001,20 @@ pub enum StepAcceptance {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnTargets {
+    pub index: u16,
+    pub all: Vec<(TargetRef, Option<PlayerId>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ControlFlowFrame {
     ForEachPlayer {
         players: Vec<PlayerId>,
         /// The number of the step that said so.
         began: u16,
         next_player_idx: usize,
+        /// Which targets were each of theirs when it began, and all of them for afterwards.
+        own_targets: Vec<OwnTargets>,
         steps: Vec<EffectStep>,
         step_pc: usize,
     },
@@ -2146,6 +2141,9 @@ pub struct ResolutionFrame {
 pub struct PlayerManaState {
     pub snow_mana_pool: [u32; 6],
     pub retained_mana_counts: [u32; 6],
+    /// Mana in the plain pool by what made it, see `mana_from.rs`.
+    #[serde(default)]
+    pub from: Vec<(u8, [u32; 6])>,
     pub restricted_mana: Vec<RestrictedManaBucket>,
     pub unemptied_mana_colors_this_turn: ColorMask,
     pub once_per_turn_abilities_used: Vec<(ObjectId, u16)>,
@@ -2158,6 +2156,7 @@ impl PlayerManaState {
         self.snow_mana_pool == [0; 6]
             && self.retained_mana_counts == [0; 6]
             && self.restricted_mana.is_empty()
+            && self.from.is_empty()
             && self.unemptied_mana_colors_this_turn.is_empty()
             && self.once_per_turn_abilities_used.is_empty()
             && self.once_per_game_abilities_used.is_empty()
@@ -3499,7 +3498,8 @@ impl GameState {
     #[inline]
     #[allow(dead_code)]
     pub(crate) fn clear_eot_prevention_state(&mut self) {
-        self.prevention_shields.clear();
+        let this_turn = crate::prevention::Until::EndOfTurn;
+        self.prevention_shields.retain(|s| s.until > this_turn);
         self.damage_cant_be_prevented_this_turn = false;
         self.combat_damage_cant_be_prevented_this_turn = false;
         self.mark_dirty(DirtyMask::COMBAT | DirtyMask::PLAYER_STATE);
@@ -5444,6 +5444,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -5581,6 +5582,7 @@ mod tests {
                 effect: vec![],
                 targets: vec![],
                 next_turn: false,
+                at_once: false,
             }),
         });
         let riders = state.take_pending_mana_delayed_riders();
@@ -5655,6 +5657,7 @@ mod tests {
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
             mana_spent_counts: [0; 6],
+            mana_spent_from: [0; 6],
             cast_option: None,
             pre_cast_exile: None,
         }));
@@ -5912,6 +5915,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -6018,6 +6022,7 @@ mod tests {
                 has_all_creature_types: false,
                 attached_ids,
                 attached_to: None,
+                mana_spent: None,
                 chosen_color: None,
                 chosen_subtype: None,
                 chosen_card_name: None,
@@ -6105,6 +6110,7 @@ mod tests {
                 x_value: 0,
                 bindings: Vec::new(),
                 batch: None,
+                aimed: Vec::new(),
             });
         state.pending_prompt = Some(Box::new(PendingPromptContext {
             prompt_id: 77,

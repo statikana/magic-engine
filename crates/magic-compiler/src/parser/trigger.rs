@@ -1730,6 +1730,7 @@ pub(crate) fn object_filter_problem(f: &ObjectFilter) -> Option<&'static str> {
             }
             ObjectPredicate::TargetsFilter { filter }
             | ObjectPredicate::TargetsYouOrFilter { filter }
+            | ObjectPredicate::HasAttached { filter }
             | ObjectPredicate::AbilitySourceFilter { filter } => {
                 if let Some(p) = object_filter_problem(filter) {
                     return Some(p);
@@ -1955,6 +1956,13 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
         contains_word_ci(&phrase_str, "card") || contains_word_ci(&phrase_str, "cards");
     let mut controller: Option<RelativeControl> = None;
     let mut toughness_cmp: Option<Compare> = None;
+    // Or "you control" would be about the creature.
+    let with_aura = strip_suffix_ws_ci(&phrase_str, "enchanted by an aura you control").map(|t| {
+        let is = ["that's", "that are"];
+        let t = is.iter().find_map(|is| strip_suffix_ws_ci(t, is));
+        t.map(str::to_string)
+    });
+    let with_aura = with_aura.flatten().map(|left| phrase_str = left).is_some();
 
     for _ in 0..16 {
         if controller.is_none()
@@ -2030,6 +2038,10 @@ fn object_subject(text: &str, ctx: &mut ParseCtx<'_>) -> Option<TriggerSubjectPa
             return None;
         }
         filter.toughness = Some(cmp);
+    }
+    if with_aura {
+        let yours = super::filter::an_aura(ctx, FilterFlags::empty(), Some(RelativeControl::You));
+        filter.extra.push(yours);
     }
 
     Some(TriggerSubjectParsed {
@@ -8137,6 +8149,7 @@ fn parse_trigger_condition_wave9(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Cond
         };
         return Some(Condition::Compare {
             left: Box::new(Amount::ManaSpentToCast {
+                from: None,
                 of: Some(magic_ir::Ref::EventObject),
             }),
             op: CompareOp::Gt,
@@ -10422,26 +10435,12 @@ fn parse_trigger_condition_core(
             of: Box::new(Condition::CreatureDiedUnderYourControlThisTurn),
         });
     }
-    if matches!(
-        low.as_str(),
-        "if mana from a treasure was spent to cast it"
-            | "if mana from a treasure was spent to cast ~"
-            | "if mana from a treasure was spent to cast this spell"
-    ) {
-        return Some(Condition::TreasureManaSpentToCast);
-    }
-    if matches!(
-        low.as_str(),
-        "if mana from a treasure wasn't spent to cast it"
-            | "if mana from a treasure was not spent to cast it"
-            | "if mana from a treasure wasn't spent to cast ~"
-            | "if mana from a treasure was not spent to cast ~"
-            | "if mana from a treasure wasn't spent to cast this spell"
-            | "if mana from a treasure was not spent to cast this spell"
-    ) {
-        return Some(Condition::Not {
-            of: Box::new(Condition::TreasureManaSpentToCast),
-        });
+    let it = Some(magic_ir::Ref::EventObject);
+    if let Some(spent) = low
+        .strip_prefix("if ")
+        .and_then(|t| super::counted::spent_from(t, it))
+    {
+        return Some(spent);
     }
     if matches!(
         low.as_str(),

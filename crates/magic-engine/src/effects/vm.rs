@@ -660,6 +660,39 @@ fn together(state: &mut GameState, name: &str, ids: &[ObjectId], was: &[Arc<LkiS
     }
 }
 
+/// Another round: "that creature" isn't the one from the last.
+pub(crate) fn begin_again(state: &mut GameState) {
+    fn names(steps: &[EffectStep], all: &mut Vec<String>) {
+        for step in steps {
+            all.extend(step.bind_as.clone());
+            match &step.op {
+                magic_ir::EffectOp::ConditionalSequence {
+                    then_steps,
+                    else_steps,
+                    ..
+                } => {
+                    names(then_steps, all);
+                    names(else_steps, all);
+                }
+                magic_ir::EffectOp::RepeatSequence { steps, .. }
+                | magic_ir::EffectOp::ForEachPlayerLoop { steps, .. } => names(steps, all),
+                _ => {}
+            }
+        }
+    }
+    let mut given = Vec::new();
+    let vm = state.resolution_vms().last();
+    if let Some(
+        ControlFlowFrame::ForEachPlayer { steps, .. } | ControlFlowFrame::RepeatLoop { steps, .. },
+    ) = vm.and_then(|vm| vm.subframes.last())
+    {
+        names(steps, &mut given);
+    }
+    if let Some(frame) = state.resolution_frames_mut().last_mut() {
+        frame.bindings.retain(|b| !given.contains(&b.name));
+    }
+}
+
 /// The same where all of them did it at once.
 pub(crate) fn all_together(state: &mut GameState, bind_name: Option<&str>) {
     let frame = state.resolution_frames().last();

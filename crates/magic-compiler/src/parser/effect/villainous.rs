@@ -82,6 +82,7 @@ pub(super) fn choice(
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         };
         step = make_step(each, Selector::None, span);
     }

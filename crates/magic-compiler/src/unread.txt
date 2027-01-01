@@ -27,7 +27,6 @@ Condition::putCounterOnCreatureThisTurn
 Condition::sacrificedFilterThisTurn
 Condition::selfHaventAddedManaThisTurn
 Condition::sourcesDealtDamageThisTurn
-Condition::treasureManaSpentToCast
 Condition::wasDealtCombatDamageBySelfNameThisGame
 Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn
@@ -65,7 +64,6 @@ CostDef::unattachOther.filter
 CountedThisWayKind::convokedCreaturesCount
 CountedThisWayKind::damagePrevented
 CountedThisWayKind::manaPaidJoinForces
-DamagePreventionSpec.choose_source
 DigSpec.choose_one_of_exiled
 DigSpec.destination_buckets
 DigSpec.keep_attacking_player
@@ -103,7 +101,6 @@ EffectOp::grant.grant_trigger_spell_sunburst
 EffectOp::grant.pay_up_to_life_gained_mana_to_draw
 EffectOp::grantGraveyardCast.grant_adventure_until_end_of_next_turn
 EffectOp::grantPlayFromExile.cast_spell_cost_tax_for_opponents
-EffectOp::grantPlayer.attack_tax_until_your_next_turn
 EffectOp::grantPlayer.double_tokens_this_turn
 EffectOp::grantPlayer.extra_loyalty_activations_this_turn
 EffectOp::grantPlayer.flash_cast_condition
@@ -166,7 +163,6 @@ KeywordDef.emerge_filter
 KeywordDef.gift_kind
 KeywordDef.impending_n
 KeywordDef.splice_filter
-ManaSourceKind::treasure
 ManaSpendScope::selfAbility
 MoveCounterSpec.any_number
 MoveCounterSpec.choose_kind_on_permanent
@@ -182,7 +178,6 @@ ObjectPredicate::enteredGraveyardFromBattlefieldThisTurn
 ObjectPredicate::pairedWithSource
 ObjectPredicate::playerOnly
 ObjectPredicate::putIntoGraveyardFromNonBattlefieldThisTurn
-OnPreventedRider.recipient
 OpponentChoosesModal::opponent
 OpponentChoosesModal::targetOpponent
 OpponentDiscardToBattlefield::plain
@@ -191,7 +186,6 @@ PlanarActionKind::planeswalk
 PlayFromExileSpec.cost_reduction_generic
 PlayFromExileSpec.plotted
 PlayerCounterKind::ticket
-PreventedToAmount::prevented
 PunisherSpec.track_done_kind
 PunisherSpec.track_not_done_kind
 ReflexiveTriggerSpec.object_filter
@@ -210,8 +204,6 @@ RuleMod::searchControl.grant_play_from_exile
 RuleMod::searchControl.spend_mana_as_any_color
 SearchSpec.cast_free
 SearchSpec.target_controller_as_actor
-SourceKindFilter::any
-SourceKindFilter::noncreature
 SpecialRevealTag::necromancyFlashCleanup
 SpecialRevealTag::sacrificeSelfCleanup
 SpecialRevealTag::spaceSectorCounters
@@ -222,7 +214,6 @@ SpecialRevealTag::timetwister
 SpellOrAbilityFilter::ability.first_matching_this_turn
 StaticBody::altCastPermission.additional_per_metric
 StaticBody::altCastPermission.dynamic_mana_cost_from_mv
-StaticBody::altCastPermission.enters_with_counters
 StaticBody::altCastPermission.max_mv_by_controlled_count
 StaticBody::altCastPermission.max_mv_by_self_counters
 StaticBody::altCastPermission.slot_mode
@@ -237,9 +228,5 @@ StaticBody::spaceSculptorSectors
 StaticBody::spellGrantKeyword.cascade_count
 StaticBody::spellGrantKeyword.param_n
 StaticBody::zonePlayPermission.enters_tapped
-StaticBody::zonePlayPermission.exile_if_put_into_graveyard
-StaticBody::zonePlayPermission.grant_haste_until_eot
-StaticOnPrevented::reflexiveDamageTrigger
-StaticOnPrevented::shuffleTargetIntoLibrary
 TargetSpec.chosen_by_event_player
 ZoneChangeMod.amount

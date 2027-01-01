@@ -16,10 +16,12 @@ use magic_ir::{
     PlayerRef, PlayerRelation, ProtectionAttachmentExemption, Ref, RelativeControl, ReplacementDef,
     ReplacementWith, RestrictionKind, RuleMod, SelectionMod, Selector, Span,
     SpellCastRestrictionKind, SpellOrAbilityFilter, StackTargetKind, StatKind, StaticBody,
-    StaticDamageAmount, StaticDamageTarget, StaticDef, StaticOnPrevented, SubTypeChoiceScope,
-    SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing, TokenSpec, TriggerDef,
-    TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
+    StaticDef, SubTypeChoiceScope, SubtypeId, SupertypeMask, TargetKind, TargetSpec, Timing,
+    TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask,
+    ZoneScopeWhose,
 };
+
+pub(super) mod enters_with;
 
 use crate::intern::Interner;
 use crate::lexer::tokenize;
@@ -28,7 +30,10 @@ use crate::parser::cost::{
     is_cast_payable_cost, is_spell_alt_cost_compatible, lookup_counter_id,
     parse_additional_cost_sentence, parse_cost_list, parse_cost_modifier_sentence,
 };
-use crate::parser::effect::{parse_effects, parse_static_extra_token, statically_interpretable};
+use crate::parser::effect::{
+    parse_effects, parse_static_extra_token, prevented, statically_interpretable,
+};
+use crate::parser::fight_price;
 use crate::parser::filter::{
     FilterOpts, NullScope, OUTLAW_SUBTYPES, ParserScope, is_known_card_type_word,
     is_known_supertype_word, parse_color_word, parse_object_phrase, parse_object_phrase_in,
@@ -37,6 +42,7 @@ use crate::parser::filter::{
 use crate::parser::giver;
 use crate::parser::it::{Need, Word};
 use crate::parser::keyword::{get_keyword_spec, is_known_keyword, make_empty_kw_def};
+use crate::parser::prevent::{self, Later, Names, Which};
 use crate::parser::trigger::{
     ActivatedExtraRestriction, parse_activated_if_condition_sentence, parse_trigger_header,
     runtime_trigger_problem,
@@ -1260,7 +1266,7 @@ pub(super) fn parse_object_with_qualifiers(
     Some(f)
 }
 
-fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
+pub(super) fn parse_affected(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Affected> {
     let t = trim_clause_punct(raw);
     if t.is_empty() {
         return None;
@@ -1391,7 +1397,7 @@ fn try_parse_wave9_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amo
         t,
         "the number of time you've cast your commander from the command zone this game",
     ) {
-        return Some(Amount::CommanderCastCount);
+        return Some(Amount::CommanderCastCount { of: None });
     }
     if eq_ci(t, "the number of colors among permanents you control")
         || eq_ci(t, "the number of color among permanents you control")
@@ -2332,6 +2338,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                             max_total_mana_value: None,
                             also_spells: false,
                             per_opponent: false,
+                            per_player: false,
                             different_controllers: false,
                             chosen_by_event_player: false,
                             shares_card_type_with_target: None,
@@ -2928,6 +2935,22 @@ fn parse_inline_combat_tail(
             StaticBody::Restriction {
                 affected: affected.clone(),
                 restriction: RestrictionKind::CantAttack,
+            },
+            condition.cloned(),
+        ));
+    }
+    let yours = [
+        ("can't attack you", RestrictionKind::CantAttackYou),
+        (
+            "can't attack you or planeswalkers you control",
+            RestrictionKind::CantAttackYouOrPlaneswalkers,
+        ),
+    ];
+    if let Some((_, restriction)) = yours.into_iter().find(|(said, _)| eq_ci(t, said)) {
+        return Some(make_static(
+            StaticBody::Restriction {
+                affected: affected.clone(),
+                restriction,
             },
             condition.cloned(),
         ));
@@ -4886,6 +4909,7 @@ fn parse_replacement_sentence(
     None
 }
 
+/// "… enters with X additional +1/+1 counters on it, where X is …".
 fn parse_enters_with_counters_clause(
     raw: &str,
     condition: Option<Condition>,
@@ -4893,153 +4917,69 @@ fn parse_enters_with_counters_clause(
     filter: Option<ObjectFilter>,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<ReplacementDef> {
-    let cp = ctx.interner.checkpoint();
     let t = trim_clause_punct(raw);
-    let additional = contains_ci(t, "an additional ") || contains_ci(t, "additional ");
-    let cleaned = strip_prefix_ci(t, "an additional ")
-        .or_else(|| strip_prefix_ci(t, "additional "))
-        .unwrap_or(t)
-        .trim();
-
-    let (left_part, suffix_part) = if let Some((l, r)) = split_once_ci(cleaned, " on it") {
-        (l.trim(), r.trim())
-    } else if let Some((l, r)) = split_once_ci(cleaned, " on them") {
-        (l.trim(), r.trim())
-    } else if let Some((l, r)) = split_once_ci(cleaned, " on ~") {
-        (l.trim(), r.trim())
+    let subject = if self_only {
+        TriggerSubject::SelfObj
     } else {
-        (cleaned, "")
-    };
-
-    let mut final_cond = condition;
-    let mut count_suffix = suffix_part;
-    if let Some((before_cond, cond_s)) = strip_prefix_ci(suffix_part, "if ")
-        .map(|r| ("", r))
-        .or_else(|| split_once_ci(suffix_part, " if "))
-    {
-        if let Some(c) = parse_static_condition(cond_s, ctx) {
-            final_cond = Some(match final_cond {
-                Some(prev) => Condition::And { of: vec![prev, c] },
-                None => c,
-            });
-            count_suffix = before_cond.trim();
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-    }
-
-    let (count_amt, cid) = if let Some(rest) = strip_prefix_ci(left_part, "a number of ") {
-        (fixed_amt(1), lookup_static_counter(rest, ctx)?)
-    } else if let Some(rest) = strip_prefix_ci(left_part, "twice x ") {
-        (
-            scale_amount(Amount::X, 2),
-            lookup_static_counter(rest, ctx)?,
-        )
-    } else if let Some(rest) =
-        strip_prefix_ci(left_part, "a ").or_else(|| strip_prefix_ci(left_part, "an "))
-    {
-        (fixed_amt(1), lookup_static_counter(rest, ctx)?)
-    } else if eq_ci(left_part, "X +1/+1 counters") {
-        (Amount::X, lookup_static_counter("+1/+1", ctx)?)
-    } else if let Some((num_tok, rest)) = left_part.split_once(' ') {
-        if eq_ci(num_tok, "X") {
-            (Amount::X, lookup_static_counter(rest, ctx)?)
-        } else if let Some(n) = parse_num_word_or_int(num_tok) {
-            (fixed_amt(n), lookup_static_counter(rest, ctx)?)
-        } else {
-            (fixed_amt(1), lookup_static_counter(left_part, ctx)?)
-        }
-    } else {
-        ctx.interner.rollback(cp);
-        return None;
-    };
-
-    let subj = if self_only {
-        Some(TriggerSubject::SelfObj)
-    } else {
-        Some(TriggerSubject::Filter {
+        TriggerSubject::Filter {
             filter: Box::new(filter.unwrap_or_default()),
-        })
+        }
     };
-
-    if let Some(each_rest) = strip_prefix_ci(count_suffix, "for each ")
-        && (eq_ci(
-            each_rest.trim(),
-            "mana from an artifact source spent to cast it",
-        ) || eq_ci(
-            each_rest.trim(),
-            "mana from an artifact source spent to cast that spell",
-        ))
-    {
-        return Some(make_replacement(
-            make_zone_change_pattern(subj, ZoneMask::empty(), Some(Zone::Battlefield), false),
+    let replacement = |mod_spec, itself, condition| {
+        make_replacement(
+            make_zone_change_pattern(
+                Some(subject.clone()),
+                ZoneMask::empty(),
+                Some(Zone::Battlefield),
+                false,
+            ),
             ReplacementWith::ZoneChange {
-                mod_spec: Box::new(ZoneChangeMod {
-                    counters_per_artifact_mana: Some(cid),
-                    ..Default::default()
-                }),
+                mod_spec: Box::new(mod_spec),
             },
-            false,
+            itself,
             None,
-            final_cond,
-        ));
-    }
-
-    let clean_suffix = count_suffix.trim_start_matches(',').trim();
-    let final_amt = if let Some(wx) = strip_prefix_ci(clean_suffix, "where x is ") {
-        let x_amt = parse_count_amount(wx, ctx)?;
-        match count_amt {
-            Amount::X => x_amt,
-            Amount::Mul { factor, of } if matches!(*of, Amount::X) => scale_amount(x_amt, factor),
-            other => other,
+            condition,
+        )
+    };
+    let mut of = match self_only {
+        true => enters_with::OfWhat::Itself,
+        false => enters_with::OfWhat::Others,
+    };
+    let enters_with::Read { mut with, choice } = enters_with::read(t, &mut of, ctx)?;
+    let mut mod_spec = ZoneChangeMod {
+        etb_choices: choice.into_iter().collect(),
+        ..Default::default()
+    };
+    let mut when = condition;
+    let itself = self_only
+        && with
+            .iter()
+            .any(|w| matches!(*w.amount, Amount::GreatestOpponentCardsDrawnThisTurn));
+    if let [_] = &with[..] {
+        let only = with.remove(0);
+        // Of itself, it's the condition of the ability.
+        if let (true, Some(also)) = (self_only, &only.when) {
+            let also = (**also).clone();
+            when = Some(match when {
+                Some(when) => Condition::And {
+                    of: vec![when, also],
+                },
+                None => also,
+            });
+            with.clear();
         }
-    } else if let Some(eq_rest) = strip_prefix_ci(clean_suffix, "equal to ") {
-        parse_count_amount(eq_rest, ctx)?
-    } else if let Some(each_rest) = strip_prefix_ci(clean_suffix, "for each ") {
-        let each_t = each_rest.trim();
-        let amt = if eq_ci(each_t, "time it was kicked") || eq_ci(each_t, "times it was kicked") {
-            Amount::KickedCount {
-                tag: None,
-                multiplier: None,
+        if self_only || only.when.is_none() {
+            let counters = Some((only.counter, only.amount));
+            match contains_ci(t, "additional ") {
+                true => mod_spec.additional_counters = counters,
+                false => mod_spec.counters = counters,
             }
-        } else if eq_ci(each_t, "color of mana spent to cast it")
-            || eq_ci(each_t, "colors of mana spent to cast it")
-        {
-            Amount::ColorsOfManaSpentToCast
         } else {
-            parse_count_amount(&format!("the number of {each_t}"), ctx)?
-        };
-        if let Amount::Const { n } = count_amt {
-            scale_amount(amt, n)
-        } else {
-            amt
+            with.push(only);
         }
-    } else {
-        count_amt
-    };
-
-    let self_rep = self_only && matches!(final_amt, Amount::GreatestOpponentCardsDrawnThisTurn);
-    let mod_spec = if additional {
-        ZoneChangeMod {
-            additional_counters: Some((cid, Box::new(final_amt))),
-            ..Default::default()
-        }
-    } else {
-        ZoneChangeMod {
-            counters: Some((cid, Box::new(final_amt))),
-            ..Default::default()
-        }
-    };
-    Some(make_replacement(
-        make_zone_change_pattern(subj, ZoneMask::empty(), Some(Zone::Battlefield), false),
-        ReplacementWith::ZoneChange {
-            mod_spec: Box::new(mod_spec),
-        },
-        self_rep,
-        None,
-        final_cond,
-    ))
+    }
+    mod_spec.with = with;
+    Some(replacement(mod_spec, itself, when))
 }
 
 fn parse_if_would_zone_change_clause(
@@ -5322,327 +5262,108 @@ fn parse_damage_prevention_sentence(
         ctx.interner.rollback(cp);
     }
 
-    if let Some(rest) = strip_prefix_ci(t, "prevent all ") {
-        let (combat_only, noncombat_only, after_dmg) =
-            if let Some(r) = strip_prefix_ci(rest, "combat damage ") {
-                (true, false, r.trim())
-            } else if let Some(r) = strip_prefix_ci(rest, "noncombat damage ") {
-                (false, true, r.trim())
-            } else {
-                let r = strip_prefix_ci(rest, "damage ")?;
-                (false, false, r.trim())
-            };
+    prevents(t, condition, ctx)
+}
 
-        if let Some(target_s) = strip_prefix_ci(after_dmg, "that would be dealt to ") {
-            let target_clean = strip_suffix_ci(target_s, " this turn")
-                .unwrap_or(target_s)
-                .trim();
-            if let Some(rest_after_you) = strip_prefix_ci(target_clean, "you and ")
-                && let Some(mut f) =
-                    parse_object_with_qualifiers(rest_after_you.trim(), ctx, FilterOpts::default())
-            {
-                f.zones = ZoneMask::empty();
-                return Some(vec![
-                    make_static(
-                        StaticBody::StaticDamagePrevention {
-                            amount: StaticDamageAmount::All,
-                            combat_only,
-                            noncombat_only,
-                            target: StaticDamageTarget::You,
-                            also_prevent_dealt_by: false,
-                            dealt_by_only: None,
-                            dealt_by_target_filter: None,
-                            source_filter: None,
-                            on_prevented: None,
-                            phantom_counter_removal: None,
-                            prevent_opponent_only: false,
-                        },
-                        condition.clone(),
-                    ),
-                    make_static(
-                        StaticBody::StaticDamagePrevention {
-                            amount: StaticDamageAmount::All,
-                            combat_only,
-                            noncombat_only,
-                            target: StaticDamageTarget::Filter {
-                                filter: Box::new(f),
-                            },
-                            also_prevent_dealt_by: false,
-                            dealt_by_only: None,
-                            dealt_by_target_filter: None,
-                            source_filter: None,
-                            on_prevented: None,
-                            phantom_counter_removal: None,
-                            prevent_opponent_only: false,
-                        },
-                        condition,
-                    ),
-                ]);
-            }
-            let target = if is_self_phrase(target_clean) {
-                StaticDamageTarget::SelfObj
-            } else if eq_ci(target_clean, "you") {
-                StaticDamageTarget::You
-            } else if let Some(mut f) =
-                parse_object_with_qualifiers(target_clean, ctx, FilterOpts::default())
-            {
-                f.zones = ZoneMask::empty();
-                StaticDamageTarget::Filter {
-                    filter: Box::new(f),
-                }
-            } else {
-                ctx.interner.rollback(cp);
-                return None;
-            };
-            return Some(vec![make_static(
-                StaticBody::StaticDamagePrevention {
-                    amount: StaticDamageAmount::All,
-                    combat_only,
-                    noncombat_only,
-                    target,
-                    also_prevent_dealt_by: false,
-                    dealt_by_only: None,
-                    dealt_by_target_filter: None,
-                    source_filter: None,
-                    on_prevented: None,
-                    phantom_counter_removal: None,
-                    prevent_opponent_only: false,
-                },
-                condition,
-            )]);
-        }
+struct InStatic;
+
+impl Names for InStatic {
+    fn which(&mut self, t: &str, ctx: &mut ParseCtx<'_>) -> Option<Which> {
+        parse_affected(t, ctx).map(Which::These)
     }
 
-    if let Some(after_if) = strip_prefix_ci(t, "if ~ would deal ")
-        .or_else(|| strip_prefix_ci(t, "if this creature would deal "))
-    {
-        let (combat_only, after_dmg) =
-            if let Some(r) = strip_prefix_ci(after_if, "combat damage to ") {
-                (true, r)
-            } else if let Some(r) = strip_prefix_ci(after_if, "damage to ") {
-                (false, r)
-            } else {
-                (false, "")
-            };
-        if !after_dmg.is_empty()
-            && let Some((targ_s, rep_s)) = split_once_ci(after_dmg, ", ")
-            && contains_ci(rep_s, "prevent that damage")
-            && contains_ci(rep_s, "shuffles it into their library")
-            && let Some(mut f) = parse_object_with_qualifiers(
-                strip_leading_article(targ_s.trim()),
-                ctx,
-                FilterOpts::default(),
-            )
-        {
-            f.zones = ZoneMask::empty();
-            return Some(vec![make_static(
-                StaticBody::StaticDamagePrevention {
-                    amount: StaticDamageAmount::All,
-                    combat_only,
-                    noncombat_only: false,
-                    target: StaticDamageTarget::Filter {
-                        filter: Box::new(f),
-                    },
-                    also_prevent_dealt_by: false,
-                    dealt_by_only: Some(Affected::SelfObj),
-                    dealt_by_target_filter: None,
-                    source_filter: None,
-                    on_prevented: Some(StaticOnPrevented::ShuffleTargetIntoLibrary),
-                    phantom_counter_removal: None,
-                    prevent_opponent_only: false,
-                },
-                condition,
-            )]);
-        }
+    fn amount(&mut self, t: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
+        parse_count_amount(t, ctx)
     }
+}
 
-    if let Some(rest) = strip_prefix_ci(t, "if a source would deal damage to ")
-        && let Some((targ_s, rep_s)) = split_once_ci(rest, ", ")
-        && eq_ci(targ_s.trim(), "you or a permanent you control")
-        && contains_ci(rep_s, "prevent half that damage, rounded up")
-    {
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::HalfRoundedUp,
-                combat_only: false,
-                noncombat_only: false,
-                target: StaticDamageTarget::YouAndControlled,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
+fn prevents(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let before = ctx.interner.checkpoint();
+    let read = prevents_or_not(t, condition, ctx);
+    if read.is_none() {
+        ctx.interner.rollback(before);
     }
+    read.map(|one| vec![one])
+}
 
-    if let Some(rest) = strip_prefix_ci(t, "if damage would be dealt to ")
-        && let Some((targ_s, rep_s)) = split_once_ci(rest, ", ")
-        && contains_ci(rep_s, "prevent that damage")
+fn prevents_or_not(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<StaticDef> {
+    let yours = strip_suffix_ci(t, " during your turn");
+    let condition = match (yours, condition) {
+        (Some(_), None) => Some(Condition::IsYourTurn),
+        (Some(_), Some(_)) => return None,
+        (None, condition) => condition,
+    };
+    let said = prevent::read(yours.unwrap_or(t), &mut InStatic, ctx)?;
+    // That's for what a spell does.
+    if said.duration.is_some()
+        || said.once
+        || said.chosen
+        || said.chosen_color
+        || said.next.is_some()
     {
-        let target = if is_self_phrase(targ_s.trim()) {
-            StaticDamageTarget::SelfObj
-        } else if let Some(f) =
-            parse_object_with_qualifiers(targ_s.trim(), ctx, FilterOpts::default())
-        {
-            StaticDamageTarget::Filter {
-                filter: Box::new(f),
-            }
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
+        return None;
+    }
+    let mut and = said.and.as_deref();
+    let mut phantom = None;
+    let mut while_ = said.while_.as_deref();
+    let this = ["it", "~"];
+    for that_many in [false, true] {
+        let n = if that_many { "that many" } else { "a" };
+        let removes = |t: &str| {
+            let kind = strip_prefix_ci(strip_prefix_ci(t, "remove ")?, n)?;
+            let (kind, from) = split_once_ci(kind.trim(), " counter")?;
+            let from = from.strip_prefix('s').unwrap_or(from);
+            let from = strip_prefix_ci(from, " from ")?;
+            this.iter()
+                .any(|w| eq_ci(from, w))
+                .then(|| kind.to_string())
         };
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::All,
-                combat_only: false,
-                noncombat_only: false,
-                target,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
-    }
-
-    if let Some(rest) = strip_prefix_ci(t, "prevent ")
-        && let Some((num_s, tail_s)) = split_once_ci(rest, " of the damage that would be dealt to ")
-        && let Some(n) = parse_num_word_or_int(num_s)
-    {
-        let target = if is_self_phrase(tail_s.trim()) {
-            StaticDamageTarget::SelfObj
-        } else if let Some(f) =
-            parse_object_with_qualifiers(tail_s.trim(), ctx, FilterOpts::default())
-        {
-            StaticDamageTarget::Filter {
-                filter: Box::new(f),
+        if let Some(kind) = and.and_then(removes) {
+            let has = format!("it has a {kind} counter on it");
+            let require = while_.is_some_and(|w| eq_ci(w, &has));
+            if require {
+                while_ = None;
             }
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        return Some(vec![make_static(
-            StaticBody::StaticDamagePrevention {
-                amount: StaticDamageAmount::Fixed { n: n as u16 },
-                combat_only: false,
-                noncombat_only: false,
-                target,
-                also_prevent_dealt_by: false,
-                dealt_by_only: None,
-                dealt_by_target_filter: None,
-                source_filter: None,
-                on_prevented: None,
-                phantom_counter_removal: None,
-                prevent_opponent_only: false,
-            },
-            condition,
-        )]);
+            and = None;
+            phantom = Some(PhantomCounterRemoval {
+                counter: ctx.interner.intern_counter(&kind),
+                remove_that_many: that_many,
+                require_counter_present: require,
+            });
+        }
     }
-
-    // "Prevent all [combat|noncombat] damage that would be dealt [to and dealt by | by | to] <subject>"
-    if let Some(after_prev) = strip_prefix_ci(t, "prevent all ") {
-        let (combat_only, noncombat_only, rest) =
-            if let Some(r) = strip_prefix_ci(after_prev, "combat damage ") {
-                (true, false, r)
-            } else if let Some(r) = strip_prefix_ci(after_prev, "noncombat damage ") {
-                (false, true, r)
-            } else if let Some(r) = strip_prefix_ci(after_prev, "damage ") {
-                (false, false, r)
-            } else {
-                (false, false, "")
+    let condition = match (while_, condition) {
+        (None, condition) => condition,
+        (Some(t), None) => Some(parse_static_condition(t, ctx)?),
+        _ => return None,
+    };
+    let then = match and {
+        Some(does) => {
+            let later = Later {
+                triggers: false,
+                by: None,
+                does,
             };
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt to and dealt by ") {
-            if let Some(aff) = parse_affected(subj.trim(), ctx) {
-                let target = match aff {
-                    Affected::SelfObj => StaticDamageTarget::SelfObj,
-                    Affected::AttachedTo => StaticDamageTarget::AttachedTo,
-                    Affected::Filter { filter } => StaticDamageTarget::Filter { filter },
-                };
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target,
-                        also_prevent_dealt_by: true,
-                        dealt_by_only: None,
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
+            let to = said.damage.to.as_ref();
+            Some(Box::new(prevented::for_static(later, to, ctx)?))
         }
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt by ") {
-            if let Some(aff) = parse_affected(subj.trim(), ctx) {
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target: StaticDamageTarget::Any,
-                        also_prevent_dealt_by: false,
-                        dealt_by_only: Some(aff),
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
-        }
-        if let Some(subj) = strip_prefix_ci(rest, "that would be dealt to ") {
-            let s_trim = subj.trim();
-            let target_opt = if eq_ci(s_trim, "you") {
-                Some(StaticDamageTarget::You)
-            } else if eq_ci(s_trim, "you and permanents you control") {
-                Some(StaticDamageTarget::YouAndControlled)
-            } else {
-                parse_affected(s_trim, ctx).map(|aff| match aff {
-                    Affected::SelfObj => StaticDamageTarget::SelfObj,
-                    Affected::AttachedTo => StaticDamageTarget::AttachedTo,
-                    Affected::Filter { filter } => StaticDamageTarget::Filter { filter },
-                })
-            };
-            if let Some(target) = target_opt {
-                return Some(vec![make_static(
-                    StaticBody::StaticDamagePrevention {
-                        amount: StaticDamageAmount::All,
-                        combat_only,
-                        noncombat_only,
-                        target,
-                        also_prevent_dealt_by: false,
-                        dealt_by_only: None,
-                        dealt_by_target_filter: None,
-                        source_filter: None,
-                        on_prevented: None,
-                        phantom_counter_removal: None,
-                        prevent_opponent_only: false,
-                    },
-                    condition,
-                )]);
-            }
-            ctx.interner.rollback(cp);
-        }
-    }
-
-    ctx.interner.rollback(cp);
-    None
+        None => None,
+    };
+    let body = StaticBody::StaticDamagePrevention {
+        damage: said.damage,
+        much: said.much,
+        phantom_counter_removal: phantom,
+        then,
+    };
+    Some(make_static(body, condition))
 }
 
 // ============================================================================
@@ -6806,60 +6527,20 @@ fn parse_rule_modifier_sentence(
         return Some(make_static(StaticBody::CommanderDesignation, condition));
     }
 
-    if let Some(after_pay) = strip_prefix_ci(
-        t,
-        "creatures can't attack you or planeswalkers you control unless their controller pays ",
-    ) && let Some((cost_raw, tail)) = split_once_ci(after_pay, " for each ")
-        && contains_ci(tail, "of those creatures")
-    {
-        let defs = parse_cost_list(cost_raw.trim(), 0, ctx);
-        if let [CostDef::Mana { cost, .. }] = defs.defs.as_slice() {
-            return Some(make_static(
-                StaticBody::RuleModifier {
-                    rule: RuleMod::AttackTax {
-                        generic: None,
-                        cost: Some(cost.clone()),
-                        mana_symbol: None,
-                        dynamic_amount: None,
-                        affected: None,
-                        defending: Some("youOrPlaneswalkersYouControl".to_string()),
-                    },
-                    who: PlayerFilter {
-                        relation: PlayerRelation::EachPlayer,
-                    },
+    if let Some(price) = fight_price::read(t, &mut InStatic, ctx) {
+        return Some(make_static(
+            StaticBody::RuleModifier {
+                rule: RuleMod::PriceToFight {
+                    price: Box::new(price),
                 },
-                condition,
-            ));
-        }
-        ctx.interner.rollback(cp);
-    }
-
-    if let Some(after_pay) = strip_prefix_ci(
-        t,
-        "creatures can't attack you unless their controller pays ",
-    ) && let Some((cost_raw, _tail)) = split_once_ci(after_pay, " for each creature")
-    {
-        let defs = parse_cost_list(cost_raw.trim(), 0, ctx);
-        if let [CostDef::Mana { cost, .. }] = defs.defs.as_slice() {
-            return Some(make_static(
-                StaticBody::RuleModifier {
-                    rule: RuleMod::AttackTax {
-                        generic: None,
-                        cost: Some(cost.clone()),
-                        mana_symbol: None,
-                        dynamic_amount: None,
-                        affected: None,
-                        defending: None,
-                    },
-                    who: PlayerFilter {
-                        relation: PlayerRelation::You,
-                    },
+                who: PlayerFilter {
+                    relation: PlayerRelation::You,
                 },
-                condition,
-            ));
-        }
-        ctx.interner.rollback(cp);
+            },
+            condition,
+        ));
     }
+    ctx.interner.rollback(cp);
 
     if let Some(after_have) = strip_prefix_ci(t, "you may have ")
         && let Some((subj_s, tail)) = split_once_ci(after_have, " assign ")
@@ -6919,11 +6600,102 @@ fn parse_rule_modifier_sentence(
     None
 }
 
+/// "Paying 3 life", "sacrificing a land and discarding a card": what that costs.
+fn paid_by(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<CostDef>> {
+    let verbs = [
+        ("exiling ", "Exile"),
+        ("sacrificing ", "Sacrifice"),
+        ("discarding ", "Discard"),
+        ("returning ", "Return"),
+        ("removing ", "Remove"),
+    ];
+    let one = |part: &str| {
+        let part = part.trim();
+        if let Some(paid) = strip_prefix_ci(part, "paying ") {
+            return match paid.trim() {
+                mana if mana.starts_with('{') => mana.to_string(),
+                other => format!("Pay {other}"),
+            };
+        }
+        let verb = verbs
+            .iter()
+            .find_map(|(ing, verb)| Some((verb, strip_prefix_ci(part, ing)?)));
+        verb.map_or(part.to_string(), |(verb, what)| {
+            format!("{verb} {}", what.trim())
+        })
+    };
+    let all: Vec<String> = t.split(" and ").map(one).collect();
+    let read = parse_cost_list(&all.join(", "), 0, ctx);
+    (!read.defs.is_empty() && read.unparsed.is_empty()).then_some(read.defs)
+}
+
+/// "Once each turn, you may cast a creature spell from the top of your library."
+fn once_in_a_while(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let t = trim_sentence(t);
+    let yours = strip_prefix_ci(t, "once during each of your turns, ");
+    let may = yours.or_else(|| strip_prefix_ci(t, "once each turn, "))?;
+    if !contains_ci(may, "from the top of your library") {
+        return None;
+    }
+    let cp = ctx.interner.checkpoint();
+    let mut all = parse_zone_play_and_visibility_sentence(may, condition, ctx)?;
+    if let [only] = &mut all[..]
+        && let StaticBody::ZonePlayPermission {
+            slot_mode: slot_mode @ None,
+            during_your_turn_only,
+            ..
+        } = &mut only.body
+    {
+        *slot_mode = Some(magic_ir::SlotMode::OncePerTurn);
+        *during_your_turn_only |= yours.is_some();
+        return Some(all);
+    }
+    ctx.interner.rollback(cp);
+    None
+}
+
+/// "You may cast artifact spells from your graveyard by paying 3 life in addition to paying their
+/// other costs."
+fn for_more(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let rest = strip_suffix_ci(trim_sentence(t), " in addition to paying their other costs")?;
+    let (may, price) = split_once_ci(rest, " by ")?;
+    let cp = ctx.interner.checkpoint();
+    let mut all = parse_zone_play_and_visibility_sentence(may, condition, ctx)?;
+    if let [only] = &mut all[..]
+        && let StaticBody::ZonePlayPermission {
+            alt_cost_defs,
+            allow_lands: false,
+            ..
+        } = &mut only.body
+        && alt_cost_defs.is_empty()
+        && let Some(price) = paid_by(price, ctx)
+    {
+        *alt_cost_defs = price;
+        return Some(all);
+    }
+    ctx.interner.rollback(cp);
+    None
+}
+
 fn parse_zone_play_and_visibility_sentence(
     raw: &str,
     condition: Option<Condition>,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Vec<StaticDef>> {
+    if let Some(all) = for_more(raw, condition.clone(), ctx) {
+        return Some(all);
+    }
+    if let Some(all) = once_in_a_while(raw, condition.clone(), ctx) {
+        return Some(all);
+    }
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
@@ -6956,7 +6728,7 @@ fn parse_zone_play_and_visibility_sentence(
                 card_owner: None,
                 spend_mana_as_any_color: false,
                 enters_tapped: false,
-                grant_haste_until_eot: false,
+                enters_with: Vec::new(),
                 put_into_graveyard_from_non_battlefield_this_turn: true,
                 alt_cost_defs: Vec::new(),
                 grant_flash: false,
@@ -7024,7 +6796,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_self_counters: None,
                 max_mv_by_controlled_count: None,
-                enters_with_counters: Vec::new(),
                 additional_only: true,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7088,7 +6859,6 @@ fn parse_zone_play_and_visibility_sentence(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_self_counters: None,
                     max_mv_by_controlled_count: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: true,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -7123,7 +6893,7 @@ fn parse_zone_play_and_visibility_sentence(
                 card_owner: None,
                 spend_mana_as_any_color: false,
                 enters_tapped: false,
-                grant_haste_until_eot: false,
+                enters_with: Vec::new(),
                 put_into_graveyard_from_non_battlefield_this_turn: false,
                 alt_cost_defs: Vec::new(),
                 grant_flash: false,
@@ -7243,7 +7013,7 @@ fn parse_zone_play_and_visibility_sentence(
                         card_owner: None,
                         spend_mana_as_any_color: false,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: Vec::new(),
                         grant_flash: false,
@@ -7306,44 +7076,16 @@ fn parse_zone_play_and_visibility_sentence(
                     ctx.interner.rollback(cp);
                     return None;
                 };
-                let norm_cost = cost_body
-                    .split(" and ")
-                    .map(str::trim)
-                    .map(|part| {
-                        if let Some(r) = strip_prefix_ci(part, "paying ") {
-                            let r = r.trim();
-                            if r.starts_with('{') {
-                                r.to_string()
-                            } else {
-                                format!("Pay {r}")
-                            }
-                        } else if let Some(r) = strip_prefix_ci(part, "exiling ") {
-                            format!("Exile {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "sacrificing ") {
-                            format!("Sacrifice {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "discarding ") {
-                            format!("Discard {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "returning ") {
-                            format!("Return {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "removing ") {
-                            format!("Remove {}", r.trim())
-                        } else {
-                            part.to_string()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let cparse = parse_cost_list(&norm_cost, 0, ctx);
-                if cparse.defs.is_empty() || !cparse.unparsed.is_empty() {
+                let Some(paid) = paid_by(cost_body, ctx) else {
                     ctx.interner.rollback(cp);
                     return None;
-                }
+                };
                 let mut mana_cost = ManaCost {
                     raw: "{0}".to_string(),
                     ..Default::default()
                 };
                 let mut cost_defs = Vec::new();
-                for d in cparse.defs {
+                for d in paid {
                     if let CostDef::Mana { cost, .. } = &d
                         && mana_cost.raw == "{0}"
                         && !additional_only
@@ -7367,7 +7109,6 @@ fn parse_zone_play_and_visibility_sentence(
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_controlled_count: None,
                         max_mv_by_self_counters: None,
-                        enters_with_counters: Vec::new(),
                         additional_only,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -7431,7 +7172,7 @@ fn parse_zone_play_and_visibility_sentence(
                     card_owner: None,
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: Vec::new(),
                     grant_flash: false,
@@ -7497,7 +7238,7 @@ fn parse_zone_play_and_visibility_sentence(
                         card_owner,
                         spend_mana_as_any_color: spend_any,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: Vec::new(),
                         grant_flash,
@@ -7552,7 +7293,7 @@ fn parse_zone_play_and_visibility_sentence(
                     card_owner: None,
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: Vec::new(),
                     grant_flash: false,
@@ -7600,7 +7341,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7639,7 +7379,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7728,7 +7467,6 @@ fn parse_zone_play_and_visibility_sentence(
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_controlled_count: None,
                         max_mv_by_self_counters: None,
-                        enters_with_counters: Vec::new(),
                         additional_only: false,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -7765,7 +7503,6 @@ fn parse_zone_play_and_visibility_sentence(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: false,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -7794,7 +7531,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -10969,35 +10705,13 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                 continue;
             }
 
-            // Multi-sentence fusion 2b: Phyrexian Vindicator reflexive damage on prevented
-            if (starts_with_ci(s_norm, "when damage is prevented this way, ")
-                || starts_with_ci(s_norm, "whenever damage is prevented this way, "))
-                && let Some((_, dmg_tail)) = split_once_ci(s_norm, " that much damage to ")
-                && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::StaticDamagePrevention { on_prevented, .. } = &mut st.body
+            if let Some(StaticItem::Static(st)) = result.items.last_mut()
+                && let StaticBody::StaticDamagePrevention { damage, then, .. } = &mut st.body
+                && then.is_none()
+                && let Some(later) = prevent::later(s_norm, ctx)
+                && let Some(more) = prevented::for_static(later, damage.to.as_ref(), ctx)
             {
-                let toks = tokenize(dmg_tail.trim(), 0);
-                let mut scope = NullScope;
-                if let Some((ts, used)) = parse_target_spec(&toks, ctx, &mut scope)
-                    && used == toks.len()
-                {
-                    *on_prevented = Some(StaticOnPrevented::ReflexiveDamageTrigger {
-                        target: Box::new(ts),
-                        to_amount: Some(magic_ir::PreventedToAmount::Prevented),
-                    });
-                    i += 1;
-                    continue;
-                }
-            }
-
-            // Multi-sentence fusion 2c: Vigor +1/+1 counters per damage prevented
-            if contains_ci(
-                s_norm,
-                "put a +1/+1 counter on that creature for each 1 damage prevented this way",
-            ) && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::StaticDamagePrevention { on_prevented, .. } = &mut st.body
-            {
-                *on_prevented = Some(StaticOnPrevented::PutPlusCountersPerDamage);
+                *then = Some(Box::new(more));
                 i += 1;
                 continue;
             }
@@ -11049,7 +10763,6 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_self_counters: None,
                         max_mv_by_controlled_count: None,
-                        enters_with_counters: Vec::new(),
                         additional_only: false,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -11061,15 +10774,11 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                 i += 1;
                 continue;
             }
-            if contains_ci(s_norm, "this way")
-                && contains_ci(s_norm, "gains haste until end of turn")
-                && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::ZonePlayPermission {
-                    grant_haste_until_eot,
-                    ..
-                } = &mut st.body
+            if let Some(StaticItem::Static(st)) = result.items.last_mut()
+                && let StaticBody::ZonePlayPermission { enters_with, .. } = &mut st.body
+                && let Some(with) = enters_with::if_cast_this_way(s_norm, ctx)
             {
-                *grant_haste_until_eot = true;
+                *enters_with = with;
                 i += 1;
                 continue;
             }
@@ -11499,7 +11208,6 @@ fn parse_spell_alt_cast_or_flash_sentence_impl(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: true,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -11587,7 +11295,6 @@ fn parse_spell_alt_cast_or_flash_sentence_impl(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: false,
                     additional_per_metric: None,
                     require_zone_permission: false,

@@ -3357,6 +3357,7 @@ mod tests {
             effect: vec![],
             targets: vec![],
             next_turn: false,
+            at_once: false,
         }
     }
 

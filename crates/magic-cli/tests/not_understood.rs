@@ -71,7 +71,6 @@ fn what_cant_be_done_yet_is_said() {
         ),
         sorcery("Exile target attacking creature and all Equipment attached to it."),
         sorcery("You may cast a creature spell from your graveyard this turn."),
-        sorcery("Until your next turn, prevent all damage that would be dealt to you."),
     ] {
         let text = said.oracle_text.clone();
         assert!(!automatic(said), "{text:?}");

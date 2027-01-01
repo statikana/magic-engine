@@ -181,3 +181,18 @@ fn cards_drawn_and_spells_cast_this_turn() {
         assert_eq!(t.life(ME), life, "{text}");
     }
 }
+
+/// Of what the "if" before it compared. Krang, Master Mind drew up to seven cards, and not to four.
+#[test]
+fn the_difference() {
+    let text = "When this creature enters, if you have fewer than twenty cards in hand, you gain life equal to the difference.";
+    let hand = creature("t_hand", "Test Hand", "1", text);
+    let text = "When this creature enters, if you have less than 25 life, you gain life equal to the difference.";
+    let life = creature("t_life", "Test Life", "1", text);
+    let mut t = Table::new(&[hand, life], &[&["t_hand", "t_life"], &["t_life"]]);
+    t.main(1);
+    t.play(ME, "t_life", vec![]);
+    assert_eq!(t.life(ME), 25);
+    t.play(ME, "t_hand", vec![]);
+    assert_eq!(t.life(ME), 25 + 20 - t.hand(ME) as i32);
+}

@@ -309,14 +309,15 @@ pub(crate) fn effective_target_bounds_cached(
     {
         return (0, 0);
     }
-    let (min_req, mut max_req) = if spec.per_opponent {
-        let opp_count = state
-            .players()
-            .iter()
-            .filter(|p| !p.lost && p.id != info.caster)
-            .count() as u16;
-        let min = if spec.min == 0 { 0 } else { opp_count };
-        (min, opp_count)
+    let (min_req, mut max_req) = if spec.per_opponent || spec.per_player {
+        let in_it =
+            |p: &&crate::state::PlayerState| !p.lost && (spec.per_player || p.id != info.caster);
+        let players = state.players().iter().filter(in_it).count() as u16;
+        let min = match spec.min {
+            0 => 0,
+            _ => players_with_a_target(state, spec, info, cache),
+        };
+        (min, players)
     } else if let Some(dyn_amt) = spec.dynamic_count.as_deref() {
         let count = evaluate_amount(state, dyn_amt, &ctx)
             .max(0)
@@ -336,6 +337,26 @@ pub(crate) fn effective_target_bounds_cached(
         max_req = max_req.min(div_total);
     }
     (min_req, max_req)
+}
+
+/// How many players have something this can target. There's none for the others.
+fn players_with_a_target(
+    state: &GameState,
+    spec: &TargetSpec,
+    info: &TargetSourceInfo<'_>,
+    cache: &LayerCache,
+) -> u16 {
+    let cant_be_targeted = collect_cant_be_targeted_sources(state, info, cache);
+    let raw = raw_candidates_for_spec_cached(state, spec, info, cache, &cant_be_targeted);
+    let all = filter_legal_targets_from_raw(state, spec, info, &[], u16::MAX, &raw, cache, &[]);
+    let scope = TargetEvalScope::new(info, Some(cache));
+    let ctx = scope.ctx();
+    let has = |p: &PlayerId| {
+        all.iter()
+            .any(|&t| target_controller(state, t, &ctx) == Some(*p))
+    };
+    let players = state.players().iter().map(|p| p.id);
+    players.filter(has).count() as u16
 }
 
 fn effective_zone_mask(spec: &TargetSpec) -> ZoneMask {
@@ -999,7 +1020,11 @@ fn target_owner(state: &GameState, t: TargetRef) -> Option<PlayerId> {
     }
 }
 
-fn target_controller(state: &GameState, t: TargetRef, ctx: &EvalContext<'_>) -> Option<PlayerId> {
+pub(crate) fn target_controller(
+    state: &GameState,
+    t: TargetRef,
+    ctx: &EvalContext<'_>,
+) -> Option<PlayerId> {
     match t {
         TargetRef::Object { id } => effective_controller_for_object(state, id, ctx)
             .or_else(|| state.object(id).map(|o| o.controller)),
@@ -1131,11 +1156,11 @@ fn candidate_satisfies_relational_constraints_cached(
         }
     }
 
-    if spec.per_opponent {
+    if spec.per_opponent || spec.per_player {
         let Some(cand_ctrl) = target_controller(state, candidate, &ctx) else {
             return false;
         };
-        if cand_ctrl == info.caster {
+        if cand_ctrl == info.caster && !spec.per_player {
             return false;
         }
         for &prev in current_spec_targets {
@@ -3070,6 +3095,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -3158,6 +3184,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -3314,6 +3341,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -3540,6 +3568,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -3600,6 +3629,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -3654,6 +3684,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -4052,6 +4083,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -4377,6 +4409,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -4581,6 +4614,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: shares,
@@ -4869,6 +4903,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -5004,6 +5039,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -5081,6 +5117,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,

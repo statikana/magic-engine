@@ -714,3 +714,24 @@ fn what_to_pay_with() {
     let (t, _) = play("Put a card from your graveyard on the bottom of your library");
     assert_eq!(state(&t).player(ME).unwrap().hand.len(), hand + 1);
 }
+
+/// CR 701.22b
+#[test]
+fn scrying_for_nothing_isnt_scrying() {
+    let sees = card(
+        "t_sees",
+        "Test Sees",
+        "{0}",
+        "Enchantment",
+        "Whenever you scry, you gain 1 life.",
+    );
+    let text = "Scry X, where X is the number of creatures you control.";
+    let ask = card("t_ask", "Test Ask", "{0}", "Sorcery", text);
+    let hand = ["t_sees", "t_ask"];
+    let mut t = Table::new(&[sees, ask, bear()], &[&hand, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_sees", vec![]);
+    t.play(ME, "t_ask", vec![]);
+    t.settle();
+    assert_eq!(t.life(ME), 20);
+}

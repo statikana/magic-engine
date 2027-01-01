@@ -1161,6 +1161,7 @@ fn t2_f06_05_adventure_creature_face_illegal_from_exile_without_adventure_cast()
                                 or_planeswalker_controlled_by: None,
                                 damage_attacked_target_by_self: false,
                                 soulfire_exile_damage_per_target: false,
+                                cant_be_prevented: false,
                                 each_creature_deals: None,
                             },
                             Selector::Target { index: 0 },
@@ -1548,7 +1549,7 @@ fn t2_f07_04_colors_of_mana_spent_zero_when_free_cast() {
                     Selector::PlayerRef {
                         player: PlayerRef::You,
                     },
-                    Some(Amount::ColorsOfManaSpentToCast),
+                    Some(Amount::ColorsOfManaSpentToCast { of: None }),
                 )],
             );
     });
@@ -1857,6 +1858,7 @@ fn t2_f11_03_x_cant_be_zero_rejects_x_0() {
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     Selector::Target { index: 0 },
@@ -2650,6 +2652,7 @@ fn t2_f14_03_simultaneous_lethal_sba_draw_cr104_4a() {
                         or_planeswalker_controlled_by: None,
                         damage_attacked_target_by_self: false,
                         soulfire_exile_damage_per_target: false,
+                        cant_be_prevented: false,
                         each_creature_deals: None,
                     },
                     Selector::Player {

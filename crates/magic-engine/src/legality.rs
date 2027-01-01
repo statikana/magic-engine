@@ -218,6 +218,7 @@ pub(crate) fn bestow_target_spec() -> TargetSpec {
         max_total_mana_value: None,
         also_spells: false,
         per_opponent: false,
+        per_player: false,
         different_controllers: false,
         chosen_by_event_player: false,
         shares_card_type_with_target: None,
@@ -286,6 +287,8 @@ struct Permission {
     flash: bool,
     costs: Vec<CostDef>,
     slot: Option<Slot>,
+    exile_after: bool,
+    enters_with: Vec<magic_ir::EntersWith>,
 }
 
 /// Whether this can still be used this turn.
@@ -368,6 +371,8 @@ fn zone_permissions(
                     grant_flash,
                     put_into_graveyard_from_non_battlefield_this_turn,
                     slot_mode,
+                    exile_if_put_into_graveyard,
+                    enters_with,
                     ..
                 } = &st.static_def.body
             {
@@ -429,6 +434,8 @@ fn zone_permissions(
                     flash: *grant_flash,
                     costs: alt_cost_defs.clone(),
                     slot: None,
+                    exile_after: *exile_if_put_into_graveyard,
+                    enters_with: enters_with.clone(),
                 };
                 let of = |of| Slot {
                     source: perm_id,
@@ -459,8 +466,8 @@ fn zone_permissions(
             }
         }
     }
-    // What can be used as often as they like comes first.
-    out.sort_by_key(|p| p.slot.is_some());
+    // What can be used as often as they like comes first, and what costs nothing more.
+    out.sort_by_key(|p| (p.slot.is_some(), p.costs.len()));
     out
 }
 
@@ -733,6 +740,7 @@ fn options_with(
                 flash: false,
                 any_mana: false,
                 exile_after: false,
+                enters_with: Vec::new(),
                 one_of: None,
             },
         );
@@ -786,6 +794,7 @@ fn options_with(
                 flash: false,
                 any_mana: false,
                 exile_after: false,
+                enters_with: Vec::new(),
                 one_of: None,
             },
         );
@@ -820,6 +829,7 @@ fn options_with(
             flash: false,
             any_mana: false,
             exile_after: false,
+            enters_with: Vec::new(),
             one_of: None,
         };
         let by_permission = match zone {
@@ -878,6 +888,7 @@ fn options_with(
                             flash: false,
                             any_mana: false,
                             exile_after: false,
+                            enters_with: Vec::new(),
                             one_of: None,
                         },
                     );
@@ -907,6 +918,7 @@ fn options_with(
                         flash: false,
                         any_mana: false,
                         exile_after: false,
+                        enters_with: Vec::new(),
                         one_of: None,
                     },
                 );
@@ -936,6 +948,7 @@ fn options_with(
                             flash: false,
                             any_mana: false,
                             exile_after: false,
+                            enters_with: Vec::new(),
                             one_of: None,
                         },
                     );
@@ -981,6 +994,7 @@ fn options_with(
                             flash: false,
                             any_mana: false,
                             exile_after: false,
+                            enters_with: Vec::new(),
                             one_of: None,
                         },
                     );
@@ -1024,6 +1038,7 @@ fn options_with(
                     flash: false,
                     any_mana: false,
                     exile_after: false,
+                    enters_with: Vec::new(),
                     one_of: None,
                 },
             );
@@ -1061,6 +1076,7 @@ fn options_with(
                 flash: false,
                 any_mana: false,
                 exile_after: false,
+                enters_with: Vec::new(),
                 one_of: None,
             },
         );
@@ -1130,6 +1146,7 @@ fn options_with(
                         flash: false,
                         any_mana: false,
                         exile_after: false,
+                        enters_with: Vec::new(),
                         one_of: None,
                     },
                 );
@@ -1158,6 +1175,7 @@ fn options_with(
                     flash: false,
                     any_mana: false,
                     exile_after: false,
+                    enters_with: Vec::new(),
                     one_of: None,
                 },
             );
@@ -1313,6 +1331,7 @@ fn options_with(
                                 flash: *grant_flash,
                                 any_mana: false,
                                 exile_after: false,
+                                enters_with: Vec::new(),
                                 one_of: None,
                             };
                             let about_it = match affected {
@@ -1415,7 +1434,13 @@ fn options_with(
         option.any_mana = now.is_some_and(|now| now.any_mana)
             || given.is_some_and(|g| g.any_mana)
             || option.permission_source.is_some() && any_color;
-        option.exile_after = given.is_some_and(|g| g.exile_after);
+        let by = option.permission_source.and_then(|source| {
+            let same = |p: &&Permission| p.source == source && p.slot == option.slot;
+            zone_perms.iter().find(same)
+        });
+        option.exile_after =
+            given.is_some_and(|g| g.exile_after) || by.is_some_and(|by| by.exile_after);
+        option.enters_with = by.map_or(Vec::new(), |by| by.enters_with.clone());
         option.one_of = given.and_then(|g| g.one_of);
     }
     (out, reused_zone_perms)
@@ -4722,6 +4747,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -4745,6 +4771,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
@@ -5871,6 +5898,7 @@ mod tests {
                         max_total_mana_value: None,
                         also_spells: false,
                         per_opponent: false,
+                        per_player: false,
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
@@ -7172,7 +7200,7 @@ mod tests {
                         card_owner: None,
                         spend_mana_as_any_color: false,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: vec![],
                         grant_flash: false,

@@ -6,12 +6,13 @@ use magic_ir::{
     DoubleOrTripleSpec, DoubleTarget, Duration, EffectOp, EffectStep, ExileUntilHitAction,
     ExileUntilRest, ExileUntilSpec, LibraryPosition, LoopPlayersKind, ManaChoiceKind, ManaColor,
     ManaProduction, ManaSpendingRestriction, OptionalMode, PileSide, PlainManaFilter,
-    PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind, PreventMode, PreventScope,
-    ProtectionColor, PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector,
-    StepGate, TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
+    PlayFromExileDuration, PlayFromExileSpec, PlayerRef, PlayerRuleKind, ProtectionColor,
+    PunisherPlayersKind, PunisherSpec, SearchSpec, SelectionMod, Selector, StepGate,
+    TimedCombatRestrictionKind, TokenSpec, Zone, ZoneMask,
 };
 
 use super::costs::mana;
+use super::prevent::About;
 use super::things::{a, colors, does, list, supertypes, types, zone, zones};
 use super::values::{in_a_table, round};
 use super::{Words, name_of, raw, rest, rest_of};
@@ -754,6 +755,11 @@ impl Words<'_> {
                 format!("goad {it}")
             }
             EffectOp::Goad { duration } => format!("goad {it}{}", until(*duration)),
+            EffectOp::CantBeCountered => format!("{it} can't be countered"),
+            EffectOp::EntersWith { with } => {
+                let with: Vec<_> = with.iter().map(|w| self.with_counters(w)).collect();
+                format!("{it} enters {}", with.join(" and "))
+            }
             EffectOp::GainControl { duration, untap } => {
                 let mut out = format!("{} control of {it}{}", gets(who, "gain"), until(*duration));
                 out += &mark(*untap, ". untap it");
@@ -888,6 +894,7 @@ impl Words<'_> {
                 players,
                 steps,
                 each_chooses,
+                own_targets,
                 ..
             } => {
                 let each = match players {
@@ -940,8 +947,12 @@ impl Words<'_> {
                         .replace(" of your choice", "")
                         .replacen("an ", "choose an ", 1);
                 }
-                let out = format!("for {each}: ");
-                out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
+                let out = match own_targets[..] {
+                    [] => format!("for {each}: "),
+                    _ => format!("for {each}, with those that are theirs: "),
+                };
+                out + &self.steps(steps)
+                    + &extra("players steps each_chooses exclude_event_player own_targets")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
             EffectOp::TurnOver { until, exile, .. } => {
@@ -1176,6 +1187,7 @@ impl Words<'_> {
             also_players,
             divided,
             each_creature_deals,
+            cant_be_prevented,
             ..
         } = &s.op
         else {
@@ -1224,7 +1236,11 @@ impl Words<'_> {
         if let Some(p) = also_players {
             out += &format!(" and {}", self.players(p));
         }
-        out + &rest_of(&s.op, "source also_players divided each_creature_deals")
+        if *cant_be_prevented {
+            out += " that can't be prevented";
+        }
+        let said = "source also_players divided each_creature_deals cant_be_prevented";
+        out + &rest_of(&s.op, said)
     }
 
     pub(super) fn token(&self, t: &TokenSpec, sized: bool) -> String {
@@ -2088,46 +2104,26 @@ impl Words<'_> {
     }
 
     fn prevents(&self, p: &DamagePreventionSpec, n: Option<&Amount>, it: &str) -> String {
-        let combat = if p.combat_only { "combat " } else { "" };
-        let mut out = match (p.mode, n) {
-            (PreventMode::All, _) => format!("prevent all {combat}damage"),
-            (PreventMode::Next, Some(n)) => {
-                format!("prevent the next {} {combat}damage", self.amount(n))
-            }
-            (PreventMode::Next, None) => format!("prevent the next {combat}damage"),
+        let about = About {
+            next: p.next.then(|| n.map_or(String::new(), |n| self.amount(n))),
+            to: (!it.is_empty()).then(|| it.to_string()),
+            by: match &p.by_one {
+                Some(by) => Some(self.selector(by)),
+                None if p.chosen => Some("one of your choice".into()),
+                None if p.chosen_color => Some("sources of the color of your choice".into()),
+                None => None,
+            },
         };
-        out += " that would be dealt";
-        out += &match p.scope {
-            PreventScope::Any => String::new(),
-            PreventScope::Subject => format!(" to {it}"),
-            PreventScope::YouAndCreaturesYouControl => " to you and creatures you control".into(),
+        let mut out = self.prevented(&p.damage, &p.much, about);
+        out += match p.duration {
+            None => " this turn",
+            long => until(long),
         };
-        if p.all_damage_to_you_and_perms {
-            out += " to you and permanents you control";
+        if p.once {
+            out += ", the next time only";
         }
-        if let Some(s) = &p.from_source {
-            out += &format!(" by {}", self.selector(s));
-        }
-        if p.also_prevent_dealt_by_subject {
-            out += &format!(" and dealt by {it}");
-        }
-        if p.choose_source {
-            out += " by a source of your choice";
-        }
-        out += " this turn";
-        if let Some(r) = &p.on_prevented {
-            let to = r
-                .recipient
-                .as_ref()
-                .map(|s| format!(" ⟨{}⟩", self.selector(s)));
-            out += &format!(". for what's prevented: {}", name_of(&r.kind));
-            out += &to.unwrap_or_default();
-        }
-        out + &rest(
-            p,
-            "mode combat_only scope from_source also_prevent_dealt_by_subject \
-            choose_source all_damage_to_you_and_perms on_prevented",
-        )
+        let said = "damage much next once by_one chosen chosen_color duration then";
+        out + &rest(p, said) + &self.after_prevented(p.then.as_deref())
     }
 
     fn doubles(&self, d: &DoubleOrTripleSpec, it: &str) -> String {

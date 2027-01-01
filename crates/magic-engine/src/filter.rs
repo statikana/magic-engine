@@ -867,6 +867,20 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
+            ObjectPredicate::HasAttached { filter } => {
+                let fits = |&on: &ObjectId| match state.object(on) {
+                    Some(o) if o.zone == Zone::Battlefield => {
+                        matches_object_filter(state, on, filter, &child_ctx)
+                    }
+                    _ => {
+                        let was = state.lki(on);
+                        was.is_some_and(|l| matches_lki_filter(state, l, filter, &child_ctx))
+                    }
+                };
+                if !lki.attached_ids.iter().any(fits) {
+                    return false;
+                }
+            }
             ObjectPredicate::ManaCostIs { .. } => return false,
             ObjectPredicate::ManaValueParity { parity } => {
                 let mv = lki.mana_value;
@@ -2068,25 +2082,17 @@ fn matches_object_predicate(
             ctx.board.record_read(DirtyMask::COMBAT);
             attacked_player(state, id).is_some_and(|p| p != ctx.controller)
         }
-        ObjectPredicate::HasAnotherAuraAttached => {
+        ObjectPredicate::HasAttached { filter } => {
             if eff_zone != Zone::Battlefield {
                 return false;
             }
             ctx.board.record_read(DirtyMask::TOPOLOGY);
-            let Some(aura_sid) = db.subtype_id("Aura") else {
-                return false;
-            };
-            state.players().iter().filter(|p| !p.lost).any(|p| {
-                p.battlefield.iter().any(|&cand| {
-                    cand != id
-                        && Some(cand) != ctx.source
-                        && state
-                            .object(cand)
-                            .is_some_and(|co| !co.is_phased_out() && co.attached_to == Some(id))
-                        && object_types_subtypes(state, cand, ctx)
-                            .1
-                            .contains(&aura_sid)
-                })
+            let all = state.players().iter().filter(|p| !p.lost);
+            all.flat_map(|p| &p.battlefield).any(|&on| {
+                let o = state.object(on);
+                on != id
+                    && o.is_some_and(|o| !o.is_phased_out() && o.attached_to == Some(id))
+                    && matches_object_filter(state, on, filter, ctx)
             })
         }
         ObjectPredicate::OfChosenType => {
@@ -3149,6 +3155,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3315,6 +3322,7 @@ mod tests {
             has_all_creature_types: true,
             attached_ids: SmallVec::from_slice(&[eq]),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3354,6 +3362,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3390,6 +3399,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -3543,6 +3553,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

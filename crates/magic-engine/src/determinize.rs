@@ -976,6 +976,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,
@@ -1034,6 +1035,7 @@ mod tests {
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
             mana_spent_counts: [0; 6],
+            mana_spent_from: [0; 6],
             cast_option: None,
             pre_cast_exile: Some(PreCastExileState {
                 foretold: true,
@@ -1141,6 +1143,7 @@ mod tests {
             has_all_creature_types: false,
             attached_ids: SmallVec::new(),
             attached_to: None,
+            mana_spent: None,
             chosen_color: None,
             chosen_subtype: None,
             chosen_card_name: None,

@@ -47,6 +47,9 @@ pub struct MoveRawOptions {
     pub discard_caused_by: Option<PlayerId>,
     /// What it may enter attached to. `None` when nobody said: then an Aura's controller chooses.
     pub onto: Option<Vec<TargetRef>>,
+    /// "Return it to the battlefield with a +1/+1 counter on it": one event with the others it enters
+    /// with (CR 122.6).
+    pub with_counters: Option<(magic_ir::CounterId, u32)>,
     /// What moves at the same time, itself included. An Aura can't go on any of it.
     pub together: Vec<ObjectId>,
 }
@@ -538,7 +541,7 @@ pub(crate) fn finalize_zone_move(
             obj.damage_marked = 0;
             obj.deathtouch_damage_marked = false;
         }
-        remove_from_combat(state, object);
+        crate::combat::remove_from_combat(state, object);
         state.mark_dirty(DirtyMask::TAPPED | DirtyMask::COMBAT);
         return Ok(MoveObjectOutcome::Skipped { object, zone: from });
     }
@@ -585,6 +588,7 @@ pub(crate) fn finalize_zone_move(
     };
 
     let onto = final_opts.onto.take();
+    let with_counters = final_opts.with_counters;
     let raw = move_object_raw(state, object, to, final_opts, mods.lki_eval.as_ref())?;
     if let Some(new_id) = raw.new_id.filter(|_| raw.to_zone == Zone::Battlefield) {
         crate::copying::take_on(state, new_id);
@@ -617,8 +621,12 @@ pub(crate) fn finalize_zone_move(
         }
 
         let mut etb_counters = compute_intrinsic_etb_counters(state, new_id);
-        for (cid, cnt) in mods.extra_counters {
+        for (cid, cnt) in mods.extra_counters.into_iter().chain(with_counters) {
             push_etb_counter(&mut etb_counters, cid, cnt);
+        }
+        let said = state.rare(new_id).map(|r| r.enters_with.clone());
+        for (counter, n) in what_it_enters_with(state, new_id, &said.unwrap_or_default()) {
+            push_etb_counter(&mut etb_counters, counter, n);
         }
         return process_etb_counters_and_finish_move(
             state,
@@ -658,6 +666,29 @@ pub(crate) fn finalize_zone_move(
         SmallVec::new(),
         &single_leave_granted,
     )
+}
+
+/// What's said of it, now that it's on the battlefield.
+pub(crate) fn what_it_enters_with(
+    state: &GameState,
+    id: ObjectId,
+    with: &[magic_ir::EntersWith],
+) -> Vec<(magic_ir::CounterId, u32)> {
+    let Some(controller) = state.object(id).map(|o| o.controller) else {
+        return Vec::new();
+    };
+    let board = crate::eval::BoardView::Cached(state.evaluate_board());
+    let mut ctx = crate::eval::EvalContext::for_source(controller, id).with_board(board);
+    ctx.affected = Some(id);
+    let with = with.iter().filter(|w| {
+        let when = w.when.as_deref();
+        when.is_none_or(|when| crate::eval::evaluate_condition(state, when, &ctx))
+    });
+    let each = with.map(|w| {
+        let n = crate::eval::evaluate_amount(state, &w.amount, &ctx);
+        (w.counter, n.max(0).unsigned_abs())
+    });
+    each.collect()
 }
 
 fn push_etb_counter(
@@ -1431,6 +1462,9 @@ pub fn transfer_control_raw(
         new_p.battlefield.push(id);
     }
 
+    if old_controller != new_controller {
+        crate::combat::stops_being_attacked(state, id, Some(old_controller));
+    }
     let ts = state.allocate_timestamp();
     if let Some(obj) = state.object_mut(id) {
         obj.controller = new_controller;
@@ -1455,7 +1489,7 @@ pub(crate) fn controller_by_default(state: &GameState, id: ObjectId) -> Option<P
 /// "gain control of it until end of turn" are continuous effects (CR 613.1b) that say nothing on the
 /// permanent itself, so its new controller couldn't attack with it, or its old one untapped it.
 pub(crate) fn settle_control(state: &mut GameState) {
-    let moved: Vec<(ObjectId, PlayerId)> = {
+    let moved: Vec<(ObjectId, PlayerId, PlayerId)> = {
         let board = state.evaluate_board();
         let players = state.players().iter().filter(|p| !p.lost);
         let listed = players.flat_map(|p| p.battlefield.iter().map(|id| (*id, p.id)));
@@ -1463,11 +1497,12 @@ pub(crate) fn settle_control(state: &mut GameState) {
             .filter_map(|(id, holder)| {
                 let now = board.get(id)?.controller;
                 let there = state.player(now).is_some_and(|p| !p.lost);
-                (now != holder && there).then_some((id, now))
+                (now != holder && there).then_some((id, now, holder))
             })
             .collect()
     };
-    for (id, now) in moved {
+    for (id, now, was) in moved {
+        crate::combat::stops_being_attacked(state, id, Some(was));
         for seat in 0..state.players().len() {
             if let Some(p) = state.player_mut(PlayerId(seat as u8)) {
                 p.battlefield.retain(|&x| x != id);
@@ -1515,7 +1550,9 @@ fn detach_all_attachments_from(state: &mut GameState, target: ObjectId) {
     }
 }
 
+/// It's gone, or somebody else's (CR 506.4).
 fn remove_from_combat(state: &mut GameState, id: ObjectId) {
+    crate::combat::stops_being_attacked(state, id, None);
     crate::combat::stops_attacking(state, id);
     let combat = state.combat_mut();
     combat
@@ -1742,9 +1779,11 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
+    rare.mana_spent_from = [0; 6];
     rare.kicked_count = 0;
     rare.gift_to = None;
     rare.extras_paid.clear();
+    rare.enters_with.clear();
     rare.bargained = false;
     rare.chosen_color = None;
     rare.chosen_subtype = None;
@@ -1788,9 +1827,11 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
+    rare.mana_spent_from = [0; 6];
     rare.kicked_count = 0;
     rare.gift_to = None;
     rare.extras_paid.clear();
+    rare.enters_with.clear();
     rare.bargained = false;
 }
 

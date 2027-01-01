@@ -210,17 +210,11 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                     *ci |= mana_cost_color_identity(mc);
                 }
                 StaticBody::RuleModifier {
-                    rule:
-                        RuleMod::AttackTax {
-                            cost, mana_symbol, ..
-                        },
+                    rule: RuleMod::PriceToFight { price },
                     ..
                 } => {
-                    if let Some(mc) = cost {
+                    if let Some(mc) = &price.mana {
                         *ci |= mana_cost_color_identity(mc);
-                    }
-                    if let Some(sym) = mana_symbol {
-                        *ci |= mana_cost_color_identity(&ManaCost::parse(sym));
                     }
                 }
                 StaticBody::Continuous {
@@ -242,11 +236,8 @@ fn scan_ability(db: &CardDatabase, ab: &AbilityDef, ci: &mut ColorMask) {
                     if let Some((mc, _, _)) = &mod_spec.dies_exile_and_reflexive {
                         *ci |= mana_cost_color_identity(mc);
                     }
-                    if let Some((cond, _, _)) = &mod_spec.conditional_counters {
-                        scan_condition(cond, ci);
-                    }
-                    if let Some((cond, _, _, _)) = &mod_spec.conditional_or_fallback_counters {
-                        scan_condition(cond, ci);
+                    for when in mod_spec.with.iter().filter_map(|w| w.when.as_deref()) {
+                        scan_condition(when, ci);
                     }
                 }
                 _ => {}
