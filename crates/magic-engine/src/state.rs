@@ -1909,8 +1909,20 @@ pub struct CombatState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnReplacementContext {
     UntapStep,
-    DrawStep { remaining_draws: u32 },
-    CleanupDiscard { remaining_excess: u16 },
+    DrawStep {
+        remaining_draws: u32,
+    },
+    CleanupDiscard {
+        remaining_excess: u16,
+    },
+    /// CR 103.6: `owner` begins the game with a card that asks something as it enters. It was at
+    /// `position` in their hand, so that's where the next one to ask about is.
+    BeginOnBattlefield {
+        owner: PlayerId,
+        position: u16,
+        counter: Option<magic_ir::CounterId>,
+        exiles: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -608,6 +608,58 @@ fn the_starting_player_is_asked_first() {
     assert_eq!(asked, order);
 }
 
+/// A Leyline that asks something as it enters, and what it does once that's known.
+fn asking_ley() -> magic_compiler::RawCardInput {
+    card(
+        "t_asking_ley",
+        "Test Asking Ley",
+        "{0}",
+        "Enchantment",
+        "If this card is in your opening hand, you may begin the game with it on the battlefield.\n\
+         As this enchantment enters, choose a color.\n\
+         At the beginning of your upkeep, you gain 1 life.",
+    )
+}
+
+/// What it asks is asked before the next card's turn comes, and before the first turn.
+#[test]
+fn a_leyline_that_asks_something() {
+    let hand: &[&str] = &["t_asking_ley", "t_asking_ley"];
+    let mut t = Table::new(&[asking_ley()], &[hand, hand]);
+    let first = t.drv.session.state().active_player();
+    let mut asked = Vec::new();
+    while !matches!(t.drv.decision(), DecisionState::Priority) {
+        asked.push(the_question(&t).0);
+        t.say(ChoiceAnswer::YesNo { value: true });
+        assert!(
+            t.drv.session.state().pending_replacement().is_some(),
+            "which color"
+        );
+        t.say(ChoiceAnswer::PickMode { index: 0 });
+    }
+    let other = PlayerId(1 - first.0);
+    let each = |who| asked.iter().filter(|w| **w == who).count();
+    assert!(each(first) >= 2 && each(other) >= 2, "{asked:?}");
+    assert!(asked[..each(first)].iter().all(|w| *w == first));
+    for who in [first, other] {
+        assert_eq!(t.count(who, "t_asking_ley"), each(who));
+    }
+    t.main(1);
+    assert_eq!(t.life(first), 20 + each(first) as i32);
+}
+
+/// Conceding at that question leaves the others theirs.
+#[test]
+fn conceding_at_what_a_leyline_asks() {
+    let hand: &[&str] = &["t_asking_ley"];
+    let mut t = Table::new(&[asking_ley()], &[hand, hand, hand]);
+    let (who, _) = the_question(&t);
+    t.say(ChoiceAnswer::YesNo { value: true });
+    t.drv.step(who, Action::Concede).unwrap();
+    let (next, _) = the_question(&t);
+    assert_eq!(next, PlayerId((who.0 + 1) % 3));
+}
+
 /// Somebody who concedes while asked takes the others' questions with them; the game goes on.
 #[test]
 fn conceding_while_asked() {
