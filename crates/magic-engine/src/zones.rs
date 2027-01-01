@@ -190,6 +190,11 @@ pub fn move_object_raw(
         None
     };
 
+    // While it's still there: whose planeswalker was attacked is a question to the board.
+    if from_zone == Zone::Battlefield && dest != Zone::Battlefield {
+        remove_from_combat(state, id);
+    }
+
     // Remove from source zone.
     remove_from_zone(state, id, from_zone, owner, controller);
 
@@ -199,10 +204,6 @@ pub fn move_object_raw(
         .unwrap_or(from_zone == Zone::Battlefield && dest != Zone::Battlefield);
     if should_detach {
         detach_all_attachments_from(state, id);
-    }
-
-    if from_zone == Zone::Battlefield && dest != Zone::Battlefield {
-        remove_from_combat(state, id);
     }
 
     let is_cross_zone = from_zone != dest;
