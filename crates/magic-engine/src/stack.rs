@@ -370,6 +370,7 @@ pub(crate) fn copy_gone_spell(
 ) -> StackItemId {
     let id = state.allocate_stack_id();
     spell.entry.choices.is_copy = true;
+    crate::as_cast::copied(&mut spell.entry.choices.as_cast);
     spell.entry.choices.resolution_started = false;
     copy_spell(state, id, spell, new_controller);
     id
@@ -380,6 +381,7 @@ fn copy_spell(state: &mut GameState, id: StackItemId, of: LeftStack, controller:
     // It wasn't cast, from anywhere, so no mana was spent on it: converge finds none.
     if let Some(r) = &mut rare {
         r.cast_from_zone = None;
+        crate::as_cast::copied(&mut r.as_cast);
         r.paid_mana_colors = magic_ir::ColorMask::empty();
         r.mana_spent_count = 0;
         r.mana_spent_counts = [0; 6];
@@ -565,6 +567,7 @@ pub fn copy_stack_item(
     let targets = new_targets.unwrap_or_else(|| orig.targets.clone());
     let mut choices = orig.choices.clone();
     choices.is_copy = true;
+    crate::as_cast::copied(&mut choices.as_cast);
     choices.resolution_started = false;
     if targets != orig.targets {
         choices.targets_by_spec = if targets.is_empty() {
@@ -1658,6 +1661,7 @@ mod tests {
                             different_controllers: false,
                             chosen_by_event_player: false,
                             shares_card_type_with_target: None,
+                            sharing: None,
                             zones: magic_ir::ZoneMask::BATTLEFIELD,
                         }],
                         effect: vec![EffectStep {
@@ -1689,6 +1693,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1719,6 +1724,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1846,6 +1852,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones,
         }
     }
@@ -1882,6 +1889,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1915,6 +1923,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1984,6 +1993,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2188,6 +2198,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2271,6 +2282,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2350,6 +2362,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2482,6 +2495,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2516,6 +2530,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
                 FaceDef {
                     name: "Synth Adv Quest".into(),
@@ -2562,6 +2577,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
             ],
             fully_supported: true,
@@ -2622,6 +2638,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2735,6 +2752,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2768,6 +2786,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2836,6 +2855,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2899,6 +2919,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

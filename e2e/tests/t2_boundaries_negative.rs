@@ -329,6 +329,7 @@ fn t2_f05_02_token_leaves_battlefield_ceases_to_exist_at_sba() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
+                        attached_to: None,
                         token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Pawn".into(),
                             power: 1,
@@ -2433,6 +2434,7 @@ fn t2_f13_04_x_equals_zero_tokens_or_damage_does_nothing() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
+                        attached_to: None,
                         token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Wisp".into(),
                             power: 1,

@@ -417,6 +417,7 @@ pub(crate) fn goes_at_the_end(state: &mut GameState, permanent: ObjectId) {
             let name = "exiled".to_string();
             exile.bind_as = Some(name.clone());
             let spec = PlayFromExileSpec {
+                exile_after: false,
                 duration: PlayFromExileDuration::AfterThisTurn,
                 spend_mana_as_any_color: false,
                 spells_only: true,

@@ -480,6 +480,8 @@ pub struct RareObjectState {
     pub on_an_adventure: bool,
     pub bargained: bool,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub alt_cast_kind: AltCastKind,
     pub kicked_tags: SmallVec<[String; 2]>,
     #[serde(default)]
@@ -561,6 +563,7 @@ impl RareObjectState {
             && !self.on_an_adventure
             && !self.bargained
             && !self.additional_cost_paid
+            && self.as_cast.is_empty()
             && self.alt_cast_kind == AltCastKind::Normal
             && self.kicked_tags.is_empty()
             && self.extras_paid.is_empty()
@@ -829,6 +832,8 @@ pub struct StackChoices {
     pub kicked_count: u16,
     pub alt_cast_kind: AltCastKind,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub bargained: bool,
     pub kicked_indices: SmallVec<[u16; 2]>,
     pub kicked_tags: SmallVec<[String; 2]>,
@@ -871,6 +876,7 @@ impl Default for StackChoices {
             kicked_count: 0,
             alt_cast_kind: AltCastKind::Normal,
             additional_cost_paid: false,
+            as_cast: Vec::new(),
             bargained: false,
             kicked_indices: SmallVec::new(),
             kicked_tags: SmallVec::new(),
@@ -1085,7 +1091,6 @@ pub struct DamagePreventionShield {
     pub next_event_only: bool,
     pub until: crate::prevention::Until,
     pub redirect_to: Option<TargetRef>,
-    pub min_life_floor: Option<i32>,
     #[serde(with = "opt_arc_serde")]
     pub then: Option<Arc<crate::prevention::Follows>>,
 }
@@ -1563,6 +1568,8 @@ pub struct CastingState {
     /// The opponent who was promised a gift for it (CR 702.174a).
     pub gift_to: Option<PlayerId>,
     pub additional_cost_paid: bool,
+    #[serde(default)]
+    pub as_cast: crate::as_cast::Noted,
     pub bargained: bool,
     pub target_spec_cursor: usize,
     pub targets_by_spec: Vec<Vec<TargetRef>>,
@@ -2054,6 +2061,9 @@ pub struct ResolutionVmState {
     pub divisions: SmallVec<[(TargetRef, u32); 4]>,
     /// Whether each step was done, for "if you do": how deep in loops, which step, and how it went.
     pub step_results: Vec<(u8, u16, StepAcceptance)>,
+    /// What the answer was to what each step is only done for, see `asked_once`.
+    #[serde(default)]
+    pub asked: Vec<(u8, u16, bool)>,
     pub subframes: Vec<ControlFlowFrame>,
     pub step_acted_ids: Vec<ObjectId>,
     pub already_selected_controllers: SmallVec<[PlayerId; 4]>,
@@ -2099,6 +2109,9 @@ pub struct CastNow {
     pub card: ObjectId,
     /// Instead of its mana cost.
     pub cost: Option<ManaCost>,
+    /// And besides that.
+    #[serde(default)]
+    pub plus: Vec<CostDef>,
     /// And life equal to its mana value.
     pub for_life: bool,
     pub transformed: bool,
@@ -5269,6 +5282,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,
@@ -5574,8 +5588,8 @@ mod tests {
             std::mem::size_of::<PlayerState>()
         );
         assert!(
-            std::mem::size_of::<GameState>() <= 3000,
-            "GameState size {} exceeded 3000 B",
+            std::mem::size_of::<GameState>() <= 3016,
+            "GameState size {} exceeded 3016 B",
             std::mem::size_of::<GameState>()
         );
 
@@ -5685,6 +5699,7 @@ mod tests {
             cleaved: false,
             gift_to: None,
             additional_cost_paid: false,
+            as_cast: Vec::new(),
             bargained: false,
             target_spec_cursor: 0,
             targets_by_spec: vec![],

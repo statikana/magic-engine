@@ -108,6 +108,40 @@ fn madness_is_cast_or_ends_up_in_the_graveyard() {
     }
 }
 
+/// "Madness—{0}, Pay 3 life": all of it.
+#[test]
+fn madness_with_a_price_in_life() {
+    let it = dear(
+        "t_it",
+        "Sorcery",
+        "You gain 4 life.\nMadness—{0}, Pay 3 life.",
+    );
+    let loot = free("t_loot", "Sorcery", "Discard a card.");
+    let mut t = Table::new(&[bear(), it, loot], &[&["t_loot", "t_it"], &["t_bear"]]);
+    t.main(1);
+    t.cast(ME, "t_loot", vec![]);
+    go_on(&mut t, true, |t| {
+        quiet(t) && t.in_graveyard(ME, "t_it").is_some()
+    });
+    assert_eq!(t.life(ME), 21);
+}
+
+/// "Madness {3}" is three mana, and not twice that.
+#[test]
+fn madness_is_paid_once() {
+    let it = dear("t_it", "Sorcery", "You gain 4 life.\nMadness {3}");
+    let loot = free("t_loot", "Sorcery", "Discard a card.");
+    let hands: [&[&str]; 2] = [&["t_mana", "t_loot", "t_it"], &["t_bear"]];
+    let mut t = Table::new(&[bear(), mana(), it, loot], &hands);
+    t.main(1);
+    t.mana(ME);
+    t.cast(ME, "t_loot", vec![]);
+    go_on(&mut t, true, |t| {
+        quiet(t) && t.in_graveyard(ME, "t_it").is_some()
+    });
+    assert_eq!(t.life(ME), 24);
+}
+
 /// Discarding it is still discarding, and "if its madness cost was paid" is about that.
 #[test]
 fn madness_was_paid() {

@@ -681,9 +681,18 @@ fn adjust(name: &str, keyword: &KeywordDef, doing: &[EffectStep], ab: &mut Abili
                 madness_exiled: true,
                 caused_by_opponent: false,
             });
+            let mut plus = keyword.whole_price();
+            let mana = plus.iter().position(|c| matches!(c, CostDef::Mana { .. }));
+            let mana = mana.map(|at| plus.remove(at));
+            // It can be in both parts of what was read.
+            plus.retain(|c| !matches!(c, CostDef::Mana { .. }));
             let spec = CastFreeSpec {
                 up_to_count: Some(1),
-                alternative_mana_cost: keyword.mana_price(),
+                alternative_mana_cost: match mana {
+                    Some(CostDef::Mana { cost, .. }) => Some(cost),
+                    _ => keyword.mana_price(),
+                },
+                plus,
                 cast_for: Some(NamedAltCostKind::Madness),
                 ..Default::default()
             };

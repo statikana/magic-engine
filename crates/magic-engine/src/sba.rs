@@ -1005,7 +1005,32 @@ fn object_allows_equip_planeswalker(
     false
 }
 
+/// CR 704.5y: of the Roles one player has on one thing, only the newest stays.
+fn old_roles(state: &GameState) -> Vec<ObjectId> {
+    let Some(role) = state.db().subtype_id("Role") else {
+        return Vec::new();
+    };
+    let board = state.evaluate_board();
+    let all = state.players().iter().flat_map(|p| &p.battlefield);
+    let mut roles: Vec<_> = all
+        .filter_map(|&id| {
+            let (o, e) = (state.object(id)?, board.get(id)?);
+            let on = o.attached_to.filter(|_| !o.is_phased_out())?;
+            let is = e.subtypes.contains(&role);
+            is.then_some((on, e.controller, o.entered_timestamp, id))
+        })
+        .collect();
+    roles.sort_unstable();
+    let same = |a: &(ObjectId, PlayerId, u64, ObjectId),
+                b: &(ObjectId, PlayerId, u64, ObjectId)| {
+        (a.0, a.1) == (b.0, b.1)
+    };
+    let older = roles.windows(2).filter(|w| same(&w[0], &w[1]));
+    older.map(|w| w[0].3).collect()
+}
+
 fn check_attachment_sbas(state: &mut GameState, graveyard_batch: &mut Vec<ObjectId>) -> bool {
+    graveyard_batch.extend(old_roles(state));
     let aura_sid = state.db().subtype_id("Aura");
     let equip_sid = state.db().subtype_id("Equipment");
     let fort_sid = state.db().subtype_id("Fortification");
@@ -1556,6 +1581,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1589,6 +1615,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1824,6 +1851,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1920,6 +1948,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1970,6 +1999,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

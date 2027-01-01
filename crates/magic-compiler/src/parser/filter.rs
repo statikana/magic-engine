@@ -1,7 +1,7 @@
 use magic_ir::{
     Amount, AttachedHostRef, CardTypeMask, ColorMask, Compare, CompareOp, CounterTarget,
     FilterFlags, KeywordId, ManaColor, ObjectFilter, ObjectPredicate, ParityFilter,
-    PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl, Shared,
+    PlainManaFilter, PlayerFilter, PlayerRef, PlayerRelation, Ref, RelativeControl,
     StackTargetKind, StatKind, SubtypeId, SupertypeMask, TargetKind, TargetSpec, ThisTurn, Zone,
     ZoneMask,
 };
@@ -184,6 +184,8 @@ pub trait ParserScope {
     }
     fn truncate_targets(&mut self, _len: usize) {}
     fn record_last_player(&mut self, _p: PlayerRef) {}
+    /// "If enchanted creature is a Wolf, untap that creature."
+    fn spoke_of(&mut self, _of: magic_ir::Ref) {}
 }
 
 pub struct NullScope;
@@ -1216,6 +1218,7 @@ fn try_parse_top_level_disjunction(
                     | ObjectPredicate::ManaValueLteTotalCounters
                     | ObjectPredicate::ManaValueParity { .. }
                     | ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
+                    | ObjectPredicate::Most { .. }
             ) || said_of_all.contains(p)
                 || Some(*p) == what_they_are.as_ref()
         })
@@ -2169,6 +2172,15 @@ pub fn parse_single_object_filter(
             saw_head_noun = true;
             continue;
         }
+        // "Among your commanders", wherever they are.
+        if !saw_head_noun && cur.eat_words(&["your", "commanders"]) {
+            filter.flags |= FilterFlags::IS_COMMANDER;
+            filter.zones = ZoneMask::all() & !ZoneMask::STACK;
+            let player = PlayerRef::You;
+            filter.extra.push(ObjectPredicate::OwnerRef { player });
+            saw_head_noun = true;
+            continue;
+        }
         if tok.eq_ci("commander") || tok.eq_ci("commanders") {
             cur.bump();
             filter.flags |= FilterFlags::IS_COMMANDER;
@@ -2284,6 +2296,20 @@ fn parse_trailing_qualifiers(
         }
 
         // 1. Zones
+        let anywhere = [
+            "on",
+            "the",
+            "battlefield",
+            "or",
+            "in",
+            "the",
+            "command",
+            "zone",
+        ];
+        if cur.eat_words(&anywhere) {
+            add_explicit_zone(filter, ZoneMask::BATTLEFIELD | ZoneMask::COMMAND);
+            continue;
+        }
         if cur.eat_words(&["on", "the", "battlefield"]) {
             add_explicit_zone(filter, ZoneMask::BATTLEFIELD);
             continue;
@@ -2488,10 +2514,6 @@ fn parse_trailing_qualifiers(
                 .push(ObjectPredicate::ControlledByEnchantedPlayer);
             continue;
         }
-        if cur.eat_words(&["exiled", "this", "way"]) {
-            filter.zones = ZoneMask::EXILE;
-            continue;
-        }
         if cur.eat_words(&[
             "with", "the", "most", "votes", "or", "tied", "for", "most", "votes",
         ]) {
@@ -2687,6 +2709,13 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::HAS_ANY_COUNTER;
             continue;
         }
+        if let Some((most, used)) = super::most::of_all(&tokens[cur.pos()..], filter, ctx, scope) {
+            filter.extra.push(most);
+            for _ in 0..used {
+                cur.bump();
+            }
+            continue;
+        }
         if let Some(pred) = cur.try_parse(|c| {
             let cp = ctx.interner.checkpoint();
             let res = parse_counter_predicate(c, ctx);
@@ -2754,7 +2783,8 @@ fn parse_trailing_qualifiers(
         // 4. Stats, Power/Toughness/MV Comparisons, Parity
         if let Some(()) = cur.try_parse(|c| {
             let _ = c.eat_ci("each");
-            if !c.eat_ci("with") {
+            // "That shares a creature type with it and has mana value 3".
+            if !c.eat_ci("with") && !c.eat_words(&["and", "has"]) {
                 return None;
             }
             let _ = c.eat_ci("a") || c.eat_ci("an");
@@ -3054,26 +3084,6 @@ fn parse_trailing_qualifiers(
             filter.extra.push(ObjectPredicate::OfChosenName);
             continue;
         }
-        if let Some(pred) = cur.try_parse(|c| {
-            c.eat_ci("that").then_some(())?;
-            (c.eat_ci("shares") || c.eat_ci("share")).then_some(())?;
-            c.eat_ci("a").then_some(())?;
-            let what = if c.eat_ci("color") {
-                Shared::Color
-            } else if c.eat_words(&["creature", "type"]) {
-                Shared::CreatureType
-            } else if c.eat_words(&["card", "type"]) {
-                Shared::CardType
-            } else {
-                return None;
-            };
-            c.eat_ci("with").then_some(())?;
-            let of = parse_compared_with(c, scope)?;
-            Some(ObjectPredicate::SharesWith { what, of })
-        }) {
-            filter.extra.push(pred);
-            continue;
-        }
         if cur.eat_words(&[
             "that",
             "shares",
@@ -3094,6 +3104,17 @@ fn parse_trailing_qualifiers(
             "commander",
         ]) {
             filter.extra.push(ObjectPredicate::SharesTypeWithCommander);
+            continue;
+        }
+        if let Some(pred) = cur.try_parse(|c| {
+            let mark = ctx.interner.checkpoint();
+            let shares = super::sharing::that_shares(c, ctx, scope);
+            if shares.is_none() {
+                ctx.interner.rollback(mark);
+            }
+            shares
+        }) {
+            filter.extra.push(pred);
             continue;
         }
 
@@ -3485,7 +3506,19 @@ fn parse_counter_predicate(
         return None;
     }
     let is_with = is_with && !cur.eat_ci("no");
-    let _ = cur.eat_ci("a") || cur.eat_ci("an") || cur.eat_words(&["one", "or", "more"]);
+    let mut n = 1;
+    if let Some(crate::lexer::TokenKind::NumberWord(many) | crate::lexer::TokenKind::Number(many)) =
+        cur.peek().map(|t| t.kind.clone())
+        && is_with
+    {
+        cur.bump();
+        if !cur.eat_words(&["or", "more"]) {
+            return None;
+        }
+        n = many as u16;
+    } else {
+        let _ = cur.eat_ci("a") || cur.eat_ci("an") || cur.eat_words(&["one", "or", "more"]);
+    }
     let mut parts: Vec<&str> = Vec::new();
     let mut saw_counter_word = false;
     while let Some(tok) = cur.peek() {
@@ -3509,7 +3542,7 @@ fn parse_counter_predicate(
     let cid = ctx.interner.intern_counter(&norm);
     let ct = CounterTarget::Specific(cid);
     if is_with {
-        Some(ObjectPredicate::HasCounter { counter: ct })
+        Some(ObjectPredicate::HasCounter { counter: ct, n })
     } else {
         Some(ObjectPredicate::LacksCounter { counter: ct })
     }
@@ -3879,6 +3912,7 @@ pub fn parse_target_spec(
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             },
             cur.pos(),
@@ -3914,6 +3948,7 @@ pub fn parse_target_spec(
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             },
             cur.pos(),
@@ -4024,6 +4059,7 @@ pub fn parse_target_spec(
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             },
             cur.pos(),
@@ -4255,6 +4291,7 @@ pub fn parse_target_spec(
     let mut max_total_mana_value = None;
     let mut per_opponent = false;
     let mut different_controllers = false;
+    let mut sharing = None;
     let mut chosen_by_event_player = false;
     let mut condition = None;
 
@@ -4272,6 +4309,15 @@ pub fn parse_target_spec(
             per_opponent = true;
             min = 0;
             max = 99;
+            continue;
+        }
+        if let Some(what) = cur.try_parse(super::sharing::each_other) {
+            sharing = Some(what);
+            // "... from your graveyard".
+            let trail = parse_trailing_qualifiers(&tokens[cur.pos()..], &mut filter, ctx, scope);
+            (0..trail).for_each(|_| {
+                cur.bump();
+            });
             continue;
         }
         if cur.eat_words(&["with", "different", "controllers"])
@@ -4381,6 +4427,7 @@ pub fn parse_target_spec(
             different_controllers,
             chosen_by_event_player,
             shares_card_type_with_target: None,
+            sharing,
             zones: spec_zones,
         },
         cur.pos(),

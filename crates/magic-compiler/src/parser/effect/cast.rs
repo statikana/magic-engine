@@ -95,6 +95,10 @@ fn place<'t>(
             return Some((Place::ExiledWithThis { own }, before, rest));
         }
     }
+    if let Some(rest) = strip_prefix_word_ci(after, "the other pile") {
+        let pile = parse_object_selector("the other pile", ZoneMask::EXILE, ctx, state)?;
+        return Some((Place::These(pile.into_selector()), before, rest));
+    }
     let these = [
         "them",
         "those cards",
@@ -284,6 +288,7 @@ pub(super) fn for_a_while(
         return None;
     }
     let spec = PlayFromExileSpec {
+        exile_after: false,
         duration: until,
         spend_mana_as_any_color: false,
         spells_only,

@@ -705,15 +705,10 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
             BoardFieldsMask::TYPES_SUBTYPES
         }
 
-        ObjectPredicate::SharesWith { what, .. } => match what {
-            magic_ir::Shared::Color => BoardFieldsMask::COLORS,
-            magic_ir::Shared::CreatureType => BoardFieldsMask::TYPES_SUBTYPES,
-            magic_ir::Shared::CardType => {
-                BoardFieldsMask::TYPES_SUBTYPES
-                    | BoardFieldsMask::ABILITIES_STATE
-                    | BoardFieldsMask::CONTROLLER
-            }
-        },
+        ObjectPredicate::SharesWith { what, .. } => reads_to_share(*what),
+        ObjectPredicate::SharesWithAny { what, with } => {
+            reads_to_share(*what) | reads_for_filter(with)
+        }
 
         ObjectPredicate::SharesTypeWithCommander => {
             BoardFieldsMask::TYPES_SUBTYPES
@@ -735,18 +730,13 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
         | ObjectPredicate::PowerEqualsToughness
         | ObjectPredicate::ToughnessGreaterThanPower => BoardFieldsMask::PT,
 
-        ObjectPredicate::GreatestPowerAmongAll => {
-            BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::PT
-        }
-
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => {
             BoardFieldsMask::PT | reads_for_amount(&cmp.value)
         }
 
-        ObjectPredicate::GreatestStatAmongControlled { stat, .. }
-        | ObjectPredicate::LeastStatAmongControlled { stat } => {
-            let mut m = BoardFieldsMask::TYPES_SUBTYPES | BoardFieldsMask::CONTROLLER;
+        ObjectPredicate::Most { stat, among, .. } => {
+            let mut m = BoardFieldsMask::CONTROLLER | reads_for_filter(among);
             if matches!(stat, StatKind::Power | StatKind::Toughness) {
                 m |= BoardFieldsMask::PT;
             }
@@ -759,6 +749,18 @@ fn reads_for_predicate(pred: &ObjectPredicate) -> BoardFieldsMask {
                 m |= reads_for_filter(f);
             }
             m
+        }
+    }
+}
+
+fn reads_to_share(what: magic_ir::Shared) -> BoardFieldsMask {
+    match what {
+        magic_ir::Shared::Color => BoardFieldsMask::COLORS,
+        magic_ir::Shared::CreatureType => BoardFieldsMask::TYPES_SUBTYPES,
+        magic_ir::Shared::CardType => {
+            BoardFieldsMask::TYPES_SUBTYPES
+                | BoardFieldsMask::ABILITIES_STATE
+                | BoardFieldsMask::CONTROLLER
         }
     }
 }
@@ -901,9 +903,10 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
             .as_ref()
             .map_or(BoardFieldsMask::empty(), reads_for_player_ref),
 
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
-            reads_for_amount(of)
-        }
+        Amount::Negate { of }
+        | Amount::AsCast { of }
+        | Amount::Mul { of, .. }
+        | Amount::Half { of, .. } => reads_for_amount(of),
         Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
             let mut m = BoardFieldsMask::empty();
             for a in args {
@@ -953,8 +956,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         }
         Amount::GreatestStatAmong { filter, stat }
         | Amount::LeastStatAmong { filter, stat }
-        | Amount::TotalStatAmong { filter, stat }
-        | Amount::GreatestStatAmongControlledAsCast { stat, filter } => {
+        | Amount::TotalStatAmong { filter, stat } => {
             let mut m = reads_for_filter(filter) | BoardFieldsMask::CONTROLLER;
             if matches!(stat, StatKind::Power | StatKind::Toughness) {
                 m |= BoardFieldsMask::PT;
@@ -968,6 +970,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
                     .as_deref()
                     .map_or(BoardFieldsMask::empty(), reads_for_filter)
         }
+        Amount::MostSharing { what, filter } => reads_to_share(*what) | reads_for_filter(filter),
         Amount::GreatestControlledCount { filter }
         | Amount::OpponentsControllingMoreCount { filter }
         | Amount::OpponentsControllingFilterCount { filter } => {
@@ -1050,6 +1053,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::LifeGainedThisTurn
         | Amount::StartingLifeDifference
         | Amount::StartingLife
+        | Amount::MostLife { .. }
         | Amount::CreaturesAttackedWithThisTurn
         | Amount::CreaturesAttackedTotalThisTurn
         | Amount::OpponentsDealtDamageThisTurn
@@ -1061,6 +1065,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::CostPaidCount { .. }
         | Amount::OpponentsWithLifeLessThanHalfStarting
         | Amount::CountedThisWay { .. }
+        | Amount::StatThisWay { .. }
         | Amount::CreaturesDiedThisTurn { .. }
         | Amount::NontokenCreaturesDiedThisTurn { .. }
         | Amount::OpponentsLifeLostThisTurn
@@ -1088,7 +1093,7 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
             }
             m
         }
-        Condition::Not { of } => reads_for_condition(of),
+        Condition::Not { of } | Condition::AsCast { of } => reads_for_condition(of),
 
         Condition::GraveyardAbove { filter, .. }
         | Condition::MatchesFilter { filter, .. }

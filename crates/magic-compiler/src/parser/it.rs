@@ -109,6 +109,8 @@ pub(crate) struct Is {
     token: bool,
     /// It would have dealt damage.
     source: bool,
+    /// It was looked at there, and not put there.
+    in_library: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +125,8 @@ pub struct Mention {
 pub(super) struct Mentions {
     /// From before the effect: this card, and what the event is about.
     before: Vec<Mention>,
+    /// "When this enters, if enchanted creature is a Wolf, untap that creature".
+    asked_about_host: bool,
     all: Vec<Mention>,
     /// The words read since the last step, and what they were taken for.
     pub read: Vec<(Word, Ref)>,
@@ -148,7 +152,10 @@ impl Is {
                     (self.types.is_empty() || self.types.intersects(t))
                         && self.zone != Some(Zone::Stack)
                 }
-                Noun::Permanent => self.zone != Some(Zone::Stack),
+                Noun::Permanent => {
+                    let only_a_card = self.in_library && self.zone == Some(Zone::Library);
+                    self.zone != Some(Zone::Stack) && !only_a_card
+                }
                 Noun::Spell => there(Zone::Stack),
                 Noun::Card => !self.token && self.zone != Some(Zone::Battlefield),
                 Noun::Token => self.token || self.types.is_empty(),
@@ -175,6 +182,7 @@ fn of_filter(types: CardTypeMask, zones: ZoneMask, token: bool) -> Is {
         many: false,
         token,
         source: false,
+        in_library: false,
     }
 }
 
@@ -262,6 +270,7 @@ impl Mentions {
                 many: t.filter.one_or_more,
                 token: false,
                 source: matches!(t.event, EventKind::DealsDamage | EventKind::DealtDamage),
+                in_library: false,
             },
         };
         let mut before = Vec::new();
@@ -332,6 +341,20 @@ impl Mentions {
         self.all.push(Mention { of, is, step });
     }
 
+    pub(super) fn zone_of(&self, of: &Ref) -> Option<Zone> {
+        self.what_is(of).zone
+    }
+
+    /// What was done to them since didn't happen.
+    pub(super) fn are_where_they_were(&mut self, before: &Self) {
+        for m in &mut self.all {
+            let known = before.all.iter().rev().chain(before.before.iter().rev());
+            if let Some(was) = known.into_iter().find(|b| b.of == m.of) {
+                m.is = was.is;
+            }
+        }
+    }
+
     /// Nobody can speak of that any more.
     pub(super) fn forget(&mut self, of: &Ref) {
         self.all.retain(|m| m.of != *of);
@@ -372,6 +395,7 @@ impl Mentions {
         let elsewhere = whereabouts(cond);
         let last = last.or(elsewhere.map(|_| Ref::SelfObj));
         if let Some(of) = last {
+            self.asked_about_host |= of == Ref::AttachedTo;
             let here = Is {
                 zone: Some(elsewhere.unwrap_or(Zone::Battlefield)),
                 ..self.what_is(&of)
@@ -436,7 +460,8 @@ impl Mentions {
         // A card calls itself by its name, so "that creature" is another one if there is one. And
         // when an event of the enchanted creature is about another one, it's that.
         let host_of_event = self.before.iter().any(|m| m.of == Ref::EventObject);
-        let spoken_of_host = self.all.iter().any(|m| m.of == Ref::AttachedTo);
+        let spoken_of_host =
+            self.asked_about_host || self.all.iter().any(|m| m.of == Ref::AttachedTo);
         let other = |m: &&Mention| match m.of {
             _ if !named => true,
             // "Each creature you control deals damage equal to its power to that creature".
@@ -492,6 +517,7 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
         Selector::AttachedTo => known(&Ref::AttachedTo),
         Selector::LibraryTop { .. } => Is {
             zone: Some(Zone::Library),
+            in_library: true,
             ..Is::default()
         },
         _ => Is::default(),
@@ -507,10 +533,9 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
         EffectOp::CreateToken { token, .. } => {
             is = Is {
                 types: token.as_ref().map_or(CardTypeMask::empty(), |t| t.types),
-                zone: None,
                 many: more_than_one,
                 token: true,
-                source: false,
+                ..Is::default()
             };
         }
         EffectOp::TurnOver { until, exile, .. } => {
@@ -518,8 +543,8 @@ pub(super) fn after(step: &EffectStep, known: impl Fn(&Ref) -> Is, targets: &[Ta
                 types: until.types_any,
                 zone: Some(if *exile { Zone::Exile } else { Zone::Library }),
                 many: more_than_one,
-                token: false,
-                source: false,
+                in_library: true,
+                ..Is::default()
             };
         }
         EffectOp::CopyPermanent { .. } => {

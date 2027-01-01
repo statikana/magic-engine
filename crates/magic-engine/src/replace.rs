@@ -3908,16 +3908,7 @@ fn apply_candidate(
                     .position(|s| s.id == shield_id)
             {
                 let shield = state.prevention_shields()[pos].clone();
-                let prevented = if let Some(floor) = shield.min_life_floor {
-                    if let TargetRef::Player { id } = target
-                        && let Some(p) = state.player(*id)
-                    {
-                        let allowed_loss = (p.life - floor).max(0) as u32;
-                        (*amount).saturating_sub(allowed_loss)
-                    } else {
-                        0
-                    }
-                } else {
+                let prevented = {
                     let whose = (shield.made_by, shield.controller);
                     let board = state.evaluate_board();
                     let most = prevention::much(state, board, whose, &shield.much, *amount);
@@ -6319,6 +6310,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -9726,6 +9718,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
                 magic_ir::FaceDef {
                     name: "RightDoor".into(),
@@ -9758,6 +9751,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
             ],
             fully_supported: true,
@@ -11427,6 +11421,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -11460,6 +11455,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -11644,6 +11640,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

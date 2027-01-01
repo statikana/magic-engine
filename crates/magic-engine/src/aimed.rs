@@ -34,7 +34,7 @@ fn filter_asks(filter: &ObjectFilter) -> bool {
 fn condition_asks(condition: &Condition) -> bool {
     match condition {
         Condition::And { of } | Condition::Or { of } => of.iter().any(condition_asks),
-        Condition::Not { of } => condition_asks(of),
+        Condition::Not { of } | Condition::AsCast { of } => condition_asks(of),
         Condition::MatchesFilter { filter, .. } => filter_asks(filter),
         Condition::AbilityTargetsFilter { .. } | Condition::TargetsStackSpell { .. } => true,
         _ => false,
@@ -50,7 +50,10 @@ fn amount_asks(amount: &Amount) -> bool {
         | Amount::TargetCounterCount { .. }
         | Amount::TargetPower
         | Amount::TargetsTotalManaValue => true,
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => amount_asks(of),
+        Amount::Negate { of }
+        | Amount::AsCast { of }
+        | Amount::Mul { of, .. }
+        | Amount::Half { of, .. } => amount_asks(of),
         Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
             args.iter().any(amount_asks)
         }

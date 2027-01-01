@@ -350,6 +350,26 @@ fn cheaper_from_elsewhere() {
     );
 }
 
+/// Only its flashback is cheaper, and not the spell from your hand.
+#[test]
+fn flashback_for_less() {
+    let text = "You gain 4 life.\nFlashback {2}. This spell costs {X} less to cast this way, where X is the greatest power among creatures you control.";
+    let it = free("t_it", "Sorcery", text);
+    let dear = costs(free("t_dear", "Sorcery", text), "{2}");
+    let cards = [it, dear, table::creature("t_2", "Two", "2", "")];
+    let mut t = Table::new(&cards, &[&["t_it", "t_dear", "t_2"], &["t_it"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let it = t.in_graveyard(ME, "t_it").unwrap();
+    assert!(casts(&t, ME, it).is_empty());
+    t.play(ME, "t_2", vec![]);
+    assert!(casts(&t, ME, t.in_hand(ME, "t_dear")).is_empty());
+    let way = casts(&t, ME, it).pop().expect("it's free now");
+    t.drv.step(ME, way).unwrap();
+    t.finish();
+    assert_eq!(t.life(ME), 28);
+}
+
 /// "Players can't cast noncreature spells from graveyards or exile."
 #[test]
 fn not_from_there() {

@@ -2342,6 +2342,7 @@ fn parse_single_param_keyword_grant(raw: &str, ctx: &mut ParseCtx<'_>) -> Option
                             different_controllers: false,
                             chosen_by_event_player: false,
                             shares_card_type_with_target: None,
+                            sharing: None,
                             zones: ZoneMask::BATTLEFIELD,
                         }]
                     })
@@ -3731,6 +3732,16 @@ fn parse_inline_static_tail(
                 ),
                 condition.cloned(),
             )]);
+        }
+        if let Some(x) = strip_prefix_ci(pt_t, "x/x, where x is ")
+            && let Some(x) = parse_count_amount(x, ctx)
+        {
+            let size = LayerMod::SetBasePt {
+                power: Box::new(x.clone()),
+                toughness: Box::new(x),
+            };
+            let body = wrap_layer_mod(Layer::Layer7b, affected.clone(), size);
+            return Some(vec![make_static(body, condition.cloned())]);
         }
         if let Some((ps, ts)) = pt_t.split_once('/')
             && let (Ok(p), Ok(tg)) = (ps.trim().parse::<i32>(), ts.trim().parse::<i32>())
@@ -5804,6 +5815,13 @@ fn parse_rule_modifier_multi_sentence(
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
+    if let Some(rule) = about_your_life(t) {
+        let who = PlayerFilter {
+            relation: PlayerRelation::You,
+        };
+        let body = StaticBody::RuleModifier { rule, who };
+        return Some(vec![make_static(body, condition)]);
+    }
     if eq_ci(
         t,
         "you can't lose the game and your opponents can't win the game",
@@ -10119,6 +10137,22 @@ fn might_be_static_or_replacement(s: &str) -> bool {
     true
 }
 
+/// "Your life total can't change", "damage that would reduce your life total to less than 1 reduces it
+/// to 1 instead".
+pub(super) fn about_your_life(t: &str) -> Option<RuleMod> {
+    if eq_ci(t, "your life total can't change") {
+        return Some(RuleMod::LifeTotalCantChange);
+    }
+    if eq_ci(t, "you don't lose the game for having 0 or less life") {
+        return Some(RuleMod::DontLoseAtZeroOrLessLife);
+    }
+    let rest = strip_prefix_ci(t, "damage that would reduce your life total to less than ")?;
+    let (n, to) = split_once_ci(rest, " reduces it to ")?;
+    let to = strip_suffix_ci(to, " instead")?;
+    let n: u16 = eq_ci(n, to).then(|| n.parse().ok())??;
+    Some(RuleMod::DamageLeavesLife { n })
+}
+
 fn parse_sentence(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<StaticItem>> {
     let clean = normalize_and_strip(raw);
     parse_sentence_cleaned(&clean, ctx)
@@ -10134,6 +10168,13 @@ fn parse_sentence_cleaned(clean: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<Sta
     let cp = ctx.interner.checkpoint();
 
     let mut active_zone: Option<Zone> = None;
+    // "If you control a creature, damage that would reduce ...": as long as they do.
+    if let Some(when) = strip_prefix_ci(t, "if ")
+        && let Some(at) = find_ci(when, ", damage that would reduce your life total ")
+    {
+        let (when, rule) = when.split_at(at);
+        return parse_sentence(&format!("as long as {when}{rule}"), ctx);
+    }
     if let Some(when) = strip_prefix_ci(t, "if an opponent would lose life")
         .and_then(|r| strip_suffix_ci(r, ", they lose twice that much life instead"))
     {
@@ -10580,6 +10621,9 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
     if sentences.is_empty() {
         return result;
     }
+    if let Some(all) = super::same::made_plain(&sentences) {
+        sentences = all;
+    }
     name_the_host(&mut sentences);
 
     let mut i = 0usize;
@@ -10930,38 +10974,22 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
             continue;
         }
 
-        // Multi-sentence fusion 3f: Maskwood Nexus OffBattlefieldCharacteristics
-        if !result.items.is_empty()
-            && eq_ci(
-                s_norm,
-                "the same is true for creature spells you control and creature cards you own that aren't on the battlefield",
-            )
-            && let Some(StaticItem::Static(st)) = result.items.last()
-            && matches!(
-                &st.body,
-                StaticBody::Continuous {
-                    modifier: LayerMod::AllCreatureTypes,
-                    ..
-                }
-            )
+        if let Some(StaticItem::Static(st)) = result.items.last()
+            && let Some(there) = super::same::off_the_battlefield(s_norm, &st.body, ctx)
         {
-            result.items.push(StaticItem::Static(make_static(
-                StaticBody::OffBattlefieldCharacteristics {
-                    zones: ZoneMask::ALL & !ZoneMask::BATTLEFIELD,
-                    filter: Some(Box::new(ObjectFilter {
-                        types_any: CardTypeMask::CREATURE,
-                        ..Default::default()
-                    })),
-                    all_players: false,
-                    add_all_creature_types: true,
-                    add_chosen_subtype: false,
-                    add_types: CardTypeMask::empty(),
-                    add_subtypes: SmallVec::new(),
-                    add_chosen_color: false,
-                    add_colors: ColorMask::empty(),
-                },
-                None,
-            )));
+            let there = StaticDef {
+                body: there,
+                condition: st.condition.clone(),
+            };
+            result.items.push(StaticItem::Static(there));
+            i += 1;
+            continue;
+        }
+        if let Some(both) = super::same::everything(s_norm) {
+            let both = both
+                .into_iter()
+                .map(|b| StaticItem::Static(make_static(b, None)));
+            result.items.extend(both);
             i += 1;
             continue;
         }

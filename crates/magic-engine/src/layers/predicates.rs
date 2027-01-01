@@ -212,6 +212,8 @@ pub struct EvaluatedPlayerState {
     pub hexproof_from: ColorMask,
     pub shroud: bool,
     pub life_cant_change: bool,
+    /// What damage leaves them with, if that isn't 0.
+    pub life_floor: u8,
     pub extra_land_plays: u16,
     pub all_off_bf_colorless: bool,
     pub damage_cant_be_prevented: bool,
@@ -920,10 +922,7 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         | ObjectPredicate::ManaValueLteEventAmount
         | ObjectPredicate::PowerGreaterThanBase
         | ObjectPredicate::PowerEqualsToughness
-        | ObjectPredicate::ToughnessGreaterThanPower
-        | ObjectPredicate::GreatestStatAmongControlled { .. }
-        | ObjectPredicate::LeastStatAmongControlled { .. }
-        | ObjectPredicate::GreatestPowerAmongAll => DirtyMask::TOPOLOGY,
+        | ObjectPredicate::ToughnessGreaterThanPower => DirtyMask::TOPOLOGY,
 
         ObjectPredicate::ControllerDealtCombatDamageBySelfThisTurn
         | ObjectPredicate::DealtDamageByAttachedThisTurn => {
@@ -981,7 +980,10 @@ fn dirty_mask_for_predicate(pred: &ObjectPredicate) -> DirtyMask {
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => dirty_mask_for_amount(&cmp.value),
 
-        ObjectPredicate::HasAttached { filter } => {
+        ObjectPredicate::SharesWithAny { with, .. } => {
+            DirtyMask::TOPOLOGY | dirty_mask_for_filter(with)
+        }
+        ObjectPredicate::HasAttached { filter } | ObjectPredicate::Most { among: filter, .. } => {
             DirtyMask::TOPOLOGY | dirty_mask_for_filter(filter)
         }
 
@@ -1026,9 +1028,10 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
 
         Amount::CreaturesBlocking { .. } | Amount::PlayersAttackedThisCombat => DirtyMask::COMBAT,
 
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
-            dirty_mask_for_amount(of)
-        }
+        Amount::Negate { of }
+        | Amount::AsCast { of }
+        | Amount::Mul { of, .. }
+        | Amount::Half { of, .. } => dirty_mask_for_amount(of),
 
         Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
             let mut acc = DirtyMask::empty();
@@ -1064,8 +1067,8 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         Amount::GreatestStatAmong { filter, .. }
         | Amount::LeastStatAmong { filter, .. }
         | Amount::TotalStatAmong { filter, .. }
-        | Amount::GreatestStatAmongControlledAsCast { filter, .. }
         | Amount::CreatureTypesAmong { filter }
+        | Amount::MostSharing { filter, .. }
         | Amount::GreatestControlledCount { filter } => dirty_mask_for_filter(filter),
         Amount::EnteredThisTurn { filter } | Amount::DiedThisTurn { filter } => {
             DirtyMask::TOPOLOGY | DirtyMask::TURN_HISTORY | dirty_mask_for_filter(filter)
@@ -1112,6 +1115,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         Amount::Life { .. }
         | Amount::StartingLifeDifference
         | Amount::StartingLife
+        | Amount::MostLife { .. }
         | Amount::OpponentsWithLifeLessThanHalfStarting
         | Amount::FractionalLifeLoss { .. } => DirtyMask::LIFE,
 
@@ -1154,6 +1158,7 @@ pub fn dirty_mask_for_amount(amt: &Amount) -> DirtyMask {
         Amount::StormCount
         | Amount::GravestormCount
         | Amount::CountedThisWay { .. }
+        | Amount::StatThisWay { .. }
         | Amount::CreaturesDiedThisTurn { .. }
         | Amount::NontokenCreaturesDiedThisTurn { .. }
         | Amount::CardsDiscardedThisTurn
@@ -1198,7 +1203,7 @@ pub fn dirty_mask_for_condition(cond: &Condition) -> DirtyMask {
             }
             acc
         }
-        Condition::Not { of } => dirty_mask_for_condition(of),
+        Condition::Not { of } | Condition::AsCast { of } => dirty_mask_for_condition(of),
 
         Condition::GraveyardAbove { filter, .. } => {
             DirtyMask::GRAVEYARDS | dirty_mask_for_filter(filter)

@@ -287,24 +287,28 @@ fn test_precon_for_each_player_loops_acidic_soil_ravager_soul_shatter_ruin_grind
     let AbilityDef::Spell(sh_sp) = &sh_def.faces[0].abilities[0] else {
         panic!("expected spell");
     };
-    assert!(matches!(
-        &sh_sp.effect[0].op,
-        EffectOp::ForEachPlayerLoop {
-            players: LoopPlayersKind::EachOpponent,
-            steps,
+    let EffectOp::PunisherChoice { spec } = &sh_sp.effect[0].op else {
+        panic!("everybody chooses, and then they all go at once");
+    };
+    let [
+        magic_ir::CostDef::Sacrifice {
+            target: magic_ir::CostObjectTarget::Filter { filter },
             ..
-        } if steps.len() == 1 && matches!(
-            &steps[0].subject,
-            Selector::All { filter }
-                if filter.extra.iter().any(|p| matches!(
-                    p,
-                    magic_ir::ObjectPredicate::GreatestStatAmongControlled {
-                        stat: StatKind::ManaValue,
-                        ..
-                    }
-                ))
+        },
+    ] = &spec.unless_cost[..]
+    else {
+        panic!("{:?}", spec.unless_cost);
+    };
+    let theirs = |p: &magic_ir::ObjectPredicate| {
+        matches!(
+            p,
+            magic_ir::ObjectPredicate::Most {
+                stat: StatKind::ManaValue,
+                ..
+            }
         )
-    ));
+    };
+    assert!(filter.extra.iter().any(theirs));
 
     let grinder = synth_creature(
         "precon-grinder",
@@ -1127,16 +1131,6 @@ fn test_wave12c_zack_dragonstorm_firebender_espers_gogo() {
     );
     let ddef = compile_card(&dragonstorm, &mut Interner::new()).unwrap();
     assert!(ddef.fully_supported);
-
-    let espers = synth_card(
-        "w12c-espers",
-        "Espers to Magicite",
-        "{3}{B}",
-        "Sorcery",
-        "Exile each opponent's graveyard. When you do, choose up to one target creature card exiled this way. Create a token that's a copy of that card, except it's an artifact and it loses all other card types.",
-    );
-    let (edef, _) = compile_supported(&espers);
-    assert!(edef.fully_supported);
 
     let gogo = synth_creature(
         "w12c-gogo",

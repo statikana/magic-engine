@@ -963,7 +963,10 @@ pub(crate) fn legal_casting_cost_branch_indices(
     )
 }
 
-fn face_being_cast<'a>(state: &'a GameState, cs: &CastingState) -> Option<&'a magic_ir::FaceDef> {
+pub(crate) fn face_being_cast<'a>(
+    state: &'a GameState,
+    cs: &CastingState,
+) -> Option<&'a magic_ir::FaceDef> {
     let copied = state.rare(cs.object).and_then(|r| r.copiable.as_deref());
     let printed = state.object(cs.object)?.card_def;
     let card = state.db().get(copied.map_or(printed, |c| c.card_def))?;
@@ -1572,6 +1575,7 @@ pub fn begin_cast_spell(
                 cleaved: opt.cleaved,
                 gift_to: opt.gift_to,
                 additional_cost_paid: false,
+                as_cast: Vec::new(),
                 bargained: false,
                 target_spec_cursor: 0,
                 targets_by_spec: Vec::new(),
@@ -1625,6 +1629,7 @@ pub fn begin_cast_spell(
         cleaved: opt.cleaved,
         gift_to: opt.gift_to,
         additional_cost_paid: false,
+        as_cast: Vec::new(),
         bargained: false,
         target_spec_cursor: 0,
         targets_by_spec: Vec::new(),
@@ -1885,6 +1890,7 @@ pub fn begin_activate_ability(
         cleaved: false,
         gift_to: None,
         additional_cost_paid: false,
+        as_cast: Vec::new(),
         bargained: false,
         target_spec_cursor: 0,
         targets_by_spec: Vec::new(),
@@ -1965,6 +1971,7 @@ pub fn begin_triggered_ability_targets(
         cleaved: false,
         gift_to: None,
         additional_cost_paid: false,
+        as_cast: Vec::new(),
         bargained: false,
         target_spec_cursor: 0,
         targets_by_spec: Vec::new(),
@@ -2605,6 +2612,7 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                         }
                     };
                     cs.locked_cost = breakdown.locked_mana.clone();
+                    cs.as_cast = crate::as_cast::note(state, &cs);
                     cs.additional_cost_paid = !breakdown.non_mana_costs.is_empty()
                         || !cs.optional_costs.is_empty()
                         || cs.is_kicked;
@@ -2998,6 +3006,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 rare.extras_paid = cs.extras_paid.clone();
                 rare.bargained = cs.bargained;
                 rare.additional_cost_paid = cs.additional_cost_paid;
+                rare.as_cast.clone_from(&cs.as_cast);
                 rare.alt_cast_kind = cs.alt_kind;
                 rare.kicked_tags = cs.kicked_tags.clone();
                 rare.on_an_adventure = false;
@@ -3041,6 +3050,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 se.choices.kicked_count = kicked_count;
                 se.choices.alt_cast_kind = cs.alt_kind;
                 se.choices.additional_cost_paid = cs.additional_cost_paid;
+                se.choices.as_cast.clone_from(&cs.as_cast);
                 se.choices.bargained = cs.bargained;
                 se.choices.kicked_indices = cs.kicked_indices.clone();
                 se.choices.kicked_tags = cs.kicked_tags.clone();
@@ -5715,6 +5725,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -5773,6 +5784,7 @@ mod tests {
                                 different_controllers: false,
                                 chosen_by_event_player: false,
                                 shares_card_type_with_target: None,
+                                sharing: None,
                                 zones: ZoneMask::empty(),
                             }],
                             effect: vec![],
@@ -5801,6 +5813,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -5951,6 +5964,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -5982,6 +5996,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
                 FaceDef {
                     name: "Synth Vault".into(),
@@ -6003,6 +6018,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
             ],
             fully_supported: true,
@@ -6052,6 +6068,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::empty(),
                     }],
                     effect: vec![],
@@ -6067,6 +6084,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -6267,6 +6285,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }
     }
 
@@ -6779,6 +6798,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -6896,6 +6916,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
                 FaceDef {
                     name: "Synth Door B".into(),
@@ -6917,6 +6938,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 },
             ],
             fully_supported: true,
@@ -7299,6 +7321,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -7350,6 +7373,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -7401,6 +7425,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -7453,6 +7478,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -7892,6 +7918,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -8184,6 +8211,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -8921,6 +8949,7 @@ mod tests {
                             different_controllers: false,
                             chosen_by_event_player: false,
                             shares_card_type_with_target: None,
+                            sharing: None,
                             zones: ZoneMask::empty(),
                         }],
                         effect: vec![],
@@ -9094,6 +9123,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::empty(),
                     }],
                     effect: vec![],
@@ -9485,6 +9515,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         let dependent_spell = CardDef {
@@ -9707,6 +9738,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         // Subcase A: spec0 (min=0, max=1 GY card) + spec1 (min=1, max=1, shares_card_type_with_target=Some(0))
@@ -11255,6 +11287,7 @@ mod tests {
                 cleaved: false,
                 gift_to: None,
                 additional_cost_paid: false,
+                as_cast: Vec::new(),
                 bargained: false,
                 target_spec_cursor: 0,
                 targets_by_spec: Vec::new(),
@@ -12115,6 +12148,7 @@ mod tests {
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             }],
             effect: vec![],
@@ -12319,6 +12353,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         let opp_spec = TargetSpec {
@@ -12343,6 +12378,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         let make_modal_spell = |name: &str,
@@ -12797,6 +12833,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         let art_target = TargetSpec {
@@ -12822,6 +12859,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
         let cast_trig_def =
@@ -13135,6 +13173,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -13165,6 +13204,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -13310,6 +13350,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![],
@@ -14008,6 +14049,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -14495,6 +14537,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![div_dmg_step.clone()],
@@ -14545,6 +14588,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![div_dmg_step.clone()],
@@ -14626,6 +14670,7 @@ mod tests {
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,
+                        sharing: None,
                         zones: ZoneMask::BATTLEFIELD,
                     }],
                     effect: vec![div_dmg_step],
@@ -14749,6 +14794,7 @@ mod tests {
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::BATTLEFIELD,
             }];
             let lki = crate::picture::remembered(&state, fury_bf).unwrap();
@@ -15188,6 +15234,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15221,6 +15268,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15416,6 +15464,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15463,6 +15512,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15678,6 +15728,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15721,6 +15772,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15857,6 +15909,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15900,6 +15953,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15934,6 +15988,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -15991,6 +16046,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

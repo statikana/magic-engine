@@ -5815,6 +5815,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         }
     }
 
@@ -6286,6 +6287,7 @@ mod tests {
                     different_controllers: false,
                     chosen_by_event_player: false,
                     shares_card_type_with_target: None,
+                    sharing: None,
                     zones: ZoneMask::BATTLEFIELD,
                 }],
                 effect: vec![gain_life_step(1)],
@@ -9594,6 +9596,7 @@ mod tests {
             different_controllers,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 

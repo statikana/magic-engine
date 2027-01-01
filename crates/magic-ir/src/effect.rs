@@ -285,8 +285,6 @@ pub struct DamagePreventionSpec {
     #[serde(default)]
     pub redirect_to: Option<PreventRedirectTo>,
     #[serde(default)]
-    pub min_life_floor: Option<i32>,
-    #[serde(default)]
     pub then: Option<Box<AfterPrevented>>,
 }
 
@@ -429,6 +427,9 @@ pub struct PlayFromExileSpec {
     pub cost_reduction_generic: Option<u16>,
     #[serde(default)]
     pub plotted: bool,
+    /// "If that spell would be put into a graveyard, exile it instead".
+    #[serde(default)]
+    pub exile_after: bool,
     /// "A spell from among them": once it's cast, the others stay.
     #[serde(default)]
     pub one_of_them: bool,
@@ -526,8 +527,6 @@ pub struct DigSpec {
     #[serde(default)]
     pub keep_max_mv_strict_lt: bool,
     #[serde(default)]
-    pub choose_one_of_exiled: bool,
-    #[serde(default)]
     pub play_from_exile: Option<PlayFromExileSpec>,
     #[serde(default)]
     pub partitions: Vec<DigPartition>,
@@ -565,6 +564,8 @@ pub struct SearchSpec {
     pub up_to: bool,
     #[serde(default)]
     pub stated_quality: bool,
+    /// None: they stay where they were found until another step says what becomes of them, and when
+    /// it's shuffled.
     pub destinations: Vec<SearchDestination>,
     #[serde(default)]
     pub reveal: bool,
@@ -750,6 +751,10 @@ pub struct PileSplitSpec {
     /// One of them: who picks sees only what's in the other.
     #[serde(default)]
     pub face_down: bool,
+    /// "An opponent chooses two of those cards": the chosen pile is that many of them, and whoever
+    /// makes it has chosen it.
+    #[serde(default)]
+    pub of: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -765,6 +770,9 @@ pub struct CastFreeSpec {
     pub exile_if_put_into_graveyard: bool,
     #[serde(default)]
     pub alternative_mana_cost: Option<ManaCost>,
+    /// What it costs besides that: "Madness—{2}{B}, Pay 8 life".
+    #[serde(default)]
+    pub plus: Vec<CostDef>,
     #[serde(default)]
     pub pay_life_equal_mana_value: bool,
     #[serde(default)]
@@ -782,18 +790,6 @@ pub struct CastFreeSpec {
     pub cast_for: Option<crate::NamedAltCostKind>,
     #[serde(default)]
     pub spend_mana_as_any_color: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleTokenKind {
-    Cursed,
-    Monster,
-    Royal,
-    Sorcerer,
-    Virtuous,
-    Wicked,
-    YoungHero,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1265,6 +1261,9 @@ pub enum EffectOp {
         multiply_by_opponents_did_this_way: bool,
         #[serde(default)]
         benthic_anomaly_clone: bool,
+        /// Each of these gets its own.
+        #[serde(default)]
+        attached_to: Option<Box<Selector>>,
     },
     CopyPermanent {
         #[serde(default)]
@@ -1782,9 +1781,6 @@ pub enum EffectOp {
     },
     CreateEmblem {
         abilities: Vec<String>,
-    },
-    CreateRoleToken {
-        role: RoleTokenKind,
     },
     DoubleOrTriple {
         spec: DoubleOrTripleSpec,

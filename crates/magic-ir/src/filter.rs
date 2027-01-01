@@ -190,8 +190,11 @@ pub enum ObjectPredicate {
     LacksKeywords {
         keywords: SmallVec<[KeywordId; 2]>,
     },
+    /// This many of them or more.
     HasCounter {
         counter: CounterTarget,
+        #[serde(default = "one")]
+        n: u16,
     },
     LacksCounter {
         counter: CounterTarget,
@@ -235,6 +238,12 @@ pub enum ObjectPredicate {
     SharesWith {
         what: Shared,
         of: Ref,
+    },
+
+    /// "That shares a creature type with a creature you control".
+    SharesWithAny {
+        what: Shared,
+        with: Box<ObjectFilter>,
     },
 
     Targets {
@@ -284,17 +293,16 @@ pub enum ObjectPredicate {
     },
     UntappedNonattackingSummoningReady,
     DealtDamageByAttachedThisTurn,
-    GreatestStatAmongControlled {
+    /// "With the greatest power among creatures they control": none of those has more, or less.
+    Most {
         stat: StatKind,
-        scope_types: CardTypeMask,
-        /// Among everybody's, not only its controller's.
         #[serde(default)]
-        everybody: bool,
+        least: bool,
+        among: Box<ObjectFilter>,
+        /// Only among what the same player has.
+        #[serde(default)]
+        theirs: bool,
     },
-    LeastStatAmongControlled {
-        stat: StatKind,
-    },
-    GreatestPowerAmongAll,
     EnteredGraveyardFromBattlefieldThisTurn,
     PutIntoGraveyardFromNonBattlefieldThisTurn,
     NotYetChosenInStep,
@@ -468,6 +476,13 @@ pub struct TargetSpec {
     pub chosen_by_event_player: bool,
     #[serde(default)]
     pub shares_card_type_with_target: Option<u16>,
+    /// "Two target creatures that share a creature type".
+    #[serde(default)]
+    pub sharing: Option<Shared>,
     #[serde(default)]
     pub zones: ZoneMask,
+}
+
+fn one() -> u16 {
+    1
 }

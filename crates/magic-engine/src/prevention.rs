@@ -240,7 +240,6 @@ pub fn create_prevention_shield(
         next_event_only: spec.once,
         until,
         redirect_to,
-        min_life_floor: spec.min_life_floor,
         then: about.then,
     };
     state.prevention_shields_mut().push(shield);

@@ -129,20 +129,17 @@ fn apply_single_damage_packet(
 
     match target {
         TargetRef::Player { id: pid } => {
-            let (as_infect, life_cant_change) = {
-                let cache = state.evaluate_board();
-                cache.player(pid).map_or((false, false), |ep| {
-                    (ep.damage_to_you_as_infect, ep.life_cant_change)
-                })
-            };
+            let board = state.evaluate_board();
+            let rules = board.player(pid);
+            let as_infect = rules.is_some_and(|p| p.damage_to_you_as_infect);
             if src_infect || as_infect {
                 let n = crate::replace::counters_by_damage(state, target, amount, src_ctrl, source);
                 if let Some(p) = state.player_mut(pid) {
                     p.poison = p.poison.saturating_add(n as u16);
                 }
                 state.mark_dirty(DirtyMask::PLAYER_STATE);
-            } else if !life_cant_change {
-                crate::life::lose(state, pid, amount as i32);
+            } else {
+                crate::life::lose_to_damage(state, pid, amount);
             }
             if is_combat
                 && src_commander

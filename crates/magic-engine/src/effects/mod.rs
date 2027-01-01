@@ -607,6 +607,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             per_opponent_tapped_attacking,
             multiply_by_opponents_did_this_way,
             benthic_anomaly_clone,
+            attached_to,
         } => zones_tokens::exec_create_token(
             state,
             step,
@@ -616,6 +617,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             *per_opponent_tapped_attacking,
             *multiply_by_opponents_did_this_way,
             *benthic_anomaly_clone,
+            attached_to.as_deref(),
         ),
         EffectOp::CopyPermanent { select, .. } => {
             zones_tokens::exec_copy_permanent(state, step, select)
@@ -1084,7 +1086,6 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         | EffectOp::Detain
         | EffectOp::TimeTravel
         | EffectOp::Fateseal
-        | EffectOp::CreateRoleToken { .. }
         | EffectOp::Meld { .. }
         | EffectOp::ReselectAttackTarget
         | EffectOp::Assimilate
@@ -1153,6 +1154,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1490,6 +1492,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1523,6 +1526,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -1731,6 +1735,7 @@ mod tests {
             per_opponent_tapped_attacking: None,
             multiply_by_opponents_did_this_way: false,
             benthic_anomaly_clone: false,
+            attached_to: None,
         });
         token.bind_as = Some("tok".into());
 
@@ -1974,6 +1979,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2041,6 +2047,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2222,6 +2229,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2351,6 +2359,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2527,6 +2536,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2763,6 +2773,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2935,6 +2946,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3158,6 +3170,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3367,6 +3380,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3528,6 +3542,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3901,6 +3916,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -4467,6 +4483,7 @@ mod tests {
         // 5) GrantPlayFromExile with SelectionMod
         let mut gp_step = make_step(EffectOp::GrantPlayFromExile {
             spec: magic_ir::PlayFromExileSpec {
+                exile_after: false,
                 one_of_them: false,
                 duration: magic_ir::PlayFromExileDuration::ThisTurn,
                 spend_mana_as_any_color: false,
@@ -5245,6 +5262,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: magic_ir::ZoneMask::empty(),
         };
         let targets_by_spec = vec![vec![]];
@@ -5805,6 +5823,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -5838,6 +5857,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -6404,7 +6424,6 @@ mod tests {
                     shuffle_rest: false,
                     keep_max_mana_value: None,
                     keep_max_mv_strict_lt: false,
-                    choose_one_of_exiled: false,
                     play_from_exile: None,
                     partitions: vec![
                         magic_ir::DigPartition {
@@ -7356,7 +7375,6 @@ mod tests {
                 shuffle_rest: false,
                 keep_max_mana_value: None,
                 keep_max_mv_strict_lt: false,
-                choose_one_of_exiled: false,
                 play_from_exile: None,
                 partitions: vec![
                     magic_ir::DigPartition {
@@ -7713,7 +7731,6 @@ mod tests {
                 shuffle_rest: true,
                 keep_max_mana_value: None,
                 keep_max_mv_strict_lt: false,
-                choose_one_of_exiled: false,
                 play_from_exile: None,
                 partitions: vec![],
                 destination_buckets: vec![],
@@ -8185,7 +8202,6 @@ mod tests {
                     shuffle_rest: false,
                     keep_max_mana_value: None,
                     keep_max_mv_strict_lt: false,
-                    choose_one_of_exiled: false,
                     play_from_exile: None,
                     partitions: vec![],
                     destination_buckets: vec![],
@@ -8705,6 +8721,7 @@ mod tests {
                     fused_spell_spec: None,
                     gift_promised_spell_spec: None,
                     counts_which_mana: false,
+                    as_cast: Vec::new(),
                 }],
                 fully_supported: true,
                 not_planned: None,

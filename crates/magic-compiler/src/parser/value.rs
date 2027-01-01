@@ -339,6 +339,7 @@ pub fn parse_player_ref(
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             })
             .unwrap_or(0);
@@ -462,6 +463,9 @@ pub fn parse_amount(
     if tokens.is_empty() {
         return None;
     }
+    if let Some(found) = super::as_cast::amount(tokens, ctx, scope) {
+        return Some(found);
+    }
     let (left, used) = parse_amount_term(tokens, ctx, scope)?;
     let mut cur = TokenCursor::new(&tokens[used..]);
 
@@ -531,6 +535,9 @@ fn parse_amount_term(
     scope: &mut dyn ParserScope,
 ) -> Option<(Amount, usize)> {
     let mut cur = TokenCursor::new(tokens);
+    if let Some(found) = super::this_way::measured(tokens, ctx) {
+        return Some(found);
+    }
 
     // "twice <amt>" / "two times <amt>"
     if let Some((inner, used)) = cur.try_parse(|c| {
@@ -803,6 +810,9 @@ fn parse_amount_term(
         return Some((Amount::OpponentsLifeLostThisTurn, cur.pos()));
     }
 
+    if let Some((most, used)) = super::sharing::most(cur.remaining(), ctx, scope) {
+        return Some((most, cur.pos() + used));
+    }
     let said = super::counted::life_lost(cur.remaining(), scope);
     let said = said.or_else(|| super::counted::amount_spent(cur.remaining(), scope));
     if let Some((amt, used)) = said {
@@ -983,37 +993,13 @@ fn parse_amount_term(
         } else {
             return None;
         };
-        if !c.eat_ci("among") {
+        // "The greatest mana value of a commander you own".
+        if !c.eat_ci("among") && !c.eat_words(&["of", "a"]) {
             return None;
         }
-        let rem = c.remaining();
-        let (slice, as_cast_you) = if is_greatest
-            && rem.len() >= 8
-            && rem[rem.len() - 7].eq_ci("you")
-            && rem[rem.len() - 6].eq_ci("controlled")
-            && rem[rem.len() - 5].eq_ci("as")
-            && rem[rem.len() - 4].eq_ci("you")
-            && rem[rem.len() - 3].eq_ci("cast")
-            && rem[rem.len() - 2].eq_ci("this")
-            && rem[rem.len() - 1].eq_ci("spell")
-        {
-            (&rem[..rem.len() - 7], Some(rem.len()))
-        } else if is_greatest
-            && rem.len() >= 7
-            && rem[rem.len() - 6].eq_ci("you")
-            && rem[rem.len() - 5].eq_ci("controlled")
-            && rem[rem.len() - 4].eq_ci("as")
-            && rem[rem.len() - 3].eq_ci("you")
-            && rem[rem.len() - 2].eq_ci("cast")
-            && matches!(rem[rem.len() - 1].kind, TokenKind::SelfRef)
-        {
-            (&rem[..rem.len() - 6], Some(rem.len()))
-        } else {
-            (rem, None)
-        };
         let cp = ctx.interner.checkpoint();
-        let Some((mut f, used)) = parse_object_filter(
-            slice,
+        let Some((f, used)) = parse_object_filter(
+            c.remaining(),
             ctx,
             FilterOpts {
                 default_zone: ZoneMask::BATTLEFIELD,
@@ -1025,20 +1011,6 @@ fn parse_amount_term(
             ctx.interner.rollback(cp);
             return None;
         };
-        if let Some(full_len) = as_cast_you {
-            if used != slice.len() {
-                ctx.interner.rollback(cp);
-                return None;
-            }
-            f.controller = Some(RelativeControl::You);
-            return Some((
-                Amount::GreatestStatAmongControlledAsCast {
-                    stat,
-                    filter: Box::new(f),
-                },
-                c.pos() + full_len,
-            ));
-        }
         let amt = if is_greatest {
             Amount::GreatestStatAmong {
                 filter: Box::new(f),
@@ -1174,6 +1146,21 @@ fn parse_amount_term(
         }
         ctx.interner.rollback(cp);
         cur.restore(0);
+    }
+
+    // "The highest life total among all players"
+    if let Some(found) = cur.try_parse(|c| {
+        let _ = c.eat_ci("the");
+        let most = c.eat_ci("highest") || c.eat_ci("greatest");
+        let least = !most && (c.eat_ci("lowest") || c.eat_ci("least"));
+        (most || least).then_some(())?;
+        c.eat_words(&["life", "total", "among"]).then_some(())?;
+        let opponents = c.eat_words(&["your", "opponents"]);
+        let _ = !opponents && c.eat_ci("all");
+        (opponents || c.eat_ci("players")).then_some(())?;
+        Some((Amount::MostLife { least, opponents }, c.pos()))
+    }) {
+        return Some(found);
     }
 
     // "<player>'s life total" / "your life total"
@@ -1408,74 +1395,6 @@ fn parse_the_number_of(
         || cur.eat_words(&["permanent", "you've", "sacrificed", "this", "turn"])
     {
         return Some((Amount::SacrificedPermsThisTurn, cur.pos()));
-    }
-    if let Some((amt, used)) = cur.try_parse(|c| {
-        let stat = if c.eat_words(&["greatest", "power", "among"]) {
-            StatKind::Power
-        } else if c.eat_words(&["greatest", "toughness", "among"]) {
-            StatKind::Toughness
-        } else if c.eat_words(&["greatest", "mana", "value", "among"]) {
-            StatKind::ManaValue
-        } else {
-            return None;
-        };
-        let rem = c.remaining();
-        let pos = rem.windows(4).position(|w| {
-            w[0].eq_ci("you") && w[1].eq_ci("controlled") && w[2].eq_ci("as") && w[3].eq_ci("you")
-        })?;
-        if pos == 0 {
-            return None;
-        }
-        let cp = ctx.interner.checkpoint();
-        let Some((mut f, f_used)) = parse_object_filter(
-            &rem[..pos],
-            ctx,
-            FilterOpts {
-                default_zone: ZoneMask::BATTLEFIELD,
-                allow_plural_and_disjunction: true,
-                ..Default::default()
-            },
-            scope,
-        ) else {
-            ctx.interner.rollback(cp);
-            return None;
-        };
-        if f_used != pos {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        for _ in 0..pos {
-            c.bump();
-        }
-        if !c.eat_words(&["you", "controlled", "as", "you", "cast"]) {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        if !(c
-            .peek()
-            .is_some_and(|t| matches!(t.kind, TokenKind::SelfRef))
-            && {
-                c.bump();
-                true
-            }
-            || c.eat_words(&["this", "spell"]))
-        {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-        f.zones = ZoneMask::BATTLEFIELD;
-        if f.controller.is_none() {
-            f.controller = Some(RelativeControl::You);
-        }
-        Some((
-            Amount::GreatestStatAmongControlledAsCast {
-                stat,
-                filter: Box::new(f),
-            },
-            c.pos(),
-        ))
-    }) {
-        return Some((amt, used));
     }
     if let Some((amt, used)) = cur.try_parse(|c| {
         if !c.eat_words(&["opponents", "who", "control"]) {
@@ -1752,6 +1671,7 @@ fn parse_the_number_of(
                 different_controllers: false,
                 chosen_by_event_player: false,
                 shares_card_type_with_target: None,
+                sharing: None,
                 zones: ZoneMask::empty(),
             })
         {
@@ -2056,7 +1976,40 @@ pub fn parse_condition(
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
 ) -> Option<(Condition, usize)> {
-    parse_condition_depth(tokens, ctx, scope, 0)
+    super::as_cast::condition(tokens, ctx, scope)
+        .or_else(|| none_on_the_battlefield(tokens, ctx, scope))
+        .or_else(|| parse_condition_depth(tokens, ctx, scope, 0))
+}
+
+/// "There are no creatures on the battlefield".
+fn none_on_the_battlefield(
+    tokens: &[Token<'_>],
+    ctx: &mut ParseCtx<'_>,
+    scope: &mut dyn ParserScope,
+) -> Option<(Condition, usize)> {
+    let mut cur = TokenCursor::new(tokens);
+    let _ = cur.eat_ci("if");
+    cur.eat_words(&["there", "are", "no"]).then_some(())?;
+    let here = |w: &[Token<'_>]| w[0].eq_ci("on") && w[1].eq_ci("the") && w[2].eq_ci("battlefield");
+    let what = cur.remaining();
+    let words = what.windows(3).position(here)? + 3;
+    let before = ctx.interner.checkpoint();
+    let opts = FilterOpts {
+        default_zone: ZoneMask::BATTLEFIELD,
+        allow_plural_and_disjunction: true,
+        ..Default::default()
+    };
+    let (of, used) = parse_object_filter(&what[..words], ctx, opts, scope)?;
+    if used != words {
+        ctx.interner.rollback(before);
+        return None;
+    }
+    let none = Condition::Compare {
+        left: Box::new(Amount::Count { of: Box::new(of) }),
+        op: CompareOp::Eq,
+        right: Box::new(Amount::Const { n: 0 }),
+    };
+    Some((none, cur.pos() + words))
 }
 
 fn parse_condition_depth(
@@ -2086,6 +2039,10 @@ fn parse_condition_depth(
 
     let cp = ctx.interner.checkpoint();
     let tlen = scope.prior_targets_len();
+    if let Some((sharing, used)) = super::sharing::condition(body, ctx, scope) {
+        return Some((sharing, prefix_len + used));
+    }
+    ctx.interner.rollback(cp);
     let Some((leaf, used)) = parse_leaf_condition(body, ctx, scope) else {
         scope.truncate_targets(tlen);
         ctx.interner.rollback(cp);

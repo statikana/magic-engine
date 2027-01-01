@@ -79,8 +79,19 @@ fn is_player(s: &Selector) -> bool {
 
 impl Words<'_> {
     pub(super) fn steps(&self, steps: &[EffectStep]) -> String {
-        let said: Vec<String> = steps.iter().map(|s| self.step(s)).collect();
-        said.join(" ")
+        let mut said = String::new();
+        for (i, s) in steps.iter().enumerate() {
+            let words = self.step(s);
+            // The same question for both is asked once.
+            let asks = s.gate.as_ref().map_or(String::new(), |g| self.gate(g));
+            let same = i > 0 && s.gate.is_some() && steps[i - 1].gate == s.gate;
+            match words.strip_prefix(&*asks).filter(|_| same) {
+                Some(words) => said = format!("{}, and {words}", said.trim_end_matches('.')),
+                None if i > 0 => said += &format!(" {words}"),
+                None => said = words,
+            }
+        }
+        said
     }
 
     /// Whether it's a player this points at, also as a target.
@@ -721,8 +732,12 @@ impl Words<'_> {
                     "two piles"
                 };
                 let [maker, chooser] = [&spec.maker, &spec.chooser].map(who);
-                let split = does(&maker, &format!("separate {it} into {how}"));
+                let split = match spec.of {
+                    Some(n) => does(&maker, &format!("choose {n} of {it}")),
+                    None => does(&maker, &format!("separate {it} into {how}")),
+                };
                 let picks = match chooser.as_str() {
+                    _ if spec.of.is_some() => String::new(),
                     "you" => "you choose one of them".to_string(),
                     who => does(who, "choose one of them"),
                 };
@@ -733,7 +748,10 @@ impl Words<'_> {
                         .borrow_mut()
                         .push((other, "the other pile".into()));
                 }
-                format!("{split}, and {picks}")
+                match picks.as_str() {
+                    "" => split,
+                    _ => format!("{split}, and {picks}"),
+                }
             }
             EffectOp::GrantPlayFromExile { spec, .. } => {
                 self.may_play(spec, who, it) + &extra("spec select")
@@ -794,6 +812,9 @@ impl Words<'_> {
                 out += &mark(c.transformed, " transformed");
                 if let Some(m) = &c.alternative_mana_cost {
                     out += &format!(" by paying {}", mana(m));
+                }
+                if !c.plus.is_empty() {
+                    out += &format!(" and {}", self.costs(&c.plus));
                 }
                 if let Some(n) = &c.total_max_mv {
                     out += &format!(" with total mana value {} or less", self.amount(n));
@@ -1085,6 +1106,27 @@ impl Words<'_> {
                     self.given(given)
                 )
             }
+            EffectOp::GrantGraveyardCast {
+                spec: Some(spec), ..
+            } => {
+                let when = match spec.until_end_of_next_turn {
+                    true => "until the end of your next turn",
+                    false => "this turn",
+                };
+                let mut out = format!("you may cast {it} {when}");
+                out += &mark(
+                    spec.without_paying_mana_cost,
+                    " without paying its mana cost",
+                );
+                if let Some(c) = &spec.alternative_mana_cost {
+                    out += &format!(" by paying {}", mana(c));
+                }
+                let any = ", and mana of any type can be spent to cast it";
+                out += &mark(spec.spend_mana_as_any_color, any);
+                let exile = ". if it would be put into a graveyard, exile it instead";
+                out += &mark(spec.exile_if_would_enter_graveyard, exile);
+                out + &extra("spec")
+            }
             EffectOp::RepeatThis { times } => {
                 let most = times.as_ref();
                 let most = most.map_or(String::new(), |n| {
@@ -1347,6 +1389,7 @@ impl Words<'_> {
             token,
             dynamic_pt,
             tapped_and_attacking,
+            attached_to,
             ..
         } = &s.op
         else {
@@ -1384,8 +1427,12 @@ impl Words<'_> {
         if let Some((p, t)) = dynamic_pt {
             out += &format!(", its size is {}/{}", self.amount(p), self.amount(t));
         }
+        if let Some(on) = attached_to {
+            out += &format!(" attached to {}", self.selector(on));
+        }
         *it = format!("the {what} token");
-        out + &rest_of(&s.op, "token dynamic_pt tapped_and_attacking")
+        let said = "token dynamic_pt tapped_and_attacking attached_to";
+        out + &rest_of(&s.op, said)
     }
 
     pub(super) fn except(&self, m: &CopyModificationSpec) -> String {
@@ -1492,6 +1539,9 @@ impl Words<'_> {
         }
         if s.reveal {
             out += ", reveal it";
+        }
+        if s.destinations.is_empty() {
+            return out;
         }
         let mut to = Vec::new();
         for d in &s.destinations {
@@ -2163,9 +2213,12 @@ impl Words<'_> {
         if let Some(n) = &p.total_max_mv {
             out += &format!(" with total mana value {} or less", self.amount(n));
         }
+        if p.exile_after {
+            out += ". if it would be put into a graveyard, exile it instead";
+        }
         out + &rest(
             p,
-            "duration one_of_them spend_mana_as_any_color spells_only \
+            "exile_after duration one_of_them spend_mana_as_any_color spells_only \
             without_paying_mana_cost alternative_mana_cost \
             cost_reduction_generic total_max_mv",
         )

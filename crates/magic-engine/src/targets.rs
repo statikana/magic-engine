@@ -1051,6 +1051,20 @@ fn target_mana_value(state: &GameState, t: TargetRef, ctx: &EvalContext<'_>) -> 
     }
 }
 
+fn share(
+    state: &GameState,
+    a: TargetRef,
+    b: TargetRef,
+    what: magic_ir::Shared,
+    ctx: &EvalContext<'_>,
+) -> bool {
+    use crate::things::Thing;
+    let (TargetRef::Object { id: a }, TargetRef::Object { id: b }) = (a, b) else {
+        return false;
+    };
+    Thing::Now(a).shares(what, Thing::Now(b), state, ctx)
+}
+
 fn candidate_satisfies_different_player_per_mode(
     info: &TargetSourceInfo<'_>,
     spec_idx: usize,
@@ -1168,6 +1182,14 @@ fn candidate_satisfies_relational_constraints_cached(
                 return false;
             }
         }
+    }
+
+    if let Some(what) = spec.sharing
+        && !current_spec_targets
+            .iter()
+            .all(|&t| share(state, t, candidate, what, &ctx))
+    {
+        return false;
     }
 
     if let Some(ref_idx) = spec.shares_card_type_with_target {
@@ -2572,6 +2594,7 @@ pub fn revalidate_targets(
             ..info.clone()
         };
         let mut accepted: Vec<TargetRef> = Vec::new();
+        let mut apart = false;
         for &t in chosen {
             total_count += 1;
             if candidate_satisfies_base_spec_cached(
@@ -2591,7 +2614,20 @@ pub fn revalidate_targets(
             ) {
                 accepted.push(t);
                 legal_count += 1;
+            } else if spec.sharing.is_some() {
+                apart |= candidate_satisfies_base_spec_cached(
+                    state,
+                    spec,
+                    &local_info,
+                    t,
+                    cache,
+                    &cant_be_targeted,
+                );
             }
+        }
+        // Two that no longer share a creature type: neither is what it asked for.
+        if apart {
+            legal_count -= accepted.len();
         }
     }
 
@@ -2731,6 +2767,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2800,6 +2837,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2869,6 +2907,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2938,6 +2977,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -2983,6 +3023,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3099,6 +3140,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 
@@ -3188,6 +3230,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
         let legal = legal_targets_for_spec(&state, &spec, &info, &[]);
@@ -3260,6 +3303,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3345,6 +3389,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 
@@ -3443,6 +3488,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3476,6 +3522,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3572,6 +3619,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 
@@ -3633,6 +3681,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
         assert!(has_legal_target_assignment(
@@ -3688,6 +3737,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::empty(),
         };
 
@@ -3944,6 +3994,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -3974,6 +4025,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -4004,6 +4056,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -4087,6 +4140,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::GRAVEYARD,
         };
         let spec_share0 = TargetSpec {
@@ -4275,6 +4329,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -4413,6 +4468,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 
@@ -4581,6 +4637,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -4606,6 +4663,7 @@ mod tests {
             player,
             min: 1,
             max: 1,
+            sharing: None,
             same_owner: false,
             condition: None,
             other_target: false,
@@ -4909,6 +4967,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 
@@ -5123,6 +5182,7 @@ mod tests {
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,
+            sharing: None,
             zones: ZoneMask::BATTLEFIELD,
         };
 

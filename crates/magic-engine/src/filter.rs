@@ -745,6 +745,7 @@ pub fn matches_lki_filter(
             ObjectPredicate::SameNameAs { .. }
             | ObjectPredicate::NotSameNameAs { .. }
             | ObjectPredicate::OtherThan { .. }
+            | ObjectPredicate::SharesWithAny { .. }
             | ObjectPredicate::SharesWith { .. } => {
                 let called = |name: &str| lki_matches_name(lki, name);
                 let was = Thing::Was(lki);
@@ -803,13 +804,13 @@ pub fn matches_lki_filter(
                     return false;
                 }
             }
-            ObjectPredicate::HasCounter { counter } => {
-                if !lki_has_counter(lki, *counter) {
+            ObjectPredicate::HasCounter { counter, n } => {
+                if !lki_has_counter(lki, *counter, *n) {
                     return false;
                 }
             }
             ObjectPredicate::LacksCounter { counter } => {
-                if lki_has_counter(lki, *counter) {
+                if lki_has_counter(lki, *counter, 1) {
                     return false;
                 }
             }
@@ -1983,6 +1984,7 @@ fn matches_object_predicate(
         ObjectPredicate::SameNameAs { .. }
         | ObjectPredicate::NotSameNameAs { .. }
         | ObjectPredicate::OtherThan { .. }
+        | ObjectPredicate::SharesWithAny { .. }
         | ObjectPredicate::SharesWith { .. } => {
             let called = |name: &str| chars.matches_name(state, id, obj, eff_zone, name, ctx);
             things::compares(state, pred, Thing::Now(id), called, ctx) == Some(true)
@@ -2022,13 +2024,13 @@ fn matches_object_predicate(
         ObjectPredicate::LacksKeywords { keywords } => {
             !keywords.iter().any(|kw| chars.keywords().contains(kw))
         }
-        ObjectPredicate::HasCounter { counter } => {
+        ObjectPredicate::HasCounter { counter, n } => {
             ctx.board.record_read(DirtyMask::COUNTERS);
-            object_has_counter(state, id, *counter)
+            object_has_counter(state, id, *counter, *n)
         }
         ObjectPredicate::LacksCounter { counter } => {
             ctx.board.record_read(DirtyMask::COUNTERS);
-            !object_has_counter(state, id, *counter)
+            !object_has_counter(state, id, *counter, 1)
         }
         ObjectPredicate::ExiledWithSelf => {
             ctx.board.record_read(DirtyMask::EXILE);
@@ -2269,71 +2271,25 @@ fn matches_object_predicate(
                 .record_read(DirtyMask::COMBAT | DirtyMask::TURN_HISTORY);
             false
         }
-        ObjectPredicate::GreatestStatAmongControlled {
+        ObjectPredicate::Most {
             stat,
-            scope_types,
-            everybody,
+            least,
+            among,
+            theirs,
         } => {
-            let Some(obj_val) = read_object_stat(state, id, *stat, ctx) else {
+            let Some(has) = read_object_stat(state, id, *stat, ctx) else {
                 return false;
             };
-            // Among what this one's controller has.
-            let theirs = state.object(id).map_or(ctx.controller, |o| o.controller);
-            let max_val = state
-                .players()
-                .iter()
-                .filter(|p| p.id == theirs || (*everybody && !p.lost))
-                .flat_map(|p| p.battlefield.iter().copied())
-                .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
-                .filter(|&pid| {
-                    scope_types.is_empty()
-                        || object_types_subtypes(state, pid, ctx)
-                            .0
-                            .intersects(*scope_types)
+            let whose = |id| {
+                state.object(id).map(|o| match o.zone {
+                    Zone::Battlefield | Zone::Stack => o.controller,
+                    _ => o.owner,
                 })
-                .filter_map(|pid| read_object_stat(state, pid, *stat, ctx))
-                .max();
-            max_val.is_some_and(|m| obj_val == m)
-        }
-        ObjectPredicate::LeastStatAmongControlled { stat } => {
-            let Some(obj_val) = read_object_stat(state, id, *stat, ctx) else {
-                return false;
             };
-            // Among what this one's controller has.
-            let theirs = state.object(id).map_or(ctx.controller, |o| o.controller);
-            let min_val = state
-                .players()
-                .get(usize::from(theirs.0))
-                .into_iter()
-                .flat_map(|p| p.battlefield.iter().copied())
-                .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
-                .filter(|&pid| {
-                    object_types_subtypes(state, pid, ctx)
-                        .0
-                        .contains(CardTypeMask::CREATURE)
-                })
-                .filter_map(|pid| read_object_stat(state, pid, *stat, ctx))
-                .min();
-            min_val.is_some_and(|m| obj_val == m)
-        }
-        ObjectPredicate::GreatestPowerAmongAll => {
-            let Some(obj_pow) = chars.pt(state, id, ctx).map(|p| p.power) else {
-                return false;
-            };
-            let max_pow = state
-                .players()
-                .iter()
-                .filter(|p| !p.lost)
-                .flat_map(|p| p.battlefield.iter().copied())
-                .filter(|&pid| state.object(pid).is_some_and(|o| !o.is_phased_out()))
-                .filter(|&pid| {
-                    object_types_subtypes(state, pid, ctx)
-                        .0
-                        .contains(CardTypeMask::CREATURE)
-                })
-                .filter_map(|pid| object_pt(state, pid, ctx).map(|p| p.power))
-                .max();
-            max_pow.is_some_and(|m| obj_pow == m)
+            let all = find_objects(state, among, ctx).into_iter();
+            all.filter(|&other| !*theirs || whose(other) == whose(id))
+                .filter_map(|other| read_object_stat(state, other, *stat, ctx))
+                .all(|n| if *least { n >= has } else { n <= has })
         }
         ObjectPredicate::EnteredGraveyardFromBattlefieldThisTurn
         | ObjectPredicate::PutIntoGraveyardFromNonBattlefieldThisTurn => {
@@ -2425,19 +2381,30 @@ pub(crate) fn target_ref_matches_filter(
 }
 
 #[inline]
-fn object_has_counter(state: &GameState, id: ObjectId, counter: CounterTarget) -> bool {
-    match counter {
-        CounterTarget::Any | CounterTarget::Each => state.counters(id).iter().any(|&(_, c)| c > 0),
-        CounterTarget::Specific(cid) => state.counter_count(id, cid) > 0,
-    }
+fn object_has_counter(state: &GameState, id: ObjectId, counter: CounterTarget, n: u16) -> bool {
+    enough_counters(state.counters(id), counter, n)
+}
+
+/// Whether there are this many of them.
+fn enough_counters<'a, C>(
+    all: impl IntoIterator<Item = &'a (magic_ir::CounterId, C)>,
+    counter: CounterTarget,
+    n: u16,
+) -> bool
+where
+    C: Copy + Into<i64> + 'a,
+{
+    let counts = |kind| match counter {
+        CounterTarget::Any | CounterTarget::Each => true,
+        CounterTarget::Specific(id) => kind == id,
+    };
+    let of_those = all.into_iter().filter(|(kind, _)| counts(*kind));
+    of_those.map(|&(_, c)| c.into()).sum::<i64>() >= i64::from(n)
 }
 
 #[inline]
-fn lki_has_counter(lki: &LkiSnapshot, counter: CounterTarget) -> bool {
-    match counter {
-        CounterTarget::Any | CounterTarget::Each => lki.counters.iter().any(|&(_, c)| c > 0),
-        CounterTarget::Specific(cid) => lki.counters.iter().any(|&(k, c)| k == cid && c > 0),
-    }
+fn lki_has_counter(lki: &LkiSnapshot, counter: CounterTarget, n: u16) -> bool {
+    enough_counters(&lki.counters, counter, n)
 }
 
 fn shares_creature_type_with_commander(
@@ -2550,6 +2517,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         };
         let mk_kw = |kw_id: u16| {
             AbilityDef::Keyword(KeywordAbility {
@@ -3039,7 +3007,7 @@ mod tests {
             &ctx
         ));
 
-        // Named, PowerOrToughness, GreatestPowerAmongAll, AnyOf
+        // Named, PowerOrToughness, Most, AnyOf
         assert!(matches_object_filter(
             &state,
             hydra,
@@ -3054,7 +3022,15 @@ mod tests {
                             value: Box::new(Amount::Const { n: 3 }),
                         },
                     },
-                    ObjectPredicate::GreatestPowerAmongAll,
+                    ObjectPredicate::Most {
+                        stat: magic_ir::StatKind::Power,
+                        least: false,
+                        among: Box::new(ObjectFilter {
+                            types_any: CardTypeMask::CREATURE,
+                            ..Default::default()
+                        }),
+                        theirs: false,
+                    },
                     ObjectPredicate::AnyOf {
                         filters: vec![
                             ObjectFilter {

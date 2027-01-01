@@ -297,6 +297,10 @@ pub enum RuleMod {
         gets: Box<StaticBody>,
     },
     LifeTotalCantChange,
+    /// "Damage that would reduce your life total to less than 1 reduces it to 1 instead."
+    DamageLeavesLife {
+        n: u16,
+    },
     ExtraLandPlays {
         count: u16,
     },

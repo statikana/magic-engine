@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use magic_ir::{
-    AbilityDef, Affected, Amount, CREATURE_TYPES, CardDatabase, CardLayout, CardTypeMask,
+    AbilityDef, Affected, Amount, AsCast, CREATURE_TYPES, CardDatabase, CardLayout, CardTypeMask,
     ColorMask, CompareOp, Condition, CounterId, CounterTarget, Duration, GamePhase, KeywordId,
     Layer, LayerMod, LifeCompareWho, ManaColor, ManaCost, ManaPip, ObjectFilter,
     OpponentComparisonMetric, OpponentMetricKind, PlayerCounterKind, PlayerCounterScope, PlayerRef,
@@ -2672,6 +2672,12 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
             i32::from(state.turn_history().permanents_put_into_gy_from_bf_this_turn)
         }
+        Amount::AsCast { of } => {
+            let known = crate::as_cast::known(state, &child_ctx, |w| {
+                matches!(w, AsCast::Amount(a) if *a == **of)
+            });
+            known.unwrap_or_else(|| evaluate_amount(state, of, &child_ctx))
+        }
         Amount::Negate { of } => evaluate_amount(state, of, &child_ctx).saturating_neg(),
         Amount::Sum { args } => args.iter().fold(0i32, |acc, a| {
             acc.saturating_add(evaluate_amount(state, a, &child_ctx))
@@ -3045,17 +3051,6 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .filter_map(|id| read_object_stat(state, id, *stat, &child_ctx))
                 .fold(0i32, |acc, v| acc.saturating_add(v))
         }
-        Amount::GreatestStatAmongControlledAsCast { stat, filter } => {
-            let ids = find_objects(state, filter, &child_ctx);
-            ids.into_iter()
-                .filter(|&id| {
-                    effective_controller_for_object(state, id, &child_ctx)
-                        == Some(child_ctx.controller)
-                })
-                .filter_map(|id| read_object_stat(state, id, *stat, &child_ctx))
-                .max()
-                .unwrap_or(0)
-        }
         Amount::GreatestBaseToughnessControlled { filter } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
             let mut best: Option<i32> = None;
@@ -3113,6 +3108,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 }
             }
             best
+        }
+        Amount::MostSharing { what, filter } => {
+            let all = find_objects(state, filter, &child_ctx);
+            crate::things::most_sharing(state, &all, *what, &child_ctx) as i32
         }
         Amount::ExtraPaid { nth, of } => {
             child_ctx.board.record_read(DirtyMask::TOPOLOGY);
@@ -3262,6 +3261,14 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             seen.len() as i32
         }
         Amount::StartingLife => state.config().starting_life,
+        Amount::MostLife { least, opponents } => {
+            child_ctx.board.record_read(DirtyMask::LIFE);
+            let you = child_ctx.controller;
+            let who = state.players().iter().filter(|p| !p.lost);
+            let life = who.filter(|p| !*opponents || p.id != you).map(|p| p.life);
+            let most = if *least { life.min() } else { life.max() };
+            most.unwrap_or(0)
+        }
         Amount::StartingLifeDifference => {
             child_ctx.board.record_read(DirtyMask::LIFE);
             state
@@ -3714,6 +3721,32 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             }
             seen.len() as i32
         }
+        Amount::StatThisWay {
+            kind,
+            stat,
+            greatest,
+            whose,
+            of,
+        } => {
+            child_ctx
+                .board
+                .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
+            let those = done_to(state, whose.as_deref(), of.as_deref(), &child_ctx);
+            let done = crate::did::Done {
+                all: those.as_deref().unwrap_or(child_ctx.done.all),
+                ..child_ctx.done
+            };
+            let all = done.what_this_way(*kind, child_ctx.controller);
+            let all = all.iter().filter_map(|w| match stat {
+                StatKind::Power => w.pt.map(|p| p.power),
+                StatKind::Toughness => w.pt.map(|p| p.toughness),
+                StatKind::ManaValue => Some(w.mana_value as i32),
+            });
+            match greatest {
+                true => all.max().unwrap_or(0),
+                false => all.sum(),
+            }
+        }
         Amount::CountedThisWay {
             kind,
             whose,
@@ -3723,24 +3756,10 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             child_ctx
                 .board
                 .record_read(DirtyMask::TURN_HISTORY | DirtyMask::GRAVEYARDS);
-            let whose = whose.as_deref();
-            let whose = whose.and_then(|p| resolve_player_ref(state, p, &child_ctx));
-            let those: Vec<crate::did::Did>;
+            let those = done_to(state, whose.as_deref(), of.as_deref(), &child_ctx);
             let mut done = child_ctx.done;
-            if whose.is_some() || of.is_some() {
-                let fits = |d: &&crate::did::Did| {
-                    let was = |f| {
-                        let was = d.was.as_deref();
-                        was.is_some_and(|w| {
-                            crate::filter::matches_lki_filter(state, w, f, &child_ctx)
-                        })
-                    };
-                    // Having done nothing is an answer as well.
-                    let none = d.which.is_none() && d.amount == 0;
-                    none || whose.is_none_or(|p| d.who == Some(p)) && of.as_deref().is_none_or(was)
-                };
-                those = done.all.iter().filter(fits).cloned().collect();
-                done.all = &those;
+            if let Some(those) = &those {
+                done.all = those;
             }
             let done = match sharing {
                 Some(shared) => done.sharing(*shared, *kind, child_ctx.controller),
@@ -3932,6 +3951,15 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         Condition::And { of } => of.iter().all(|c| evaluate_condition(state, c, &child_ctx)),
         Condition::Or { of } => of.iter().any(|c| evaluate_condition(state, c, &child_ctx)),
         Condition::Not { of } => !evaluate_condition(state, of, &child_ctx),
+        Condition::AsCast { of } => {
+            let known = crate::as_cast::known(state, &child_ctx, |w| {
+                matches!(w, AsCast::Condition(c) if *c == **of)
+            });
+            known.map_or_else(
+                || evaluate_condition(state, of, &child_ctx),
+                |known| known != 0,
+            )
+        }
 
         Condition::GraveyardAbove { filter, count } => {
             child_ctx.board.record_read(DirtyMask::GRAVEYARDS);
@@ -6008,6 +6036,27 @@ fn eval_stat_ref(
     0
 }
 
+/// What was done to one that was this player's and like this, unless it's all the same.
+fn done_to(
+    state: &GameState,
+    whose: Option<&PlayerRef>,
+    of: Option<&ObjectFilter>,
+    ctx: &EvalContext<'_>,
+) -> Option<Vec<crate::did::Did>> {
+    let whose = whose.and_then(|p| resolve_player_ref(state, p, ctx));
+    (whose.is_some() || of.is_some()).then_some(())?;
+    let fits = |d: &&crate::did::Did| {
+        let was = |f| {
+            let was = d.was.as_deref();
+            was.is_some_and(|w| crate::filter::matches_lki_filter(state, w, f, ctx))
+        };
+        // Having done nothing is an answer as well.
+        let none = d.which.is_none() && d.amount == 0;
+        none || whose.is_none_or(|p| d.who == Some(p)) && of.is_none_or(was)
+    };
+    Some(ctx.done.all.iter().filter(fits).cloned().collect())
+}
+
 pub(crate) fn read_object_stat(
     state: &GameState,
     id: ObjectId,
@@ -6392,6 +6441,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         };
         let mk_kw = |kw_id: u16| {
             AbilityDef::Keyword(KeywordAbility {
@@ -6995,6 +7045,7 @@ mod tests {
             fused_spell_spec: None,
             gift_promised_spell_spec: None,
             counts_which_mana: false,
+            as_cast: Vec::new(),
         };
         let mk_kw = |kw_id: u16| {
             AbilityDef::Keyword(KeywordAbility {
@@ -8184,6 +8235,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,
@@ -8354,6 +8406,7 @@ mod tests {
                 fused_spell_spec: None,
                 gift_promised_spell_spec: None,
                 counts_which_mana: false,
+                as_cast: Vec::new(),
             }],
             fully_supported: true,
             not_planned: None,

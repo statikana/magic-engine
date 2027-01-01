@@ -346,15 +346,21 @@ pub enum Amount {
         filter: Box<ObjectFilter>,
         stat: StatKind,
     },
-    GreatestStatAmongControlledAsCast {
-        stat: StatKind,
-        filter: Box<ObjectFilter>,
+    /// What it was as this was cast or activated: "the greatest power among creatures you controlled
+    /// as you cast this spell". The face says all there are of it in `as_cast`.
+    AsCast {
+        of: Box<Amount>,
     },
     GreatestBaseToughnessControlled {
         #[serde(default)]
         filter: Option<Box<ObjectFilter>>,
     },
     GreatestControlledCount {
+        filter: Box<ObjectFilter>,
+    },
+    /// "The greatest number of creatures you control that have a creature type in common".
+    MostSharing {
+        what: crate::Shared,
         filter: Box<ObjectFilter>,
     },
     TargetsBeyondFirst,
@@ -416,6 +422,13 @@ pub enum Amount {
     LifeGainedThisTurn,
     StartingLifeDifference,
     StartingLife,
+    /// "The highest life total among all players", or the lowest.
+    MostLife {
+        #[serde(default)]
+        least: bool,
+        #[serde(default)]
+        opponents: bool,
+    },
     CreaturesAttackedWithThisTurn,
     CreaturesAttackedTotalThisTurn,
     OpponentsDealtDamageThisTurn,
@@ -457,6 +470,17 @@ pub enum Amount {
         /// The most of them that have this in common: "two cards that share a color".
         #[serde(default)]
         sharing: Option<Alike>,
+    },
+    /// "The greatest mana value among cards discarded this way", "the total power of the creatures
+    /// sacrificed this way".
+    StatThisWay {
+        kind: CountedThisWayKind,
+        stat: StatKind,
+        greatest: bool,
+        #[serde(default)]
+        whose: Option<Box<PlayerRef>>,
+        #[serde(default)]
+        of: Option<Box<ObjectFilter>>,
     },
     CreaturesDiedThisTurn {
         #[serde(default)]
@@ -620,6 +644,10 @@ pub enum Condition {
         of: Vec<Condition>,
     },
     Not {
+        of: Box<Condition>,
+    },
+    /// "If you controlled a Dragon as you cast this spell".
+    AsCast {
         of: Box<Condition>,
     },
 

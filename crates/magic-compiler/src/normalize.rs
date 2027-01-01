@@ -1742,8 +1742,8 @@ pub fn is_ability_or_flavor_word(raw_prefix: &str) -> bool {
     if low.ends_with("cycling") || low.ends_with(" faces a villainous choice") {
         return false;
     }
-    // The keyword is "gift a card".
-    if low.starts_with("gift of ") {
+    // The keywords are "gift a card" and "scavenge {2}".
+    if low.starts_with("gift of ") || low.starts_with("scavenge the ") {
         return true;
     }
     for p in RULES_PARAM_PREFIXES {

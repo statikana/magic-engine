@@ -1375,6 +1375,7 @@ fn t2_f10_03_simultaneous_multi_object_trigger_queue_ordering() {
                 vec![],
                 vec![effect_step(
                     EffectOp::CreateToken {
+                        attached_to: None,
                         token: Some(Box::new(magic_ir::TokenSpec {
                             name: "Synth Bug".into(),
                             power: 1,

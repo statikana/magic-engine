@@ -523,6 +523,12 @@ pub fn remap_face_ids(
     if let Some(sp) = &mut face.gift_promised_spell_spec {
         remap_spell_ability_ids(sp, remapper)?;
     }
+    for asked in &mut face.as_cast {
+        match asked {
+            magic_ir::AsCast::Amount(a) => remap_amount_ids(a, remapper)?,
+            magic_ir::AsCast::Condition(c) => remap_condition_ids(c, remapper)?,
+        }
+    }
     Ok(())
 }
 
@@ -1046,10 +1052,11 @@ fn remap_object_predicate_ids(
             }
             Ok(())
         }
-        ObjectPredicate::HasCounter { counter } | ObjectPredicate::LacksCounter { counter } => {
+        ObjectPredicate::HasCounter { counter, .. } | ObjectPredicate::LacksCounter { counter } => {
             remap_counter_target(counter, remapper)
         }
-        ObjectPredicate::HasAttached { filter }
+        ObjectPredicate::SharesWithAny { with: filter, .. }
+        | ObjectPredicate::HasAttached { filter }
         | ObjectPredicate::TargetsFilter { filter }
         | ObjectPredicate::TargetsYouOrFilter { filter }
         | ObjectPredicate::SingleTargetFilter { filter }
@@ -1058,6 +1065,7 @@ fn remap_object_predicate_ids(
         }
         ObjectPredicate::PowerOrToughness { cmp }
         | ObjectPredicate::BasePowerOrToughness { cmp } => remap_compare_ids(cmp, remapper),
+        ObjectPredicate::Most { among, .. } => remap_object_filter_ids(among, remapper),
         ObjectPredicate::AnyOf { filters } | ObjectPredicate::NoneOf { filters } => {
             for sub in filters {
                 remap_object_filter_ids(sub, remapper)?;
@@ -1093,8 +1101,8 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::GreatestStatAmong { filter: of, .. }
         | Amount::LeastStatAmong { filter: of, .. }
         | Amount::TotalStatAmong { filter: of, .. }
-        | Amount::GreatestStatAmongControlledAsCast { filter: of, .. }
         | Amount::GreatestControlledCount { filter: of }
+        | Amount::MostSharing { filter: of, .. }
         | Amount::DistinctNamesCount { of }
         | Amount::TargetsMatchingCount { filter: of }
         | Amount::OpponentsControllingMoreCount { filter: of }
@@ -1127,6 +1135,7 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
         | Amount::DistinctNamesControlled { filter }
         | Amount::ChosenPlayerZoneCount { filter, .. }
         | Amount::CountedThisWay { of: filter, .. }
+        | Amount::StatThisWay { of: filter, .. }
         | Amount::DevouredCount { of: filter }
         | Amount::SpellsCastThisTurnCount { filter, .. } => {
             if let Some(f) = filter {
@@ -1134,9 +1143,10 @@ fn remap_amount_ids(amt: &mut Amount, remapper: &mut impl IdRemapper) -> Result<
             }
             Ok(())
         }
-        Amount::Negate { of } | Amount::Mul { of, .. } | Amount::Half { of, .. } => {
-            remap_amount_ids(of, remapper)
-        }
+        Amount::Negate { of }
+        | Amount::AsCast { of }
+        | Amount::Mul { of, .. }
+        | Amount::Half { of, .. } => remap_amount_ids(of, remapper),
         Amount::Sum { args } | Amount::Min { args } | Amount::Max { args } => {
             for a in args {
                 remap_amount_ids(a, remapper)?;
@@ -1175,7 +1185,7 @@ fn remap_condition_ids(
             }
             Ok(())
         }
-        Condition::Not { of } => remap_condition_ids(of, remapper),
+        Condition::Not { of } | Condition::AsCast { of } => remap_condition_ids(of, remapper),
         Condition::GraveyardAbove { filter, .. }
         | Condition::MatchesFilter { filter, .. }
         | Condition::ControlsFilter { filter }
@@ -2148,8 +2158,14 @@ fn remap_effect_op_ids(
             Ok(())
         }
         EffectOp::CreateToken {
-            token, dynamic_pt, ..
+            token,
+            dynamic_pt,
+            attached_to,
+            ..
         } => {
+            if let Some(on) = attached_to {
+                remap_selector_ids(on, remapper)?;
+            }
             if let Some(tok) = token {
                 remap_token_spec_ids(tok, remapper)?;
             }
@@ -2467,6 +2483,7 @@ fn remap_effect_op_ids(
                 let CastFreeSpec {
                     filter,
                     total_max_mv,
+                    plus,
                     ..
                 } = cf.as_mut();
                 if let Some(f) = filter {
@@ -2474,6 +2491,9 @@ fn remap_effect_op_ids(
                 }
                 if let Some(amt) = total_max_mv {
                     remap_amount_ids(amt, remapper)?;
+                }
+                for cost in plus {
+                    remap_cost_def_ids(cost, remapper)?;
                 }
             }
             Ok(())
@@ -2736,7 +2756,6 @@ fn remap_effect_op_ids(
         | EffectOp::TimeTravel
         | EffectOp::Fateseal
         | EffectOp::CreateEmblem { .. }
-        | EffectOp::CreateRoleToken { .. }
         | EffectOp::ChooseDesignation { .. }
         | EffectOp::VentureIntoDungeon { .. }
         | EffectOp::TakeInitiative

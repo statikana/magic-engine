@@ -1043,7 +1043,7 @@ pub(crate) fn exec_grant_play_from_exile(
                     after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn)
                         .then_some(turn),
                     any_mana: spec.spend_mana_as_any_color,
-                    exile_after: false,
+                    exile_after: spec.exile_after,
                 },
                 turn,
             );

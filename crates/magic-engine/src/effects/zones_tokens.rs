@@ -1048,6 +1048,14 @@ fn tokens_besides(
     Ok(made)
 }
 
+fn never_was(state: &mut GameState, controller: PlayerId, token: ObjectId) {
+    if let Some(p) = state.player_mut(controller) {
+        p.battlefield.retain(|&id| id != token);
+    }
+    let _ = state.remove_object(token);
+    state.mark_dirty(DirtyMask::TOPOLOGY);
+}
+
 fn apply_resolved_create_token(
     state: &mut GameState,
     bind_as: Option<&str>,
@@ -1079,6 +1087,14 @@ fn apply_resolved_create_token(
                 Arc::clone(&arc_spec),
                 opts.clone(),
             )?;
+            if let Some(host) = opts.onto {
+                // CR 303.4g: where it can't be, it isn't created.
+                if replace::can_go_on(state, tid, Some(&[host])).is_empty() {
+                    never_was(state, *controller, tid);
+                    continue;
+                }
+                crate::stack::attach_as_it_enters(state, tid, Some(host));
+            }
             created_ids.push(tid);
         }
     }
@@ -1105,6 +1121,7 @@ pub(crate) fn exec_create_token(
     per_opponent_tapped_attacking: Option<PerOpponentAttackMode>,
     multiply_by_opponents_did_this_way: bool,
     _benthic_anomaly_clone: bool,
+    attached_to: Option<&Selector>,
 ) -> Result<StepExecOutcome, Stop> {
     let ctrl = resolve_step_actor(state, step);
     let src = vm_source(state);
@@ -1142,8 +1159,20 @@ pub(crate) fn exec_create_token(
         attacking: tapped && attacked.is_none(),
         created_by_source: src,
         owner: Some(ctrl),
+        onto: None,
     };
     let bind_as = step.bind_as.as_deref();
+    if let Some(on) = attached_to {
+        let mut made = Vec::new();
+        for host in resolve_selector_targets(state, on) {
+            let onto = Some(host);
+            let opts = CreateTokenOptions { onto, ..opts };
+            let one = create_tokens(state, ctrl, eff_spec.clone(), eff_count, opts, None)?;
+            made.extend(one.into_iter().map(|id| (id, None)));
+        }
+        record_step_bindings(state, bind_as, &made);
+        return Ok(StepExecOutcome::Done);
+    }
     let made = create_tokens(state, ctrl, eff_spec, eff_count, opts, bind_as)?;
     if let Some(attacked) = attacked {
         attack_each(state, ctrl, &made, &attacked)?;
@@ -1355,6 +1384,7 @@ pub(crate) fn exec_copy_permanent(
             attacking: false,
             created_by_source: source,
             owner: Some(ctrl),
+            onto: None,
         };
         let looks = as_a_token(state, id, changes.as_ref());
         let out =
@@ -1389,11 +1419,7 @@ pub(crate) fn exec_copy_permanent(
             let on = ask::one_of(state, ctrl, About::Enchant(token), on)?;
             let Some(host) = on else {
                 // CR 303.4g: then it isn't created.
-                if let Some(p) = state.player_mut(ctrl) {
-                    p.battlefield.retain(|&id| id != token);
-                }
-                let _ = state.remove_object(token);
-                state.mark_dirty(DirtyMask::TOPOLOGY);
+                never_was(state, ctrl, token);
                 continue;
             };
             crate::stack::attach_as_it_enters(state, token, Some(host));

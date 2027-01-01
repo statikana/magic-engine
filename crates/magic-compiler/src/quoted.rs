@@ -37,7 +37,11 @@ pub(crate) fn compile_all(cards: &mut [CardDef], interner: &mut Interner) -> Quo
     let named = NAMED_TOKENS.iter().map(|(_, text)| text);
     let all = named.chain(&HANDED_RULES).chain(&magic_ir::JACE);
     for text in all.chain([&FACE_DOWN_WARD]) {
-        table.insert((*text).to_string(), compile_quoted(text, interner));
+        let mut given = compile_quoted(text, interner);
+        let more = given.iter().flat_map(|ab| said_by_static(ab, interner));
+        let more: Vec<_> = more.collect();
+        given.extend(more);
+        table.insert((*text).to_string(), given);
     }
     for (_, text) in COUNTER_RULES {
         let given = compile_quoted(text, interner);

@@ -221,6 +221,7 @@ pub(crate) fn offer(
             }
             other => other.clone(),
         },
+        plus: spec.plus.clone(),
         for_life: spec.pay_life_equal_mana_value,
         transformed: spec.transformed,
         cast_for: spec.cast_for.map(crate::prices::named),

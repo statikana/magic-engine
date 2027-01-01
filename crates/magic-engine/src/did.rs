@@ -392,16 +392,41 @@ impl<'a> Done<'a> {
         last.is_some_and(|d| d.what == What::Agreed)
     }
 
-    /// "For each card discarded this way". `None` for what isn't kept here.
-    pub(crate) fn this_way(self, kind: CountedThisWayKind, you: PlayerId) -> Option<i32> {
+    /// What those were that are counted this way.
+    pub(crate) fn what_this_way(
+        self,
+        kind: CountedThisWayKind,
+        you: PlayerId,
+    ) -> Vec<&'a LkiSnapshot> {
+        let itself = Done {
+            all: self.not_only_paid(kind),
+            ..self
+        };
+        let counts = |d: &&'a Did| {
+            let one = Done {
+                all: std::slice::from_ref(*d),
+                ..self
+            };
+            one.count_this_way(kind, you).is_some_and(|n| n > 0)
+        };
+        let those = itself.all.iter().filter(counts);
+        those.filter_map(|d| d.was.as_deref()).collect()
+    }
+
+    /// What was paid only counts if it did nothing of the kind itself.
+    fn not_only_paid(self, kind: CountedThisWayKind) -> &'a [Did] {
         let doing = |d: &&Did| d.step > 0 && Self::is_about(kind, d.what);
         let since = self.all.partition_point(|d| d.step == 0);
-        // What was paid only counts if it did nothing of the kind itself.
-        let all = if self.all.iter().any(|d| doing(&d)) {
+        if self.all.iter().any(|d| doing(&d)) {
             &self.all[since..]
         } else {
             self.all
-        };
+        }
+    }
+
+    /// "For each card discarded this way". `None` for what isn't kept here.
+    pub(crate) fn this_way(self, kind: CountedThisWayKind, you: PlayerId) -> Option<i32> {
+        let all = self.not_only_paid(kind);
         Done { all, ..self }.count_this_way(kind, you)
     }
 
