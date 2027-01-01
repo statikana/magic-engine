@@ -3753,7 +3753,7 @@ fn parse_cost_metric_amount_tokens_inner(
         ])
         && cur.is_empty()
     {
-        return Some(Amount::CommanderCastCount);
+        return Some(Amount::CommanderCastCount { of: None });
     }
     cur.restore(0);
 

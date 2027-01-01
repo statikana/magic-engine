@@ -2,17 +2,11 @@
 
 use magic_ir::{
     AllowAbilitiesRestriction, AllowSpellsRestriction, ManaProduction, ManaSpendingRestriction,
-    PlainManaFilter, SupertypeMask, ZoneMask,
+    PlainManaFilter,
 };
 
-use super::super::ParseCtx;
-use super::super::filter::{
-    FilterOpts, NullScope, object_filter_to_plain_mana_filter, parse_object_filter,
-    parse_object_phrase_in,
-};
-
-use super::{ParserState, find_word_ci, strip_prefix_word_ci, strip_suffix_word_ci};
-use crate::lexer::tokenize;
+use super::*;
+use crate::parser::filter::{NullScope, object_filter_to_plain_mana_filter};
 
 /// " among legendary permanents you control", " that a Gate you control could produce".
 pub(super) fn any_color_of(
@@ -204,4 +198,92 @@ pub(super) fn only_for(text: &str, ctx: &mut ParseCtx<'_>) -> Option<ManaSpendin
         None => abilities(what, ctx),
     };
     (out.allow_spells.is_some() || out.allow_abilities.is_some()).then_some(out)
+}
+
+/// "When you spend this mana to cast a Dragon creature spell, ...", "if any of that mana is spent on a
+/// creature spell, it gains haste until end of turn". Also what says "if" is done as an ability here,
+/// before anybody can answer the spell.
+pub(super) fn spent_on(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let begins = [
+        "when you spend this mana to cast",
+        "when that mana is spent to cast",
+        "if this mana is spent to cast",
+        "if that mana is spent to cast",
+        "if that mana is spent on",
+        "if any of that mana is spent on",
+    ];
+    let rest = begins.iter().find_map(|b| strip_prefix_word_ci(t, b));
+    let Some((spell, does)) = rest.and_then(split_at_top_level_comma) else {
+        return false;
+    };
+    let adds = |step: &EffectStep| matches!(step.op, EffectOp::AddMana { .. });
+    if !state.steps.last().is_some_and(adds) {
+        return false;
+    }
+    let mark = state.mark(ctx);
+    let options = || FilterOpts {
+        default_zone: ZoneMask::empty(),
+        allow_spell_noun: true,
+        ..Default::default()
+    };
+    let kind = strip_suffix_word_ci(spell, "spell").unwrap_or(spell);
+    let commander = || ObjectFilter {
+        flags: FilterFlags::IS_COMMANDER,
+        owner: Some(RelativeControl::You),
+        ..Default::default()
+    };
+    let filter = eq_ci(spell, "your commander")
+        .then(commander)
+        .or_else(|| parse_object_phrase_in(kind, ctx, options(), &*state))
+        .or_else(|| parse_object_phrase_in(spell, ctx, options(), &*state));
+    let object = filter.map(|filter| TriggerSubject::Filter {
+        filter: Box::new(filter),
+    });
+    let trigger = TriggerDef {
+        event: EventKind::Cast,
+        filter: EventFilter {
+            object,
+            ..Default::default()
+        },
+        scope: None,
+        from_zones: None,
+        only_once_per_turn: false,
+        do_this_once_per_turn: false,
+        is_state_trigger: false,
+        or: Vec::new(),
+        chapter_numbers: SmallVec::new(),
+        is_chapter_ability: false,
+        spell_delayed: None,
+    };
+    let read = parse_effects_going_on(
+        does,
+        span.start,
+        AbilityContext::Triggered,
+        Some(&trigger),
+        None,
+        Some(&state.mentions),
+        ctx,
+        state.quoted_compiler,
+    );
+    if !read.unparsed.is_empty() || read.steps.is_empty() || trigger.filter.object.is_none() {
+        state.rollback(mark, ctx);
+        return false;
+    }
+    if let Some(EffectOp::AddMana { delayed_rider, .. }) =
+        state.steps.last_mut().map(|step| &mut step.op)
+    {
+        *delayed_rider = Some(Box::new(DelayedTriggerPayload {
+            trigger: Box::new(trigger),
+            effect: read.steps,
+            targets: read.targets,
+            next_turn: false,
+            at_once: strip_prefix_word_ci(t, "if").is_some(),
+        }));
+    }
+    true
 }

@@ -2595,7 +2595,17 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
                 .get(usize::from(pid.0))
                 .map_or(0, |p| p.life)
         }
-        Amount::CommanderCastCount => {
+        Amount::CommanderCastCount { of: Some(of) } => {
+            child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
+            let it = resolve_ref(state, of, &child_ctx);
+            let owner = it.and_then(|id| state.player(state.object(id)?.owner));
+            let times = it.zip(owner).map(|(id, p)| {
+                let all = p.commander_cast_counts.iter();
+                all.filter(|(of, _)| *of == id.index).map(|&(_, n)| i32::from(n)).sum()
+            });
+            times.unwrap_or(0)
+        }
+        Amount::CommanderCastCount { of: None } => {
             child_ctx.board.record_read(DirtyMask::PLAYER_STATE);
             state
                 .players()
@@ -2861,18 +2871,24 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             .iter()
             .filter_map(|l| l.pt.map(|pt| pt.power))
             .sum(),
-        Amount::ColorsOfManaSpentToCast => {
-            let mask = paid_mana_colors_for_ctx(state, &child_ctx);
+        Amount::ColorsOfManaSpentToCast { of } => {
+            let mask = match of {
+                Some(of) => resolve_ref(state, of, &child_ctx)
+                    .map_or(ColorMask::empty(), |it| colors_paid_for(state, it)),
+                None => paid_mana_colors_for_ctx(state, &child_ctx),
+            };
             mask.color_count() as i32
         }
-        Amount::ManaSpentToCast { of } => {
+        Amount::ManaSpentToCast { of, from } => {
             let spell = match of {
                 Some(of) => resolve_ref(state, of, &child_ctx),
                 None => child_ctx.source,
             };
-            spell
-                .and_then(|id| state.rare(id).map(|r| r.mana_spent_count as i32))
-                .unwrap_or(0)
+            let spent = spell.and_then(|id| state.rare(id));
+            spent.map_or(0, |r| match from {
+                Some(from) => r.mana_spent_from[*from as usize],
+                None => r.mana_spent_count,
+            }) as i32
         }
         Amount::DistinctCardTypesInZone { zone, whose } => {
             count_distinct_card_types_in_zone(state, *zone, *whose, &child_ctx)
@@ -5850,7 +5866,6 @@ pub fn evaluate_condition(state: &GameState, cond: &Condition, ctx: &EvalContext
         | Condition::HasEnduringStory
         | Condition::CameUnderControlSinceLastUpkeep
         | Condition::NinjutsuWindow
-        | Condition::TreasureManaSpentToCast
         | Condition::ExhaustUnused { .. }
         | Condition::SourcesDealtDamageThisTurn { .. }
         | Condition::CardsPutIntoGraveyardFromAnywhereThisTurn { .. }
@@ -5939,17 +5954,16 @@ fn paid_mana_colors_for_ctx(state: &GameState, ctx: &EvalContext<'_>) -> ColorMa
     {
         return s.paid_mana_colors;
     }
-    if let Some(src) = ctx.source {
-        if let Some(se) = stack_entry_for_object(state, src)
-            && !se.paid_mana_colors.is_empty()
-        {
-            return se.paid_mana_colors;
-        }
-        if let Some(r) = state.rare(src) {
-            return r.paid_mana_colors;
-        }
-    }
-    ColorMask::empty()
+    ctx.source
+        .map_or(ColorMask::empty(), |it| colors_paid_for(state, it))
+}
+
+fn colors_paid_for(state: &GameState, it: ObjectId) -> ColorMask {
+    let entry = stack_entry_for_object(state, it);
+    let entry = entry.map(|e| e.paid_mana_colors).filter(|c| !c.is_empty());
+    entry
+        .or_else(|| state.rare(it).map(|r| r.paid_mana_colors))
+        .unwrap_or_default()
 }
 
 fn eval_stat_ref(
@@ -6937,7 +6951,11 @@ mod tests {
             ..base_ctx
         };
         assert_eq!(
-            evaluate_amount(&state, &Amount::ColorsOfManaSpentToCast, &cast_ctx),
+            evaluate_amount(
+                &state,
+                &Amount::ColorsOfManaSpentToCast { of: None },
+                &cast_ctx
+            ),
             3
         );
     }

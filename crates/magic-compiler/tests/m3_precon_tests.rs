@@ -2303,23 +2303,14 @@ fn test_m3_r4_silent_drop_guards_and_option_a_mana_cost() {
     assert!(urza_def.fully_supported);
 }
 
-/// A creature type of an enchantment, and +1/+1 counters for a spell.
+/// A creature type of an enchantment.
 #[test]
 fn what_points_at_nothing_isnt_automatic() {
-    for (name, cost, type_line, text) in [
-        (
-            "Test Kinship",
-            "{3}{R}",
-            "Enchantment",
-            "{1}: Untap target creature that shares a creature type with Test Kinship.",
-        ),
-        (
-            "Communal Brewing",
-            "{2}{G}",
-            "Enchantment",
-            "When this enchantment enters, any number of target opponents each draw a card. Put an ingredient counter on this enchantment, then put an ingredient counter on it for each card drawn this way.\nWhenever you cast a creature spell, that creature enters with X additional +1/+1 counters on it, where X is the number of ingredient counters on this enchantment.",
-        ),
-    ] {
-        says_it_isnt_understood(&synth_card("nothing", name, cost, type_line, text));
-    }
+    says_it_isnt_understood(&synth_card(
+        "nothing",
+        "Test Kinship",
+        "{3}{R}",
+        "Enchantment",
+        "{1}: Untap target creature that shares a creature type with Test Kinship.",
+    ));
 }

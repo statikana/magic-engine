@@ -1548,7 +1548,7 @@ fn t2_f07_04_colors_of_mana_spent_zero_when_free_cast() {
                     Selector::PlayerRef {
                         player: PlayerRef::You,
                     },
-                    Some(Amount::ColorsOfManaSpentToCast),
+                    Some(Amount::ColorsOfManaSpentToCast { of: None }),
                 )],
             );
     });

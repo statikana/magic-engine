@@ -1449,8 +1449,12 @@ fn remap_static_body_ids(
             spell_filter,
             require_counter,
             alt_cost_defs,
+            enters_with,
             ..
         } => {
+            for w in enters_with {
+                remap_enters_with(w, remapper)?;
+            }
             if let Some(f) = spell_filter {
                 remap_object_filter_ids(f, remapper)?;
             }
@@ -1485,7 +1489,6 @@ fn remap_static_body_ids(
             affected,
             max_mv_by_self_counters,
             max_mv_by_controlled_count,
-            enters_with_counters,
             additional_per_metric,
             ..
         } => {
@@ -1498,9 +1501,6 @@ fn remap_static_body_ids(
             }
             if let Some(f) = max_mv_by_controlled_count {
                 remap_object_filter_ids(f, remapper)?;
-            }
-            for (c, _) in enters_with_counters {
-                *c = remapper.remap_counter(*c)?;
             }
             if let Some(amt) = additional_per_metric {
                 remap_amount_ids(amt, remapper)?;
@@ -1850,6 +1850,18 @@ fn remap_replacement_def_ids(
     }
 }
 
+fn remap_enters_with(
+    w: &mut magic_ir::EntersWith,
+    remapper: &mut impl IdRemapper,
+) -> Result<(), CompileError> {
+    w.counter = remapper.remap_counter(w.counter)?;
+    remap_amount_ids(&mut w.amount, remapper)?;
+    if let Some(when) = &mut w.when {
+        remap_condition_ids(when, remapper)?;
+    }
+    Ok(())
+}
+
 fn remap_zone_change_mod_ids(
     zm: &mut ZoneChangeMod,
     remapper: &mut impl IdRemapper,
@@ -1865,17 +1877,8 @@ fn remap_zone_change_mod_ids(
         *c = remapper.remap_counter(*c)?;
         remap_amount_ids(amt, remapper)?;
     }
-    if let Some((cond, c, amt)) = &mut zm.conditional_counters {
-        remap_condition_ids(cond, remapper)?;
-        *c = remapper.remap_counter(*c)?;
-        remap_amount_ids(amt, remapper)?;
-    }
-    if let Some((cond, c, _, _)) = &mut zm.conditional_or_fallback_counters {
-        remap_condition_ids(cond, remapper)?;
-        *c = remapper.remap_counter(*c)?;
-    }
-    if let Some(c) = &mut zm.counters_per_artifact_mana {
-        *c = remapper.remap_counter(*c)?;
+    for w in &mut zm.with {
+        remap_enters_with(w, remapper)?;
     }
     if let Some(EtbCopySpec {
         filter,
@@ -2170,6 +2173,12 @@ fn remap_effect_op_ids(
         EffectOp::CopySpell { count, .. } => {
             if let Some(amt) = count {
                 remap_amount_ids(amt, remapper)?;
+            }
+            Ok(())
+        }
+        EffectOp::EntersWith { with } => {
+            for w in with {
+                remap_enters_with(w, remapper)?;
             }
             Ok(())
         }
@@ -2686,6 +2695,7 @@ fn remap_effect_op_ids(
         | EffectOp::PileSplit { .. }
         | EffectOp::GrantGraveyardCast { .. }
         | EffectOp::Goad { .. }
+        | EffectOp::CantBeCountered
         | EffectOp::Explore
         | EffectOp::Regenerate
         | EffectOp::CantRegenerate

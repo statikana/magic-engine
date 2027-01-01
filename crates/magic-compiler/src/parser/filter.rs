@@ -3116,7 +3116,10 @@ fn parse_trailing_qualifiers(
             filter.flags |= FilterFlags::DEALT_DAMAGE_THIS_TURN;
             continue;
         }
-        if cur.eat_words(&["that", "wasn't", "cast"]) {
+        // Not "that wasn't cast from your hand": that can have been cast from somewhere else.
+        let mut after = cur;
+        let from = after.eat_words(&["that", "wasn't", "cast", "from"]);
+        if !from && cur.eat_words(&["that", "wasn't", "cast"]) {
             filter.flags |= FilterFlags::WAS_NOT_CAST;
             continue;
         }

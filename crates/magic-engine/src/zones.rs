@@ -620,6 +620,10 @@ pub(crate) fn finalize_zone_move(
         for (cid, cnt) in mods.extra_counters {
             push_etb_counter(&mut etb_counters, cid, cnt);
         }
+        let said = state.rare(new_id).map(|r| r.enters_with.clone());
+        for (counter, n) in what_it_enters_with(state, new_id, &said.unwrap_or_default()) {
+            push_etb_counter(&mut etb_counters, counter, n);
+        }
         return process_etb_counters_and_finish_move(
             state,
             raw,
@@ -658,6 +662,29 @@ pub(crate) fn finalize_zone_move(
         SmallVec::new(),
         &single_leave_granted,
     )
+}
+
+/// What's said of it, now that it's on the battlefield.
+pub(crate) fn what_it_enters_with(
+    state: &GameState,
+    id: ObjectId,
+    with: &[magic_ir::EntersWith],
+) -> Vec<(magic_ir::CounterId, u32)> {
+    let Some(controller) = state.object(id).map(|o| o.controller) else {
+        return Vec::new();
+    };
+    let board = crate::eval::BoardView::Cached(state.evaluate_board());
+    let mut ctx = crate::eval::EvalContext::for_source(controller, id).with_board(board);
+    ctx.affected = Some(id);
+    let with = with.iter().filter(|w| {
+        let when = w.when.as_deref();
+        when.is_none_or(|when| crate::eval::evaluate_condition(state, when, &ctx))
+    });
+    let each = with.map(|w| {
+        let n = crate::eval::evaluate_amount(state, &w.amount, &ctx);
+        (w.counter, n.max(0).unsigned_abs())
+    });
+    each.collect()
 }
 
 fn push_etb_counter(
@@ -1742,9 +1769,11 @@ fn reset_rare_on_ltb(rare: &mut RareObjectState, keep_counters_non_hidden: bool)
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
+    rare.mana_spent_from = [0; 6];
     rare.kicked_count = 0;
     rare.gift_to = None;
     rare.extras_paid.clear();
+    rare.enters_with.clear();
     rare.bargained = false;
     rare.chosen_color = None;
     rare.chosen_subtype = None;
@@ -1788,9 +1817,11 @@ fn reset_rare_on_leave_stack(rare: &mut RareObjectState) {
     rare.paid_mana_colors = ColorMask::empty();
     rare.mana_spent_count = 0;
     rare.mana_spent_counts = [0; 6];
+    rare.mana_spent_from = [0; 6];
     rare.kicked_count = 0;
     rare.gift_to = None;
     rare.extras_paid.clear();
+    rare.enters_with.clear();
     rare.bargained = false;
 }
 

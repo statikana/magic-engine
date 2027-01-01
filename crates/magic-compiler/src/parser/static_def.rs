@@ -21,6 +21,8 @@ use magic_ir::{
     TriggerSubject, TriggeredAbility, Zone, ZoneChangeMod, ZoneMask, ZoneScopeWhose,
 };
 
+pub(super) mod enters_with;
+
 use crate::intern::Interner;
 use crate::lexer::tokenize;
 use crate::normalize::{GIVER, NormalizedSentence, split_sentences};
@@ -1391,7 +1393,7 @@ fn try_parse_wave9_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amo
         t,
         "the number of time you've cast your commander from the command zone this game",
     ) {
-        return Some(Amount::CommanderCastCount);
+        return Some(Amount::CommanderCastCount { of: None });
     }
     if eq_ci(t, "the number of colors among permanents you control")
         || eq_ci(t, "the number of color among permanents you control")
@@ -4887,6 +4889,7 @@ fn parse_replacement_sentence(
     None
 }
 
+/// "… enters with X additional +1/+1 counters on it, where X is …".
 fn parse_enters_with_counters_clause(
     raw: &str,
     condition: Option<Condition>,
@@ -4894,153 +4897,69 @@ fn parse_enters_with_counters_clause(
     filter: Option<ObjectFilter>,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<ReplacementDef> {
-    let cp = ctx.interner.checkpoint();
     let t = trim_clause_punct(raw);
-    let additional = contains_ci(t, "an additional ") || contains_ci(t, "additional ");
-    let cleaned = strip_prefix_ci(t, "an additional ")
-        .or_else(|| strip_prefix_ci(t, "additional "))
-        .unwrap_or(t)
-        .trim();
-
-    let (left_part, suffix_part) = if let Some((l, r)) = split_once_ci(cleaned, " on it") {
-        (l.trim(), r.trim())
-    } else if let Some((l, r)) = split_once_ci(cleaned, " on them") {
-        (l.trim(), r.trim())
-    } else if let Some((l, r)) = split_once_ci(cleaned, " on ~") {
-        (l.trim(), r.trim())
+    let subject = if self_only {
+        TriggerSubject::SelfObj
     } else {
-        (cleaned, "")
-    };
-
-    let mut final_cond = condition;
-    let mut count_suffix = suffix_part;
-    if let Some((before_cond, cond_s)) = strip_prefix_ci(suffix_part, "if ")
-        .map(|r| ("", r))
-        .or_else(|| split_once_ci(suffix_part, " if "))
-    {
-        if let Some(c) = parse_static_condition(cond_s, ctx) {
-            final_cond = Some(match final_cond {
-                Some(prev) => Condition::And { of: vec![prev, c] },
-                None => c,
-            });
-            count_suffix = before_cond.trim();
-        } else {
-            ctx.interner.rollback(cp);
-            return None;
-        }
-    }
-
-    let (count_amt, cid) = if let Some(rest) = strip_prefix_ci(left_part, "a number of ") {
-        (fixed_amt(1), lookup_static_counter(rest, ctx)?)
-    } else if let Some(rest) = strip_prefix_ci(left_part, "twice x ") {
-        (
-            scale_amount(Amount::X, 2),
-            lookup_static_counter(rest, ctx)?,
-        )
-    } else if let Some(rest) =
-        strip_prefix_ci(left_part, "a ").or_else(|| strip_prefix_ci(left_part, "an "))
-    {
-        (fixed_amt(1), lookup_static_counter(rest, ctx)?)
-    } else if eq_ci(left_part, "X +1/+1 counters") {
-        (Amount::X, lookup_static_counter("+1/+1", ctx)?)
-    } else if let Some((num_tok, rest)) = left_part.split_once(' ') {
-        if eq_ci(num_tok, "X") {
-            (Amount::X, lookup_static_counter(rest, ctx)?)
-        } else if let Some(n) = parse_num_word_or_int(num_tok) {
-            (fixed_amt(n), lookup_static_counter(rest, ctx)?)
-        } else {
-            (fixed_amt(1), lookup_static_counter(left_part, ctx)?)
-        }
-    } else {
-        ctx.interner.rollback(cp);
-        return None;
-    };
-
-    let subj = if self_only {
-        Some(TriggerSubject::SelfObj)
-    } else {
-        Some(TriggerSubject::Filter {
+        TriggerSubject::Filter {
             filter: Box::new(filter.unwrap_or_default()),
-        })
+        }
     };
-
-    if let Some(each_rest) = strip_prefix_ci(count_suffix, "for each ")
-        && (eq_ci(
-            each_rest.trim(),
-            "mana from an artifact source spent to cast it",
-        ) || eq_ci(
-            each_rest.trim(),
-            "mana from an artifact source spent to cast that spell",
-        ))
-    {
-        return Some(make_replacement(
-            make_zone_change_pattern(subj, ZoneMask::empty(), Some(Zone::Battlefield), false),
+    let replacement = |mod_spec, itself, condition| {
+        make_replacement(
+            make_zone_change_pattern(
+                Some(subject.clone()),
+                ZoneMask::empty(),
+                Some(Zone::Battlefield),
+                false,
+            ),
             ReplacementWith::ZoneChange {
-                mod_spec: Box::new(ZoneChangeMod {
-                    counters_per_artifact_mana: Some(cid),
-                    ..Default::default()
-                }),
+                mod_spec: Box::new(mod_spec),
             },
-            false,
+            itself,
             None,
-            final_cond,
-        ));
-    }
-
-    let clean_suffix = count_suffix.trim_start_matches(',').trim();
-    let final_amt = if let Some(wx) = strip_prefix_ci(clean_suffix, "where x is ") {
-        let x_amt = parse_count_amount(wx, ctx)?;
-        match count_amt {
-            Amount::X => x_amt,
-            Amount::Mul { factor, of } if matches!(*of, Amount::X) => scale_amount(x_amt, factor),
-            other => other,
+            condition,
+        )
+    };
+    let mut of = match self_only {
+        true => enters_with::OfWhat::Itself,
+        false => enters_with::OfWhat::Others,
+    };
+    let enters_with::Read { mut with, choice } = enters_with::read(t, &mut of, ctx)?;
+    let mut mod_spec = ZoneChangeMod {
+        etb_choices: choice.into_iter().collect(),
+        ..Default::default()
+    };
+    let mut when = condition;
+    let itself = self_only
+        && with
+            .iter()
+            .any(|w| matches!(*w.amount, Amount::GreatestOpponentCardsDrawnThisTurn));
+    if let [_] = &with[..] {
+        let only = with.remove(0);
+        // Of itself, it's the condition of the ability.
+        if let (true, Some(also)) = (self_only, &only.when) {
+            let also = (**also).clone();
+            when = Some(match when {
+                Some(when) => Condition::And {
+                    of: vec![when, also],
+                },
+                None => also,
+            });
+            with.clear();
         }
-    } else if let Some(eq_rest) = strip_prefix_ci(clean_suffix, "equal to ") {
-        parse_count_amount(eq_rest, ctx)?
-    } else if let Some(each_rest) = strip_prefix_ci(clean_suffix, "for each ") {
-        let each_t = each_rest.trim();
-        let amt = if eq_ci(each_t, "time it was kicked") || eq_ci(each_t, "times it was kicked") {
-            Amount::KickedCount {
-                tag: None,
-                multiplier: None,
+        if self_only || only.when.is_none() {
+            let counters = Some((only.counter, only.amount));
+            match contains_ci(t, "additional ") {
+                true => mod_spec.additional_counters = counters,
+                false => mod_spec.counters = counters,
             }
-        } else if eq_ci(each_t, "color of mana spent to cast it")
-            || eq_ci(each_t, "colors of mana spent to cast it")
-        {
-            Amount::ColorsOfManaSpentToCast
         } else {
-            parse_count_amount(&format!("the number of {each_t}"), ctx)?
-        };
-        if let Amount::Const { n } = count_amt {
-            scale_amount(amt, n)
-        } else {
-            amt
+            with.push(only);
         }
-    } else {
-        count_amt
-    };
-
-    let self_rep = self_only && matches!(final_amt, Amount::GreatestOpponentCardsDrawnThisTurn);
-    let mod_spec = if additional {
-        ZoneChangeMod {
-            additional_counters: Some((cid, Box::new(final_amt))),
-            ..Default::default()
-        }
-    } else {
-        ZoneChangeMod {
-            counters: Some((cid, Box::new(final_amt))),
-            ..Default::default()
-        }
-    };
-    Some(make_replacement(
-        make_zone_change_pattern(subj, ZoneMask::empty(), Some(Zone::Battlefield), false),
-        ReplacementWith::ZoneChange {
-            mod_spec: Box::new(mod_spec),
-        },
-        self_rep,
-        None,
-        final_cond,
-    ))
+    }
+    mod_spec.with = with;
+    Some(replacement(mod_spec, itself, when))
 }
 
 fn parse_if_would_zone_change_clause(
@@ -6920,11 +6839,102 @@ fn parse_rule_modifier_sentence(
     None
 }
 
+/// "Paying 3 life", "sacrificing a land and discarding a card": what that costs.
+fn paid_by(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<CostDef>> {
+    let verbs = [
+        ("exiling ", "Exile"),
+        ("sacrificing ", "Sacrifice"),
+        ("discarding ", "Discard"),
+        ("returning ", "Return"),
+        ("removing ", "Remove"),
+    ];
+    let one = |part: &str| {
+        let part = part.trim();
+        if let Some(paid) = strip_prefix_ci(part, "paying ") {
+            return match paid.trim() {
+                mana if mana.starts_with('{') => mana.to_string(),
+                other => format!("Pay {other}"),
+            };
+        }
+        let verb = verbs
+            .iter()
+            .find_map(|(ing, verb)| Some((verb, strip_prefix_ci(part, ing)?)));
+        verb.map_or(part.to_string(), |(verb, what)| {
+            format!("{verb} {}", what.trim())
+        })
+    };
+    let all: Vec<String> = t.split(" and ").map(one).collect();
+    let read = parse_cost_list(&all.join(", "), 0, ctx);
+    (!read.defs.is_empty() && read.unparsed.is_empty()).then_some(read.defs)
+}
+
+/// "Once each turn, you may cast a creature spell from the top of your library."
+fn once_in_a_while(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let t = trim_sentence(t);
+    let yours = strip_prefix_ci(t, "once during each of your turns, ");
+    let may = yours.or_else(|| strip_prefix_ci(t, "once each turn, "))?;
+    if !contains_ci(may, "from the top of your library") {
+        return None;
+    }
+    let cp = ctx.interner.checkpoint();
+    let mut all = parse_zone_play_and_visibility_sentence(may, condition, ctx)?;
+    if let [only] = &mut all[..]
+        && let StaticBody::ZonePlayPermission {
+            slot_mode: slot_mode @ None,
+            during_your_turn_only,
+            ..
+        } = &mut only.body
+    {
+        *slot_mode = Some(magic_ir::SlotMode::OncePerTurn);
+        *during_your_turn_only |= yours.is_some();
+        return Some(all);
+    }
+    ctx.interner.rollback(cp);
+    None
+}
+
+/// "You may cast artifact spells from your graveyard by paying 3 life in addition to paying their
+/// other costs."
+fn for_more(
+    t: &str,
+    condition: Option<Condition>,
+    ctx: &mut ParseCtx<'_>,
+) -> Option<Vec<StaticDef>> {
+    let rest = strip_suffix_ci(trim_sentence(t), " in addition to paying their other costs")?;
+    let (may, price) = split_once_ci(rest, " by ")?;
+    let cp = ctx.interner.checkpoint();
+    let mut all = parse_zone_play_and_visibility_sentence(may, condition, ctx)?;
+    if let [only] = &mut all[..]
+        && let StaticBody::ZonePlayPermission {
+            alt_cost_defs,
+            allow_lands: false,
+            ..
+        } = &mut only.body
+        && alt_cost_defs.is_empty()
+        && let Some(price) = paid_by(price, ctx)
+    {
+        *alt_cost_defs = price;
+        return Some(all);
+    }
+    ctx.interner.rollback(cp);
+    None
+}
+
 fn parse_zone_play_and_visibility_sentence(
     raw: &str,
     condition: Option<Condition>,
     ctx: &mut ParseCtx<'_>,
 ) -> Option<Vec<StaticDef>> {
+    if let Some(all) = for_more(raw, condition.clone(), ctx) {
+        return Some(all);
+    }
+    if let Some(all) = once_in_a_while(raw, condition.clone(), ctx) {
+        return Some(all);
+    }
     let t = trim_sentence(raw);
     let cp = ctx.interner.checkpoint();
 
@@ -6957,7 +6967,7 @@ fn parse_zone_play_and_visibility_sentence(
                 card_owner: None,
                 spend_mana_as_any_color: false,
                 enters_tapped: false,
-                grant_haste_until_eot: false,
+                enters_with: Vec::new(),
                 put_into_graveyard_from_non_battlefield_this_turn: true,
                 alt_cost_defs: Vec::new(),
                 grant_flash: false,
@@ -7025,7 +7035,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_self_counters: None,
                 max_mv_by_controlled_count: None,
-                enters_with_counters: Vec::new(),
                 additional_only: true,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7089,7 +7098,6 @@ fn parse_zone_play_and_visibility_sentence(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_self_counters: None,
                     max_mv_by_controlled_count: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: true,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -7124,7 +7132,7 @@ fn parse_zone_play_and_visibility_sentence(
                 card_owner: None,
                 spend_mana_as_any_color: false,
                 enters_tapped: false,
-                grant_haste_until_eot: false,
+                enters_with: Vec::new(),
                 put_into_graveyard_from_non_battlefield_this_turn: false,
                 alt_cost_defs: Vec::new(),
                 grant_flash: false,
@@ -7244,7 +7252,7 @@ fn parse_zone_play_and_visibility_sentence(
                         card_owner: None,
                         spend_mana_as_any_color: false,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: Vec::new(),
                         grant_flash: false,
@@ -7307,44 +7315,16 @@ fn parse_zone_play_and_visibility_sentence(
                     ctx.interner.rollback(cp);
                     return None;
                 };
-                let norm_cost = cost_body
-                    .split(" and ")
-                    .map(str::trim)
-                    .map(|part| {
-                        if let Some(r) = strip_prefix_ci(part, "paying ") {
-                            let r = r.trim();
-                            if r.starts_with('{') {
-                                r.to_string()
-                            } else {
-                                format!("Pay {r}")
-                            }
-                        } else if let Some(r) = strip_prefix_ci(part, "exiling ") {
-                            format!("Exile {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "sacrificing ") {
-                            format!("Sacrifice {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "discarding ") {
-                            format!("Discard {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "returning ") {
-                            format!("Return {}", r.trim())
-                        } else if let Some(r) = strip_prefix_ci(part, "removing ") {
-                            format!("Remove {}", r.trim())
-                        } else {
-                            part.to_string()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let cparse = parse_cost_list(&norm_cost, 0, ctx);
-                if cparse.defs.is_empty() || !cparse.unparsed.is_empty() {
+                let Some(paid) = paid_by(cost_body, ctx) else {
                     ctx.interner.rollback(cp);
                     return None;
-                }
+                };
                 let mut mana_cost = ManaCost {
                     raw: "{0}".to_string(),
                     ..Default::default()
                 };
                 let mut cost_defs = Vec::new();
-                for d in cparse.defs {
+                for d in paid {
                     if let CostDef::Mana { cost, .. } = &d
                         && mana_cost.raw == "{0}"
                         && !additional_only
@@ -7368,7 +7348,6 @@ fn parse_zone_play_and_visibility_sentence(
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_controlled_count: None,
                         max_mv_by_self_counters: None,
-                        enters_with_counters: Vec::new(),
                         additional_only,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -7432,7 +7411,7 @@ fn parse_zone_play_and_visibility_sentence(
                     card_owner: None,
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: Vec::new(),
                     grant_flash: false,
@@ -7498,7 +7477,7 @@ fn parse_zone_play_and_visibility_sentence(
                         card_owner,
                         spend_mana_as_any_color: spend_any,
                         enters_tapped: false,
-                        grant_haste_until_eot: false,
+                        enters_with: Vec::new(),
                         put_into_graveyard_from_non_battlefield_this_turn: false,
                         alt_cost_defs: Vec::new(),
                         grant_flash,
@@ -7553,7 +7532,7 @@ fn parse_zone_play_and_visibility_sentence(
                     card_owner: None,
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: Vec::new(),
                     grant_flash: false,
@@ -7601,7 +7580,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7640,7 +7618,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -7729,7 +7706,6 @@ fn parse_zone_play_and_visibility_sentence(
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_controlled_count: None,
                         max_mv_by_self_counters: None,
-                        enters_with_counters: Vec::new(),
                         additional_only: false,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -7766,7 +7742,6 @@ fn parse_zone_play_and_visibility_sentence(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: false,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -7795,7 +7770,6 @@ fn parse_zone_play_and_visibility_sentence(
                 dynamic_mana_cost_from_mv: false,
                 max_mv_by_controlled_count: None,
                 max_mv_by_self_counters: None,
-                enters_with_counters: Vec::new(),
                 additional_only: false,
                 additional_per_metric: None,
                 require_zone_permission: false,
@@ -11050,7 +11024,6 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                         dynamic_mana_cost_from_mv: false,
                         max_mv_by_self_counters: None,
                         max_mv_by_controlled_count: None,
-                        enters_with_counters: Vec::new(),
                         additional_only: false,
                         additional_per_metric: None,
                         require_zone_permission: false,
@@ -11062,15 +11035,11 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                 i += 1;
                 continue;
             }
-            if contains_ci(s_norm, "this way")
-                && contains_ci(s_norm, "gains haste until end of turn")
-                && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::ZonePlayPermission {
-                    grant_haste_until_eot,
-                    ..
-                } = &mut st.body
+            if let Some(StaticItem::Static(st)) = result.items.last_mut()
+                && let StaticBody::ZonePlayPermission { enters_with, .. } = &mut st.body
+                && let Some(with) = enters_with::if_cast_this_way(s_norm, ctx)
             {
-                *grant_haste_until_eot = true;
+                *enters_with = with;
                 i += 1;
                 continue;
             }
@@ -11500,7 +11469,6 @@ fn parse_spell_alt_cast_or_flash_sentence_impl(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: true,
                     additional_per_metric: None,
                     require_zone_permission: false,
@@ -11588,7 +11556,6 @@ fn parse_spell_alt_cast_or_flash_sentence_impl(
                     dynamic_mana_cost_from_mv: false,
                     max_mv_by_controlled_count: None,
                     max_mv_by_self_counters: None,
-                    enters_with_counters: Vec::new(),
                     additional_only: false,
                     additional_per_metric: None,
                     require_zone_permission: false,

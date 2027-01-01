@@ -435,6 +435,8 @@ pub struct RareObjectState {
     pub paid_mana_colors: ColorMask,
     pub mana_spent_count: u32,
     pub mana_spent_counts: [u32; 6],
+    #[serde(default)]
+    pub mana_spent_from: crate::mana_from::SpentFrom,
     pub kicked_count: u16,
     pub gift_to: Option<PlayerId>,
     pub chosen_color: Option<ColorMask>,
@@ -487,6 +489,9 @@ pub struct RareObjectState {
     pub devoured: Vec<Arc<LkiSnapshot>>,
     #[serde(default)]
     pub tribute_paid: bool,
+    /// What was said of it as a spell. The amounts are numbers.
+    #[serde(default)]
+    pub enters_with: Vec<magic_ir::EntersWith>,
     pub plotted_by: Option<PlayerId>,
     pub plotted_turn: Option<u32>,
     /// When it last transformed: the ids the next thing on the stack and the next delayed trigger got
@@ -561,6 +566,7 @@ impl RareObjectState {
             && self.extras_paid.is_empty()
             && self.devoured.is_empty()
             && !self.tribute_paid
+            && self.enters_with.is_empty()
             && self.plotted_by.is_none()
             && self.plotted_turn.is_none()
             && self.transformed_before.is_none()
@@ -1367,7 +1373,7 @@ pub struct RestrictedManaBucket {
     pub restriction: Arc<ManaSpendingRestriction>,
     pub source_id: Option<ObjectId>,
     pub source_tag: Option<ManaRestrictionTag>,
-    pub source_kind_flags: u8, // bit 0=Creature, 1=BasicLand, 2=Snow, 3=Treasure, 4=ChosenColor
+    pub source_kind_flags: u8, // bit 0=Creature, 1=BasicLand, 2=Snow, 3=Treasure, 4=ChosenColor, 5=Artifact, 6=Cave, 7=Desert
     pub is_snow: bool,
     pub retain_until_eot: bool,
     #[serde(with = "opt_arc_serde")]
@@ -1467,6 +1473,8 @@ pub struct CastOption {
     pub any_mana: bool,
     /// "If that spell would be put into a graveyard, exile it instead."
     pub exile_after: bool,
+    #[serde(default)]
+    pub enters_with: Vec<magic_ir::EntersWith>,
     /// "You may cast one of them": the number they share.
     #[serde(default)]
     pub one_of: Option<u64>,
@@ -1594,6 +1602,8 @@ pub struct CastingState {
     pub mana_spent_total: u32,
     /// How much of each: W, U, B, R, G, colorless.
     pub mana_spent_counts: [u32; 6],
+    #[serde(default)]
+    pub mana_spent_from: crate::mana_from::SpentFrom,
     pub cast_option: Option<Box<CastOption>>,
     pub pre_cast_exile: Option<PreCastExileState>,
     /// See `StackChoices::given_ability`.
@@ -2154,6 +2164,9 @@ pub struct ResolutionFrame {
 pub struct PlayerManaState {
     pub snow_mana_pool: [u32; 6],
     pub retained_mana_counts: [u32; 6],
+    /// Mana in the plain pool by what made it, see `mana_from.rs`.
+    #[serde(default)]
+    pub from: Vec<(u8, [u32; 6])>,
     pub restricted_mana: Vec<RestrictedManaBucket>,
     pub unemptied_mana_colors_this_turn: ColorMask,
     pub once_per_turn_abilities_used: Vec<(ObjectId, u16)>,
@@ -2166,6 +2179,7 @@ impl PlayerManaState {
         self.snow_mana_pool == [0; 6]
             && self.retained_mana_counts == [0; 6]
             && self.restricted_mana.is_empty()
+            && self.from.is_empty()
             && self.unemptied_mana_colors_this_turn.is_empty()
             && self.once_per_turn_abilities_used.is_empty()
             && self.once_per_game_abilities_used.is_empty()
@@ -5589,6 +5603,7 @@ mod tests {
                 effect: vec![],
                 targets: vec![],
                 next_turn: false,
+                at_once: false,
             }),
         });
         let riders = state.take_pending_mana_delayed_riders();
@@ -5663,6 +5678,7 @@ mod tests {
             mana_commander_bonus_counters: 0,
             mana_spent_total: 0,
             mana_spent_counts: [0; 6],
+            mana_spent_from: [0; 6],
             cast_option: None,
             pre_cast_exile: None,
         }));

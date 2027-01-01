@@ -1119,18 +1119,17 @@ fn test_iter2_s1b_and_s2_zone_play_permissions() {
         )
     ));
 
-    // Thundermane Dragon & Edgar
-    let thundermane = parse_statics(
-        "You may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
+    let with_a_counter = parse_statics(
+        "You may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, that creature enters with an additional +1/+1 counter on it.",
         0,
         &mut ctx,
     );
-    assert!(thundermane.unparsed.is_empty());
+    assert!(with_a_counter.unparsed.is_empty());
     assert!(matches!(
-        &thundermane.items[0],
+        &with_a_counter.items[0],
         StaticItem::Static(s) if matches!(
             &s.body,
-            StaticBody::ZonePlayPermission { grant_haste_until_eot: true, .. }
+            StaticBody::ZonePlayPermission { enters_with, .. } if enters_with.len() == 1
         )
     ));
 
@@ -1645,7 +1644,7 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
         StaticItem::Replacement(r) if matches!(
             &r.with,
             ReplacementWith::ZoneChange { mod_spec }
-                if matches!(mod_spec.counters, Some((_, ref a)) if **a == Amount::ColorsOfManaSpentToCast)
+                if matches!(mod_spec.counters, Some((_, ref a)) if **a == Amount::ColorsOfManaSpentToCast { of: None })
         )
     ));
 
@@ -1659,7 +1658,10 @@ fn test_iter2_s4_s5_s6_and_s7_mechanics() {
         &coin.items[0],
         StaticItem::Replacement(r) if matches!(
             &r.with,
-            ReplacementWith::ZoneChange { mod_spec } if mod_spec.counters_per_artifact_mana.is_some()
+            ReplacementWith::ZoneChange { mod_spec } if matches!(
+                &*mod_spec.counters.as_ref().or(mod_spec.additional_counters.as_ref()).unwrap().1,
+                Amount::ManaSpentToCast { of: Some(magic_ir::Ref::Affected), from: Some(ManaSourceKind::Artifact) }
+            )
         )
     ));
 

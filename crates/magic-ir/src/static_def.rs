@@ -744,8 +744,9 @@ pub enum StaticBody {
         spend_mana_as_any_color: bool,
         #[serde(default)]
         enters_tapped: bool,
+        /// "If you cast a spell this way, that creature enters with a finality counter on it."
         #[serde(default)]
-        grant_haste_until_eot: bool,
+        enters_with: Vec<crate::replace::EntersWith>,
         #[serde(default)]
         put_into_graveyard_from_non_battlefield_this_turn: bool,
         #[serde(default)]
@@ -794,8 +795,6 @@ pub enum StaticBody {
         max_mv_by_self_counters: Option<CounterId>,
         #[serde(default)]
         max_mv_by_controlled_count: Option<Box<ObjectFilter>>,
-        #[serde(default)]
-        enters_with_counters: Vec<(CounterId, u16)>,
         #[serde(default)]
         additional_only: bool,
         #[serde(default)]

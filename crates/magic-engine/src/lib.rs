@@ -35,6 +35,7 @@ pub mod layers;
 pub mod legality;
 mod life;
 pub mod mana;
+pub mod mana_from;
 pub mod miracle;
 pub mod observe;
 pub mod payment;

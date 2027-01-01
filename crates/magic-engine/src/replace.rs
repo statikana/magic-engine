@@ -3309,9 +3309,7 @@ fn matches_replacement_def(
                     && mod_spec.tapped.is_none()
                     && mod_spec.counters.is_none()
                     && mod_spec.additional_counters.is_none()
-                    && mod_spec.conditional_counters.is_none()
-                    && mod_spec.conditional_or_fallback_counters.is_none()
-                    && mod_spec.counters_per_artifact_mana.is_none()
+                    && mod_spec.with.is_empty()
                     && mod_spec.copy.is_none()
                     && mod_spec.etb_choices.is_empty()
                     && mod_spec.pay_life_or_enter_tapped.is_none()
@@ -4863,59 +4861,44 @@ fn apply_zone_change_mod(
         mods.enter_tapped = Some(tapped);
     }
 
-    // Evaluate ETB counter placements under CR 614.12 lookahead.
-    if mod_spec.counters.is_some()
-        || mod_spec.additional_counters.is_some()
-        || mod_spec.conditional_counters.is_some()
-        || mod_spec.conditional_or_fallback_counters.is_some()
-        || mod_spec.counters_per_artifact_mana.is_some()
-    {
-        let evaluated_counters =
-            with_eval_on_bf_context(state, moving_id, *from, *controller, mods, |state| {
-                let mut added: SmallVec<[(CounterId, u32); 2]> = SmallVec::new();
-                let cache = state.evaluate_board();
-                let ctx = etb_eval_context(state, *controller, moving_id, cache);
-                if let Some((cid, amt)) = &mod_spec.counters {
-                    let n = evaluate_amount(state, amt, &ctx).max(0) as u32;
-                    if n > 0 {
-                        added.push((*cid, n));
-                    }
-                }
-                if let Some((cid, amt)) = &mod_spec.additional_counters {
-                    let n = evaluate_amount(state, amt, &ctx).max(0) as u32;
-                    if n > 0 {
-                        added.push((*cid, n));
-                    }
-                }
-                if let Some((cond, cid, amt)) = &mod_spec.conditional_counters
-                    && evaluate_condition(state, cond, &ctx)
-                {
-                    let n = evaluate_amount(state, amt, &ctx).max(0) as u32;
-                    if n > 0 {
-                        added.push((*cid, n));
-                    }
-                }
-                if let Some((cond, cid, then_n, else_n)) =
-                    &mod_spec.conditional_or_fallback_counters
-                {
-                    let n = if evaluate_condition(state, cond, &ctx) {
-                        u32::from(*then_n)
-                    } else {
-                        u32::from(*else_n)
-                    };
-                    if n > 0 {
-                        added.push((*cid, n));
-                    }
-                }
-                if let Some(cid) = mod_spec.counters_per_artifact_mana {
-                    let n = state.rare(moving_id).map_or(0, |r| r.mana_spent_count);
-                    if n > 0 {
-                        added.push((cid, n));
-                    }
-                }
-                added
+    // CR 614.12: as it'll be on the battlefield. What another permanent counts doesn't include it yet.
+    let counters = &mod_spec.counters;
+    let plain = counters.iter().chain(&mod_spec.additional_counters);
+    let plain = plain.map(|(counter, amount)| (*counter, &**amount, None));
+    let with = mod_spec.with.iter();
+    let with = with.map(|w| (w.counter, &*w.amount, w.when.as_deref()));
+    let all: Vec<_> = plain.chain(with).collect();
+    if !all.is_empty() {
+        let itself = sid.object == moving_id;
+        let context = |state: &GameState| {
+            let mut ctx = EvalContext::for_source(*controller, sid.object);
+            ctx.affected = Some(moving_id);
+            ctx.x_value = state.rare(moving_id).and_then(|r| r.entered_with_x);
+            ctx.controller = if itself {
+                *controller
+            } else {
+                source_controller
+            };
+            ctx
+        };
+        let there = with_eval_on_bf_context(state, moving_id, *from, *controller, mods, |state| {
+            let ctx = context(state).with_board(BoardView::Cached(state.evaluate_board()));
+            let each = all.iter().map(|(_, amount, when)| {
+                let so = when.is_none_or(|when| evaluate_condition(state, when, &ctx));
+                so.then(|| evaluate_amount(state, amount, &ctx))
             });
-        mods.extra_counters.extend(evaluated_counters);
+            each.collect::<Vec<_>>()
+        });
+        let ctx = context(state).with_board(BoardView::Cached(state.evaluate_board()));
+        let without = |amount: &magic_ir::Amount| evaluate_amount(state, amount, &ctx);
+        let added = all
+            .iter()
+            .zip(there)
+            .filter_map(|((counter, amount, _), n)| {
+                let n = n.map(|n| if itself { n } else { without(amount) })?;
+                (n > 0).then_some((*counter, n.unsigned_abs()))
+            });
+        mods.extra_counters.extend(added.collect::<Vec<_>>());
     }
 
     Ok(ZoneModStep::Done)

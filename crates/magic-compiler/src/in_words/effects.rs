@@ -754,6 +754,11 @@ impl Words<'_> {
                 format!("goad {it}")
             }
             EffectOp::Goad { duration } => format!("goad {it}{}", until(*duration)),
+            EffectOp::CantBeCountered => format!("{it} can't be countered"),
+            EffectOp::EntersWith { with } => {
+                let with: Vec<_> = with.iter().map(|w| self.with_counters(w)).collect();
+                format!("{it} enters {}", with.join(" and "))
+            }
             EffectOp::GainControl { duration, untap } => {
                 let mut out = format!("{} control of {it}{}", gets(who, "gain"), until(*duration));
                 out += &mark(*untap, ". untap it");

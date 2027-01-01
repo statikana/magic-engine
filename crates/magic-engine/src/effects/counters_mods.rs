@@ -1,7 +1,7 @@
 use magic_ir::{
     AbilityDef, Affected, Amount, CardTypeMask, ColorMask, CombatRuleSpec, Compare, CompareOp,
     CounterId, CounterTarget, DesignationKind, DoubleOrTripleSpec, DoubleTarget, Duration,
-    EffectOp, EffectStep, KeywordId, Layer, LayerMod, MoveCounterSpec, ObjectFilter,
+    EffectOp, EffectStep, EntersWith, KeywordId, Layer, LayerMod, MoveCounterSpec, ObjectFilter,
     ObjectPredicate, ParityFilter, PlayerCounterKind, PlayerRef, ProtectionColor, RelativeControl,
     RestrictionKind, SelectionMod, Selector, Span, StaticAbility, StaticBody, StaticDef,
     TimedCombatRestrictionKind, TimedCombatRestrictionSpec, Zone, ZoneMask,
@@ -1350,6 +1350,39 @@ pub(crate) fn exec_freeze_untap(
         }
     }
     state.mark_dirty(DirtyMask::DESIGNATIONS);
+    Ok(StepExecOutcome::Done)
+}
+
+/// "That creature enters with an additional +1/+1 counter on it": how many is known now, and what it
+/// is only as it enters (`zones::with_what_was_said`).
+pub(crate) fn enters_with(
+    state: &mut GameState,
+    step: &EffectStep,
+    with: &[EntersWith],
+) -> Result<StepExecOutcome, Stop> {
+    let ctrl = resolve_step_actor(state, step);
+    let ids = resolve_selector_objects(state, &step.subject);
+    let n = |w: &EntersWith| with_vm_eval(state, |ctx, _| evaluate_amount(state, &w.amount, ctx));
+    let counted = with.iter().map(|w| EntersWith {
+        amount: Box::new(Amount::Const { n: n(w) }),
+        ..w.clone()
+    });
+    let with: Vec<EntersWith> = counted.collect();
+    for id in ids {
+        match state.object(id).map(|o| o.zone) {
+            Some(Zone::Stack) => {
+                if let Some(rare) = state.rare_or_default(id) {
+                    rare.enters_with.extend(with.iter().cloned());
+                }
+            }
+            Some(Zone::Battlefield) => {
+                for (counter, n) in crate::zones::what_it_enters_with(state, id, &with) {
+                    add_counters(state, id, counter, n, ctrl)?;
+                }
+            }
+            _ => {}
+        }
+    }
     Ok(StepExecOutcome::Done)
 }
 

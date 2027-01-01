@@ -1857,6 +1857,7 @@ fn t3_15_reflexive_and_delayed_triggers_with_bind_as() {
                                 )],
                                 targets: vec![],
                                 next_turn: false,
+                                at_once: false,
                             }),
                             inline_delayed: None,
                             return_target_and_sacrificed_at_upkeep: false,

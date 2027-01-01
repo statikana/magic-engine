@@ -1896,7 +1896,7 @@ fn t1_f07_04_amount_eval_colors_spent_and_total_stat() {
                     Selector::PlayerRef {
                         player: PlayerRef::You,
                     },
-                    Some(Amount::ColorsOfManaSpentToCast),
+                    Some(Amount::ColorsOfManaSpentToCast { of: None }),
                 )],
             );
     });

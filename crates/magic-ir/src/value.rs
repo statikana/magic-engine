@@ -192,7 +192,11 @@ pub enum Amount {
     Life {
         of: PlayerRef,
     },
-    CommanderCastCount,
+    /// Of all of your commanders, or of this one.
+    CommanderCastCount {
+        #[serde(default)]
+        of: Option<Ref>,
+    },
     KickedCount {
         #[serde(default)]
         tag: Option<String>,
@@ -270,10 +274,16 @@ pub enum Amount {
     },
 
     TappedCostPower,
-    ColorsOfManaSpentToCast,
+    ColorsOfManaSpentToCast {
+        #[serde(default)]
+        of: Option<Ref>,
+    },
     ManaSpentToCast {
         #[serde(default)]
         of: Option<Ref>,
+        /// Only what such a source made.
+        #[serde(default)]
+        from: Option<ManaSourceKind>,
     },
     DistinctCardTypesInZone {
         zone: Zone,
@@ -575,6 +585,12 @@ pub enum LifeCompareWho {
 #[serde(rename_all = "camelCase")]
 pub enum ManaSourceKind {
     Treasure,
+    Artifact,
+    Creature,
+    Cave,
+    Desert,
+    /// {S}, CR 107.4h.
+    Snow,
 }
 
 fn default_one_u16() -> u16 {
@@ -760,7 +776,6 @@ pub enum Condition {
         #[serde(default)]
         color: Option<ManaColor>,
     },
-    TreasureManaSpentToCast,
     OpponentComparison {
         metric: OpponentComparisonMetric,
     },

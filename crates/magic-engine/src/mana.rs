@@ -5,8 +5,8 @@ use magic_ir::{
     AbilityDef, ActivationRestriction, ActivatorWho, Affected, AllowAbilitiesRestriction,
     AllowSpellsRestriction, CardDefId, CardTypeMask, ColorMask, CostDef, DelayedTriggerPayload,
     EffectOp, GamePhase, ManaChoiceKind, ManaColor, ManaCost, ManaPip, ManaProduction,
-    ManaRestrictionTag, ManaSourceRestrictionKind, ManaSpendingRestriction, PlainManaFilter,
-    RuleMod, StaticBody, SupertypeMask, Timing, Zone,
+    ManaRestrictionTag, ManaSourceKind, ManaSourceRestrictionKind, ManaSpendingRestriction,
+    PlainManaFilter, RuleMod, StaticBody, SupertypeMask, Timing, Zone,
 };
 use smallvec::SmallVec;
 
@@ -24,6 +24,7 @@ use crate::filter::{matches_object_filter, matches_plain_mana_filter};
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::synthesize_keyword_activated_ability;
 use crate::layers::predicates::GrantedAbilityEntry;
+use crate::mana_from::{self, SpentFrom};
 use crate::payment::{self, After, Payment};
 use crate::state::{
     DirtyMask, EngineError, GameState, LayerCache, ManaAbilityPromptState, ObjectFlags,
@@ -242,6 +243,7 @@ impl ManaAbilityCandidate {
 pub struct ManaPoolDeduction {
     pub spent_colors: ColorMask,
     pub spent_counts: [u32; 6],
+    pub spent_from: SpentFrom,
     pub total_spent: u32,
     pub snow_spent: u32,
     pub life_paid_for_phyrexian: u32,
@@ -3045,26 +3047,39 @@ pub fn add_mana_from_production(
 
         // Compute source metadata flags
         let meta = if let Some(sid) = source {
-            let ev_opt = cache.get(sid);
+            // A Treasure is gone before its mana is there.
+            let now = cache.get(sid);
+            let now = now.map(|ev| (ev.types, ev.supertypes, &ev.subtypes[..]));
+            let was = || {
+                let was = state.lki(sid)?;
+                Some((was.types, was.supertypes, &was.subtypes[..]))
+            };
             let mut flags = 0u8;
             let mut snow = false;
-            if let Some(ev) = ev_opt {
-                if ev.types.contains(CardTypeMask::CREATURE) {
+            if let Some((types, supertypes, subtypes)) = now.or_else(was) {
+                if types.contains(CardTypeMask::CREATURE) {
                     flags |= 1 << 0;
                 }
-                if ev.supertypes.contains(SupertypeMask::BASIC)
-                    && ev.types.contains(CardTypeMask::LAND)
-                {
+                if supertypes.contains(SupertypeMask::BASIC) && types.contains(CardTypeMask::LAND) {
                     flags |= 1 << 1;
                 }
-                if ev.supertypes.contains(SupertypeMask::SNOW) {
+                if supertypes.contains(SupertypeMask::SNOW) {
                     flags |= 1 << 2;
                     snow = true;
                 }
-                if let Some(tr_id) = state.db().subtype_id("Treasure")
-                    && ev.subtypes.contains(&tr_id)
-                {
-                    flags |= 1 << 3;
+                let kinds = [
+                    ("Treasure", ManaSourceKind::Treasure),
+                    ("Cave", ManaSourceKind::Cave),
+                    ("Desert", ManaSourceKind::Desert),
+                ];
+                for (name, kind) in kinds {
+                    let id = state.db().subtype_id(name);
+                    if id.is_some_and(|id| subtypes.contains(&id)) {
+                        flags |= mana_from::bit(kind);
+                    }
+                }
+                if types.contains(CardTypeMask::ARTIFACT) {
+                    flags |= mana_from::bit(ManaSourceKind::Artifact);
                 }
             }
             let mut st_name = None;
@@ -3133,10 +3148,14 @@ pub fn add_mana_from_production(
             let idx = color_to_index(c);
             p.mana_pool[idx] = p.mana_pool[idx].saturating_add(1);
         }
-        if is_snow || retain_until_eot {
+        let matters = mana_from::matters(source_kind_flags);
+        if is_snow || retain_until_eot || matters {
             let ext = p.mana_ext_mut();
             for &c in &colors_to_add {
                 let idx = color_to_index(c);
+                if matters {
+                    mana_from::add(ext, source_kind_flags, idx, 1);
+                }
                 if is_snow {
                     ext.snow_mana_pool[idx] = ext.snow_mana_pool[idx].saturating_add(1);
                 }
@@ -4603,6 +4622,7 @@ pub fn deduct_mana_for_context(
     let mut spent_colors = ColorMask::empty();
     let mut total_spent = 0u32;
     let mut snow_spent_total = 0u32;
+    let mut spent_from = SpentFrom::default();
     let mut cant_be_countered_from_mana = false;
     let mut commander_bonus_counters = 0u32;
     let mut triggered_riders: Vec<(Option<ObjectId>, Arc<DelayedTriggerPayload>)> = Vec::new();
@@ -4616,9 +4636,9 @@ pub fn deduct_mana_for_context(
             .bucket_spent
             .iter()
             .any(|(_, counts)| counts.iter().any(|&v| v > 0));
-        let has_ext_pool = p
-            .mana_ext()
-            .is_some_and(|e| e.retained_mana_counts != [0; 6] || e.snow_mana_pool != [0; 6]);
+        let has_ext_pool = p.mana_ext().is_some_and(|e| {
+            e.retained_mana_counts != [0; 6] || e.snow_mana_pool != [0; 6] || !e.from.is_empty()
+        });
 
         // Deduct from restricted buckets
         if any_bucket_spent {
@@ -4635,6 +4655,7 @@ pub fn deduct_mana_for_context(
                             spent_counts[i] = spent_counts[i].saturating_add(c_amt);
                             total_spent = total_spent.saturating_add(c_amt);
                             spent_colors |= ColorMask::from_mana_color(index_to_color(i));
+                            mana_from::count(&mut spent_from, bucket.source_kind_flags, c_amt);
                             if bucket.is_snow {
                                 snow_spent_total = snow_spent_total.saturating_add(c_amt);
                             }
@@ -4683,11 +4704,15 @@ pub fn deduct_mana_for_context(
                     ext.snow_mana_pool[i] = ext.snow_mana_pool[i]
                         .saturating_sub(s_amt)
                         .min(pool_after[i]);
+                    mana_from::take(ext, i, amt, &mut spent_from);
                 }
             }
+            mana_from::keep(ext, pool_after);
         }
         p.prune_mana_ext_if_default();
     }
+
+    spent_from[ManaSourceKind::Snow as usize] = snow_spent_total;
 
     if plan.life_paid > 0 {
         crate::life::lose(state, player, plan.life_paid as i32);
@@ -4698,7 +4723,9 @@ pub fn deduct_mana_for_context(
         let src_card = src_id
             .and_then(|id| state.object(id))
             .map_or(CardDefId(0), |o| o.card_def);
-        let expiry = if payload.next_turn {
+        let expiry = if payload.at_once {
+            DelayedExpiry::AtOnce
+        } else if payload.next_turn {
             DelayedExpiry::UntilYourNextTurn {
                 creator: player,
                 created_turn: state.turn_number(),
@@ -4756,6 +4783,7 @@ pub fn deduct_mana_for_context(
     Ok(ManaPoolDeduction {
         spent_colors,
         spent_counts,
+        spent_from,
         total_spent,
         snow_spent: snow_spent_total,
         life_paid_for_phyrexian: plan.life_paid,
@@ -4896,6 +4924,7 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
                 && (0..6).any(|i| {
                     ext_ro.retained_mana_counts[i] > p.mana_pool[i]
                         || ext_ro.snow_mana_pool[i] > p.mana_pool[i]
+                        || ext_ro.from.iter().any(|(_, n)| n[i] > p.mana_pool[i])
                 });
             if some_go || ext_needs_clamp {
                 let pool_after = p.mana_pool;
@@ -4904,6 +4933,7 @@ pub fn empty_mana_pools_for_step(state: &mut GameState) {
                     ext.retained_mana_counts[i] = ext.retained_mana_counts[i].min(pool_after[i]);
                     ext.snow_mana_pool[i] = ext.snow_mana_pool[i].min(pool_after[i]);
                 }
+                mana_from::keep(ext, pool_after);
                 // CR 106.6: what it can be spent on stays with it, also when it becomes colorless.
                 for b in &mut ext.restricted_mana {
                     for i in 0..6 {
@@ -8033,6 +8063,7 @@ mod tests {
             effect: vec![],
             targets: vec![],
             next_turn: false,
+            at_once: false,
         };
         let make_custom_mana_perm =
             |name: &str,

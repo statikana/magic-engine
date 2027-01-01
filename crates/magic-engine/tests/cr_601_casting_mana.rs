@@ -1284,7 +1284,7 @@ fn synth_cr101_2_cant_beats_can_flash_and_zone_play_permissions() {
                     card_owner: Some(magic_ir::RelativeControl::You),
                     spend_mana_as_any_color: false,
                     enters_tapped: false,
-                    grant_haste_until_eot: false,
+                    enters_with: Vec::new(),
                     put_into_graveyard_from_non_battlefield_this_turn: false,
                     alt_cost_defs: vec![],
                     grant_flash: false,

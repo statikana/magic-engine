@@ -366,6 +366,7 @@ fn reconstruct_cast_option_cached(
         flash: false,
         any_mana: false,
         exile_after: false,
+        enters_with: Vec::new(),
         one_of: None,
     }
 }
@@ -1581,6 +1582,7 @@ pub fn begin_cast_spell(
                 mana_commander_bonus_counters: 0,
                 mana_spent_total: 0,
                 mana_spent_counts: [0; 6],
+                mana_spent_from: [0; 6],
                 cast_option: Some(saved_opt),
                 pre_cast_exile,
             };
@@ -1633,6 +1635,7 @@ pub fn begin_cast_spell(
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
         mana_spent_counts: [0; 6],
+        mana_spent_from: [0; 6],
         cast_option: Some(saved_opt),
         pre_cast_exile,
     };
@@ -1892,6 +1895,7 @@ pub fn begin_activate_ability(
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
         mana_spent_counts: [0; 6],
+        mana_spent_from: [0; 6],
         cast_option: None,
         pre_cast_exile: None,
     };
@@ -1971,6 +1975,7 @@ pub fn begin_triggered_ability_targets(
         mana_commander_bonus_counters: 0,
         mana_spent_total: 0,
         mana_spent_counts: [0; 6],
+        mana_spent_from: [0; 6],
         cast_option: None,
         pre_cast_exile: None,
     };
@@ -2988,6 +2993,7 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 rare.paid_mana_colors = cs.paid_mana_colors;
                 rare.mana_spent_count = cs.mana_spent_total;
                 rare.mana_spent_counts = cs.mana_spent_counts;
+                rare.mana_spent_from = cs.mana_spent_from;
                 rare.kicked_count = kicked_count;
                 rare.extras_paid = cs.extras_paid.clone();
                 rare.bargained = cs.bargained;
@@ -2995,6 +3001,9 @@ fn finalize_cast_commit(state: &mut GameState, cs: CastingState) -> Result<(), E
                 rare.alt_cast_kind = cs.alt_kind;
                 rare.kicked_tags = cs.kicked_tags.clone();
                 rare.on_an_adventure = false;
+                if let Some(option) = &cs.cast_option {
+                    rare.enters_with.extend(option.enters_with.iter().cloned());
+                }
             }
             let is_creature = state
                 .evaluate_board()
@@ -4675,6 +4684,9 @@ pub fn apply_casting_action(
             for (all, n) in cs.mana_spent_counts.iter_mut().zip(ded.spent_counts) {
                 *all += n;
             }
+            for (all, n) in cs.mana_spent_from.iter_mut().zip(ded.spent_from) {
+                *all += n;
+            }
             if ded.cant_be_countered_from_mana {
                 cs.cant_be_countered_from_mana = true;
                 plan.cant_be_countered_from_mana = true;
@@ -4779,6 +4791,9 @@ pub fn apply_casting_action(
             cs.paid_mana_colors |= ded.spent_colors;
             cs.mana_spent_total = cs.mana_spent_total.saturating_add(ded.total_spent);
             for (all, n) in cs.mana_spent_counts.iter_mut().zip(ded.spent_counts) {
+                *all += n;
+            }
+            for (all, n) in cs.mana_spent_from.iter_mut().zip(ded.spent_from) {
                 *all += n;
             }
             if ded.cant_be_countered_from_mana {
@@ -11210,6 +11225,7 @@ mod tests {
                 flash: false,
                 any_mana: false,
                 exile_after: false,
+                enters_with: Vec::new(),
                 one_of: None,
             });
             state.set_casting(Some(CastingState {
@@ -11249,6 +11265,7 @@ mod tests {
                 mana_commander_bonus_counters: 0,
                 mana_spent_total: 0,
                 mana_spent_counts: [0; 6],
+                mana_spent_from: [0; 6],
                 cast_option: Some(Box::new(opt)),
                 pre_cast_exile: None,
             }));
@@ -15958,7 +15975,7 @@ mod tests {
                             card_owner: None,
                             spend_mana_as_any_color: false,
                             enters_tapped: false,
-                            grant_haste_until_eot: false,
+                            enters_with: Vec::new(),
                             put_into_graveyard_from_non_battlefield_this_turn: false,
                             alt_cost_defs: vec![],
                             grant_flash: false,

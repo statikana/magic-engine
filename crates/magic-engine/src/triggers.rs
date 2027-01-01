@@ -38,6 +38,8 @@ pub const MAX_INLINE_MANA_DEPTH: u8 = 8;
 pub enum TriggerMode {
     Stack,
     Inline,
+    /// It isn't an ability, and is done before anybody can do something.
+    AtOnce,
 }
 
 /// Identifies the origin of a triggered ability (`Innate`, Layer 6 grant, keyword, delayed, reflexive, saga).
@@ -262,6 +264,8 @@ pub struct PendingTrigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DelayedExpiry {
     OneShot,
+    /// See `DelayedTriggerPayload::at_once`.
+    AtOnce,
     OnceThisTurn,
     ThisTurn,
     UntilYourNextTurn {
@@ -4531,7 +4535,10 @@ fn record_pending_trigger(
     let once = matches!(
         cand.delayed_expiry,
         Some(
-            DelayedExpiry::OneShot | DelayedExpiry::OnceThisTurn | DelayedExpiry::NextUpkeep { .. }
+            DelayedExpiry::OneShot
+                | DelayedExpiry::AtOnce
+                | DelayedExpiry::OnceThisTurn
+                | DelayedExpiry::NextUpkeep { .. }
         )
     );
     if once
@@ -4545,6 +4552,8 @@ fn record_pending_trigger(
         && state.inline_mana_depth() < MAX_INLINE_MANA_DEPTH
     {
         TriggerMode::Inline
+    } else if cand.delayed_expiry == Some(DelayedExpiry::AtOnce) {
+        TriggerMode::AtOnce
     } else {
         TriggerMode::Stack
     };
@@ -5361,6 +5370,17 @@ pub fn flush_triggers(state: &mut GameState) {
         // 1. Run inline triggered mana abilities before stack triggers (`CR 605.4a`).
         flush_inline_triggers(state);
 
+        let all = state.pending_triggers();
+        if let Some(at) = all.iter().position(|t| t.mode == TriggerMode::AtOnce) {
+            let it = state.pending_triggers_mut().remove(at);
+            push_pending_trigger_to_stack(state, &it);
+            // None of these asks anything.
+            if crate::stack::resolve_top_of_stack(state).is_err() {
+                return;
+            }
+            continue;
+        }
+
         // 2. Drain `Stack` triggers and push in APNAP order (`CR 603.3b`).
         let all = std::mem::take(state.pending_triggers_mut());
         let mut stacked = Vec::new();
@@ -5699,7 +5719,7 @@ pub fn clear_turn_trigger_flags_only(state: &mut GameState) {
     state.batch_triggered_keys_mut().clear();
 
     state.delayed_triggers_mut().retain(|dt| match dt.expiry {
-        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn => false,
+        DelayedExpiry::ThisTurn | DelayedExpiry::OnceThisTurn | DelayedExpiry::AtOnce => false,
         DelayedExpiry::UntilYourNextTurn {
             creator,
             created_turn,

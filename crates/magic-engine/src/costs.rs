@@ -8112,6 +8112,7 @@ mod tests {
             flash: false,
             any_mana: false,
             exile_after: false,
+            enters_with: Vec::new(),
             one_of: None,
         }
     }

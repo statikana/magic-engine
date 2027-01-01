@@ -1,6 +1,7 @@
 //! Effect step, modal, reflexive/delayed trigger, and interpretability compilation
 //! (Milestone M3 — complete zero-regex recursive-descent effect compiler).
 
+mod as_it_enters;
 mod both;
 mod cast;
 mod copied;
@@ -870,6 +871,35 @@ impl ParserScope for ParserState<'_> {
     }
 }
 
+/// "If you have fewer than four cards in hand, draw cards equal to the difference".
+fn what_differs(cond: &Condition) -> Option<Amount> {
+    let (more, less) = match cond {
+        Condition::Compare { left, .. } if matches!(**left, Amount::HandSizeDifference { .. }) => {
+            return Some((**left).clone());
+        }
+        Condition::Compare { left, op, right } => match op {
+            magic_ir::CompareOp::Lt | magic_ir::CompareOp::Le => (right.clone(), left.clone()),
+            _ => (left.clone(), right.clone()),
+        },
+        Condition::PlayerHasFewerHandThan {
+            target_player: None,
+            max: Some(n),
+        } => {
+            let hand = Amount::CardsIn {
+                zone: Zone::Hand,
+                of: PlayerRef::You,
+            };
+            let n = Amount::Const { n: i32::from(*n) };
+            (Box::new(n), Box::new(hand))
+        }
+        _ => return None,
+    };
+    Some(Amount::Difference {
+        left: more,
+        right: less,
+    })
+}
+
 pub(super) fn make_step(op: EffectOp, subject: Selector, span: Span) -> EffectStep {
     EffectStep {
         op,
@@ -1579,7 +1609,7 @@ fn parse_number_token(s: &str) -> Option<i32> {
     parse_small_number(w)
 }
 
-fn parse_amount_str(
+pub(super) fn parse_amount_str(
     s: &str,
     ctx: &mut ParseCtx<'_>,
     scope: &mut dyn ParserScope,
@@ -1645,6 +1675,10 @@ pub(super) fn parse_condition_str(
         return Some(c);
     }
     ctx.interner.rollback(cp);
+    let it = scope.meant(Word::It, Need::Nothing);
+    if let Some(c) = super::counted::spent_from(&body.to_lowercase(), it) {
+        return Some(c);
+    }
     if let Some(c) = super::votes::condition(body, &ctx.vote_words) {
         return Some(c);
     }
@@ -3466,74 +3500,8 @@ fn parse_add_mana_sentence(
         }
     }
 
-    // Delayed mana rider: "When (you spend this|that) mana (is spent )?to cast <filter>, <effect>"
-    if let Some(after_when) = strip_prefix_word_ci(t, "when you spend this mana to cast")
-        .or_else(|| strip_prefix_word_ci(t, "when that mana is spent to cast"))
-        && let Some((subj_part, eff_part)) = split_at_top_level_comma(after_when)
-        && matches!(
-            state.steps.last().map(|s| &s.op),
-            Some(EffectOp::AddMana { .. })
-        )
-    {
-        let sub_parse =
-            state.parse_sub_effects(eff_part, span.start, AbilityContext::Triggered, ctx);
-        if sub_parse.unparsed.is_empty() && !sub_parse.steps.is_empty() {
-            let spell_word = strip_suffix_word_ci(subj_part, "spell").unwrap_or(subj_part);
-            let obj_filter = parse_object_phrase_in(
-                spell_word,
-                ctx,
-                FilterOpts {
-                    default_zone: ZoneMask::empty(),
-                    allow_spell_noun: true,
-                    ..Default::default()
-                },
-                &*state,
-            )
-            .or_else(|| {
-                parse_object_phrase_in(
-                    subj_part,
-                    ctx,
-                    FilterOpts {
-                        default_zone: ZoneMask::empty(),
-                        allow_spell_noun: true,
-                        ..Default::default()
-                    },
-                    &*state,
-                )
-            });
-            let mut tf = EventFilter::default();
-            if let Some(f) = obj_filter {
-                tf.object = Some(TriggerSubject::Filter {
-                    filter: Box::new(f),
-                });
-            }
-            if let Some(prev) = state.steps.last_mut()
-                && let EffectOp::AddMana {
-                    ref mut delayed_rider,
-                    ..
-                } = prev.op
-            {
-                *delayed_rider = Some(Box::new(DelayedTriggerPayload {
-                    trigger: Box::new(TriggerDef {
-                        event: EventKind::Cast,
-                        filter: tf,
-                        scope: None,
-                        from_zones: None,
-                        only_once_per_turn: false,
-                        do_this_once_per_turn: false,
-                        is_state_trigger: false,
-                        or: Vec::new(),
-                        chapter_numbers: SmallVec::new(),
-                        is_chapter_ability: false,
-                        spell_delayed: None,
-                    }),
-                    effect: sub_parse.steps,
-                    targets: sub_parse.targets,
-                    next_turn: false,
-                }));
-                return true;
-            }
-        }
+    if mana_for::spent_on(t, span, ctx, state) {
+        return true;
     }
 
     // 2. "For each color among permanents you control, add one mana of that color" (*Faeburrow Elder*)
@@ -4986,16 +4954,7 @@ fn parse_wave_amount_str(
         });
     }
     if low == "difference" {
-        if let Some(pref) = scope.last_player_ref() {
-            return Some(Amount::HandSizeDifference {
-                target_player: Some(pref),
-                cap: None,
-            });
-        }
-        return Some(Amount::HandSizeDifference {
-            target_player: None,
-            cap: Some(7),
-        });
+        return scope.difference();
     }
     if low == "number of cards in defending player's hand minus the number of cards in your hand" {
         return Some(Amount::HandSizeDifference {
@@ -5139,7 +5098,7 @@ fn parse_wave_amount_str(
         }
     }
     if low == "number of colors of mana spent to cast ~" {
-        return Some(Amount::ColorsOfManaSpentToCast);
+        return Some(Amount::ColorsOfManaSpentToCast { of: None });
     }
     if low == "your ring-bearer's power" {
         return Some(Amount::GreatestStatAmong {
@@ -6082,6 +6041,11 @@ fn substitute_defined_x_in_steps(steps: &mut [EffectStep], x_amt: &Amount) {
             } => {
                 substitute_defined_x_in_amount(pw, x_amt);
                 substitute_defined_x_in_amount(tg, x_amt);
+            }
+            EffectOp::EntersWith { with } => {
+                for w in with {
+                    substitute_defined_x_in_amount(&mut w.amount, x_amt);
+                }
             }
             _ => {}
         }
@@ -14066,7 +14030,7 @@ fn how_often_copied(
         each,
         "time you've cast your commander from the command zone this game",
     ) {
-        return Some(Amount::CommanderCastCount);
+        return Some(Amount::CommanderCastCount { of: None });
     }
     if eq_ci(
         each,
@@ -14105,6 +14069,18 @@ fn how_often_copied(
     parse_amount_str(&format!("for each {each}"), ctx, state)
 }
 
+/// "… new targets for the copy", "… for the copies".
+fn says_which_copy(t: &str) -> bool {
+    let ends = [
+        "for the copy",
+        "for the copies",
+        "for that copy",
+        "for those copies",
+    ];
+    ends.iter()
+        .any(|end| strip_suffix_word_ci(t, end).is_some())
+}
+
 fn parse_copy_imperative(
     t: &str,
     span: Span,
@@ -14128,6 +14104,9 @@ fn parse_copy_imperative(
         } else {
             (false, rest)
         };
+    if may_new && !says_which_copy(rest) {
+        return false;
+    }
     let (subj_raw, times) = match find_word_ci(subj_raw, " for each ") {
         Some(pos) => {
             let each = subj_raw[pos + " for each ".len()..].trim();
@@ -14234,50 +14213,17 @@ fn parse_damage_or_object_predicate(
     {
         return false;
     }
-    if state.in_trigger_context()
-        && state
-            .trigger
-            .is_some_and(|tr| matches!(tr.event, EventKind::Cast) && tr.spell_delayed.is_none())
-        && let Some(ent_pos) = find_word_ci(t, " enters with ")
-    {
-        let subj_s = t[..ent_pos].trim();
-        let after_ent = t[ent_pos + " enters with ".len()..].trim();
-        let body = strip_suffix_word_ci(after_ent, "on it")
-            .or_else(|| strip_suffix_word_ci(after_ent, "on them"))
-            .unwrap_or(after_ent);
-        if (starts_with_word_ci(subj_s, "that ") || eq_ci(subj_s, "it"))
-            && let Some(add_pos) = find_word_ci(body, " additional ")
-            && let Some(ctr_body) =
-                strip_suffix_word_ci(body[add_pos + " additional ".len()..].trim(), "counters")
-                    .or_else(|| {
-                        strip_suffix_word_ci(
-                            body[add_pos + " additional ".len()..].trim(),
-                            "counter",
-                        )
-                    })
-            && let Some(amt) = parse_amount_str(body[..add_pos].trim(), ctx, state)
-        {
-            let ctr_id = ctx.interner.intern_counter(ctr_body.trim());
-            let mut st = make_step(
-                EffectOp::PutCounters {
-                    counter: Some(ctr_id),
-                    multi_counters: Vec::new(),
-                    select: SelectionMod::default(),
-                    divided: false,
-                    allow_exile_counters: false,
-                    remove_instead_of_add: false,
-                    copy_counters_from: None,
-                    choose_counter_on_subject_and_add_one: false,
-                    conditional_counter_on_type: None,
-                    cast_bolas_bonus_loyalty: false,
-                },
-                Selector::EventObject,
-                span,
-            );
-            st.amount = Some(Box::new(amt));
-            state.push_step(st, false);
-            return true;
-        }
+    if as_it_enters::it_enters_with(t, span, ctx, state) {
+        return true;
+    }
+    let spell = ["it", "that spell"]
+        .iter()
+        .find_map(|w| strip_prefix_word_ci(t, w));
+    let cast = state.trigger.is_some_and(|t| t.event == EventKind::Cast);
+    if cast && spell.is_some_and(|rest| eq_ci(rest, "can't be countered")) {
+        let step = make_step(EffectOp::CantBeCountered, Selector::EventObject, span);
+        state.push_step(step, false);
+        return true;
     }
     // 1. "<source> deals <amt> damage to <recipient>" (or "divided as you choose among ..."),
     //    "<source> deals damage equal to <amt> to <recipient>", or
@@ -19590,18 +19536,7 @@ fn parse_prefixed_or_conditional_clause(
             }
             let saved_difference = state.difference.take();
             let saved_cap = state.last_target_counter_cap.take();
-            if let Condition::Compare { left, op, right } = &cond
-                && !matches!(**left, Amount::HandSizeDifference { .. })
-            {
-                let (more, less) = match op {
-                    magic_ir::CompareOp::Lt | magic_ir::CompareOp::Le => (right, left),
-                    _ => (left, right),
-                };
-                state.difference = Some(Amount::Difference {
-                    left: more.clone(),
-                    right: less.clone(),
-                });
-            }
+            state.difference = what_differs(&cond);
             if let Condition::TargetHasFewerCountersThan { counter, max } = &cond {
                 let idx = if state.targets.len() > targets_before_cond {
                     (state.targets.len() - 1) as u16
@@ -20174,6 +20109,7 @@ fn parse_delayed_trigger_sentence(
                     effect: sub.steps,
                     targets: sub.targets,
                     next_turn,
+                    at_once: false,
                 }),
                 inline_delayed: inline_spec,
                 return_target_and_sacrificed_at_upkeep,
@@ -26224,6 +26160,7 @@ fn parse_effects_once(
         state.mentions.was_paid_with(paid.clone());
     }
     if let Some(cond) = trigger_cond {
+        state.difference = what_differs(cond);
         state.mentions.spoken_of_in(cond);
     }
     if let Some(before) = spoken_of {

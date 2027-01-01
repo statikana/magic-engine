@@ -1122,6 +1122,10 @@ pub struct DelayedTriggerPayload {
     pub targets: Vec<TargetSpec>,
     #[serde(default)]
     pub next_turn: bool,
+    /// Not an ability, so nobody can answer it: "if that mana is spent on a creature spell, it gains
+    /// haste". Only for what mana was spent on.
+    #[serde(default)]
+    pub at_once: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1655,6 +1659,12 @@ pub enum EffectOp {
     Goad {
         #[serde(default)]
         duration: Option<Duration>,
+    },
+    /// Of a spell.
+    CantBeCountered,
+    /// Of a spell: when it enters. Of what has just been put onto the battlefield: now.
+    EntersWith {
+        with: Vec<crate::replace::EntersWith>,
     },
     Explore,
     Connive {

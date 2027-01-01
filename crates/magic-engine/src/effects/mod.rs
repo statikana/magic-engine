@@ -793,6 +793,12 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::FreezeUntap { duration } => {
             counters_mods::exec_freeze_untap(state, step, *duration)
         }
+        EffectOp::CantBeCountered => {
+            let spells = crate::vm::resolve_selector_objects(state, &step.subject);
+            crate::stack::cant_be_countered(state, &spells);
+            Ok(StepExecOutcome::Done)
+        }
+        EffectOp::EntersWith { with } => counters_mods::enters_with(state, step, with),
         EffectOp::Goad { duration } => counters_mods::exec_goad(state, step, *duration),
         EffectOp::CombatRestriction {
             spec,

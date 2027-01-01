@@ -164,6 +164,17 @@ pub enum CountersFor {
     Tribute { n: u16 },
 }
 
+/// "… enters with two additional +1/+1 counters on it if it's a creature." Of something else that
+/// enters, `Ref::Affected` is "it" and `Ref::SelfObj` whatever says so.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntersWith {
+    pub counter: CounterId,
+    pub amount: Box<Amount>,
+    #[serde(default)]
+    pub when: Option<Box<Condition>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneChangeMod {
@@ -180,11 +191,7 @@ pub struct ZoneChangeMod {
     #[serde(default)]
     pub additional_counters: Option<(CounterId, Box<Amount>)>,
     #[serde(default)]
-    pub conditional_counters: Option<(Box<Condition>, CounterId, Box<Amount>)>,
-    #[serde(default)]
-    pub conditional_or_fallback_counters: Option<(Box<Condition>, CounterId, u16, u16)>,
-    #[serde(default)]
-    pub counters_per_artifact_mana: Option<CounterId>,
+    pub with: Vec<EntersWith>,
     #[serde(default)]
     pub copy: Option<EtbCopySpec>,
     #[serde(default)]

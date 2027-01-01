@@ -792,7 +792,9 @@ fn parse_amount_term(
         return Some((Amount::OpponentsLifeLostThisTurn, cur.pos()));
     }
 
-    if let Some((amt, used)) = super::counted::life_lost(cur.remaining(), scope) {
+    let said = super::counted::life_lost(cur.remaining(), scope);
+    let said = said.or_else(|| super::counted::amount_spent(cur.remaining(), scope));
+    if let Some((amt, used)) = said {
         return Some((amt, cur.pos() + used));
     }
 
@@ -1560,7 +1562,7 @@ fn parse_the_number_of(
         "game",
     ]) || cur.eat_words(&["times", "you've", "cast", "your", "commander"])
     {
-        return Some((Amount::CommanderCastCount, cur.pos()));
+        return Some((Amount::CommanderCastCount { of: None }, cur.pos()));
     }
     if cur.eat_words(&["basic", "land", "types", "among", "lands", "you", "control"]) {
         return Some((

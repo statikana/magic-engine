@@ -8137,6 +8137,7 @@ fn parse_trigger_condition_wave9(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Cond
         };
         return Some(Condition::Compare {
             left: Box::new(Amount::ManaSpentToCast {
+                from: None,
                 of: Some(magic_ir::Ref::EventObject),
             }),
             op: CompareOp::Gt,
@@ -10422,26 +10423,12 @@ fn parse_trigger_condition_core(
             of: Box::new(Condition::CreatureDiedUnderYourControlThisTurn),
         });
     }
-    if matches!(
-        low.as_str(),
-        "if mana from a treasure was spent to cast it"
-            | "if mana from a treasure was spent to cast ~"
-            | "if mana from a treasure was spent to cast this spell"
-    ) {
-        return Some(Condition::TreasureManaSpentToCast);
-    }
-    if matches!(
-        low.as_str(),
-        "if mana from a treasure wasn't spent to cast it"
-            | "if mana from a treasure was not spent to cast it"
-            | "if mana from a treasure wasn't spent to cast ~"
-            | "if mana from a treasure was not spent to cast ~"
-            | "if mana from a treasure wasn't spent to cast this spell"
-            | "if mana from a treasure was not spent to cast this spell"
-    ) {
-        return Some(Condition::Not {
-            of: Box::new(Condition::TreasureManaSpentToCast),
-        });
+    let it = Some(magic_ir::Ref::EventObject);
+    if let Some(spent) = low
+        .strip_prefix("if ")
+        .and_then(|t| super::counted::spent_from(t, it))
+    {
+        return Some(spent);
     }
     if matches!(
         low.as_str(),

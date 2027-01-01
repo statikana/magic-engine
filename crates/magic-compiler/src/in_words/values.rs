@@ -2,8 +2,8 @@
 
 use magic_ir::{
     Amount, CompareOp, Condition, CostPaidCountKind, CountedThisWayKind, LifeCompareWho,
-    OpponentComparisonMetric, OpponentMetricKind, PlayerCounterScope, RelativeControl, RollOutcome,
-    RoundMode, SpellsCastWho, SpellsLastTurnMode, ZoneScopeWhose,
+    ManaSourceKind, OpponentComparisonMetric, OpponentMetricKind, PlayerCounterScope,
+    RelativeControl, RollOutcome, RoundMode, SpellsCastWho, SpellsLastTurnMode, ZoneScopeWhose,
 };
 
 use super::things::{a, of, relative, stat_name, zone};
@@ -55,7 +55,11 @@ impl Words<'_> {
                 format!("the number of cards in {} {}", self.whose(of), zone(*z))
             }
             Amount::Life { of } => format!("{} life total", self.whose(of)),
-            Amount::CommanderCastCount => {
+            Amount::CommanderCastCount { of: Some(of) } => {
+                let it = self.thing(of);
+                format!("the number of times {it} has been cast from the command zone this game")
+            }
+            Amount::CommanderCastCount { of: None } => {
                 "the number of times you've cast your commander from the command zone this game"
                     .into()
             }
@@ -117,12 +121,14 @@ impl Words<'_> {
                 format!("the number of {kind} counters among {}", among(filter))
             }
             Amount::TappedCostPower => "the total power of what was tapped to pay for it".into(),
-            Amount::ColorsOfManaSpentToCast => {
-                "the number of colors of mana spent to cast it".into()
-            }
-            Amount::ManaSpentToCast { of } => {
+            Amount::ColorsOfManaSpentToCast { of } => {
                 let what = of.as_ref().map_or("it".into(), |of| self.thing(of));
-                format!("the amount of mana spent to cast {what}")
+                format!("the number of colors of mana spent to cast {what}")
+            }
+            Amount::ManaSpentToCast { of, from } => {
+                let what = of.as_ref().map_or("~".into(), |of| self.thing(of));
+                let from = from.map_or(String::new(), |k| format!(" from {}", source_kind(k)));
+                format!("the amount of mana{from} spent to cast {what}")
             }
             Amount::DistinctCardTypesInZone { zone: z, whose } => {
                 let whose = match whose {
@@ -459,7 +465,10 @@ impl Words<'_> {
             Amount::TargetsBeyondFirst => "target beyond the first".into(),
             Amount::CreaturesBlocking { of } => format!("creature blocking {}", self.thing(of)),
             Amount::PlayersAttackedThisCombat => "opponent you attacked this combat".into(),
-            Amount::ColorsOfManaSpentToCast => "color of mana spent to cast it".into(),
+            Amount::ColorsOfManaSpentToCast { of } => {
+                let what = of.as_ref().map_or("it".into(), |of| self.thing(of));
+                format!("color of mana spent to cast {what}")
+            }
             Amount::CountersRemovedThisWay => "counter removed this way".into(),
             Amount::CountedThisWay {
                 whose: None,
@@ -1056,5 +1065,17 @@ pub(super) fn in_a_table(min: i32, max: i32) -> String {
         (min, i32::MAX) => format!("{min}+"),
         (min, max) if min == max => min.to_string(),
         (min, max) => format!("{min}—{max}"),
+    }
+}
+
+/// "A Treasure", as in "mana from a Treasure".
+fn source_kind(of: ManaSourceKind) -> &'static str {
+    match of {
+        ManaSourceKind::Treasure => "a Treasure",
+        ManaSourceKind::Artifact => "an artifact",
+        ManaSourceKind::Creature => "a creature",
+        ManaSourceKind::Cave => "a Cave",
+        ManaSourceKind::Desert => "a Desert",
+        ManaSourceKind::Snow => "something snow",
     }
 }

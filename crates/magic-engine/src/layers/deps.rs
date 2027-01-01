@@ -1022,7 +1022,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::AnyNumber
         | Amount::ResultCount { .. }
         | Amount::EventAmount
-        | Amount::CommanderCastCount
+        | Amount::CommanderCastCount { .. }
         | Amount::KickedCount { .. }
         | Amount::StormCount
         | Amount::GravestormCount
@@ -1031,7 +1031,7 @@ fn reads_for_amount(amt: &Amount) -> BoardFieldsMask {
         | Amount::CountersAmongPlayersAndPermanents { .. }
         | Amount::CountersOn { .. }
         | Amount::TappedCostPower
-        | Amount::ColorsOfManaSpentToCast
+        | Amount::ColorsOfManaSpentToCast { .. }
         | Amount::ManaSpentToCast { .. }
         | Amount::Rolled { .. }
         | Amount::Votes { .. }
@@ -1252,7 +1252,6 @@ fn reads_for_condition(cond: &Condition) -> BoardFieldsMask {
         | Condition::DescendedThisTurn
         | Condition::ManaColorSpentToCast { .. }
         | Condition::SameColorManaSpentAtLeast { .. }
-        | Condition::TreasureManaSpentToCast
         | Condition::MoreCardsInHandThanEachOpponent
         | Condition::YouHaveMostLife
         | Condition::YourLifeLessThanStarting

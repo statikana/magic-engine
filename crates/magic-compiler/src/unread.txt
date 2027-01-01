@@ -27,7 +27,6 @@ Condition::putCounterOnCreatureThisTurn
 Condition::sacrificedFilterThisTurn
 Condition::selfHaventAddedManaThisTurn
 Condition::sourcesDealtDamageThisTurn
-Condition::treasureManaSpentToCast
 Condition::wasDealtCombatDamageBySelfNameThisGame
 Condition::wonClashThisWay
 Condition::yourCreatureSpellCounteredByOpponentThisTurn
@@ -166,7 +165,6 @@ KeywordDef.emerge_filter
 KeywordDef.gift_kind
 KeywordDef.impending_n
 KeywordDef.splice_filter
-ManaSourceKind::treasure
 ManaSpendScope::selfAbility
 MoveCounterSpec.any_number
 MoveCounterSpec.choose_kind_on_permanent
@@ -222,7 +220,6 @@ SpecialRevealTag::timetwister
 SpellOrAbilityFilter::ability.first_matching_this_turn
 StaticBody::altCastPermission.additional_per_metric
 StaticBody::altCastPermission.dynamic_mana_cost_from_mv
-StaticBody::altCastPermission.enters_with_counters
 StaticBody::altCastPermission.max_mv_by_controlled_count
 StaticBody::altCastPermission.max_mv_by_self_counters
 StaticBody::altCastPermission.slot_mode
@@ -237,8 +234,6 @@ StaticBody::spaceSculptorSectors
 StaticBody::spellGrantKeyword.cascade_count
 StaticBody::spellGrantKeyword.param_n
 StaticBody::zonePlayPermission.enters_tapped
-StaticBody::zonePlayPermission.exile_if_put_into_graveyard
-StaticBody::zonePlayPermission.grant_haste_until_eot
 StaticOnPrevented::reflexiveDamageTrigger
 StaticOnPrevented::shuffleTargetIntoLibrary
 TargetSpec.chosen_by_event_player
