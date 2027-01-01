@@ -4435,7 +4435,7 @@ fn apply_zone_change_mod(
         if mods.etb_answered_steps.contains(&step_idx) {
             continue;
         }
-        let step = build_etb_interactive_step(state, *controller, choice_spec);
+        let step = build_etb_interactive_step(state, *controller, moving_id, choice_spec);
         // One opponent is no choice.
         if let Some(EtbInteractiveStep::ChoosePlayer { candidates }) = &step
             && let [only] = candidates.as_slice()
@@ -4968,21 +4968,24 @@ fn choice_request_for_etb_step(prompt_id: u32, step: &EtbInteractiveStep) -> Cho
     }
 }
 
-fn reveal_opponent_hand_to_chooser(state: &mut GameState, chooser: PlayerId) {
-    let opp_hand: Vec<ObjectId> = state
+/// "Look at an opponent's hand, then choose": of the opponent that was chosen for it, if one was.
+fn look_at_the_hand(state: &mut GameState, chooser: PlayerId, entering: ObjectId) {
+    let chosen = state.rare(entering).and_then(|r| r.chosen_player);
+    let mut others = state
         .players()
         .iter()
-        .find(|p| !p.lost && p.id != chooser && !p.hand.is_empty())
-        .map(|p| p.hand.clone())
-        .unwrap_or_default();
-    for hid in opp_hand {
-        crate::zones::reveal_to_player(state, hid, chooser);
+        .filter(|p| !p.lost && p.id != chooser);
+    let whose = chosen.or_else(|| others.next().map(|p| p.id));
+    let hand = whose.and_then(|p| state.player(p)).map(|p| p.hand.clone());
+    for id in hand.unwrap_or_default() {
+        crate::zones::reveal_to_player(state, id, chooser);
     }
 }
 
 fn build_etb_interactive_step(
     state: &mut GameState,
     chooser: PlayerId,
+    entering: ObjectId,
     spec: &EtbChoiceSpec,
 ) -> Option<EtbInteractiveStep> {
     match spec {
@@ -5027,13 +5030,13 @@ fn build_etb_interactive_step(
             ],
         }),
         EtbChoiceSpec::CardName {
-            nonland_only,
+            of,
             look_at_opponent_hand,
         } => {
             if *look_at_opponent_hand {
-                reveal_opponent_hand_to_chooser(state, chooser);
+                look_at_the_hand(state, chooser, entering);
             }
-            let names = card_names(state, *nonland_only);
+            let names = card_names(state, *of);
             if names.is_empty() {
                 None
             } else {
@@ -5088,7 +5091,7 @@ fn build_etb_interactive_step(
             look_at_opponent_hand,
         } => {
             if *look_at_opponent_hand {
-                reveal_opponent_hand_to_chooser(state, chooser);
+                look_at_the_hand(state, chooser, entering);
             }
             let all = [
                 CardTypeMask::ARTIFACT,
@@ -6212,18 +6215,19 @@ fn color_mask_for(c: ManaColor) -> ColorMask {
     }
 }
 
-/// Every card's name, to choose one from.
-pub(crate) fn card_names(state: &GameState, nonland_only: bool) -> Vec<String> {
-    let is_land = |c: &magic_ir::CardDef| {
-        c.faces
-            .first()
-            .is_some_and(|f| f.characteristics.types.contains(CardTypeMask::LAND))
+/// The names of these cards, to choose one from.
+pub(crate) fn card_names(state: &GameState, of: magic_ir::NameOf) -> Vec<String> {
+    let fits = |c: &&magic_ir::CardDef| {
+        c.faces.first().is_some_and(|f| {
+            let is = f.characteristics.types;
+            let basic = f.characteristics.supertypes.contains(SupertypeMask::BASIC);
+            (of.types.is_empty() || is.intersects(of.types))
+                && !is.intersects(of.not)
+                && !(of.not_basic_land && basic && is.contains(CardTypeMask::LAND))
+        })
     };
-    let all = state.db().cards.iter();
-    let mut names: Vec<String> = all
-        .filter(|c| !nonland_only || !is_land(c))
-        .map(|c| c.name.clone())
-        .collect();
+    let all = state.db().cards.iter().filter(fits);
+    let mut names: Vec<String> = all.map(|c| c.name.clone()).collect();
     names.sort();
     names.dedup();
     names.truncate(usize::from(u16::MAX));
@@ -8960,7 +8964,7 @@ mod tests {
                 with: ReplacementWith::ZoneChange {
                     mod_spec: Box::new(ZoneChangeMod {
                         etb_choices: vec![EtbChoiceSpec::CardName {
-                            nonland_only: false,
+                            of: Default::default(),
                             look_at_opponent_hand: true,
                         }],
                         ..Default::default()

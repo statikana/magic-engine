@@ -3,7 +3,8 @@
 use super::*;
 
 /// What a sentence says, and the same as it's usually said.
-const SAME: [(&str, &str); 9] = [
+const SAME: [(&str, &str); 10] = [
+    ("then the player shuffles", "then that player shuffles"),
     (
         "shuffle ~ and your graveyard into their owner's library",
         "shuffle ~ into its owner's library, then shuffle all cards from your graveyard into your library",

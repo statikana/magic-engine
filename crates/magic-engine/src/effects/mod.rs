@@ -597,21 +597,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             draw_that_many,
             draw_after,
         } => zones_tokens::exec_discard_hand(state, step, *draw_that_many, draw_after.as_deref()),
-        EffectOp::RevealAndDiscard {
-            spec,
-            partial_reveal,
-            coercive_count,
-            include_graveyard,
-            discard_all_matching_sacrificed_colors: _,
-            discard_all_with_chosen_name: _,
-        } => zones_tokens::exec_reveal_and_discard(
-            state,
-            step,
-            spec.as_ref(),
-            partial_reveal.as_ref(),
-            coercive_count.as_deref(),
-            *include_graveyard,
-        ),
+        EffectOp::Pick { which } => keep::pick_some(state, step, which),
         EffectOp::Mill => zones_tokens::exec_mill(state, step),
         EffectOp::PhaseOut {
             select,
@@ -1041,8 +1027,11 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::GrantPlayFromExile {
             spec,
             select,
-            cast_spell_cost_tax_for_opponents: _,
-        } => stack_control::exec_grant_play_from_exile(state, step, spec, select),
+            cast_spell_cost_tax_for_opponents: more,
+        } => {
+            let more = more.unwrap_or(0);
+            stack_control::exec_grant_play_from_exile(state, step, spec, select, more)
+        }
         EffectOp::GiveCards { given } => Ok(stack_control::exec_give_cards(state, step, given)),
         EffectOp::GrantGraveyardCast {
             spec,
@@ -4514,6 +4503,7 @@ mod tests {
                 alternative_mana_cost: None,
                 pay_life_equal_mana_value: false,
                 cost_reduction_generic: None,
+                costs_more: 0,
                 plotted: false,
                 total_max_mv: None,
             },
@@ -4565,24 +4555,35 @@ mod tests {
             Some(PlayerId(0))
         );
 
-        // 6) RevealAndDiscard (CoerciveDiscard to Zone::Exile)
-        let mut rd_step = make_step(EffectOp::RevealAndDiscard {
-            spec: Some(magic_ir::CoerciveDiscardSpec {
-                chooser: PlayerRef::You,
-                filter: None,
-                optional_choice: false,
-                destination: Zone::Exile,
-            }),
-            partial_reveal: None,
-            coercive_count: None,
-            include_graveyard: false,
-            discard_all_matching_sacrificed_colors: false,
-            discard_all_with_chosen_name: false,
+        // 6) One of their cards is picked, and exiled
+        let mut rd_step = make_step(EffectOp::Pick {
+            which: vec![magic_ir::Kept {
+                of: None,
+                word: "card".into(),
+                count: Some(Box::new(Amount::Const { n: 1 })),
+                up_to: false,
+            }],
         });
-        rd_step.subject = Selector::Player {
-            filter: magic_ir::PlayerFilter {
-                relation: magic_ir::PlayerRelation::Opponent,
-            },
+        rd_step.subject = Selector::All {
+            filter: Box::new(ObjectFilter {
+                zones: magic_ir::ZoneMask::HAND,
+                owner: Some(magic_ir::RelativeControl::Opponent),
+                ..Default::default()
+            }),
+        };
+        rd_step.bind_as = Some("chosen".into());
+        let mut ex_step = make_step(EffectOp::Exile {
+            select: magic_ir::SelectionMod::default(),
+            duration: None,
+            until_source_leaves: false,
+            until_opponent_becomes_monarch: false,
+            exile_all_except_bottom: false,
+            face_down: false,
+            look_only: false,
+            exile_with_counters: None,
+        });
+        ex_step.subject = Selector::Binding {
+            name: "chosen".into(),
         };
         let FrameOutcome::Paused { prompt_id, chooser } = begin_resolution_frame(
             &mut state,
@@ -4594,11 +4595,11 @@ mod tests {
             vec![],
             vec![],
             SmallVec::new(),
-            vec![rd_step],
+            vec![rd_step, ex_step],
             vec![],
         )
         .unwrap() else {
-            panic!("expected RevealAndDiscard selection pause");
+            panic!("expected a question which card");
         };
         assert_eq!(
             resume_resolution_frame(

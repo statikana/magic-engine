@@ -8,7 +8,7 @@ use magic_ir::{
 
 use super::costs::mana;
 use super::effects::gets;
-use super::things::{a, colors, list, relative, supertypes, types, zone, zones};
+use super::things::{a, colors, list, name_to_choose, relative, supertypes, types, zone, zones};
 use super::{Words, name_of, raw, rest, rest_of};
 
 /// "If a creature dying causes".
@@ -1053,6 +1053,16 @@ impl Words<'_> {
                     opponent_only: true,
                 } => "choose an opponent".into(),
                 EtbChoiceSpec::Player { .. } => "choose a player".into(),
+                EtbChoiceSpec::CardName {
+                    of,
+                    look_at_opponent_hand,
+                } => {
+                    let name = name_to_choose(*of);
+                    match look_at_opponent_hand {
+                        true => format!("look at that player's hand, then choose {name}"),
+                        false => format!("choose {name}"),
+                    }
+                }
                 EtbChoiceSpec::AnchorWord { words } => format!("choose {}", words.join(" or ")),
                 EtbChoiceSpec::Counter { options } => {
                     let all = options.iter().map(|c| self.counter_name(*c));

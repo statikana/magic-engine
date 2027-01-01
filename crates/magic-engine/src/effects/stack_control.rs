@@ -1015,8 +1015,13 @@ pub(crate) fn exec_grant_play_from_exile(
     step: &EffectStep,
     spec: &PlayFromExileSpec,
     select: &SelectionMod,
+    more_for_opponents: u16,
 ) -> Result<StepExecOutcome, Stop> {
     let actor = resolve_step_actor(state, step);
+    let more = match actor == vm_controller(state) {
+        true => 0,
+        false => more_for_opponents,
+    };
     let all = resolve_selector_objects(state, &step.subject);
     let ids = choose(state, all, select, (actor, About::Play), ZoneMask::EXILE)?;
     let turn = state.turn_number();
@@ -1040,6 +1045,7 @@ pub(crate) fn exec_grant_play_from_exile(
                     cast_with_mana_cost: alt_cost.clone(),
                     spells_only: spec.spells_only,
                     for_life: spec.pay_life_equal_mana_value,
+                    costs_more: spec.costs_more + more,
                     after_turn: (spec.duration == PlayFromExileDuration::AfterThisTurn)
                         .then_some(turn),
                     any_mana: spec.spend_mana_as_any_color,
@@ -1106,6 +1112,7 @@ pub(crate) fn exec_grant_graveyard_cast(
                     cast_with_mana_cost: alt.clone(),
                     spells_only: false,
                     for_life: false,
+                    costs_more: 0,
                     after_turn: None,
                     any_mana: spec.is_some_and(|s| s.spend_mana_as_any_color),
                     exile_after: spec.is_some_and(|s| s.exile_if_would_enter_graveyard),

@@ -2,21 +2,20 @@ use std::collections::{HashMap, HashSet};
 
 use magic_ir::{
     AbilityDef, AbilityGrantSource, ActivatedAbility, Affected, AfterPrevented, Amount,
-    BlockerExceptionSpec, CardDef, CastFreeSpec, Characteristics, CoerciveDiscardSpec,
-    CombatRuleSpec, Compare, Condition, ConditionalCopyCounter, ConditionalCostReduction,
-    ConditionalModalRange, ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta,
-    CostObjectTarget, CounterId, CounterTarget, DamageBy, DamageFilter, DamageInstead,
-    DamagePreventionSpec, DamageScaleSpec, DelayedTriggerPayload, DieRollBranch,
-    DigDestinationBucket, DigSpec, EachCreatureDealsDamage, EffectOp, EffectStep, EtbChoiceSpec,
-    EtbCopySpec, EventDetail, EventFilter, EventPattern, ExchangeSpec, FaceDef, InternTables,
-    KeywordAbility, KeywordDef, KeywordId, LayerMod, LifeGainScaleSpec, ManaProduction, ModalDef,
-    ModalMode, MoveCounterSpec, MuchPrevented, ObjectFilter, ObjectPredicate,
-    OpponentDiscardToBattlefield, OptionalSpec, PartialRevealSpec, PhantomCounterRemoval,
-    PlainManaFilter, PlayFromExileSpec, PunisherSpec, ReflexiveTriggerSpec, ReplacementAbility,
-    ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod, Selector, SpellAbility,
-    SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDef, StepGate, SubtypeId, SubtypeKinds,
-    TargetSpec, TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility, UnsupportedAbility,
-    VoteBetween, ZoneChangeMod, is_in_the_rules, subtype_kinds,
+    BlockerExceptionSpec, CardDef, CastFreeSpec, Characteristics, CombatRuleSpec, Compare,
+    Condition, ConditionalCopyCounter, ConditionalCostReduction, ConditionalModalRange,
+    ConditionalTypeCounter, CopyModificationSpec, CostDef, CostDelta, CostObjectTarget, CounterId,
+    CounterTarget, DamageBy, DamageFilter, DamageInstead, DamagePreventionSpec, DamageScaleSpec,
+    DelayedTriggerPayload, DieRollBranch, DigDestinationBucket, DigSpec, EachCreatureDealsDamage,
+    EffectOp, EffectStep, EtbChoiceSpec, EtbCopySpec, EventDetail, EventFilter, EventPattern,
+    ExchangeSpec, FaceDef, InternTables, KeywordAbility, KeywordDef, KeywordId, LayerMod,
+    LifeGainScaleSpec, ManaProduction, ModalDef, ModalMode, MoveCounterSpec, MuchPrevented,
+    ObjectFilter, ObjectPredicate, OpponentDiscardToBattlefield, OptionalSpec,
+    PhantomCounterRemoval, PlainManaFilter, PlayFromExileSpec, PunisherSpec, ReflexiveTriggerSpec,
+    ReplacementAbility, ReplacementDef, ReplacementWith, RuleMod, SearchSpec, SelectionMod,
+    Selector, SpellAbility, SpellOrAbilityFilter, StaticAbility, StaticBody, StaticDef, StepGate,
+    SubtypeId, SubtypeKinds, TargetSpec, TokenSpec, TriggerDef, TriggerSubject, TriggeredAbility,
+    UnsupportedAbility, VoteBetween, ZoneChangeMod, is_in_the_rules, subtype_kinds,
 };
 
 use crate::error::CompileError;
@@ -2421,22 +2420,14 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
-        EffectOp::RevealAndDiscard {
-            spec,
-            partial_reveal,
-            coercive_count,
-            ..
-        } => {
-            if let Some(CoerciveDiscardSpec { filter, .. }) = spec
-                && let Some(f) = filter
-            {
-                remap_object_filter_ids(f, remapper)?;
-            }
-            if let Some(PartialRevealSpec::Count { amount }) = partial_reveal {
-                remap_amount_ids(amount, remapper)?;
-            }
-            if let Some(amt) = coercive_count {
-                remap_amount_ids(amt, remapper)?;
+        EffectOp::Pick { which } => {
+            for one in which {
+                if let Some(of) = &mut one.of {
+                    remap_object_filter_ids(of, remapper)?;
+                }
+                if let Some(n) = &mut one.count {
+                    remap_amount_ids(n, remapper)?;
+                }
             }
             Ok(())
         }

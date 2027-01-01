@@ -297,6 +297,7 @@ pub(super) fn for_a_while(
         alternative_mana_cost: None,
         pay_life_equal_mana_value: matches!(price, Price::Life),
         cost_reduction_generic: None,
+        costs_more: 0,
         plotted: false,
         total_max_mv: None,
     };
@@ -442,4 +443,51 @@ pub(super) fn with_any_mana(steps: &mut [EffectStep]) -> bool {
         *any = true;
         true
     })
+}
+
+/// "For as long as that card remains exiled, its owner may play it", and the other way round.
+pub(super) fn owner_may(t: &str, span: Span, state: &mut ParserState<'_>) -> bool {
+    let long = ["it remains exiled", "that card remains exiled"];
+    let t = long.iter().find_map(|long| {
+        strip_prefix_word_ci(t, &format!("for as long as {long},"))
+            .or_else(|| strip_suffix_word_ci(t, &format!("for as long as {long}")))
+    });
+    let Some(does) = t.and_then(|t| strip_prefix_word_ci(t, "its owner may")) else {
+        return false;
+    };
+    let (does, free) = match strip_suffix_word_ci(does, "without paying its mana cost") {
+        Some(does) => (does, true),
+        None => (does, false),
+    };
+    let any = |ways: [&str; 2]| ways.iter().any(|w| eq_ci(does, w));
+    let spells_only = any(["cast it", "cast that card"]);
+    if !spells_only && !any(["play it", "play that card"]) {
+        return false;
+    }
+    let Some(it) = state.it() else {
+        return false;
+    };
+    let spec = PlayFromExileSpec {
+        duration: PlayFromExileDuration::AsLongAsExiled,
+        spend_mana_as_any_color: false,
+        spells_only,
+        without_paying_mana_cost: free,
+        alternative_mana_cost: None,
+        pay_life_equal_mana_value: false,
+        cost_reduction_generic: None,
+        costs_more: 0,
+        plotted: false,
+        exile_after: false,
+        one_of_them: false,
+        total_max_mv: None,
+    };
+    let grant = EffectOp::GrantPlayFromExile {
+        spec,
+        select: SelectionMod::default(),
+        cast_spell_cost_tax_for_opponents: None,
+    };
+    let mut step = make_step(grant, ref_to_selector(&it), span);
+    step.actor = Some(PlayerRef::OwnerOf { of: Box::new(it) });
+    state.push_step(step, false);
+    true
 }

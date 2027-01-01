@@ -418,6 +418,9 @@ pub struct PlayFromExileSpec {
     pub pay_life_equal_mana_value: bool,
     #[serde(default)]
     pub cost_reduction_generic: Option<u16>,
+    /// "A spell cast this way costs {2} more to cast".
+    #[serde(default)]
+    pub costs_more: u16,
     #[serde(default)]
     pub plotted: bool,
     /// "If that spell would be put into a graveyard, exile it instead".
@@ -921,31 +924,34 @@ pub struct DieRollBranch {
     pub effect: Vec<EffectStep>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoerciveDiscardSpec {
-    pub chooser: PlayerRef,
-    #[serde(default)]
-    pub filter: Option<Box<ObjectFilter>>,
-    #[serde(default)]
-    pub optional_choice: bool,
-    pub destination: Zone,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum PartialRevealSpec {
-    RandomOne,
-    Count { amount: Box<Amount> },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DesignationKind {
     Color,
     CreatureType,
-    CardName,
-    NonlandCardName,
+    CardName {
+        #[serde(default)]
+        of: NameOf,
+    },
+    CardType,
+    Number {
+        #[serde(default)]
+        min: i32,
+    },
+}
+
+/// Which cards' names may be chosen: "a nonland card name".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameOf {
+    /// One of these types. Any at all if there are none.
+    #[serde(default)]
+    pub types: CardTypeMask,
+    #[serde(default)]
+    pub not: CardTypeMask,
+    /// A basic land's name is none of them.
+    #[serde(default)]
+    pub not_basic_land: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1580,19 +1586,10 @@ pub enum EffectOp {
         #[serde(default)]
         draw_after: Option<Box<Amount>>,
     },
-    RevealAndDiscard {
-        #[serde(default)]
-        spec: Option<CoerciveDiscardSpec>,
-        #[serde(default)]
-        partial_reveal: Option<PartialRevealSpec>,
-        #[serde(default)]
-        coercive_count: Option<Box<Amount>>,
-        #[serde(default)]
-        include_graveyard: bool,
-        #[serde(default)]
-        discard_all_matching_sacrificed_colors: bool,
-        #[serde(default)]
-        discard_all_with_chosen_name: bool,
+    /// "You choose a nonland card from it": some of these, for what's done with them next. The step's
+    /// name is for them. Of a kind without a number it's all there are.
+    Pick {
+        which: Vec<Kept>,
     },
     Tap {
         #[serde(default)]

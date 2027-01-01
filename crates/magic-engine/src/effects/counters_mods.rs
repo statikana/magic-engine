@@ -2172,6 +2172,20 @@ pub(crate) fn exec_double_or_triple(
     Ok(StepExecOutcome::Done)
 }
 
+/// "Choose a number": any, by the rules. Nothing has a mana value above this.
+const MOST_TO_CHOOSE: i32 = 20;
+
+const CARD_TYPES: [(&str, CardTypeMask); 8] = [
+    ("artifact", CardTypeMask::ARTIFACT),
+    ("battle", CardTypeMask::BATTLE),
+    ("creature", CardTypeMask::CREATURE),
+    ("enchantment", CardTypeMask::ENCHANTMENT),
+    ("instant", CardTypeMask::INSTANT),
+    ("land", CardTypeMask::LAND),
+    ("planeswalker", CardTypeMask::PLANESWALKER),
+    ("sorcery", CardTypeMask::SORCERY),
+];
+
 pub(crate) fn exec_choose_designation(
     state: &mut GameState,
     step: &EffectStep,
@@ -2187,13 +2201,23 @@ pub(crate) fn exec_choose_designation(
         .into_iter()
         .filter_map(|id| state.db().subtype_name(id).map(str::to_string))
         .collect(),
-        DesignationKind::CardName => crate::replace::card_names(state, false),
-        DesignationKind::NonlandCardName => crate::replace::card_names(state, true),
+        DesignationKind::CardName { of } => crate::replace::card_names(state, of),
+        DesignationKind::CardType => CARD_TYPES.map(|(name, _)| name.to_string()).to_vec(),
+        DesignationKind::Number { min } => {
+            let n = ask::number(state, chooser, About::Number, min..=MOST_TO_CHOOSE)?;
+            if let Some(source) = vm_source(state).and_then(|s| state.rare_or_default(s)) {
+                source.chosen_number = Some(n);
+            }
+            state.mark_dirty(DirtyMask::DESIGNATIONS);
+            return Ok(StepExecOutcome::Done);
+        }
     };
     let about = match kind {
         DesignationKind::Color => About::Color,
         DesignationKind::CreatureType => About::CreatureType,
-        DesignationKind::CardName | DesignationKind::NonlandCardName => About::CardName,
+        DesignationKind::CardName { .. } => About::CardName,
+        DesignationKind::CardType => About::CardType,
+        DesignationKind::Number { .. } => About::Number,
     };
     if let Some(chosen) = options
         .clone()
@@ -2223,7 +2247,14 @@ pub(crate) fn apply_designation_choice(state: &mut GameState, kind: DesignationK
                 r.chosen_subtype = Some(sid);
             }
         }
-        DesignationKind::CardName | DesignationKind::NonlandCardName => {
+        DesignationKind::CardType => {
+            let of = CARD_TYPES.iter().find(|(name, _)| *name == chosen);
+            if let Some(r) = state.rare_or_default(src) {
+                r.chosen_card_type = of.map(|&(_, of)| of);
+            }
+        }
+        DesignationKind::Number { .. } => {}
+        DesignationKind::CardName { .. } => {
             if let Some(r) = state.rare_or_default(src) {
                 r.chosen_card_name = Some(chosen.to_string());
             }

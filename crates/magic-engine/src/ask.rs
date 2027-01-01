@@ -75,6 +75,11 @@ pub enum About {
         what: String,
         rest: String,
     },
+    /// "Nonland card", and what becomes of it.
+    Pick {
+        what: String,
+        then: String,
+    },
     /// Whose damage is prevented (CR 609.7).
     SourceOfDamage,
     Tap,
@@ -125,6 +130,8 @@ pub enum About {
     Color,
     CreatureType,
     CardName,
+    CardType,
+    Number,
     Ability,
     OddOrEven,
     PowerToughness,
@@ -230,6 +237,7 @@ impl Question {
                 let up_to = if up_to { "up to one" } else { "one" };
                 return format!("Choose {up_to} {what} to keep. {rest}.");
             }
+            About::Pick { ref what, ref then } => &format!("{what}{then}"),
             About::Tap => "to tap",
             About::Untap => "to untap",
             About::CountersOn => "to put counters on",
@@ -296,6 +304,8 @@ impl About {
             Self::SourceOfDamage => "Choose whose damage is prevented.",
             Self::CreatureType => "Choose a creature type.",
             Self::CardName => "Choose a card name.",
+            Self::CardType => "Choose a card type.",
+            Self::Number => "Choose a number.",
             Self::Ability => "Choose an ability.",
             Self::OddOrEven => "Choose odd or even.",
             Self::Draw => "Draw how many cards?",

@@ -64,6 +64,7 @@ CostDef::unattachOther.filter
 CountedThisWayKind::convokedCreaturesCount
 CountedThisWayKind::damagePrevented
 CountedThisWayKind::manaPaidJoinForces
+DigDestinationBucket.destination
 DigSpec.destination_buckets
 DigSpec.keep_attacking_player
 DigSpec.keep_label
@@ -98,7 +99,6 @@ EffectOp::grant.gambit_combat_directive
 EffectOp::grant.grant_trigger_spell_sunburst
 EffectOp::grant.pay_up_to_life_gained_mana_to_draw
 EffectOp::grantGraveyardCast.grant_adventure_until_end_of_next_turn
-EffectOp::grantPlayFromExile.cast_spell_cost_tax_for_opponents
 EffectOp::grantPlayer.double_tokens_this_turn
 EffectOp::grantPlayer.extra_loyalty_activations_this_turn
 EffectOp::grantPlayer.flash_cast_condition
@@ -118,8 +118,6 @@ EffectOp::putCounters.choose_counter_on_subject_and_add_one
 EffectOp::putCounters.conditional_counter_on_type
 EffectOp::reselectAttackTarget
 EffectOp::reveal.special_tag
-EffectOp::revealAndDiscard.discard_all_matching_sacrificed_colors
-EffectOp::revealAndDiscard.discard_all_with_chosen_name
 EffectOp::suspendCast
 EffectOp::suspendTick
 EffectOp::timeTravel

@@ -1617,8 +1617,14 @@ fn parse_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
 
     let toks = tokenize(t, 0);
     if !toks.is_empty() {
-        let mut scope = NullScope;
-        if let Some((amt, used)) = parse_amount(&toks, ctx, &mut scope)
+        // "Enchanted creature gets +1/+1 for each card in its controller's hand": the creature's.
+        let its = ["its controller's", "its owner's"];
+        let of_the_host = ctx.is_attachment() && its.iter().any(|w| contains_ci(t, w));
+        let scope: &mut dyn ParserScope = match of_the_host {
+            true => &mut AttachedStaticScope,
+            false => &mut NullScope,
+        };
+        if let Some((amt, used)) = parse_amount(&toks, ctx, scope)
             && used == toks.len()
         {
             return Some(amt);
@@ -4395,6 +4401,8 @@ fn parse_replacement_sentence(
         && is_self_phrase(subj_s.trim())
     {
         let act = action_s.trim();
+        let look = strip_prefix_ci(act, "look at an opponent's hand, then ");
+        let act = look.unwrap_or(act);
         let mut choice_spec: Option<EtbChoiceSpec> = None;
         if contains_ci(act, "choose a color") {
             let exclude = split_once_ci(act, "other than ").and_then(|(_, col_s)| {
@@ -4428,12 +4436,18 @@ fn parse_replacement_sentence(
             });
         } else if eq_ci(act, "choose odd or even") {
             choice_spec = Some(EtbChoiceSpec::Parity);
-        } else if contains_ci(act, "choose a card name")
-            || contains_ci(act, "choose a nonland card name")
-        {
+        } else if let Some(of) = strip_prefix_ci(act, "choose ").and_then(super::names::name_of) {
             choice_spec = Some(EtbChoiceSpec::CardName {
-                nonland_only: contains_ci(act, "nonland"),
-                look_at_opponent_hand: false,
+                of,
+                look_at_opponent_hand: look.is_some(),
+            });
+        } else if let Some(but) =
+            strip_prefix_ci(act, "choose a card type other than ").and_then(super::names::card_type)
+        {
+            choice_spec = Some(EtbChoiceSpec::CardType {
+                exclude: but,
+                options: CardTypeMask::empty(),
+                look_at_opponent_hand: look.is_some(),
             });
         } else if contains_ci(act, "choose an opponent") || contains_ci(act, "choose a player") {
             choice_spec = Some(EtbChoiceSpec::Player {
@@ -4475,12 +4489,32 @@ fn parse_replacement_sentence(
                 });
             }
         }
+        let looks = match &choice_spec {
+            Some(
+                EtbChoiceSpec::CardName {
+                    look_at_opponent_hand,
+                    ..
+                }
+                | EtbChoiceSpec::CardType {
+                    look_at_opponent_hand,
+                    ..
+                },
+            ) => *look_at_opponent_hand,
+            _ => false,
+        };
+        if looks != look.is_some() {
+            return None;
+        }
         if let Some(spec) = choice_spec {
+            // First whose hand that is.
+            let whose = looks.then_some(EtbChoiceSpec::Player {
+                opponent_only: true,
+            });
             return Some(vec![make_replacement(
                 self_etb_pattern(),
                 ReplacementWith::ZoneChange {
                     mod_spec: Box::new(ZoneChangeMod {
-                        etb_choices: vec![spec],
+                        etb_choices: whose.into_iter().chain([spec]).collect(),
                         ..Default::default()
                     }),
                 },

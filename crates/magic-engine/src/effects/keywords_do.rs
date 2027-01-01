@@ -425,6 +425,7 @@ pub(crate) fn goes_at_the_end(state: &mut GameState, permanent: ObjectId) {
                 alternative_mana_cost: None,
                 pay_life_equal_mana_value: false,
                 cost_reduction_generic: None,
+                costs_more: 0,
                 plotted: false,
                 one_of_them: false,
                 total_max_mv: None,

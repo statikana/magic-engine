@@ -848,6 +848,7 @@ fn may_play(
                 cast_with_mana_cost: cost,
                 spells_only: false,
                 for_life: false,
+                costs_more: 0,
                 after_turn: None,
                 any_mana,
                 exile_after: false,

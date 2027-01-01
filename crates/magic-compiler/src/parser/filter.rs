@@ -3088,6 +3088,21 @@ fn parse_trailing_qualifiers(
                 .push(ObjectPredicate::NotSameNameAs { of: Ref::SelfObj });
             continue;
         }
+        if cur.eat_words(&["other", "than", "a", "basic", "land", "card"]) {
+            filter.extra.push(ObjectPredicate::AnyOf {
+                filters: vec![
+                    ObjectFilter {
+                        types_none: CardTypeMask::LAND,
+                        ..Default::default()
+                    },
+                    ObjectFilter {
+                        supertypes_none: SupertypeMask::BASIC,
+                        ..Default::default()
+                    },
+                ],
+            });
+            continue;
+        }
         if cur
             .try_parse(|c| {
                 if !c.eat_words(&["other", "than"]) {
@@ -3126,7 +3141,9 @@ fn parse_trailing_qualifiers(
             filter.extra.push(ObjectPredicate::OfChosenColor);
             continue;
         }
-        if cur.eat_words(&["of", "the", "chosen", "name"]) {
+        if cur.eat_words(&["of", "the", "chosen", "name"])
+            || cur.eat_words(&["with", "the", "chosen", "name"])
+        {
             filter.extra.push(ObjectPredicate::OfChosenName);
             continue;
         }

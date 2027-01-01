@@ -336,6 +336,9 @@ pub struct PlayableFromExileState {
     pub spells_only: bool,
     /// Life equal to its mana value instead of its mana cost.
     pub for_life: bool,
+    /// This much generic mana on top of what it costs.
+    #[serde(default)]
+    pub costs_more: u16,
     /// Only once this turn is over (CR 702.185a).
     #[serde(default)]
     pub after_turn: Option<u32>,

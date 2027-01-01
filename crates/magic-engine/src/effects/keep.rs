@@ -2,7 +2,8 @@
 //! knowing what was chosen before, and then the rest goes at once (CR 101.4).
 
 use magic_ir::{
-    ALL_PLAYERS, EffectOp, EffectStep, KeepSome, Kept, OTHER_PILE, ObjectFilter, Selector, WhoKeeps,
+    ALL_PLAYERS, EffectOp, EffectStep, KeepSome, Kept, OTHER_PILE, ObjectFilter, Selector,
+    WhoKeeps, Zone,
 };
 
 use super::vm::{
@@ -189,5 +190,66 @@ fn weak_enough(
         left -= board.get(next).and_then(|e| e.pt).map_or(0, |pt| pt.power);
         can.retain(|&id| id != next);
         picked.push(next);
+    }
+}
+
+/// "You choose a nonland card from it and a card with mana value 4 or greater".
+pub(super) fn pick_some(
+    state: &mut GameState,
+    step: &EffectStep,
+    which: &[Kept],
+) -> Result<StepExecOutcome, Stop> {
+    let from = vm::resolve_step_objects(state, step);
+    let you = resolve_step_actor(state, step);
+    let mut picked: Vec<ObjectId> = Vec::new();
+    for one in which {
+        let can: Vec<_> = with_vm_eval(state, |ctx, _| {
+            let is = |id: &ObjectId| {
+                let of = one.of.as_ref();
+                of.is_none_or(|of| crate::filter::matches_object_filter(state, *id, of, ctx))
+            };
+            let free = from.iter().filter(|id| !picked.contains(id));
+            free.filter(|id| is(id)).copied().collect()
+        });
+        let Some(n) = &one.count else {
+            picked.extend(can);
+            continue;
+        };
+        let most = amount_about(state, n, None).max(0) as usize;
+        let least = if one.up_to { 0 } else { most };
+        picked.extend(ask::which(
+            state,
+            you,
+            to_do(state, step, one),
+            can,
+            least..=most,
+        )?);
+    }
+    let ids: Vec<_> = picked.iter().map(|&id| (id, None)).collect();
+    vm::record_step_bindings(state, step.bind_as.as_deref(), &ids);
+    Ok(match ids.is_empty() {
+        true => StepExecOutcome::Declined,
+        false => StepExecOutcome::Done,
+    })
+}
+
+/// What's said with the question: what becomes of it, as the steps after it have it.
+fn to_do(state: &GameState, step: &EffectStep, one: &Kept) -> About {
+    let it = |s: &&EffectStep| match (&s.subject, &step.bind_as) {
+        (Selector::Binding { name }, Some(picked)) => name == picked,
+        _ => false,
+    };
+    let then = match vm::steps_at_hand(state).iter().find(it).map(|s| &s.op) {
+        Some(EffectOp::DiscardThese) => " to be discarded",
+        Some(EffectOp::Exile { .. }) => " to be exiled",
+        Some(EffectOp::Move {
+            to: Some(Zone::Library),
+            ..
+        }) => " to go into the library",
+        _ => "",
+    };
+    About::Pick {
+        what: one.word.clone(),
+        then: then.to_string(),
     }
 }

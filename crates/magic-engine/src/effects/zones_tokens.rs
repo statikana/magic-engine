@@ -2,9 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use magic_ir::{
-    CardTypeMask, CoerciveDiscardSpec, CopyModificationSpec, CountedThisWayKind, Duration,
-    EffectOp, EffectStep, LibraryPosition, PartialRevealSpec, PerOpponentAttackMode, SelectionMod,
-    Selector, TokenSpec, Zone, ZoneMask,
+    CardTypeMask, CopyModificationSpec, CountedThisWayKind, Duration, EffectOp, EffectStep,
+    LibraryPosition, PerOpponentAttackMode, SelectionMod, Selector, TokenSpec, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -14,7 +13,6 @@ use crate::combat;
 use crate::did::{self, What};
 use crate::eval::{evaluate_amount, evaluate_condition};
 use crate::events::{AtomicEventKind, emit_event, tokens_entered};
-use crate::filter::matches_object_filter;
 use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome};
@@ -104,7 +102,8 @@ fn after_move(state: &mut GameState, step: &EffectStep, what: What, raw: &MoveRa
                 {
                     r.until_source_leaves_return = Some(UntilSourceLeavesReturn {
                         source,
-                        return_zone: Zone::Battlefield,
+                        // CR 610.3.
+                        return_zone: raw.from_zone,
                     });
                 }
             }
@@ -625,6 +624,7 @@ fn cast_for_two(state: &mut GameState, id: ObjectId) {
             cast_with_mana_cost: Some(magic_ir::ManaCost::parse("{2}")),
             spells_only: true,
             for_life: false,
+            costs_more: 0,
             after_turn: None,
             any_mana: false,
             exile_after: false,
@@ -934,85 +934,6 @@ fn discard_hands(
         }
     }
     Ok(StepExecOutcome::Done)
-}
-
-pub(crate) fn exec_reveal_and_discard(
-    state: &mut GameState,
-    step: &EffectStep,
-    spec: Option<&CoerciveDiscardSpec>,
-    partial_reveal: Option<&PartialRevealSpec>,
-    coercive_count: Option<&magic_ir::Amount>,
-    include_graveyard: bool,
-) -> Result<StepExecOutcome, Stop> {
-    let players = resolve_target_players(state, step);
-    let Some(target_pid) = players.first().copied() else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let mut hand = state
-        .player(target_pid)
-        .map(|p| p.hand.clone())
-        .unwrap_or_default();
-    if include_graveyard && let Some(p) = state.player(target_pid) {
-        hand.extend(p.graveyard.iter().copied());
-    }
-    if hand.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-
-    // Reveal hand (or partial subset).
-    let shown: Vec<ObjectId> = match partial_reveal {
-        Some(PartialRevealSpec::RandomOne) => {
-            let idx = state.rng_mut().next_index(hand.len());
-            vec![hand[idx]]
-        }
-        Some(PartialRevealSpec::Count { amount }) => {
-            let n = with_vm_eval(state, |ctx, _| {
-                evaluate_amount(state, amount, ctx).max(0) as usize
-            });
-            hand.iter().copied().take(n).collect()
-        }
-        None => hand.clone(),
-    };
-    for &id in &shown {
-        zones::reveal_to_all(state, id);
-    }
-    note_revealed(state, &shown);
-
-    let Some(cs) = spec else {
-        return Ok(StepExecOutcome::Done);
-    };
-    let chooser = with_vm_eval(state, |ctx, _| {
-        crate::eval::resolve_player_ref(state, &cs.chooser, ctx).unwrap_or(ctx.controller)
-    });
-    let matching: Vec<ObjectId> = if let Some(f) = cs.filter.as_deref() {
-        with_vm_eval(state, |ctx, _| {
-            hand.iter()
-                .copied()
-                .filter(|&id| matches_object_filter(state, id, f, ctx))
-                .collect()
-        })
-    } else {
-        hand
-    };
-    if matching.is_empty() {
-        return Ok(StepExecOutcome::Done);
-    }
-    let count = coercive_count
-        .map(|a| with_vm_eval(state, |ctx, _| evaluate_amount(state, a, ctx).max(0) as u16))
-        .unwrap_or(1);
-    let least = if cs.optional_choice { 0 } else { count.into() };
-    let to = cs.destination;
-    let about = if to == Zone::Exile {
-        About::Put(to)
-    } else {
-        About::Discard
-    };
-    let picked = ask::which(state, chooser, about, matching, least..=count.into())?;
-    if to == Zone::Exile {
-        let opts = MoveRawOptions::default();
-        return move_all(state, step, &picked, What::Exiled, to, &opts);
-    }
-    discard(state, step, &picked)
 }
 
 pub(crate) fn exec_mill(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {

@@ -104,7 +104,7 @@ pub enum EtbChoiceSpec {
     TwoColors,
     CardName {
         #[serde(default)]
-        nonland_only: bool,
+        of: crate::NameOf,
         #[serde(default)]
         look_at_opponent_hand: bool,
     },

@@ -16,6 +16,7 @@ pub mod keyword;
 mod locks;
 mod more_counters;
 mod most;
+mod names;
 mod prevent;
 mod put_right;
 pub(crate) mod rolls;
