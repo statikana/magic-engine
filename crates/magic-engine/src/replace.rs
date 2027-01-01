@@ -4964,7 +4964,14 @@ fn pause_etb_choice(
     step_idx: u16,
 ) -> Result<ReplacementResult, EngineError> {
     let prompt_id = state.allocate_prompt_id();
-    let req = choice_request_for_etb_step(prompt_id, &step);
+    let mut req = choice_request_for_etb_step(prompt_id, &step);
+    // "You may discard a land card": not any more once it's begun, and never if it isn't "may".
+    if let EtbInteractiveStep::OnlyFor { picked, .. } = &step
+        && let ChoiceRequest::ChooseObjects { min, .. } = &mut req
+    {
+        let optional = mod_spec.only_for.as_ref().is_some_and(|p| p.optional);
+        *min = u16::from(!optional || !picked.is_empty());
+    }
     state.set_pending_replacement(Some(PendingReplacementState {
         prompt_id,
         chooser,
@@ -5004,28 +5011,24 @@ fn pause_etb_choice_step(
     step: EtbInteractiveStep,
     step_idx: u16,
 ) -> Result<ZoneModStep, EngineError> {
-    let prompt_id = state.allocate_prompt_id();
-    let req = choice_request_for_etb_step(prompt_id, &step);
-    state.set_pending_replacement(Some(PendingReplacementState {
-        prompt_id,
+    let paused = pause_etb_choice(
+        state,
         chooser,
         event,
         applied,
-        candidates: vec![source_id],
-        prompt_kind: PendingReplacementPrompt::EtbChoice {
-            source_id,
-            source_controller,
-            mod_spec,
-            step,
-            step_idx,
-        },
         mods,
         continuation,
         resume_decision,
         resume_priority_player,
-    }));
-    state.set_decision(DecisionState::Prompt { request: req });
-    state.set_priority_player(chooser);
+        source_id,
+        source_controller,
+        mod_spec,
+        step,
+        step_idx,
+    )?;
+    let ReplacementResult::Paused { prompt_id, chooser } = paused else {
+        unreachable!("it only ever pauses");
+    };
     Ok(ZoneModStep::Paused { prompt_id, chooser })
 }
 

@@ -1185,6 +1185,15 @@ fn can_pay_optional_cost_cached(
     can_pay_optional_cost_times(state, cs, cost_index, u16::from(!already), cache)
 }
 
+/// The next such price that hasn't been asked about.
+fn next_for_each(state: &GameState, cs: &CastingState, cache: &LayerCache) -> Option<u16> {
+    let all = collect_optional_cost_indices(state, cs, cache);
+    let mut left = all.into_iter().filter(|(at, _, often)| {
+        *often == HowOften::OneForEach && usize::from(*at) >= cs.optional_cost_cursor
+    });
+    left.next().map(|(at, ..)| at)
+}
+
 /// The fewest and the most times it can be paid, if it can be cast at all. Paying more can make it
 /// cheaper, so what's too little can come before what's enough.
 fn for_each_of_any_number(
@@ -1230,14 +1239,16 @@ fn can_pay_optional_cost_times(
     let mut test_optional = cs.optional_costs.clone();
     test_optional.extend((0..times).map(|_| cost_index));
     let opt = reconstruct_cast_option_cached(state, cs, cache);
-    let targets = targets_it_will_have(state, cs, cs.x_value, cache);
+    let least = || casting_x_info_cached(state, cs, cache).map(|(_, least, _)| least.max(0) as u32);
+    let x_value = cs.x_value.or_else(least);
+    let targets = targets_it_will_have(state, cs, x_value, cache);
     let Ok(breakdown) = compute_effective_spell_cost_with_modes_cached(
         state,
         cs.caster,
         cs.object,
         &opt,
         &cs.chosen_modes,
-        cs.x_value,
+        x_value,
         &test_optional,
         &targets,
         cache,
@@ -1253,7 +1264,7 @@ fn can_pay_optional_cost_times(
     }
     let spend_ctx =
         sync_spend_ctx_with_breakdown(build_casting_spend_ctx_cached(state, cs, cache), &breakdown);
-    spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, cs.x_value, cache)
+    spell_can_be_paid_with_x_cached(state, cs.caster, &breakdown, &spend_ctx, x_value, cache)
 }
 
 /// The first kicker, this many times.
@@ -2270,6 +2281,14 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                 cs.step = CastStep::ChooseX;
                 state.set_casting(Some(cs));
             }
+            // How many are given up for it comes first: that can pay for some of X.
+            CastStep::ChooseX
+                if cs.x_value.is_none()
+                    && next_for_each(state, &cs, state.evaluate_board()).is_some() =>
+            {
+                cs.step = CastStep::ChooseOptionalCosts;
+                state.set_casting(Some(cs));
+            }
             CastStep::ChooseX => {
                 if cs.x_value.is_none()
                     && let Some((_x_cant_be_zero, min_bound, max_bound)) =
@@ -2392,7 +2411,12 @@ pub fn advance_casting_state_machine(state: &mut GameState) -> Result<(), Engine
                     state.set_decision(DecisionState::Prompt { request: req });
                     return Ok(());
                 }
-                cs.step = CastStep::ChooseTargets;
+                let x_first = cs.x_value.is_none()
+                    && casting_x_info_cached(state, &cs, state.evaluate_board()).is_some();
+                cs.step = match x_first {
+                    true => CastStep::ChooseX,
+                    false => CastStep::ChooseTargets,
+                };
                 state.set_casting(Some(cs));
             }
             CastStep::ChooseTargets => {

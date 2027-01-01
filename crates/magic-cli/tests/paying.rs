@@ -653,3 +653,41 @@ fn cheaper_for_each_one_given_up() {
         }
     }
 }
+
+/// The same with {X}: how many is said before how much X is, and pays for some of it.
+#[test]
+fn x_is_paid_for_by_what_is_given_up() {
+    let text = "As an additional cost to cast this spell, you may exile any number of creature cards from your hand. This spell costs {2} less to cast for each card exiled this way.\nYou gain X life.";
+    let it = card("t_it", "Test It", "{X}{3}", "Instant", text);
+    for (with_mana, give, most) in [(false, 2, 1), (true, 0, 2), (true, 2, 6)] {
+        let hand = ["t_it", "t_bear", "t_bear", "t_mana"];
+        let mut t = Table::new(&[it.clone(), bear(), mana()], &[&hand, &["t_bear"]]);
+        t.main(1);
+        if with_mana {
+            t.mana(ME);
+        }
+        let it = t.in_hand(ME, "t_it");
+        let begin = t.offered(ME, it).remove(0);
+        t.drv.step(ME, begin).unwrap();
+        t.say(ChoiceAnswer::PickNumber { value: give });
+        let DecisionState::Prompt {
+            request: ChoiceRequest::ChooseNumber { max, .. },
+        } = t.drv.session.state().decision()
+        else {
+            panic!("X isn't asked for");
+        };
+        assert_eq!(*max, most, "{give} given up");
+        t.say(ChoiceAnswer::PickNumber { value: most });
+        if with_mana {
+            t.drv.step(ME, Action::PayFromPool).unwrap();
+        }
+        while matches!(
+            t.drv.session.state().decision(),
+            DecisionState::Prompt { .. }
+        ) {
+            t.pick();
+        }
+        t.settle();
+        assert_eq!(t.life(ME), 20 + most);
+    }
+}

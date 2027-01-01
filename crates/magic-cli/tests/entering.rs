@@ -6,7 +6,7 @@
 mod table;
 
 use magic_compiler::RawCardInput;
-use magic_engine::{Action, ChoiceAnswer};
+use magic_engine::{Action, ChoiceAnswer, ChoiceRequest, DecisionState};
 use table::*;
 
 fn only_for(price: &str, type_line: &str) -> RawCardInput {
@@ -39,6 +39,16 @@ fn answers(t: &Table) -> Vec<ChoiceAnswer> {
         .collect()
 }
 
+/// How many have to be picked.
+fn least(t: &Table) -> u16 {
+    match t.drv.session.state().decision() {
+        DecisionState::Prompt {
+            request: ChoiceRequest::ChooseObjects { min, .. },
+        } => *min,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// It's gone without ever having been there, when there's nothing to pay with.
 #[test]
 fn sacrificed_for_it() {
@@ -54,6 +64,7 @@ fn sacrificed_for_it() {
     for left in [2, 1] {
         let all = answers(&t);
         assert_eq!(all.len(), left, "{all:?}");
+        assert_eq!(least(&t), 1);
         t.say(all[0].clone());
     }
     t.finish();
@@ -68,6 +79,7 @@ fn discarded_for_it() {
     t.cast(ME, "t_it", vec![]);
     t.settle();
     assert!(answers(&t).contains(&ChoiceAnswer::DonePicking));
+    assert_eq!(least(&t), 0);
     t.say(ChoiceAnswer::DonePicking);
     t.finish();
     assert!(t.on_table(ME, "t_it").is_none() && t.in_graveyard(ME, "t_it").is_some());
