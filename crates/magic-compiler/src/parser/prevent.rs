@@ -317,8 +317,10 @@ impl Said {
             return rest.is_empty().then_some(());
         }
         let (by, what) = split_once_ci(t, " would deal ")?;
-        let at_most = split_once_ci(what, " or less ");
-        let at_least = split_once_ci(what, " or more ");
+        // "Damage to one or more players" says nothing of how much.
+        let much = |(n, rest)| (!str::contains(n, ' ')).then_some((n, rest));
+        let at_most = split_once_ci(what, " or less ").and_then(much);
+        let at_least = split_once_ci(what, " or more ").and_then(much);
         let number = |n: &str| u16::try_from(parse_small_number(n)?).ok();
         let what = if let Some((n, rest)) = at_most {
             self.damage.at_most = Some(number(n)?);

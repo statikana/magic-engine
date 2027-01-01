@@ -1618,8 +1618,8 @@ fn parse_count_amount(raw: &str, ctx: &mut ParseCtx<'_>) -> Option<Amount> {
     let toks = tokenize(t, 0);
     if !toks.is_empty() {
         // "Enchanted creature gets +1/+1 for each card in its controller's hand": the creature's.
-        let its = ["its controller's", "its owner's"];
-        let of_the_host = ctx.is_attachment() && its.iter().any(|w| contains_ci(t, w));
+        // But the mana spent to cast it was spent on the Aura or Equipment itself.
+        let of_the_host = ctx.is_attachment() && !contains_ci(t, "spent to cast it");
         let scope: &mut dyn ParserScope = match of_the_host {
             true => &mut AttachedStaticScope,
             false => &mut NullScope,
