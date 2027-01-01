@@ -3405,6 +3405,15 @@ fn starts_with_spell_delayed_trigger(body: &str) -> bool {
         || starts_with_ci(t, "at the beginning of that turn's")
         || starts_with_ci(t, "at the end of combat")
         || starts_with_ci(t, "at end of combat")
+        || waits_this_turn(t)
+}
+
+/// "Whenever a creature enters this turn, draw a card": a spell sets that up as it resolves
+/// (CR 603.7a), it isn't an ability of the card.
+fn waits_this_turn(t: &str) -> bool {
+    let when = starts_with_ci(t, "when ") || starts_with_ci(t, "whenever ");
+    let head = t.split(',').next().unwrap_or(t).to_ascii_lowercase();
+    when && head.ends_with(" this turn")
 }
 
 fn ends_with_spell_sentence_marker(body: &str) -> bool {

@@ -14771,7 +14771,9 @@ fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
     for loses in ["loses all abilities", "lose all abilities"] {
         if let Some(then) = strip_prefix_word_ci(says, loses)
             && let Some(then) = strip_prefix_word_ci(then, "and")
-            && starts_with_word_ci(then, "become") | starts_with_word_ci(then, "becomes")
+            && ["become", "becomes", "have base", "has base"]
+                .iter()
+                .any(|w| starts_with_word_ci(then, w))
         {
             return Some((&says[..loses.len()], then));
         }
@@ -14981,6 +14983,8 @@ fn parse_object_predicate_tail(
                 .or(Some(Duration::EndOfTurn));
             let parsed_kw_or_q = if let Some(kws) = parse_keyword_list_ids(kw_clean, ctx) {
                 Some((kws, Vec::new()))
+            } else if let Some(q) = strip_outer_quotes(kw_clean) {
+                Some((SmallVec::new(), vec![q.to_string()]))
             } else {
                 [" and \"", " and “"].iter().find_map(|sep| {
                     let pos = find_word_ci(kw_clean, sep)?;
@@ -19694,7 +19698,8 @@ fn parse_delayed_trigger_sentence(
             .or_else(|| strip_prefix_word_ci(after_that, "artifact"))
             .or_else(|| strip_prefix_word_ci(after_that, "enchantment"))
             .or_else(|| strip_prefix_word_ci(after_that, "land"))
-        && let rebuilt = format!("{kw} a permanent {ev_rest}, {body}")
+        && let happens = strip_suffix_word_ci(ev_rest, "this turn").unwrap_or(ev_rest)
+        && let rebuilt = format!("{kw} a permanent {happens}, {body}")
         && let Some(tp) = parse_trigger_header(&rebuilt, trig_base, ctx)
         && let Some(mut tr) = tp.trigger
     {
