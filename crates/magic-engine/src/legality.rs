@@ -424,7 +424,7 @@ impl Asked<'_> {
             return;
         }
         let may = Permission {
-            source: source,
+            source,
             any_color: *spend_mana_as_any_color,
             flash: *grant_flash,
             costs: alt_cost_defs.clone(),
@@ -433,7 +433,7 @@ impl Asked<'_> {
             enters_with: enters_with.clone(),
         };
         let of = |of| Slot {
-            source: source,
+            source,
             ability: by.ability,
             of,
         };
