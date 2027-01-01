@@ -12,8 +12,8 @@ use magic_ir::{
     DelayedInlineDuration, DesignationKind, DigKeepTo, DoubleTarget, Duration, EffectOp, EventKind,
     LoopPlayersKind, ManaChoiceKind, ManaColor, ManaProduction, ManaRestrictionTag, OptionalMode,
     PlayFromExileDuration, PlayerCounterKind, PlayerFilter, PlayerRef, PlayerRelation,
-    ReflexiveEventFilter, RelativeControl, Selector, Span, SpellAbility, SpellDelayedDuration,
-    StepGate, TriggerScope, ZoneMask,
+    ReflexiveEventFilter, Selector, Span, SpellAbility, SpellDelayedDuration, StepGate,
+    TriggerScope, ZoneMask,
 };
 
 fn default_ch() -> Characteristics {
@@ -370,7 +370,7 @@ fn test_tail_precon_effect_ops_coverage() {
     ));
     assert!(matches!(
         parse_ok("You may cast creature cards from your graveyard this turn.").steps[0].op,
-        EffectOp::GrantGraveyardCast { .. }
+        EffectOp::MayPlayThisTurn { .. }
     ));
     assert!(matches!(
         parse_ok("You may play an additional land this turn.").steps[0].op,
@@ -965,7 +965,7 @@ fn test_round2_batch1_to_4_effect_parity() {
         } if !then_steps.is_empty() && !else_steps.is_empty()
     ));
 
-    // 9. GrantPlayFromExile UntilYourNextEndStep + If gate & GrantGraveyardCast (Impulsivity/Chainer)
+    // 9. GrantPlayFromExile UntilYourNextEndStep + If gate & what can be cast from a graveyard
     let impulse = parse_ok(
         "Exile the top card of your library. Until your next end step, you may play that card if you control a Dragon.",
     );
@@ -988,16 +988,20 @@ fn test_round2_batch1_to_4_effect_parity() {
             if spec.without_paying_mana_cost && spec.exile_if_put_into_graveyard
     ));
 
-    let chainer_like = parse_ok("You may cast creature spells from your graveyard this turn.");
-    match &chainer_like.steps[0].op {
-        EffectOp::GrantGraveyardCast { spec: Some(_), .. } => {
-            assert!(matches!(
-                &chainer_like.steps[0].subject,
-                Selector::All { filter } if filter.owner == Some(RelativeControl::You)
-                    && filter.zones == ZoneMask::GRAVEYARD
-            ));
-        }
-        other => panic!("expected GrantGraveyardCast, got {other:?}"),
+    // Not only what's there now: also what gets there later this turn.
+    let this_turn = parse_ok("You may cast creature spells from your graveyard this turn.");
+    match &this_turn.steps[0].op {
+        EffectOp::MayPlayThisTurn { permission } => assert!(matches!(
+            &**permission,
+            magic_ir::StaticBody::ZonePlayPermission {
+                zone: magic_ir::Zone::Graveyard,
+                allow_lands: false,
+                allow_spells: true,
+                spell_filter: Some(what),
+                ..
+            } if what.types_any == CardTypeMask::CREATURE
+        )),
+        other => panic!("expected MayPlayThisTurn, got {other:?}"),
     }
 }
 
