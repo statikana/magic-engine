@@ -455,6 +455,9 @@ pub struct TargetSpec {
     pub also_spells: bool,
     #[serde(default)]
     pub per_opponent: bool,
+    /// The same with you among them: one of each player's, or none for who has nothing to target.
+    #[serde(default)]
+    pub per_player: bool,
     #[serde(default)]
     pub different_controllers: bool,
     #[serde(default)]

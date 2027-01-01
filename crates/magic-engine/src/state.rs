@@ -2014,12 +2014,20 @@ pub enum StepAcceptance {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnTargets {
+    pub index: u16,
+    pub all: Vec<(TargetRef, Option<PlayerId>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ControlFlowFrame {
     ForEachPlayer {
         players: Vec<PlayerId>,
         /// The number of the step that said so.
         began: u16,
         next_player_idx: usize,
+        /// Which targets were each of theirs when it began, and all of them for afterwards.
+        own_targets: Vec<OwnTargets>,
         steps: Vec<EffectStep>,
         step_pc: usize,
     },

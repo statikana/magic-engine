@@ -378,6 +378,7 @@ fn each(
         exclude_attacked_last_combat: false,
         exclude_event_player: false,
         each_chooses: None,
+        own_targets: Vec::new(),
     };
     state.push_step(make_step(op, Selector::None, span), false);
     if let Some(name) = spoken_of {

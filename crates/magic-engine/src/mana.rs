@@ -7430,6 +7430,7 @@ mod tests {
                         max_total_mana_value: None,
                         also_spells: false,
                         per_opponent: false,
+                        per_player: false,
                         different_controllers: false,
                         chosen_by_event_player: false,
                         shares_card_type_with_target: None,

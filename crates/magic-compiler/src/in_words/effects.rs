@@ -888,6 +888,7 @@ impl Words<'_> {
                 players,
                 steps,
                 each_chooses,
+                own_targets,
                 ..
             } => {
                 let each = match players {
@@ -940,8 +941,12 @@ impl Words<'_> {
                         .replace(" of your choice", "")
                         .replacen("an ", "choose an ", 1);
                 }
-                let out = format!("for {each}: ");
-                out + &self.steps(steps) + &extra("players steps each_chooses exclude_event_player")
+                let out = match own_targets[..] {
+                    [] => format!("for {each}: "),
+                    _ => format!("for {each}, with those that are theirs: "),
+                };
+                out + &self.steps(steps)
+                    + &extra("players steps each_chooses exclude_event_player own_targets")
             }
             EffectOp::PunisherChoice { spec } => self.unless(spec, who),
             EffectOp::TurnOver { until, exile, .. } => {

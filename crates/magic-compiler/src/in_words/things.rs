@@ -701,7 +701,11 @@ impl Words<'_> {
         };
         out += &mark(t.same_owner, "from a single player's graveyard");
         out += &mark(t.with_single_target, "with a single target");
-        out += &mark(t.per_opponent, "⟨up to 1 for each opponent⟩");
+        let each = [(t.per_opponent, "opponent"), (t.per_player, "player")];
+        for (_, who) in each.iter().filter(|(one, _)| *one) {
+            let many = if t.min == 0 { "up to 1" } else { "1" };
+            out += &format!(" ⟨{many} for each {who}⟩");
+        }
         out += &mark(t.different_controllers, "controlled by different players");
         out += &mark(t.chosen_by_event_player, "of that player's choice");
         out += &mark(t.also_spells, "or spell");
@@ -717,7 +721,7 @@ impl Words<'_> {
         }
         const SAID: &str = "kind filter player min max same_owner condition other_target \
             divide_total with_single_target dynamic_count dynamic_up_to \
-            max_total_mana_value also_spells per_opponent different_controllers \
+            max_total_mana_value also_spells per_opponent per_player different_controllers \
             chosen_by_event_player zones";
         out + &rest(t, SAID)
     }

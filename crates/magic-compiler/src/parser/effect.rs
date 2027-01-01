@@ -918,6 +918,7 @@ fn default_target_spec() -> TargetSpec {
         max_total_mana_value: None,
         also_spells: false,
         per_opponent: false,
+        per_player: false,
         different_controllers: false,
         chosen_by_event_player: false,
         shares_card_type_with_target: None,
@@ -8194,6 +8195,7 @@ fn parse_exile_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -8555,6 +8557,7 @@ fn parse_exile_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -8706,6 +8709,7 @@ fn parse_exile_clause(
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
                                 each_chooses: None,
+                                own_targets: Vec::new(),
                             },
                             Selector::None,
                             span,
@@ -9202,6 +9206,7 @@ fn parse_return_clause(
                     exclude_attacked_last_combat: false,
                     exclude_event_player: false,
                     each_chooses: None,
+                    own_targets: Vec::new(),
                 };
                 state.push_step(make_step(who, Selector::None, span), false);
             }
@@ -9902,6 +9907,7 @@ fn parse_sacrifice_clause(
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
                                 each_chooses: None,
+                                own_targets: Vec::new(),
                             },
                             Selector::None,
                             span,
@@ -10038,6 +10044,7 @@ fn parse_sacrifice_clause(
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
                                     each_chooses: None,
+                                    own_targets: Vec::new(),
                                 },
                                 Selector::None,
                                 span,
@@ -14550,6 +14557,7 @@ fn parse_damage_or_object_predicate(
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
                                 each_chooses: None,
+                                own_targets: Vec::new(),
                             },
                             Selector::None,
                             span,
@@ -14761,6 +14769,7 @@ fn parse_damage_or_object_predicate(
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: true,
                                     each_chooses: None,
+                                    own_targets: Vec::new(),
                                 },
                                 Selector::None,
                                 span,
@@ -14843,6 +14852,7 @@ fn parse_damage_or_object_predicate(
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
                                     each_chooses: None,
+                                    own_targets: Vec::new(),
                                 },
                                 Selector::None,
                                 span,
@@ -16776,6 +16786,7 @@ fn parse_player_or_object_subject_clause(
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
                         each_chooses: None,
+                        own_targets: Vec::new(),
                     },
                     Selector::None,
                     span,
@@ -16867,6 +16878,7 @@ fn parse_player_or_object_subject_clause(
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
                                 each_chooses: None,
+                                own_targets: Vec::new(),
                             },
                             Selector::None,
                             span,
@@ -16948,6 +16960,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -17052,6 +17065,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -17153,6 +17167,7 @@ fn parse_player_or_object_subject_clause(
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
                                     each_chooses: None,
+                                    own_targets: Vec::new(),
                                 },
                                 Selector::None,
                                 span,
@@ -17172,6 +17187,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -17252,6 +17268,7 @@ fn parse_player_or_object_subject_clause(
                             exclude_attacked_last_combat: false,
                             exclude_event_player: false,
                             each_chooses: None,
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -17325,6 +17342,7 @@ fn parse_player_or_object_subject_clause(
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
                         each_chooses: None,
+                        own_targets: Vec::new(),
                     },
                     Selector::None,
                     span,
@@ -17660,6 +17678,7 @@ fn parse_player_or_object_subject_clause(
                                         exclude_attacked_last_combat: false,
                                         exclude_event_player: false,
                                         each_chooses: None,
+                                        own_targets: Vec::new(),
                                     },
                                     Selector::None,
                                     span,
@@ -17782,6 +17801,7 @@ fn parse_player_predicate(
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         };
         state.push_step(make_step(each, Selector::None, span), false);
     }
@@ -18990,6 +19010,7 @@ fn parse_prefixed_or_conditional_clause(
                                 may: choose_opt,
                                 you_choose: starts_with_word_ci(body_trimmed, "choose"),
                             }),
+                            own_targets: Vec::new(),
                         },
                         Selector::None,
                         span,
@@ -19132,10 +19153,12 @@ fn parse_prefixed_or_conditional_clause(
                     state.push_step(st, true);
                     return true;
                 }
-                if sub_state.targets.len() > initial_targets_len {
-                    state
-                        .targets
-                        .extend(sub_state.targets.drain(initial_targets_len..));
+                let mut own_targets = Vec::new();
+                for mut spec in sub_state.targets.drain(initial_targets_len..) {
+                    if each::has_one_of_theirs(&mut spec, loop_kind) {
+                        own_targets.push(state.targets.len() as u16);
+                    }
+                    state.targets.push(spec);
                 }
                 state.push_step(
                     make_step(
@@ -19146,6 +19169,7 @@ fn parse_prefixed_or_conditional_clause(
                             exclude_attacked_last_combat,
                             exclude_event_player,
                             each_chooses: None,
+                            own_targets,
                         },
                         Selector::None,
                         span,
@@ -24936,6 +24960,7 @@ fn parse_extra_precon_ops(
                         exclude_attacked_last_combat: false,
                         exclude_event_player: false,
                         each_chooses: None,
+                        own_targets: Vec::new(),
                     },
                     Selector::None,
                     span,
@@ -25966,6 +25991,7 @@ fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
             exclude_attacked_last_combat: false,
             exclude_event_player: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         };
         EffectStep {
             gate,
@@ -26673,6 +26699,7 @@ fn parse_sentences_into(
                                     exclude_attacked_last_combat: false,
                                     exclude_event_player: false,
                                     each_chooses: None,
+                                    own_targets: Vec::new(),
                                 },
                                 Selector::None,
                                 combined_span,
@@ -26832,6 +26859,7 @@ fn parse_sentences_into(
                                 exclude_attacked_last_combat: false,
                                 exclude_event_player: false,
                                 each_chooses: None,
+                                own_targets: Vec::new(),
                             },
                             Selector::None,
                             combined_span,
@@ -27784,6 +27812,7 @@ fn parse_sentences_into(
                         exclude_attacked_last_combat: exclude_attacked,
                         exclude_event_player: false,
                         each_chooses: None,
+                        own_targets: Vec::new(),
                     },
                     Selector::None,
                     sent.span,

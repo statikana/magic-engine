@@ -341,6 +341,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                     }
                 }
                 SubAction::PopAndAdvanceParent => {
+                    stack_control::about_the_targets_of(state, None);
                     if let Some(vm) = state.resolution_vms_mut().last_mut() {
                         vm.subframes.pop();
                         if vm.subframes.is_empty() {
@@ -367,7 +368,10 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                                 *step_pc = 0;
                             }
                         }
+                        stack_control::about_the_targets_of(state, Some(next_p));
+                        vm::begin_again(state);
                     } else {
+                        stack_control::about_the_targets_of(state, None);
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
                             vm.each_loop_player = None;
@@ -392,6 +396,7 @@ pub(crate) fn run_vm_loop(state: &mut GameState) -> Result<FrameOutcome, EngineE
                             *again = false;
                             *did_before = vm.did.len();
                         }
+                        vm::begin_again(state);
                     } else {
                         if let Some(vm) = state.resolution_vms_mut().last_mut() {
                             vm.subframes.pop();
@@ -916,6 +921,7 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             exclude_attacked_last_combat: _,
             exclude_event_player,
             each_chooses,
+            own_targets: _,
         } => stack_control::exec_for_each_player_loop(
             state,
             step,
@@ -1749,6 +1755,7 @@ mod tests {
             exclude_event_player: false,
             exclude_attacked_last_combat: false,
             each_chooses: None,
+            own_targets: Vec::new(),
         });
 
         let p0_hand_before = state.player(PlayerId(0)).unwrap().hand.len();
@@ -5219,6 +5226,7 @@ mod tests {
             max_total_mana_value: None,
             also_spells: false,
             per_opponent: false,
+            per_player: false,
             different_controllers: false,
             chosen_by_event_player: false,
             shares_card_type_with_target: None,

@@ -1861,6 +1861,10 @@ pub enum EffectOp {
         exclude_event_player: bool,
         #[serde(default)]
         each_chooses: Option<EachChooses>,
+        /// "For each opponent, exile up to one target creature that player controls": of these targets,
+        /// each round is only about the ones that are that player's.
+        #[serde(default)]
+        own_targets: Vec<u16>,
     },
     PunisherChoice {
         spec: PunisherSpec,

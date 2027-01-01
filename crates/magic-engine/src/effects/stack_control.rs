@@ -17,8 +17,8 @@ use crate::layers::predicates::PlayerContinuousEffect;
 use crate::payment::Payment;
 use crate::stack::NewTargets;
 use crate::state::{
-    ControlFlowFrame, DirtyMask, GameState, NONE_OBJECT_ID, PlayableFromExileState, StackEntryKind,
-    TOKEN_CARD_DEF_ID,
+    ControlFlowFrame, DirtyMask, GameState, NONE_OBJECT_ID, OwnTargets, PlayableFromExileState,
+    StackEntryKind, TOKEN_CARD_DEF_ID,
 };
 use crate::triggers::{self, DelayedExpiry, DelayedTriggerEntry, FirstEvent};
 
@@ -226,6 +226,10 @@ pub(crate) fn exec_for_each_player_loop(
     exclude_event_player: bool,
     each_chooses: Option<&EachChooses>,
 ) -> Result<StepExecOutcome, Stop> {
+    let own_targets = match &step.op {
+        EffectOp::ForEachPlayerLoop { own_targets, .. } => &own_targets[..],
+        _ => &[],
+    };
     let picks_opponent = matches!(
         kind,
         LoopPlayersKind::ChooseOpponent | LoopPlayersKind::ChooseRandomOpponent
@@ -320,12 +324,12 @@ pub(crate) fn exec_for_each_player_loop(
 
     // "Starting with you" is one after the other.
     let in_turn = kind == LoopPlayersKind::TurnOrderStartingWithYou;
-    if let ([one], false) = (steps, picks_opponent || in_turn)
+    if let ([one], false) = (steps, picks_opponent || in_turn || !own_targets.is_empty())
         && let Some(done) = super::zones_tokens::each_at_once(state, &players, one)?
     {
         return Ok(done);
     }
-    run_player_loop(state, players, steps, picks_opponent)
+    run_player_loop(state, players, steps, picks_opponent, own_targets)
 }
 
 /// One thing for each of these players, and nothing happens to it yet.
@@ -369,8 +373,23 @@ fn run_player_loop(
     players: Vec<PlayerId>,
     steps: &[EffectStep],
     is_chosen_opponent: bool,
+    own_targets: &[u16],
 ) -> Result<StepExecOutcome, Stop> {
     let first = players[0];
+    let own_targets = with_vm_eval(state, |ctx, _| {
+        let of = |&index: &u16| OwnTargets {
+            index,
+            all: ctx
+                .targets_by_spec
+                .get(usize::from(index))
+                .map_or(Vec::new(), |all| {
+                    let whose =
+                        |&t: &TargetRef| (t, crate::targets::target_controller(state, t, ctx));
+                    all.iter().map(whose).collect()
+                }),
+        };
+        own_targets.iter().map(of).collect::<Vec<_>>()
+    });
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
         if is_chosen_opponent {
             vm.chosen_opponent = Some(first);
@@ -384,11 +403,32 @@ fn run_player_loop(
             began: vm.step,
             players,
             next_player_idx: 0,
+            own_targets,
             steps: steps.to_vec(),
             step_pc: 0,
         });
     }
+    about_the_targets_of(state, Some(first));
     Ok(StepExecOutcome::EnterSubframe)
+}
+
+/// From here on it's only about the targets that are this player's, or about all of them again.
+pub(crate) fn about_the_targets_of(state: &mut GameState, player: Option<PlayerId>) {
+    let Some(vm) = state.resolution_vms_mut().last_mut() else {
+        return;
+    };
+    let Some(ControlFlowFrame::ForEachPlayer { own_targets, .. }) = vm.subframes.last() else {
+        return;
+    };
+    for own in own_targets {
+        let theirs = own
+            .all
+            .iter()
+            .filter(|(_, whose)| player.is_none() || *whose == player);
+        if let Some(now) = vm.targets_by_spec.get_mut(usize::from(own.index)) {
+            *now = theirs.map(|(t, _)| *t).collect();
+        }
+    }
 }
 
 pub(crate) fn exec_conditional_sequence(
@@ -521,7 +561,7 @@ pub(crate) fn exec_punisher_choice(
             spec.players = None;
             spec.unless_who = magic_ir::PlayerRef::EachLoopPlayer;
         }
-        return run_player_loop(state, everyone, &[one], false);
+        return run_player_loop(state, everyone, &[one], false, &[]);
     }
     let chooser = match spec.players {
         Some(PunisherPlayersKind::SubjectPlayer) => resolve_target_players(state, step)

@@ -190,3 +190,63 @@ fn whoever_does_the_one_does_the_other() {
     }
     assert_eq!((t.hand(ME), their_hands(&t)), (mine, [2, 1]));
 }
+
+/// Their bear is a 2/2 and the third player's ogre a 3/3.
+fn with_a_target_of_each(text: &str, mine: bool) -> Table {
+    let ogre = creature("t_ogre", "Test Ogre", "3", "");
+    let mut t = Table::new(
+        &[spell(text), ogre, bear()],
+        &[&["t_spell", "t_bear"], &["t_bear"], &["t_ogre"]],
+    );
+    if mine {
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+    }
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    t.play(THIRD, "t_ogre", vec![]);
+    t.main(4);
+    t
+}
+
+fn creatures(t: &Table) -> [usize; 3] {
+    [(ME, "t_bear"), (THEM, "t_bear"), (THIRD, "t_ogre")].map(|(who, id)| t.count(who, id))
+}
+
+#[test]
+fn a_target_of_each_opponent() {
+    let text = "For each opponent, exile up to one target creature that player controls and that \
+                player gains life equal to its power.";
+    for (them, third) in [(true, true), (false, true), (true, false)] {
+        let mut t = with_a_target_of_each(text, true);
+        let all = [(them, THEM, "t_bear"), (third, THIRD, "t_ogre")];
+        let chosen = all.iter().filter(|(one, ..)| *one);
+        let targets = chosen.map(|(_, who, id)| object(t.on_table(*who, id).unwrap()));
+        let targets = targets.collect();
+        t.play(ME, "t_spell", targets);
+        let gone = |yes: bool| usize::from(!yes);
+        assert_eq!(creatures(&t), [1, gone(them), gone(third)]);
+        let life = [t.life(THEM), t.life(THIRD)];
+        assert_eq!(life, [20 + 2 * i32::from(them), 20 + 3 * i32::from(third)]);
+    }
+}
+
+/// One of each player's, and who has none doesn't matter.
+#[test]
+fn a_target_of_each_player() {
+    let text = "For each player, destroy target creature that player controls and that player draws \
+                a card.";
+    for mine in [true, false] {
+        let mut t = with_a_target_of_each(text, mine);
+        let hands = [THEM, THIRD].map(|p| t.hand(p));
+        let mut targets = vec![
+            object(t.on_table(THEM, "t_bear").unwrap()),
+            object(t.on_table(THIRD, "t_ogre").unwrap()),
+        ];
+        targets.extend(t.on_table(ME, "t_bear").map(object));
+        t.play(ME, "t_spell", targets);
+        assert_eq!(creatures(&t), [0, 0, 0]);
+        assert_eq!([THEM, THIRD].map(|p| t.hand(p)), hands.map(|n| n + 1));
+    }
+}
