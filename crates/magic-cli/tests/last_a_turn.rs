@@ -201,3 +201,57 @@ fn a_bonus_a_keyword_and_an_ability_in_quotes() {
     t.main(4);
     assert_eq!(t.life(ME), life + 13);
 }
+
+/// "From your graveyard" is also about what gets there later in the turn (CR 611.2c is only about
+/// changing what something is).
+#[test]
+fn the_graveyard_can_be_played_from_this_turn() {
+    let cards = [
+        bear(),
+        card("t_land", "Test Land", "", "Land", ""),
+        card(
+            "t_kill",
+            "Test Kill",
+            "{0}",
+            "Instant",
+            "Destroy target creature.",
+        ),
+        card(
+            "t_spell",
+            "Test Spell",
+            "{0}",
+            "Sorcery",
+            "Until end of turn, you may play lands and cast spells from your graveyard.",
+        ),
+        card(
+            "t_mill",
+            "Test Mill",
+            "{0}",
+            "Sorcery",
+            "Discard two cards.",
+        ),
+    ];
+    let mine = ["t_bear", "t_spell", "t_kill"];
+    let mut t = Table::new(&cards, &[&mine, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.play(ME, "t_spell", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    // It got there after the spell, and can be cast again.
+    let there = t.in_graveyard(ME, "t_bear").unwrap();
+    let again = t.offered(ME, there).remove(0);
+    t.drv.step(ME, again).unwrap();
+    t.finish();
+    let bear = t.on_table(ME, "t_bear").expect("cast from the graveyard");
+    let kill = t.in_graveyard(ME, "t_kill").unwrap();
+    assert!(!t.offered(ME, kill).is_empty(), "with something to aim at");
+    assert_eq!(t.size(bear), (2, 2));
+    let spell = t.in_graveyard(ME, "t_spell").unwrap();
+    assert!(!t.offered(ME, spell).is_empty());
+    t.main(3);
+    for id in ["t_kill", "t_spell"] {
+        let there = t.in_graveyard(ME, id).unwrap();
+        assert!(t.offered(ME, there).is_empty(), "{id}: the turn is over");
+    }
+}

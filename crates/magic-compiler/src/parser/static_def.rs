@@ -6605,6 +6605,23 @@ fn for_more(
     None
 }
 
+/// "You may play lands and cast spells from your graveyard", said for a turn.
+pub(super) fn may_play_from_graveyard(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
+    let mut all = parse_zone_play_and_visibility_sentence(t, None, ctx)?;
+    let only = all.pop().filter(|_| all.is_empty())?;
+    let fits = only.condition.is_none()
+        && matches!(
+            only.body,
+            StaticBody::ZonePlayPermission {
+                zone: Zone::Graveyard,
+                self_only: false,
+                slot_mode: None,
+                ..
+            }
+        );
+    fits.then_some(only.body)
+}
+
 fn parse_zone_play_and_visibility_sentence(
     raw: &str,
     condition: Option<Condition>,

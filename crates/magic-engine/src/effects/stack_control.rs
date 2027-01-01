@@ -1079,6 +1079,25 @@ pub(crate) fn exec_give_cards(
     StepExecOutcome::Done
 }
 
+pub(crate) fn exec_may_play_this_turn(
+    state: &mut GameState,
+    step: &EffectStep,
+    permission: &magic_ir::StaticBody,
+) -> Result<StepExecOutcome, Stop> {
+    let player = resolve_step_actor(state, step);
+    let Some(source) = state.resolution_vms().last().and_then(|vm| vm.source) else {
+        return Ok(StepExecOutcome::Done);
+    };
+    let may = crate::state::MayPlay {
+        player,
+        source,
+        permission: Box::new(permission.clone()),
+    };
+    state.rare_turn_state_mut().may_play.push(may);
+    state.mark_dirty(DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
+    Ok(StepExecOutcome::Done)
+}
+
 pub(crate) fn exec_grant_graveyard_cast(
     state: &mut GameState,
     step: &EffectStep,

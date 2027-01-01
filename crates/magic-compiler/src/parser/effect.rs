@@ -6233,6 +6233,12 @@ fn parse_core_imperative(
         }
         state.rollback(mark, ctx);
     }
+    if let Some(permission) = may_play_this_turn(trim_trailing_period(clause), ctx) {
+        let permission = Box::new(permission);
+        let step = make_step(EffectOp::MayPlayThisTurn { permission }, you_sel(), span);
+        state.push_step(step, false);
+        return true;
+    }
     for when in ["until end of turn,", "until your next turn,"] {
         let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
             continue;
@@ -14771,6 +14777,22 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
         "the card type of your choice" => (&CARD_TYPES, Whose::Yours),
         _ => return None,
     })
+}
+
+/// "Until end of turn, you may play lands and cast spells from your graveyard", also of what gets there
+/// later. "A creature spell" would be one of them, and isn't known.
+fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::StaticBody> {
+    let may = strip_prefix_word_ci(t, "until end of turn,")
+        .or_else(|| strip_suffix_word_ci(t, "this turn"))
+        .or_else(|| strip_suffix_word_ci(t, "until end of turn"))?;
+    let what = strip_prefix_word_ci(may, "you may play")
+        .or_else(|| strip_prefix_word_ci(may, "you may cast"))?;
+    let what = strip_suffix_word_ci(what, "from your graveyard")?;
+    let one = ["a", "an", "one", "target", "that", "it", "up to", "the"];
+    if one.iter().any(|w| starts_with_word_ci(what, w)) || contains_word_ci(what, "a") {
+        return None;
+    }
+    super::static_def::may_play_from_graveyard(may, ctx)
 }
 
 /// Whether "this turn" at the end is part of what's counted.

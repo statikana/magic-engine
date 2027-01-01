@@ -1690,6 +1690,11 @@ pub enum EffectOp {
         #[serde(default)]
         once: bool,
     },
+    /// "Until end of turn, you may play lands from your graveyard": also what gets there later. A
+    /// `ZonePlayPermission`, for this turn.
+    MayPlayThisTurn {
+        permission: Box<crate::static_def::StaticBody>,
+    },
     ExileInsteadOfDying {
         #[serde(default)]
         duration: Option<Duration>,
