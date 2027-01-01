@@ -330,6 +330,20 @@ struct ParserState<'a> {
 }
 
 impl<'a> ParserState<'a> {
+    /// "When this dies or is put into exile, return it": it can be in either place.
+    fn trigger_or_exiles(&self) -> bool {
+        let to_exile = |t: &TriggerDef| {
+            matches!(
+                t.filter.detail,
+                Some(EventDetail::ZoneChange {
+                    to: Some(Zone::Exile),
+                    ..
+                })
+            )
+        };
+        self.trigger.is_some_and(|t| t.or.iter().any(to_exile))
+    }
+
     fn new(
         context: AbilityContext,
         trigger: Option<&'a TriggerDef>,
@@ -9319,12 +9333,15 @@ fn parse_return_clause(
                 };
                 state.push_step(make_step(who, Selector::None, span), false);
             }
+            let either = from_zone.is_none()
+                && matches!(obj, ParsedObj::EventObject)
+                && state.trigger_or_exiles();
             if (trig_from_zone.is_some() && trig_from_zone != Some(Zone::Battlefield))
                 || is_non_bf_target
             {
                 let mut st = make_step(
                     EffectOp::Move {
-                        from: trig_from_zone,
+                        from: trig_from_zone.filter(|_| !either),
                         to: Some(Zone::Hand),
                         select: SelectionMod {
                             choice_count,
@@ -9649,19 +9666,8 @@ fn parse_return_clause(
                         .rev()
                         .any(|s| matches!(s.op, EffectOp::Exile { .. }) && s.subject == sel)
                     || state.parent_exile_selectors.iter().any(|s| s == &sel));
-            let trigger_multi_zone_dest = matches!(sel, Selector::EventObject)
-                && state.trigger.is_some_and(|t| {
-                    !t.or.is_empty()
-                        && t.or.iter().any(|o| {
-                            matches!(
-                                o.filter.detail,
-                                Some(EventDetail::ZoneChange {
-                                    to: Some(Zone::Exile),
-                                    ..
-                                })
-                            )
-                        })
-                });
+            let trigger_multi_zone_dest =
+                matches!(sel, Selector::EventObject) && state.trigger_or_exiles();
             let default_from = if trigger_multi_zone_dest {
                 None
             } else if from_exile {
@@ -11608,6 +11614,7 @@ fn parse_put_clause(
             apply_extracted_from_owner(&mut obj, from_owner, state);
             let eff_from = from_zone.or_else(|| {
                 if matches!(obj, ParsedObj::SelfObj | ParsedObj::EventObject)
+                    && !state.trigger_or_exiles()
                     && state.trigger.is_some_and(|tr| {
                         // Another creature that dies takes this one nowhere.
                         let this_too = tr.filter.or_self

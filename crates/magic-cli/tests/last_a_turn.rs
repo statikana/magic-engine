@@ -118,3 +118,36 @@ fn nothing_but_the_new_size_is_left() {
     t.main(4);
     assert_eq!(t.size(theirs), (2, 2));
 }
+
+/// Wherever it went, that's where it comes back from (CR 400.7).
+#[test]
+fn it_comes_back_from_exile_as_well() {
+    for (how, goes) in [("Destroy", "dies"), ("Exile", "is exiled")] {
+        let cards = [
+            bear(),
+            card(
+                "t_gone",
+                "Test Gone",
+                "{0}",
+                "Sorcery",
+                &format!("{how} target creature."),
+            ),
+            card(
+                "t_spell",
+                "Test Spell",
+                "{0}",
+                "Sorcery",
+                "Until end of turn, target creature gets +2/+0 and gains \"When this creature dies or is put into exile from the battlefield, return it to its owner's hand.\"",
+            ),
+        ];
+        let mut t = Table::new(&cards, &[&["t_bear", "t_spell", "t_gone"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        let bear = t.on_table(ME, "t_bear").unwrap();
+        t.play(ME, "t_spell", vec![object(bear)]);
+        let hand = t.hand(ME);
+        t.play(ME, "t_gone", vec![object(bear)]);
+        assert!(t.on_table(ME, "t_bear").is_none(), "{goes}");
+        assert_eq!(t.hand(ME), hand, "{goes}: one card played, one back");
+    }
+}
