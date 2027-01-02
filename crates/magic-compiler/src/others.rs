@@ -4,7 +4,7 @@
 
 use magic_ir::{
     AbilityDef, Amount, Condition, CountedThisWayKind, EffectOp, EffectStep, FilterFlags,
-    ObjectFilter, ObjectPredicate, Ref, Selector, StepGate, SubtypeId, TargetSpec,
+    ObjectFilter, ObjectPredicate, Ref, Selector, StepGate, SubtypeId, TargetSpec, ZoneMask,
 };
 
 use crate::names;
@@ -129,6 +129,18 @@ fn than(steps: &mut Vec<EffectStep>, asks: fn(&ObjectFilter) -> bool) {
                 Some(name) => Last::Known(Ref::Binding { name: name.clone() }),
                 None => Last::Step(i),
             }),
+            // "Exile all cards from your hand. Put all other cards exiled with ~ into your hand".
+            (EffectOp::Exile { .. }, Selector::All { filter })
+                if !filter
+                    .zones
+                    .intersects(ZoneMask::BATTLEFIELD | ZoneMask::EXILE)
+                    && !filter.zones.is_empty() =>
+            {
+                Some(match &step.bind_as {
+                    Some(name) => Last::Known(Ref::Binding { name: name.clone() }),
+                    None => Last::Step(i),
+                })
+            }
             (_, Selector::All { filter }) if only_a_kind(filter) => {
                 Some(Last::Kind(filter.subtypes_any.to_vec()))
             }

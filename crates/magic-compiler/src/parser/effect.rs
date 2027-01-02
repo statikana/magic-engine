@@ -17444,6 +17444,16 @@ fn parse_player_or_object_subject_clause(
                             {
                                 first.actor = Some(PlayerRef::EachLoopPlayer);
                             }
+                            // "Each other player creates a token": it's theirs.
+                            for st in &mut inner_steps {
+                                let makes = matches!(
+                                    st.op,
+                                    EffectOp::CreateToken { .. } | EffectOp::CopyPermanent { .. }
+                                );
+                                if makes && st.actor.is_none() {
+                                    st.actor = Some(PlayerRef::EachLoopPlayer);
+                                }
+                            }
                             state.push_step(
                                 make_step(
                                     EffectOp::ForEachPlayerLoop {
@@ -21592,7 +21602,9 @@ fn parse_wave10_11_sentence(
                 if def_sub.unparsed.is_empty() && !def_sub.steps.is_empty() {
                     let is_each_opp = eff_part.to_ascii_lowercase().starts_with("each opponent");
                     let is_each_pl = eff_part.to_ascii_lowercase().starts_with("each player");
-                    let unless_who = if is_each_opp || is_each_pl {
+                    let one_of_each =
+                        state.is_each_loop && matches!(default_who_ref, PlayerRef::EventPlayer);
+                    let unless_who = if is_each_opp || is_each_pl || one_of_each {
                         PlayerRef::EachLoopPlayer
                     } else if matches!(default_who_ref, PlayerRef::EventPlayer)
                         && let Some(sp) = def_sub.targets.first()
@@ -25645,7 +25657,7 @@ fn parse_effects_once(
 
     if !state.steps.is_empty() {
         each::their_own(&mut state.steps, &state.targets);
-        super::put_right::put_right(&mut state.steps);
+        super::put_right::put_right(&mut state.steps, &mut state.targets, state.trigger);
         names::tidy(&mut state.steps);
     }
 
@@ -27820,7 +27832,7 @@ fn parse_spell_face_once(
 
     if !state.steps.is_empty() {
         each::their_own(&mut state.steps, &state.targets);
-        super::put_right::put_right(&mut state.steps);
+        super::put_right::put_right(&mut state.steps, &mut state.targets, state.trigger);
         names::tidy(&mut state.steps);
     }
 
