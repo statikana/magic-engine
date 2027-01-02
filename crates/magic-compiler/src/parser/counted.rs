@@ -443,6 +443,10 @@ pub(super) fn spent_from(
 
 /// "Color(s) of mana spent to cast it".
 fn colors_spent(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    if let Some(n) = says(tokens, "color(s) of mana spent to cast that spell") {
+        let of = scope.meant(Word::That(super::it::Noun::Spell), Need::Nothing)?;
+        return Some((Amount::ColorsOfManaSpentToCast { of: Some(of) }, n));
+    }
     let n = says(tokens, "color(s) of mana spent to cast ~|it")?;
     let it = tokens[n - 1]
         .eq_ci("it")

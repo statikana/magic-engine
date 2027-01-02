@@ -456,3 +456,32 @@ fn their_next_turn_is_theirs() {
     t.main(4);
     assert!(t.offered(THEM, it[0]).is_empty(), "that turn is over");
 }
+
+/// A second way to play the same cards, and only if it's asked and true.
+#[test]
+fn some_of_them_for_free() {
+    let text = "Exile all cards from your hand. You may play those cards this turn. You may cast creature \
+                spells this way without paying their mana costs.";
+    let cards = [bear(), big(), mana(), spell(text)];
+    let mine = ["t_big", "t_mana", "t_spell"];
+    let mut t = Table::new(&cards, &[&mine, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_spell", vec![]);
+    let big = t.def("t_big");
+    let there = exiled(&t, ME);
+    let one = there.iter().copied().find(|id| def_of(&t, *id) == big);
+    play_it(&mut t, one.expect("a big one"));
+    assert_eq!(t.count(ME, "t_big"), 1, "there was no mana for it");
+}
+
+#[test]
+fn a_target_in_the_graveyard_for_a_turn() {
+    let text = "Until end of turn, you may cast target creature card from your graveyard without paying \
+                its mana cost.";
+    let mut t = two_dead_bears(text);
+    let dead = dead_bears(&t);
+    t.play(ME, "t_spell", vec![object(dead[0])]);
+    assert_eq!(playable(&t, &dead), 1);
+    play_it(&mut t, dead[0]);
+    assert_eq!(t.count(ME, "t_bear"), 1);
+}

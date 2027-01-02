@@ -4327,6 +4327,53 @@ fn no_end(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
     Some(all)
 }
 
+/// "Until end of turn, you may cast target creature card from your graveyard", with the time at the end.
+fn that_target_this_turn(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
+    let said = |s: &NormalizedSentence| {
+        let rest = strip_prefix_ci(s.text.trim(), "until end of turn, you may cast target ")?;
+        let (what, how) = super::static_def::split_once_ci(rest, " graveyard")?;
+        Some(format!(
+            "You may cast target {what} graveyard this turn{how}"
+        ))
+    };
+    let (i, text) = (sentences.iter().enumerate()).find_map(|(i, s)| Some((i, said(s)?)))?;
+    let mut all = sentences.to_vec();
+    all[i].text = text;
+    Some(all)
+}
+
+/// "You may play those cards this turn. You may cast Equipment spells this way without paying their mana
+/// costs": another way to play the same cards, for just as long.
+fn free_this_way(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
+    const FREE: &str = " this way without paying their mana costs";
+    let i = sentences
+        .iter()
+        .position(|s| strip_suffix_ci(trim_trailing_period(s.text.trim()), FREE).is_some())?;
+    let before = trim_trailing_period(sentences.get(i.checked_sub(1)?)?.text.trim());
+    if !contains_word_ci(before, "you may play") && !contains_word_ci(before, "you may cast") {
+        return None;
+    }
+    let for_how_long = [
+        "this turn",
+        "until end of turn",
+        "until the end of your next turn",
+    ];
+    let long = for_how_long.iter().find(|w| contains_word_ci(before, w))?;
+    let mut all = sentences.to_vec();
+    let text = strip_suffix_ci(trim_trailing_period(all[i].text.trim()), FREE)?;
+    let (who, what) = match strip_suffix_ci(text, "you may play cards") {
+        Some(asked) => (asked, "you may play those cards".to_string()),
+        None => {
+            let at = find_word_ci(text, "you may cast ")?;
+            let kind = strip_suffix_word_ci(&text[at + "you may cast ".len()..], "spells")?;
+            let what = format!("you may cast {kind} spells from among those cards");
+            (&text[..at], what)
+        }
+    };
+    all[i].text = format!("{who}{what} {long} without paying their mana costs.");
+    Some(all)
+}
+
 /// "You may cast the exiled card without paying its mana cost" after one from among the top cards was
 /// exiled. On its own that's what was exiled with this permanent some time ago.
 fn just_exiled(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
@@ -5212,6 +5259,10 @@ fn parse_wave_amount_str(
     }
     if low == "amount of life you gained this turn" {
         return Some(Amount::LifeGainedThisTurn);
+    }
+    if low == "amount of life you lost this turn" {
+        let player = PlayerRef::You;
+        return Some(Amount::LifeLostThisTurn { player });
     }
     if let Some(what) = strip_prefix_word_ci(stripped, "number of")
         .and_then(|rest| strip_suffix_word_ci(rest, "it devoured"))
@@ -23821,6 +23872,7 @@ fn parse_extra_precon_ops(
         && (gy_low.contains("from your graveyard")
             || (gy_low.contains("target ")
                 && (gy_low.contains("from a graveyard")
+                    || gy_low.contains("in a graveyard")
                     || gy_low.contains("from an opponent's graveyard"))))
     {
         if gy_low.contains("its adventure from your graveyard")
@@ -25907,6 +25959,10 @@ fn parse_sentences_into(
     let sentences = apart.as_deref().unwrap_or(sentences);
     let of_exiled = just_exiled(sentences);
     let sentences = of_exiled.as_deref().unwrap_or(sentences);
+    let free = free_this_way(sentences);
+    let sentences = free.as_deref().unwrap_or(sentences);
+    let timed = that_target_this_turn(sentences);
+    let sentences = timed.as_deref().unwrap_or(sentences);
     let said = no_end(sentences);
     let sentences = said.as_deref().unwrap_or(sentences);
     let other_words = said_otherwise::made_plain(sentences);

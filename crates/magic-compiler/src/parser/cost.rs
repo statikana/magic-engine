@@ -3439,6 +3439,15 @@ fn parse_where_x_body_tokens(tokens: &[Token<'_>], ctx: &mut ParseCtx<'_>) -> Op
     {
         return Some(Amount::LifeGainedThisTurn);
     }
+    cur.restore(0);
+    if cur.eat_words(&["the", "amount", "of", "life"])
+        && (cur.eat_ci("you") || cur.eat_ci("you've"))
+        && cur.eat_words(&["lost", "this", "turn"])
+        && cur.is_empty()
+    {
+        let player = PlayerRef::You;
+        return Some(Amount::LifeLostThisTurn { player });
+    }
 
     cur.restore(0);
     if cur.eat_words(&["your", "speed"]) && cur.is_empty() {
