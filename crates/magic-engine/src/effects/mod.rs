@@ -565,6 +565,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
             crate::instead::from_now_on(state, replacement, *duration, *once);
             Ok(StepExecOutcome::Done)
         }
+        EffectOp::MayPlayThisTurn { permission } => {
+            stack_control::exec_may_play_this_turn(state, step, permission)
+        }
         EffectOp::Regenerate => damage_life::exec_regenerate(state, step),
         EffectOp::CantRegenerate => damage_life::exec_cant_regenerate(state, step),
         EffectOp::CopyCards { select } => copied_cards::exec(state, step, select),

@@ -872,6 +872,9 @@ impl Words<'_> {
                 };
                 format!("⟨{}⟩ {}", long.trim(), self.replacement(replacement))
             }
+            EffectOp::MayPlayThisTurn { permission } => {
+                format!("until end of turn, {}", self.body(permission))
+            }
             EffectOp::ExileInsteadOfDying { duration } => {
                 let when = duration.filter(|d| *d != Duration::EndOfTurn);
                 let when = if when.is_none() {

@@ -2513,6 +2513,7 @@ fn remap_effect_op_ids(
             }
             Ok(())
         }
+        EffectOp::MayPlayThisTurn { permission } => remap_static_body_ids(permission, remapper),
         EffectOp::ReplaceForNow { replacement, .. } => {
             remap_replacement_def_ids(replacement, remapper)
         }

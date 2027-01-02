@@ -330,6 +330,20 @@ struct ParserState<'a> {
 }
 
 impl<'a> ParserState<'a> {
+    /// "When this dies or is put into exile, return it": it can be in either place.
+    fn trigger_or_exiles(&self) -> bool {
+        let to_exile = |t: &TriggerDef| {
+            matches!(
+                t.filter.detail,
+                Some(EventDetail::ZoneChange {
+                    to: Some(Zone::Exile),
+                    ..
+                })
+            )
+        };
+        self.trigger.is_some_and(|t| t.or.iter().any(to_exile))
+    }
+
     fn new(
         context: AbilityContext,
         trigger: Option<&'a TriggerDef>,
@@ -6219,6 +6233,12 @@ fn parse_core_imperative(
         }
         state.rollback(mark, ctx);
     }
+    if let Some(permission) = may_play_this_turn(trim_trailing_period(clause), ctx) {
+        let permission = Box::new(permission);
+        let step = make_step(EffectOp::MayPlayThisTurn { permission }, you_sel(), span);
+        state.push_step(step, false);
+        return true;
+    }
     for when in ["until end of turn,", "until your next turn,"] {
         let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
             continue;
@@ -9319,12 +9339,15 @@ fn parse_return_clause(
                 };
                 state.push_step(make_step(who, Selector::None, span), false);
             }
+            let either = from_zone.is_none()
+                && matches!(obj, ParsedObj::EventObject)
+                && state.trigger_or_exiles();
             if (trig_from_zone.is_some() && trig_from_zone != Some(Zone::Battlefield))
                 || is_non_bf_target
             {
                 let mut st = make_step(
                     EffectOp::Move {
-                        from: trig_from_zone,
+                        from: trig_from_zone.filter(|_| !either),
                         to: Some(Zone::Hand),
                         select: SelectionMod {
                             choice_count,
@@ -9649,19 +9672,8 @@ fn parse_return_clause(
                         .rev()
                         .any(|s| matches!(s.op, EffectOp::Exile { .. }) && s.subject == sel)
                     || state.parent_exile_selectors.iter().any(|s| s == &sel));
-            let trigger_multi_zone_dest = matches!(sel, Selector::EventObject)
-                && state.trigger.is_some_and(|t| {
-                    !t.or.is_empty()
-                        && t.or.iter().any(|o| {
-                            matches!(
-                                o.filter.detail,
-                                Some(EventDetail::ZoneChange {
-                                    to: Some(Zone::Exile),
-                                    ..
-                                })
-                            )
-                        })
-                });
+            let trigger_multi_zone_dest =
+                matches!(sel, Selector::EventObject) && state.trigger_or_exiles();
             let default_from = if trigger_multi_zone_dest {
                 None
             } else if from_exile {
@@ -11608,6 +11620,7 @@ fn parse_put_clause(
             apply_extracted_from_owner(&mut obj, from_owner, state);
             let eff_from = from_zone.or_else(|| {
                 if matches!(obj, ParsedObj::SelfObj | ParsedObj::EventObject)
+                    && !state.trigger_or_exiles()
                     && state.trigger.is_some_and(|tr| {
                         // Another creature that dies takes this one nowhere.
                         let this_too = tr.filter.or_self
@@ -14766,12 +14779,58 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
     })
 }
 
+/// "Until end of turn, you may play lands and cast spells from your graveyard", also of what gets there
+/// later. "A creature spell" would be one of them, and isn't known.
+fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::StaticBody> {
+    let may = strip_prefix_word_ci(t, "until end of turn,")
+        .or_else(|| strip_suffix_word_ci(t, "this turn"))
+        .or_else(|| strip_suffix_word_ci(t, "until end of turn"))?;
+    let what = strip_prefix_word_ci(may, "you may play")
+        .or_else(|| strip_prefix_word_ci(may, "you may cast"))?;
+    let what = strip_suffix_word_ci(what, "from your graveyard")?;
+    let one = ["a", "an", "one", "target", "that", "it", "up to", "the"];
+    if one.iter().any(|w| starts_with_word_ci(what, w)) || contains_word_ci(what, "a") {
+        return None;
+    }
+    super::static_def::may_play_from_graveyard(may, ctx)
+}
+
+/// Whether "this turn" at the end is part of what's counted.
+fn counts_this_turn(says: &str) -> bool {
+    let says = trim_trailing_period(says);
+    find_word_ci(says, " for each ").is_some() && strip_suffix_word_ci(says, "this turn").is_some()
+}
+
+/// "Gets +1/+0 | gains trample | gains haste", or nothing if it's only one. What's in quotes stays whole.
+fn gets_and_gains(says: &str) -> Option<Vec<&str>> {
+    let quote = says.find(['"', '“']).unwrap_or(says.len());
+    let verbs = ["gets", "get", "gains", "gain"];
+    if !verbs.iter().any(|v| starts_with_word_ci(says, v)) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut from = 0;
+    while let Some((at, len)) = [", and ", ", ", " and "]
+        .iter()
+        .flat_map(|and| verbs.iter().map(move |v| (format!("{and}{v} "), and.len())))
+        .filter_map(|(words, len)| Some((from + find_word_ci(&says[from..quote], &words)?, len)))
+        .min_by_key(|&(at, len)| (at, std::cmp::Reverse(len)))
+    {
+        parts.push(says[from..at].trim());
+        from = at + len;
+    }
+    parts.push(says[from..].trim());
+    (parts.len() > 1).then_some(parts)
+}
+
 /// "Becomes a 4/4 Angel artifact creature | gains flying", "loses all abilities | becomes a blue Frog".
 fn becomes_and_then(says: &str) -> Option<(&str, &str)> {
     for loses in ["loses all abilities", "lose all abilities"] {
         if let Some(then) = strip_prefix_word_ci(says, loses)
             && let Some(then) = strip_prefix_word_ci(then, "and")
-            && starts_with_word_ci(then, "become") | starts_with_word_ci(then, "becomes")
+            && ["become", "becomes", "have base", "has base"]
+                .iter()
+                .any(|w| starts_with_word_ci(then, w))
         {
             return Some((&says[..loses.len()], then));
         }
@@ -14897,7 +14956,12 @@ fn parse_object_predicate_tail(
     if let Some((rest, all)) = creature_types_apart(pred) {
         return types_and_the_rest(subj, &rest, all, span, ctx, state);
     }
-    let (body_no_dur, dur_opt) = parse_duration_suffix(pred_body);
+    // "For each card you've drawn this turn": that's when they were drawn, not how long it lasts.
+    let (body_no_dur, dur_opt) = if counts_this_turn(pred_body) {
+        (trim_trailing_period(pred_body), None)
+    } else {
+        parse_duration_suffix(pred_body)
+    };
     let dur = dur_opt.or(Some(Duration::EndOfTurn));
 
     // "gets +P/+T" or "gets +P/+T and gains <kws>"
@@ -14981,6 +15045,8 @@ fn parse_object_predicate_tail(
                 .or(Some(Duration::EndOfTurn));
             let parsed_kw_or_q = if let Some(kws) = parse_keyword_list_ids(kw_clean, ctx) {
                 Some((kws, Vec::new()))
+            } else if let Some(q) = strip_outer_quotes(kw_clean) {
+                Some((SmallVec::new(), vec![q.to_string()]))
             } else {
                 [" and \"", " and “"].iter().find_map(|sep| {
                     let pos = find_word_ci(kw_clean, sep)?;
@@ -15413,6 +15479,28 @@ fn parse_object_predicate_tail(
             );
             return true;
         }
+    }
+
+    // "Gets +1/+0, gains trample, and gains haste": one after the other.
+    if let Some(parts) = gets_and_gains(body_no_dur) {
+        // "Gains trample and gets +1/+0 until end of turn for each ...": that's for both.
+        let in_the_middle = " until end of turn for each ";
+        let how_long = if find_word_ci(body_no_dur, in_the_middle).is_some() {
+            " until end of turn"
+        } else {
+            &pred_body[body_no_dur.len()..]
+        };
+        let mark = state.mark(ctx);
+        let all = parts.iter().all(|part| {
+            let said = parse_duration_suffix(part).1.is_some() || counts_this_turn(part);
+            let said = said || find_word_ci(part, in_the_middle).is_some();
+            let part = format!("{part}{}", if said { "" } else { how_long });
+            parse_object_predicate_tail(subj.clone(), &part, span, ctx, state)
+        });
+        if all {
+            return true;
+        }
+        state.rollback(mark, ctx);
     }
 
     // "It becomes a 4/4 Angel artifact creature and gains flying": two things about it.
@@ -19694,7 +19782,8 @@ fn parse_delayed_trigger_sentence(
             .or_else(|| strip_prefix_word_ci(after_that, "artifact"))
             .or_else(|| strip_prefix_word_ci(after_that, "enchantment"))
             .or_else(|| strip_prefix_word_ci(after_that, "land"))
-        && let rebuilt = format!("{kw} a permanent {ev_rest}, {body}")
+        && let happens = strip_suffix_word_ci(ev_rest, "this turn").unwrap_or(ev_rest)
+        && let rebuilt = format!("{kw} a permanent {happens}, {body}")
         && let Some(tp) = parse_trigger_header(&rebuilt, trig_base, ctx)
         && let Some(mut tr) = tp.trigger
     {

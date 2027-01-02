@@ -46,7 +46,7 @@ impl Words<'_> {
         }
     }
 
-    fn body(&self, b: &StaticBody) -> String {
+    pub(super) fn body(&self, b: &StaticBody) -> String {
         let extra = |said: &str| rest_of(b, said);
         let mark = |on: bool, words: &str| if on { words.to_string() } else { String::new() };
         match b {

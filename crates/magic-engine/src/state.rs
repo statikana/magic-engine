@@ -2015,6 +2015,16 @@ pub struct RareTurnState {
     pub instead: Vec<crate::instead::Instead>,
     #[serde(default)]
     pub for_now: Vec<crate::instead::ForNow>,
+    #[serde(default)]
+    pub may_play: Vec<MayPlay>,
+}
+
+/// What a spell or an ability lets somebody play for the rest of the turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MayPlay {
+    pub player: PlayerId,
+    pub source: ObjectId,
+    pub permission: Box<magic_ir::StaticBody>,
 }
 
 impl RareTurnState {
@@ -2040,6 +2050,7 @@ impl RareTurnState {
             && self.became_crewed.is_empty()
             && self.instead.is_empty()
             && self.for_now.is_empty()
+            && self.may_play.is_empty()
     }
 }
 

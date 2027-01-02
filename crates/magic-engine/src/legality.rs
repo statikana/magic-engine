@@ -292,6 +292,17 @@ struct Permission {
     enters_with: Vec<magic_ir::EntersWith>,
 }
 
+/// What spells and abilities let somebody play for the rest of this turn.
+fn may_play_this_turn(state: &GameState) -> &[crate::state::MayPlay] {
+    state.rare_turn_state().map_or(&[], |r| &r.may_play)
+}
+
+/// Whether anything lets somebody play cards from where they usually can't.
+fn somebody_may_play(state: &GameState, cache: &LayerCache) -> bool {
+    let flag = StaticPresenceFlags::ZONE_PLAY_PERMISSION;
+    cache.static_presence.contains(flag) || !may_play_this_turn(state).is_empty()
+}
+
 /// Whether this can still be used this turn.
 fn free_slot(state: &GameState, slot: &Slot) -> bool {
     let used = state.rare_turn_state().map(|r| r.slots_used.as_slice());
@@ -307,6 +318,147 @@ fn matching_zone_play_permissions_cached(
     cache: &LayerCache,
 ) -> Vec<Permission> {
     zone_permissions(state, state, player, object, from_zone, for_land, cache)
+}
+
+/// Who wants to play what, from where.
+struct Asked<'a> {
+    state: &'a GameState,
+    half: &'a GameState,
+    player: PlayerId,
+    object: ObjectId,
+    owner: PlayerId,
+    from_zone: Zone,
+    for_land: bool,
+}
+
+struct PermittedBy<'a> {
+    source: ObjectId,
+    ability: u16,
+    body: &'a StaticBody,
+    condition: Option<&'a magic_ir::Condition>,
+}
+
+impl Asked<'_> {
+    /// Adds what this permission lets them do, if it's about this card.
+    fn add(&self, by: &PermittedBy<'_>, ctx: &EvalContext<'_>, out: &mut Vec<Permission>) {
+        let Asked {
+            state,
+            half,
+            player,
+            object,
+            owner,
+            from_zone,
+            for_land,
+        } = *self;
+        let source = by.source;
+        let StaticBody::ZonePlayPermission {
+            zone,
+            allow_lands,
+            allow_spells,
+            spell_filter,
+            self_only,
+            during_your_turn_only,
+            exiled_with_self,
+            require_counter,
+            card_owner,
+            spend_mana_as_any_color,
+            alt_cost_defs,
+            grant_flash,
+            put_into_graveyard_from_non_battlefield_this_turn,
+            slot_mode,
+            exile_if_put_into_graveyard,
+            enters_with,
+            ..
+        } = by.body
+        else {
+            return;
+        };
+        if *zone != from_zone {
+            return;
+        }
+        if for_land && !*allow_lands {
+            return;
+        }
+        if !for_land && !*allow_spells {
+            return;
+        }
+        if *self_only && source != object {
+            return;
+        }
+        if *during_your_turn_only && state.active_player() != player {
+            return;
+        }
+        if *exiled_with_self && state.rare(object).and_then(|r| r.exiled_by) != Some(source) {
+            return;
+        }
+        if let Some(cid) = require_counter
+            && state.counter_count(object, *cid) == 0
+        {
+            return;
+        }
+        // "From your graveyard", "from the top of your library". Exile isn't anybody's.
+        let whose =
+            card_owner.or((from_zone != Zone::Exile).then_some(magic_ir::RelativeControl::You));
+        if let Some(rel) = whose
+            && !crate::filter::matches_relative_control(owner, rel, ctx)
+        {
+            return;
+        }
+        if *put_into_graveyard_from_non_battlefield_this_turn
+            && from_zone == Zone::Graveyard
+            && !state
+                .turn_history()
+                .put_into_graveyard_from_non_battlefield_this_turn
+                .contains(&object)
+        {
+            return;
+        }
+        if let Some(cond) = by.condition
+            && !evaluate_condition(state, cond, ctx)
+        {
+            return;
+        }
+        if let Some(sf) = spell_filter.as_deref().filter(|_| !for_land)
+            && !matches_object_filter(half, object, sf, ctx)
+        {
+            return;
+        }
+        let may = Permission {
+            source,
+            any_color: *spend_mana_as_any_color,
+            flash: *grant_flash,
+            costs: alt_cost_defs.clone(),
+            slot: None,
+            exile_after: *exile_if_put_into_graveyard,
+            enters_with: enters_with.clone(),
+        };
+        let of = |of| Slot {
+            source,
+            ability: by.ability,
+            of,
+        };
+        let slots: Vec<Slot> = match slot_mode {
+            None | Some(magic_ir::SlotMode::Unlimited) => {
+                out.push(may);
+                return;
+            }
+            Some(magic_ir::SlotMode::OncePerTurn) => vec![of(CardTypeMask::empty())],
+            // "Play a land and cast a permanent spell of each permanent type."
+            Some(magic_ir::SlotMode::PerPermanentType) if for_land => {
+                vec![of(CardTypeMask::LAND)]
+            }
+            Some(magic_ir::SlotMode::PerPermanentType) => {
+                let types = crate::eval::object_types_subtypes(half, object, ctx).0;
+                let types = types & CardTypeMask::PERMANENT & !CardTypeMask::LAND;
+                types.iter().map(of).collect()
+            }
+        };
+        let left = slots.into_iter().filter(|s| free_slot(state, s));
+        out.extend(left.map(|slot| Permission {
+            slot: Some(slot),
+            ..may.clone()
+        }));
+    }
 }
 
 /// The same for one half of the card, which `half` has it as: "you may cast instant and sorcery
@@ -336,6 +488,15 @@ fn zone_permissions(
                 ))
             })
         });
+    let asked = Asked {
+        state,
+        half,
+        player,
+        object,
+        owner: obj.owner,
+        from_zone,
+        for_land,
+    };
     let others = state.players().iter().filter(|_| by_others);
     let others = others.flat_map(|p| p.battlefield.iter().chain(p.command.iter()));
     let itself = std::iter::once(&object).filter(|_| by_itself);
@@ -356,115 +517,27 @@ fn zone_permissions(
             EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
         let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);
         for ab in abilities {
-            if let AbilityDef::Static(st) = ab.ability
-                && let StaticBody::ZonePlayPermission {
-                    zone,
-                    allow_lands,
-                    allow_spells,
-                    spell_filter,
-                    self_only,
-                    during_your_turn_only,
-                    exiled_with_self,
-                    require_counter,
-                    card_owner,
-                    spend_mana_as_any_color,
-                    alt_cost_defs,
-                    grant_flash,
-                    put_into_graveyard_from_non_battlefield_this_turn,
-                    slot_mode,
-                    exile_if_put_into_graveyard,
-                    enters_with,
-                    ..
-                } = &st.static_def.body
-            {
-                if *zone != from_zone {
-                    continue;
-                }
-                if for_land && !*allow_lands {
-                    continue;
-                }
-                if !for_land && !*allow_spells {
-                    continue;
-                }
-                if *self_only && perm_id != object {
-                    continue;
-                }
-                if *during_your_turn_only && state.active_player() != player {
-                    continue;
-                }
-                if *exiled_with_self
-                    && state.rare(object).and_then(|r| r.exiled_by) != Some(perm_id)
-                {
-                    continue;
-                }
-                if let Some(cid) = require_counter
-                    && state.counter_count(object, *cid) == 0
-                {
-                    continue;
-                }
-                // "From your graveyard", "from the top of your library". Exile isn't anybody's.
-                let whose = card_owner
-                    .or((from_zone != Zone::Exile).then_some(magic_ir::RelativeControl::You));
-                if let Some(rel) = whose
-                    && !crate::filter::matches_relative_control(obj.owner, rel, &perm_ctx)
-                {
-                    continue;
-                }
-                if *put_into_graveyard_from_non_battlefield_this_turn
-                    && from_zone == Zone::Graveyard
-                    && !state
-                        .turn_history()
-                        .put_into_graveyard_from_non_battlefield_this_turn
-                        .contains(&object)
-                {
-                    continue;
-                }
-                if let Some(cond) = st.static_def.condition.as_deref()
-                    && !evaluate_condition(state, cond, &perm_ctx)
-                {
-                    continue;
-                }
-                if let Some(sf) = spell_filter.as_deref().filter(|_| !for_land)
-                    && !matches_object_filter(half, object, sf, &perm_ctx)
-                {
-                    continue;
-                }
-                let may = Permission {
-                    source: perm_id,
-                    any_color: *spend_mana_as_any_color,
-                    flash: *grant_flash,
-                    costs: alt_cost_defs.clone(),
-                    slot: None,
-                    exile_after: *exile_if_put_into_graveyard,
-                    enters_with: enters_with.clone(),
-                };
-                let of = |of| Slot {
+            if let AbilityDef::Static(st) = ab.ability {
+                let by = PermittedBy {
                     source: perm_id,
                     ability: ab.ability_index as u16,
-                    of,
+                    body: &st.static_def.body,
+                    condition: st.static_def.condition.as_deref(),
                 };
-                let slots: Vec<Slot> = match slot_mode {
-                    None | Some(magic_ir::SlotMode::Unlimited) => {
-                        out.push(may);
-                        continue;
-                    }
-                    Some(magic_ir::SlotMode::OncePerTurn) => vec![of(CardTypeMask::empty())],
-                    // "Play a land and cast a permanent spell of each permanent type."
-                    Some(magic_ir::SlotMode::PerPermanentType) if for_land => {
-                        vec![of(CardTypeMask::LAND)]
-                    }
-                    Some(magic_ir::SlotMode::PerPermanentType) => {
-                        let types = crate::eval::object_types_subtypes(half, object, &perm_ctx).0;
-                        let types = types & CardTypeMask::PERMANENT & !CardTypeMask::LAND;
-                        types.iter().map(of).collect()
-                    }
-                };
-                let left = slots.into_iter().filter(|s| free_slot(state, s));
-                out.extend(left.map(|slot| Permission {
-                    slot: Some(slot),
-                    ..may.clone()
-                }));
+                asked.add(&by, &perm_ctx, &mut out);
             }
+        }
+    }
+    for may in may_play_this_turn(state) {
+        if may.player == player {
+            let by = PermittedBy {
+                source: may.source,
+                ability: u16::MAX,
+                body: &may.permission,
+                condition: None,
+            };
+            let ctx = EvalContext::for_source(player, may.source);
+            asked.add(&by, &ctx.with_board(BoardView::Cached(cache)), &mut out);
         }
     }
     // What can be used as often as they like comes first, and what costs nothing more.
@@ -680,9 +753,7 @@ fn options_with(
     }
 
     // 1. Primary / secondary / aftermath / fuse options from castable_faces
-    let from_others = cache
-        .static_presence
-        .contains(StaticPresenceFlags::ZONE_PLAY_PERMISSION);
+    let from_others = somebody_may_play(state, cache);
     for fopt in &face_opts {
         let is_aftermath_gy = fopt.is_aftermath && zone == Zone::Graveyard && obj.owner == player;
         let half = matches!(card.layout, CardLayout::Adventure | CardLayout::Omen);
@@ -3579,8 +3650,7 @@ fn cards_of_others(
     player: PlayerId,
     cache: &LayerCache,
 ) -> Vec<(ObjectId, Zone)> {
-    let any = StaticPresenceFlags::ZONE_PLAY_PERMISSION;
-    let any = cache.static_presence.contains(any);
+    let any = somebody_may_play(state, cache);
     let mine = |id: &ObjectId| {
         let given = |p: &PlayableFromExileState| p.player == player;
         any || state
