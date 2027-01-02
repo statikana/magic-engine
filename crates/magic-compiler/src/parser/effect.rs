@@ -1057,6 +1057,21 @@ fn comes_after(st: &mut EffectStep, on: StepGate) {
     }
 }
 
+/// What's done, and what's done instead: asked once, before either (CR 608.2c).
+fn one_or_the_other(
+    condition: Condition,
+    then_steps: Vec<EffectStep>,
+    else_steps: Vec<EffectStep>,
+    span: Span,
+) -> EffectStep {
+    let op = EffectOp::ConditionalSequence {
+        condition: Box::new(condition),
+        then_steps,
+        else_steps,
+    };
+    make_step(op, Selector::None, span)
+}
+
 fn attach_gate_condition(gate: &mut Option<StepGate>, cond: Condition) {
     match gate.take() {
         None => {
@@ -27022,6 +27037,34 @@ fn parse_sentences_into(
             {
                 state.set_last(Some((Ref::Target { index }, prev_s_start)));
             }
+            // "You may put two creature cards onto the battlefield instead of one": of those revealed.
+            if let [dig] = &state.steps[prev_s_start..prev_s_end]
+                && let EffectOp::Dig { spec, .. } = &dig.op
+                && spec.up_to
+                && dig.gate.is_none()
+                && let Some(put) = strip_prefix_word_ci(body_no_instead, "you may put")
+                && let Some((n, kind)) = put.split_once(' ')
+                && let Some(n) = parse_small_number(n)
+                && let Some(kind) = strip_suffix_word_ci(kind, "onto the battlefield")
+                && spec.keep_to == DigKeepTo::Battlefield
+            {
+                let (less, mut more) = (dig.clone(), dig.clone());
+                let mark = state.mark(ctx);
+                let kind = parse_object_selector(kind, ZoneMask::empty(), ctx, state);
+                if let EffectOp::Dig { spec, .. } = &mut more.op
+                    && let Some(ParsedObj::All(kind)) = kind
+                    && let Some(kept) = &spec.keep_filter
+                    && (kind.types_any, &kind.subtypes_any) == (kept.types_any, &kept.subtypes_any)
+                    && let Some(cond) = parse_condition_str(cond_part, ctx, state)
+                {
+                    spec.keep = n as u16;
+                    let step = one_or_the_other(cond, vec![more], vec![less], sent.span);
+                    state.steps[prev_s_start] = step;
+                    sent_idx += 1;
+                    continue;
+                }
+                state.rollback(mark, ctx);
+            }
             if let Some(cond) = parse_condition_str(cond_part, ctx, state) {
                 let prev_t_start = state.prev_sentence_target_start;
                 let prev_t_end = state.last_sentence_target_start;
@@ -27108,6 +27151,24 @@ fn parse_sentences_into(
                             state.set_last(Some((Ref::Binding { name: b1 }, prev_s_end)));
                         }
                     }
+                    // "Put that card onto the battlefield instead": it's searched for all the same.
+                    if is_single_search
+                        && let [alt] = &mut state.steps[prev_s_end..]
+                        && let EffectOp::Move {
+                            to: Some(zone),
+                            tapped,
+                            ..
+                        } = alt.op
+                        && matches!(alt.subject, Selector::Binding { .. })
+                    {
+                        let mut all = state.steps[prev_s_start].clone();
+                        if let EffectOp::Search { spec, .. } = &mut all.op
+                            && let [to] = &mut spec.destinations[..]
+                        {
+                            (to.zone, to.tapped, to.on_top) = (zone, tapped, false);
+                            state.steps[prev_s_end] = all;
+                        }
+                    }
                     // "Those creatures get +2/+2 instead": what the first half is about, which then
                     // doesn't happen.
                     let (first, alt) =
@@ -27156,11 +27217,35 @@ fn parse_sentences_into(
                     {
                         neg_cond = (**inner).clone();
                     }
-                    for st in &mut state.steps[prev_s_start..prev_s_end] {
-                        attach_gate_condition(&mut st.gate, neg_cond.clone());
-                    }
-                    for st in &mut state.steps[prev_s_end..] {
-                        attach_gate_condition(&mut st.gate, cond.clone());
+                    let changes_it = |s: &EffectStep| {
+                        use EffectOp::*;
+                        matches!(
+                            s.op,
+                            CreateToken { .. }
+                                | Destroy { .. }
+                                | Dig { .. }
+                                | Exile { .. }
+                                | Move { .. }
+                                | PutCounters { .. }
+                                | Sacrifice { .. }
+                        ) || (matches!(s.op, Search { .. }) && sent_idx + 1 == sentences.len())
+                    };
+                    let counts = matches!(cond, Condition::Compare { .. })
+                        && state.targets.len() == prev_t_end
+                        && state.pending_dig.is_none();
+                    if counts && state.steps[prev_s_start..prev_s_end].iter().any(changes_it) {
+                        // What the first half does can't bring the other one about as well.
+                        let alt = state.steps.split_off(prev_s_end);
+                        let first = state.steps.split_off(prev_s_start);
+                        let step = one_or_the_other(cond.clone(), alt, first, sent.span);
+                        state.steps.push(step);
+                    } else {
+                        for st in &mut state.steps[prev_s_start..prev_s_end] {
+                            attach_gate_condition(&mut st.gate, neg_cond.clone());
+                        }
+                        for st in &mut state.steps[prev_s_end..] {
+                            attach_gate_condition(&mut st.gate, cond.clone());
+                        }
                     }
                     if state.targets.len() > prev_t_end {
                         for tidx in prev_t_start..prev_t_end {
