@@ -19825,7 +19825,13 @@ fn parse_delayed_trigger_sentence(
             || contains_word_ci(h, "those")
     });
     sub_state.mentions.go_on_from(&state.mentions);
-    if matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it {
+    // "Untap all creatures you control. Whenever a creature blocks this turn, it gets +0/+1".
+    let another = matched_hdr.is_some_and(|h| {
+        ["whenever a", "whenever an"]
+            .iter()
+            .any(|w| starts_with_word_ci(h, w))
+    }) && matches!(trig.filter.object, Some(TriggerSubject::Filter { .. }));
+    if (matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it) || (another && !hdr_uses_it) {
         sub_state.set_last(Some((Ref::EventObject, 0)));
     }
     sub_state.last_player = state.last_player.clone();
