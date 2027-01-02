@@ -71,6 +71,14 @@ fn what_cant_be_done_yet_is_said() {
         ),
         sorcery("Exile target attacking creature and all Equipment attached to it."),
         sorcery("You may cast a creature spell from your graveyard this turn."),
+        sorcery(
+            "Each player chooses a color. Then exile each permanent unless it's colorless or it's \
+             only the color its controller chose.",
+        ),
+        creature(
+            "When Test It enters, sacrifice it unless you sacrifice a creature, pay 3 life, and have \
+             target opponent draw three cards.",
+        ),
     ] {
         let text = said.oracle_text.clone();
         assert!(!automatic(said), "{text:?}");

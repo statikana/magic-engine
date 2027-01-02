@@ -6843,6 +6843,7 @@ fn parse_core_imperative_inner(
                         state.steps[before + 1].optional = Some(opt_spec.clone());
                     }
                     state.steps[before].optional = Some(opt_spec);
+                    all_or_nothing(&mut state.steps, before);
                     state.last_optional_step = Some(before);
                     return true;
                 }
@@ -8988,14 +8989,6 @@ fn parse_exile_clause(
     } else {
         (dur_body_clean, false)
     };
-    let (dur_body_clean, only_colored_from_unless) = if let Some(b) = strip_suffix_word_ci(
-        dur_body_clean,
-        "unless it's colorless or it's only the color its controller chose",
-    ) {
-        (b, true)
-    } else {
-        (dur_body_clean, false)
-    };
     let (dur_body_clean, at_random_exile) =
         if let Some(b) = strip_suffix_word_ci(dur_body_clean, "at random") {
             (b, true)
@@ -9086,9 +9079,6 @@ fn parse_exile_clause(
     apply_extracted_from_owner(&mut obj, ex_owner, state);
     if let ParsedObj::All(ref mut f) = obj {
         apply_ex_owner(f);
-        if only_colored_from_unless {
-            f.flags |= FilterFlags::IS_COLORED;
-        }
     } else if let ParsedObj::Target(idx) = &obj
         && let Some(ref pref) = ex_owner_ref
         && let Some(spec) = state.targets.get_mut(*idx as usize)
@@ -18345,15 +18335,7 @@ fn parse_what_a_player_does(
                 cost: Vec::new(),
                 mode: OptionalMode::DoIfPaid,
             });
-            if state.is_each_loop {
-                for extra_st in &mut state.steps[before + 1..] {
-                    if extra_st.gate.is_none() {
-                        extra_st.gate = Some(StepGate::IfPrecedingAccepted {
-                            step_index: before as u16,
-                        });
-                    }
-                }
-            }
+            all_or_nothing(&mut state.steps, before);
             state.last_optional_step = Some(before);
             return true;
         }
@@ -25518,6 +25500,21 @@ fn once_each(step: &mut EffectStep) {
     spec.default_steps = theirs.collect();
 }
 
+/// "You may untap that creature and remove it from combat": who doesn't do the one doesn't do the other.
+fn all_or_nothing(steps: &mut [EffectStep], from: usize) {
+    let asked = |s: &EffectStep| matches!(&s.optional, Some(o) if o.mode == OptionalMode::DoIfPaid);
+    if !steps.get(from).is_some_and(asked) {
+        return;
+    }
+    for step in &mut steps[from + 1..] {
+        if step.gate.is_none() && step.optional.is_none() {
+            step.gate = Some(StepGate::IfPrecedingAccepted {
+                step_index: from as u16,
+            });
+        }
+    }
+}
+
 fn parse_clauses_into(
     text: &str,
     base_offset: u32,
@@ -25532,7 +25529,11 @@ fn parse_clauses_into(
         return true;
     }
     let mark = state.mark(ctx);
+    let before = state.steps.len();
     if parse_clauses_into_depth(text, base_offset, 0, ctx, state) {
+        if strip_prefix_word_ci(text, "you may").is_some() {
+            all_or_nothing(&mut state.steps, before);
+        }
         return true;
     }
     state.rollback(mark, ctx);
@@ -25562,6 +25563,13 @@ fn parse_clauses_into_depth(
     const MAX_CLAUSE_SPLIT_DEPTH: usize = 6;
     const MAX_AND_SPLIT_ATTEMPTS: usize = 12;
     if depth >= MAX_CLAUSE_SPLIT_DEPTH || state.clause_split_budget == 0 {
+        return false;
+    }
+    // "Sacrifice it unless you pay 3 life, and have target opponent draw three cards": that's part of the
+    // price, and nobody can pay it here.
+    if find_word_ci(text, " unless you ")
+        .is_some_and(|at| find_word_ci(&text[at..], " and have ").is_some())
+    {
         return false;
     }
     state.clause_split_budget -= 1;

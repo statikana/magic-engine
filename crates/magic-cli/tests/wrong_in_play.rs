@@ -592,3 +592,51 @@ fn that_player_of_another_ability() {
     let id = db.id_by_oracle("t_it").unwrap();
     assert!(!db.get(id).unwrap().fully_supported);
 }
+
+/// "You may draw a card and gain 2 life": whoever doesn't draw doesn't gain any.
+#[test]
+fn both_halves_or_neither() {
+    let both = enchantment("{0}: You may draw a card and gain 2 life.");
+    let mut t = Table::new(&[both, bear()], &[&["t_it"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    let this = t.on_table(ME, "t_it").unwrap();
+    for (says, life) in [(NO, 20), (YES, 22)] {
+        let hand = t.hand(ME);
+        t.activate(ME, this, &[]);
+        t.settle();
+        t.say(says);
+        t.settle();
+        assert_eq!(t.life(ME), life);
+        assert_eq!(t.hand(ME) > hand, life == 22);
+    }
+}
+
+/// "As long as you control enchanted creature, it gets +2/+2": the creature, and not if it's theirs.
+#[test]
+fn it_is_the_enchanted_creature() {
+    let text = "Enchant creature\nAs long as you control enchanted creature, it gets +2/+2. Otherwise, \
+                it can't block.";
+    let aura = card("t_it", "Test It", "{0}", "Enchantment — Aura", text);
+    let mut t = Table::new(&[aura, bear()], &[&["t_it", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let (mine, theirs) = (t.all(ME, "t_bear")[0], t.all(THEM, "t_bear")[0]);
+    t.play(ME, "t_it", vec![object(theirs)]);
+    assert_eq!((t.size(mine), t.size(theirs)), ((2, 2), (2, 2)));
+    t.attack(&[mine]);
+    while t.drv.session.state().phase() == GamePhase::DeclareAttackers {
+        t.drv.pass_priority();
+    }
+    let block = Action::AssignBlocker {
+        blocker: theirs,
+        attacker: mine,
+    };
+    assert!(!t.drv.session.legal_actions(THEM).contains(&block));
+    t.main(5);
+    t.play(ME, "t_it", vec![object(mine)]);
+    assert_eq!(t.size(mine), (4, 4));
+}
