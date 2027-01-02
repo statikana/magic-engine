@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use magic_ir::{
-    Amount, Condition, CostDef, EffectStep, OptionalMode, OptionalSpec, ReflexiveEventFilter,
-    SelectionMod, Selector, StepGate, Zone, ZoneMask,
+    Amount, Condition, CostDef, CostObjectTarget, EffectStep, ObjectPredicate, OptionalMode,
+    OptionalSpec, Ref, ReflexiveEventFilter, SelectionMod, Selector, StepGate, Zone, ZoneMask,
 };
 use smallvec::SmallVec;
 
@@ -768,6 +768,10 @@ fn note_not_put(state: &mut GameState, step: &EffectStep) {
 
 /// See [`ResolutionBinding::expected`].
 fn expect_binding(state: &mut GameState, step: &EffectStep) {
+    // The copy is something else than what it's a copy of.
+    if matches!(step.op, magic_ir::EffectOp::CopyPermanent { .. }) {
+        return;
+    }
     // "It deals 1 damage to each creature with flying. Tap those creatures": nothing takes their
     // place later, a step like that moves none of them.
     let hits_them_all = matches!(step.op, magic_ir::EffectOp::Damage { .. })
@@ -1082,7 +1086,30 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
     super::perform(state, step)
 }
 
-/// The price in numbers, before anybody is asked: "{X}, where X is ~'s power".
+/// "A permanent that shares a card type with it": with this one. Whoever pays doesn't know what the
+/// effect calls "it".
+fn naming_it(state: &GameState, cost: &mut CostDef) {
+    let CostDef::Sacrifice {
+        target: CostObjectTarget::Filter { filter },
+        ..
+    } = cost
+    else {
+        return;
+    };
+    let frame = state.resolution_frames().last();
+    for p in &mut filter.extra {
+        if let ObjectPredicate::SharesWith { of, .. } | ObjectPredicate::SameNameAs { of } = p
+            && let Ref::Binding { name } = of
+            && let Some(b) = frame.and_then(|f| f.bindings.iter().rev().find(|b| b.name == *name))
+            && let [one] = b.objects[..]
+        {
+            *of = Ref::Giver { id: one.packed() };
+        }
+    }
+}
+
+/// The price in numbers, before anybody is asked: "{X}, where X is ~'s power", "life equal to its mana
+/// value". Only here it's known what "it" is.
 pub(super) fn priced(state: &GameState, cost: &[CostDef]) -> Vec<CostDef> {
     let in_numbers = |c: &CostDef| match c {
         CostDef::ThatMuchMana { amount } => {
@@ -1105,7 +1132,16 @@ pub(super) fn priced(state: &GameState, cost: &[CostDef]) -> Vec<CostDef> {
             x_colored_only: false,
             x_max_one_per_color: false,
         },
-        c => c.clone(),
+        c => {
+            let mut c = c.clone();
+            naming_it(state, &mut c);
+            if let Some(n) = costs::how_much(&mut c).filter(|n| !costs::amount_uses_x(n)) {
+                *n = Amount::Const {
+                    n: with_vm_eval(state, |ctx, _| evaluate_amount(state, n, ctx)).max(0),
+                };
+            }
+            c
+        }
     };
     cost.iter().map(in_numbers).collect()
 }
