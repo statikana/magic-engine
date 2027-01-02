@@ -191,6 +191,20 @@ impl Ability<'_> {
         if (speaks_of_x(effect) || speaks_of_x(modal)) && !self.has_x() {
             return Some("X, and nothing says what X is");
         }
+        // "When ~ leaves the battlefield, that player gains 3 life": whoever another of its abilities was
+        // about (CR 607.2), and nothing keeps that.
+        let its_own = self.events() == ["zoneChange"]
+            && self
+                .trigger
+                .is_some_and(|t| t["filter"]["object"] == "selfObj");
+        let says = |what: &str| self.text.is_some_and(|t| t.contains(what));
+        if its_own
+            && uses(effect, "eventPlayer")
+            && says("that player")
+            && !says(" player controls")
+        {
+            return Some("not yet: \"that player\" of another ability");
+        }
         let first = effect.as_array().and_then(|a| a.first());
         let counts = |v: &Value| uses(v, "countedThisWay") || uses(v, "lastEffectAmount");
         let targets = || any(self.body[3], &|v| counts(&v["dynamic_count"]));

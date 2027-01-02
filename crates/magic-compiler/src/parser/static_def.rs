@@ -2069,6 +2069,20 @@ fn parse_static_condition_with_attached(
     if t.is_empty() {
         return None;
     }
+    // The one this is attached to, and not any enchanted creature.
+    let host = strip_prefix_ci(t, "you control enchanted ")
+        .or_else(|| strip_prefix_ci(t, "you control equipped "));
+    let kinds = ["creature", "permanent", "artifact", "land", "planeswalker"];
+    if host.is_some_and(|kind| kinds.contains(&kind)) {
+        return Some(Condition::MatchesFilter {
+            target: Some(magic_ir::Ref::AttachedTo),
+            filter: Box::new(ObjectFilter {
+                controller: Some(RelativeControl::You),
+                ..Default::default()
+            }),
+            any: false,
+        });
+    }
     let cp = ctx.interner.checkpoint();
     let toks = tokenize(t, 0);
     if !toks.is_empty() {
@@ -10987,7 +11001,9 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                         _ => {}
                     }
                 }
-                if it_is_the_host {
+                let so_it_is =
+                    condition_refers_to_attached_permanent(&pc) && starts_with_it(otherwise_rest);
+                if it_is_the_host || so_it_is {
                     mean_the_host(&mut items);
                 }
                 result.items.extend(items);

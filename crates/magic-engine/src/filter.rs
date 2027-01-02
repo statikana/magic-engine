@@ -9,9 +9,9 @@ use smallvec::SmallVec;
 use crate::action::TargetRef;
 use crate::eval::{
     BoardView, EvalContext, OffBattlefieldChars, compare_i32, compare_u32,
-    effective_controller_for_object, evaluate_amount, object_base_pt, object_mana_value,
+    effective_controller_for_object, evaluate_amount, is_player, object_base_pt, object_mana_value,
     object_name_in_ctx, object_pt, object_types_subtypes, off_battlefield_characteristics,
-    read_object_stat, resolve_player_ref, stack_entry_for_object,
+    read_object_stat, stack_entry_for_object,
 };
 use crate::faces::{face_opts_for_game_object, resolve_object_faces};
 use crate::id::{ObjectId, PlayerId};
@@ -324,12 +324,12 @@ pub fn matches_stack_entry(
                         }
                     }
                     ObjectPredicate::ControllerRef { player } => {
-                        if resolve_player_ref(state, player, &child_ctx) != Some(entry.controller) {
+                        if !is_player(state, player, entry.controller, &child_ctx) {
                             return false;
                         }
                     }
                     ObjectPredicate::OwnerRef { player } => {
-                        if resolve_player_ref(state, player, &child_ctx) != Some(lki.owner) {
+                        if !is_player(state, player, lki.owner, &child_ctx) {
                             return false;
                         }
                     }
@@ -759,12 +759,12 @@ pub fn matches_lki_filter(
                 }
             }
             ObjectPredicate::ControllerRef { player } => {
-                if resolve_player_ref(state, player, &child_ctx) != Some(lki.controller) {
+                if !is_player(state, player, lki.controller, &child_ctx) {
                     return false;
                 }
             }
             ObjectPredicate::OwnerRef { player } => {
-                if resolve_player_ref(state, player, &child_ctx) != Some(lki.owner) {
+                if !is_player(state, player, lki.owner, &child_ctx) {
                     return false;
                 }
             }
@@ -1994,12 +1994,8 @@ fn matches_object_predicate(
             let called = |name: &str| chars.matches_name(state, id, obj, eff_zone, name, ctx);
             things::compares(state, pred, Thing::Now(id), called, ctx) == Some(true)
         }
-        ObjectPredicate::ControllerRef { player } => {
-            resolve_player_ref(state, player, ctx) == Some(eff_controller)
-        }
-        ObjectPredicate::OwnerRef { player } => {
-            resolve_player_ref(state, player, ctx) == Some(obj.owner)
-        }
+        ObjectPredicate::ControllerRef { player } => is_player(state, player, eff_controller, ctx),
+        ObjectPredicate::OwnerRef { player } => is_player(state, player, obj.owner, ctx),
         ObjectPredicate::ControllerAndNotOwner { relation } => {
             eff_controller != obj.owner && matches_relative_control(eff_controller, *relation, ctx)
         }

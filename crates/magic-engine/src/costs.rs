@@ -4262,6 +4262,25 @@ pub(crate) fn can_pay_non_mana_costs_with_ctx_cached(
     })
 }
 
+/// How much or how many this price is, where it says so as an amount.
+pub(crate) fn how_much(cost: &mut CostDef) -> Option<&mut Amount> {
+    match cost {
+        CostDef::TapOthers { count, .. }
+        | CostDef::UntapOthers { count, .. }
+        | CostDef::Sacrifice { count, .. }
+        | CostDef::Discard { count, .. }
+        | CostDef::PayLife { amount: count, .. }
+        | CostDef::RemoveCounters { count, .. }
+        | CostDef::ExileFrom { count, .. }
+        | CostDef::PayEnergy { count }
+        | CostDef::ReturnToHand { count, .. }
+        | CostDef::Mill { count }
+        | CostDef::PutFromHandOnTopOfLibrary { count, .. }
+        | CostDef::PutOnBottomOfLibrary { count, .. } => Some(count),
+        _ => None,
+    }
+}
+
 /// A cost that's there several times takes as many things together: with "escalate—tap an untapped
 /// creature you control", two modes more are two creatures (CR 702.120a, CR 601.2h).
 fn as_often_as_its_there(
@@ -4275,23 +4294,9 @@ fn as_often_as_its_there(
         return None;
     }
     let mut together = costs[at].clone();
-    let (CostDef::TapOthers { count, .. }
-    | CostDef::UntapOthers { count, .. }
-    | CostDef::Sacrifice { count, .. }
-    | CostDef::Discard { count, .. }
-    | CostDef::PayLife { amount: count, .. }
-    | CostDef::RemoveCounters { count, .. }
-    | CostDef::ExileFrom { count, .. }
-    | CostDef::PayEnergy { count }
-    | CostDef::ReturnToHand { count, .. }
-    | CostDef::Mill { count }
-    | CostDef::PutFromHandOnTopOfLibrary { count, .. }
-    | CostDef::PutOnBottomOfLibrary { count, .. }) = &mut together
-    else {
-        return None;
-    };
+    let count = how_much(&mut together)?;
     let once = evaluate_amount(state, count, ctx).max(0);
-    **count = Amount::Const {
+    *count = Amount::Const {
         n: once.saturating_mul(times as i32),
     };
     Some(together)
