@@ -311,7 +311,7 @@ fn aimed(mut todo: Vec<Start>, it: ObjectId) -> Vec<Start> {
         target: TargetRef::Object { id: it },
     };
     let mut out = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..200 {
         let Some((s, a)) = todo.pop() else { break };
         let mut s = Arc::unwrap_or_clone(s);
         if s.apply_action(ME, a).is_err() {
@@ -321,7 +321,7 @@ fn aimed(mut todo: Vec<Start>, it: ObjectId) -> Vec<Start> {
         let s = Arc::new(s);
         if all.contains(&aim) {
             out.push((s, aim.clone()));
-        } else if matches!(s.state().decision(), DecisionState::CastingSequence) {
+        } else if !matches!(s.state().decision(), DecisionState::Priority) {
             let on = all.into_iter().filter(|a| {
                 !matches!(
                     a,
