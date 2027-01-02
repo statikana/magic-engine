@@ -1023,7 +1023,8 @@ pub(crate) fn exec_grant_play_from_exile(
         false => more_for_opponents,
     };
     let all = resolve_selector_objects(state, &step.subject);
-    let ids = choose(state, all, select, (actor, About::Play), ZoneMask::EXILE)?;
+    let there = ZoneMask::EXILE | ZoneMask::GRAVEYARD;
+    let ids = choose(state, all, select, (actor, About::Play), there)?;
     let turn = state.turn_number();
     let (expires_turn, until) = crate::state::PlayableUntil::of(spec.duration, turn);
     let one_of = spec.one_of_them.then(|| state.allocate_timestamp());
@@ -1033,7 +1034,8 @@ pub(crate) fn exec_grant_play_from_exile(
         spec.alternative_mana_cost.clone()
     };
     for id in ids {
-        if state.object(id).is_some_and(|o| o.zone == Zone::Exile)
+        let there = state.object(id).map(|o| o.zone);
+        if matches!(there, Some(Zone::Exile | Zone::Graveyard))
             && let Some(r) = state.rare_or_default(id)
         {
             r.let_play(
@@ -1055,7 +1057,7 @@ pub(crate) fn exec_grant_play_from_exile(
             );
         }
     }
-    state.mark_dirty(DirtyMask::EXILE | DirtyMask::PLAYER_STATE);
+    state.mark_dirty(DirtyMask::EXILE | DirtyMask::GRAVEYARDS | DirtyMask::PLAYER_STATE);
     Ok(StepExecOutcome::Done)
 }
 

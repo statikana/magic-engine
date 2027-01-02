@@ -4326,6 +4326,25 @@ fn no_end(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
     Some(all)
 }
 
+/// "You may cast the exiled card without paying its mana cost" after one from among the top cards was
+/// exiled. On its own that's what was exiled with this permanent some time ago.
+fn just_exiled(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
+    let says = "you may cast the exiled card without";
+    let i = sentences
+        .iter()
+        .position(|s| contains_word_ci(&s.text, says))?;
+    let picked = |s: &NormalizedSentence| {
+        contains_word_ci(&s.text, "exile") && contains_word_ci(&s.text, "from among them")
+    };
+    if !sentences[..i].iter().any(picked) {
+        return None;
+    }
+    let mut all = sentences.to_vec();
+    let that = "you may cast that card without";
+    all[i].text = super::trigger::replace_ci_sep(&all[i].text, says, that);
+    Some(all)
+}
+
 /// "A creature, an artifact, and a land", if there are several and it's all of them.
 fn each_with_its_article(list: &str) -> Option<Vec<&str>> {
     let (before, last) = list.rsplit_once(" and ")?;
@@ -6360,7 +6379,9 @@ fn parse_core_imperative(
         }
         return true;
     }
-    if cost_for_a_while(trim_trailing_period(clause), span, ctx, state) {
+    if cost_for_a_while(trim_trailing_period(clause), span, ctx, state)
+        || cast::picks_from_the_graveyard(trim_trailing_period(clause), span, ctx, state)
+    {
         return true;
     }
     {
@@ -20488,6 +20509,7 @@ fn build_dig_spec(rest_dig: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_
         "you may ",
         "reveal ",
         "put ",
+        "exile ",
         "up to ",
         "any number of ",
     ] {
@@ -20685,6 +20707,26 @@ fn all_such(text: &str, ctx: &mut ParseCtx<'_>, state: &ParserState<'_>) -> Opti
     Some(spec)
 }
 
+/// For how long what was just exiled can be played. Without a time it's now, and that's not for here.
+fn exiled_for(text: &str) -> Option<PlayFromExileDuration> {
+    use PlayFromExileDuration as D;
+    let all = [
+        ("until your next end step", D::UntilYourNextEndStep),
+        (
+            "until the end of your next end step",
+            D::UntilYourNextEndStep,
+        ),
+        ("until the end of your next turn", D::UntilEndOfYourNextTurn),
+        ("until end of your next turn", D::UntilEndOfYourNextTurn),
+        ("for as long as it remains exiled", D::AsLongAsExiled),
+        ("for as long as that card remains exiled", D::AsLongAsExiled),
+        ("this turn", D::ThisTurn),
+        ("until end of turn", D::ThisTurn),
+    ];
+    let said = all.into_iter().find(|(w, _)| contains_word_ci(text, w));
+    said.map(|(_, how_long)| how_long)
+}
+
 fn try_complete_pending_dig(
     s_text: &str,
     ctx: &mut ParseCtx<'_>,
@@ -20715,7 +20757,8 @@ fn try_complete_pending_dig(
             || starts_with_word_ci(clean_dig, "you may put")
             || starts_with_word_ci(clean_dig, "reveal")
             || starts_with_word_ci(clean_dig, "you may reveal")
-            || starts_with_word_ci(clean_dig, "exile"))
+            || starts_with_word_ci(clean_dig, "exile")
+            || starts_with_word_ci(clean_dig, "you may exile"))
             && (contains_word_ci(clean_dig, "of them")
                 || contains_word_ci(clean_dig, "from among them")
                 || contains_word_ci(clean_dig, "of those cards")
@@ -20819,6 +20862,10 @@ fn try_complete_pending_dig(
             });
         let such = all_such(clean_dig, ctx, state);
         if such.is_none() && !is_put_follow && !(found && only_put) {
+            return false;
+        }
+        // "Exile four of them at random": nobody picks those.
+        if contains_word_ci(clean_dig, "of them at random") {
             return false;
         }
         let spec = such.unwrap_or_else(|| build_dig_spec(clean_dig, ctx, state));
@@ -20976,20 +21023,8 @@ fn try_complete_pending_dig(
         } = &mut last_step.op
         && spec.keep_to == DigKeepTo::Exile
         && spec.play_from_exile.is_none()
+        && let Some(dur) = exiled_for(clean)
     {
-        let dur = if contains_ascii_ci(clean.as_bytes(), b"until your next end step")
-            || contains_ascii_ci(clean.as_bytes(), b"until the end of your next end step")
-        {
-            PlayFromExileDuration::UntilYourNextEndStep
-        } else if contains_ascii_ci(clean.as_bytes(), b"until the end of your next turn")
-            || contains_ascii_ci(clean.as_bytes(), b"until end of your next turn")
-        {
-            PlayFromExileDuration::UntilEndOfYourNextTurn
-        } else if contains_ascii_ci(clean.as_bytes(), b"for as long as it remains exiled") {
-            PlayFromExileDuration::AsLongAsExiled
-        } else {
-            PlayFromExileDuration::ThisTurn
-        };
         spec.play_from_exile = Some(PlayFromExileSpec {
             exile_after: false,
             one_of_them: false,
@@ -25849,6 +25884,8 @@ fn parse_sentences_into(
 ) {
     let apart = cast::any_mana_apart(sentences);
     let sentences = apart.as_deref().unwrap_or(sentences);
+    let of_exiled = just_exiled(sentences);
+    let sentences = of_exiled.as_deref().unwrap_or(sentences);
     let said = no_end(sentences);
     let sentences = said.as_deref().unwrap_or(sentences);
     let other_words = said_otherwise::made_plain(sentences);

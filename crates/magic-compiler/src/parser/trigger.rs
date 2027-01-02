@@ -1044,7 +1044,7 @@ fn parse_color_list_for_thats(raw: &str) -> Option<String> {
     Some(parts.join(" "))
 }
 
-fn replace_ci_sep(s: &str, pat: &str, replacement: &str) -> String {
+pub(super) fn replace_ci_sep(s: &str, pat: &str, replacement: &str) -> String {
     let sb = s.as_bytes();
     let pb = pat.as_bytes();
     if pb.is_empty() || sb.len() < pb.len() {
@@ -11054,6 +11054,12 @@ fn trigger_head_with_inline_while(
     );
     let by_you = "a spell or ability you control counters";
     let raw_head = &*replace_ci_sep(raw_head, by_you, "you counter");
+    let either = "~ or an instant or sorcery spell you control deals damage to a player";
+    let raw_head = &*replace_ci_sep(
+        raw_head,
+        either,
+        "~ deals damage to a player or an instant or sorcery spell you control deals damage to a player",
+    );
     {
         let cp = ctx.interner.checkpoint();
         if let Some(direct) = trigger_head(raw_head, ctx, 0) {

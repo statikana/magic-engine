@@ -3,7 +3,23 @@
 use super::*;
 
 /// What a sentence says, and the same as it's usually said.
-const SAME: [(&str, &str); 10] = [
+const SAME: [(&str, &str); 16] = [
+    ("all the cards from your hand", "all cards from your hand"),
+    ("with a cycling ability", "with cycling"),
+    (
+        "the mana value of the sacrificed artifact",
+        "the sacrificed artifact's mana value",
+    ),
+    (
+        "if a spell cast this way would be put into",
+        "if that spell would be put into",
+    ),
+    // What isn't there any more is another card by then (CR 400.7).
+    ("if any of those cards remain exiled, ", ""),
+    (
+        "put any of those cards that remain exiled",
+        "put those cards",
+    ),
     ("then the player shuffles", "then that player shuffles"),
     (
         "shuffle ~ and your graveyard into their owner's library",

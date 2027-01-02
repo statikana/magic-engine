@@ -3230,15 +3230,15 @@ pub(crate) fn can_play_land_cached(
         return false;
     }
 
+    let lets = |p: &PlayableFromExileState| !p.spells_only && p.lets(player, state.turn_number());
+    let this_one = || {
+        let rare = state.rare(object);
+        rare.is_some_and(|r| r.playable.iter().any(lets))
+    };
     let zone_ok = match from_zone {
         Zone::Hand => obj.owner == player,
         Zone::Exile => {
-            let lets =
-                |p: &PlayableFromExileState| !p.spells_only && p.lets(player, state.turn_number());
-            let pe_ok = state
-                .rare(object)
-                .is_some_and(|r| r.playable.iter().any(lets));
-            pe_ok
+            this_one()
                 || !matching_zone_play_permissions_cached(
                     state,
                     player,
@@ -3259,6 +3259,7 @@ pub(crate) fn can_play_land_cached(
                     && face.is_some_and(|f| has_keyword(f, state.db(), "mayhem"))
             };
             mayhem()
+                || this_one()
                 || !matching_zone_play_permissions_cached(
                     state,
                     player,

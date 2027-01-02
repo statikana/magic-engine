@@ -350,3 +350,109 @@ fn one_or_more_players_is_once() {
         assert_eq!(t.life(ME), life + 5 * times, "{whom}");
     }
 }
+
+/// Three cards are exiled, one is played, and two are left by the end step.
+#[test]
+fn what_isnt_played_goes_to_the_graveyard() {
+    let text = "Exile the top three cards of your library. You may play those cards this turn. At the \
+                beginning of the next end step, if any of those cards remain exiled, put them into your \
+                graveyard, then create a 1/1 green Saproling creature token for each card put into your \
+                graveyard this way.";
+    let cards = [bear(), spell(text)];
+    let mut t = Table::new(&cards, &[&["t_bear", "t_bear", "t_spell"], &["t_bear"]]);
+    t.main(1);
+    let before = t.drv.session.state().player(ME).unwrap().graveyard.len();
+    t.play(ME, "t_spell", vec![]);
+    let there = exiled(&t, ME);
+    assert_eq!(there.len(), 3);
+    let one = there
+        .iter()
+        .copied()
+        .find(|id| def_of(&t, *id) == t.def("t_bear"));
+    play_it(&mut t, one.expect("a bear among them"));
+    t.main(2);
+    assert!(
+        t.on_table(ME, "t_bear").is_some(),
+        "the one that was played stays"
+    );
+    assert_eq!(t.tokens(ME), 2);
+    let after = t.drv.session.state().player(ME).unwrap().graveyard.len();
+    // And the spell itself.
+    assert_eq!(after, before + 3);
+}
+
+/// Without a time it's now, and only the one that was exiled just then.
+#[test]
+fn what_was_just_exiled_is_cast_now() {
+    let text = "Look at the top four cards of your library. You may exile a creature card from among \
+                them. Put the rest on the bottom of your library in a random order. You may cast the \
+                exiled card without paying its mana cost.";
+    let cards = [bear(), spell(text)];
+    let mut t = Table::new(&cards, &[&["t_bear", "t_spell"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_spell", vec![]);
+    t.finish();
+    assert_eq!(t.count(ME, "t_bear"), 1);
+    assert!(exiled(&t, ME).is_empty());
+}
+
+#[test]
+fn a_card_chosen_in_the_graveyard_is_cast_this_turn() {
+    let mut t = two_dead_bears(
+        "Choose a creature card in your graveyard. You may cast it this turn. If that spell would be put \
+         into your graveyard, exile it instead.",
+    );
+    t.play(ME, "t_spell", vec![]);
+    t.finish();
+    let dead = dead_bears(&t);
+    assert_eq!(dead.len(), 2);
+    assert_eq!(playable(&t, &dead), 1, "the chosen one and not the other");
+    let one = dead.iter().copied().find(|id| playable(&t, &[*id]) == 1);
+    play_it(&mut t, one.unwrap());
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    assert_eq!(
+        dead_bears(&t).len(),
+        2,
+        "the spell would have been exiled, the creature isn't"
+    );
+}
+
+/// "If that spell would be put into your graveyard".
+#[test]
+fn a_spell_chosen_in_the_graveyard_is_exiled_after() {
+    let text = "Choose an instant card in your graveyard. You may cast it this turn. If that spell would \
+                be put into your graveyard, exile it instead.";
+    let cards = [bear(), kill(), spell(text)];
+    let mine = ["t_bear", "t_bear", "t_kill", "t_spell"];
+    let mut t = Table::new(&cards, &[&mine, &["t_bear"]]);
+    t.main(1);
+    for _ in 0..2 {
+        t.play(ME, "t_bear", vec![]);
+    }
+    let bears = t.all(ME, "t_bear");
+    t.play(ME, "t_kill", vec![object(bears[0])]);
+    t.play(ME, "t_spell", vec![]);
+    t.finish();
+    let kill = t.in_graveyard(ME, "t_kill").unwrap();
+    play_it(&mut t, kill);
+    assert_eq!(t.count(ME, "t_bear"), 0);
+    assert_eq!(exiled(&t, ME).len(), 1);
+    assert!(t.in_graveyard(ME, "t_kill").is_none());
+}
+
+#[test]
+fn their_next_turn_is_theirs() {
+    let text = "Target player exiles the top card of their library. They may play that card until the end \
+                of their next turn.";
+    let cards = [bear(), spell(text)];
+    let mut t = Table::new(&cards, &[&["t_bear", "t_spell"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_spell", vec![TargetRef::Player { id: THEM }]);
+    let it = exiled(&t, THEM);
+    assert_eq!(it.len(), 1);
+    t.main(2);
+    assert_eq!(t.offered(THEM, it[0]).len(), 1);
+    t.main(4);
+    assert!(t.offered(THEM, it[0]).is_empty(), "that turn is over");
+}
