@@ -797,9 +797,20 @@ impl Words<'_> {
             RuleMod::SpellsCantBeCountered { filter } => {
                 format!("{} they control can't be countered", spells(filter))
             }
-            RuleMod::NextSpell { spells: f, gets } => {
-                let kind = f.as_ref().map_or("spell".into(), |f| self.kind(f, false));
-                format!("the next {kind} they cast: {}", self.body(gets))
+            RuleMod::NextSpell {
+                spells: f,
+                gets,
+                every,
+            } => {
+                let kind = f.as_ref().map(|f| self.kind(f, *every));
+                match (every, kind) {
+                    (true, None) => format!("all spells they cast: {}", self.body(gets)),
+                    (true, Some(kind)) => format!("all {kind} they cast: {}", self.body(gets)),
+                    (false, kind) => {
+                        let kind = kind.unwrap_or("spell".into());
+                        format!("the next {kind} they cast: {}", self.body(gets))
+                    }
+                }
             }
             RuleMod::CastOnlySorcerySpeed => {
                 "can cast spells only any time they could cast a sorcery".into()

@@ -210,31 +210,85 @@ pub(super) fn parse(
     Some(make_step(op, subject, span))
 }
 
+/// "Until end of turn, you may ...", "you may ... this turn": for how long, and the rest.
+fn how_long(text: &str) -> Option<(PlayFromExileDuration, &str)> {
+    use PlayFromExileDuration as D;
+    let times = [
+        ("until end of turn", D::ThisTurn),
+        ("this turn", D::ThisTurn),
+        ("until the end of your next turn", D::UntilEndOfYourNextTurn),
+        ("until end of your next turn", D::UntilEndOfYourNextTurn),
+        ("until your next turn", D::UntilYourNextTurn),
+        ("until your next end step", D::UntilYourNextEndStep),
+    ];
+    times.into_iter().find_map(|(words, time)| {
+        let first = strip_prefix_word_ci(text, &format!("{words},"));
+        let rest = first.or_else(|| strip_suffix_word_ci(text, words))?;
+        Some((time, rest.trim()))
+    })
+}
+
 /// "Until end of turn, you may cast spells from among them": a permission for later, not a question
 /// for now.
 pub(super) fn for_a_while(
     text: &str,
-    until: PlayFromExileDuration,
     span: Span,
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> Option<EffectStep> {
+    // The price is the last that's said, or the time is.
+    let (said_last, text) = price(text.trim());
+    let theirs = text.replace("the end of their next turn", "the end of your next turn");
+    let (until, text) = how_long(&theirs)?;
+    // "They may play those cards": whoever the text spoke of.
+    let others = ["they may", "that player may", "the player may"];
+    let others = others.iter().find_map(|w| strip_prefix_word_ci(text, w));
+    let who = match others {
+        None => None,
+        Some(_) => match parse_player_selector("that player", ctx, state)? {
+            Selector::PlayerRef { player } => Some(player),
+            _ => return None,
+        },
+    };
+    let yours = others.map(|does| format!("you may {does}"));
+    let text = yours.as_deref().unwrap_or(text);
     let (text, spells_only) = match strip_prefix_word_ci(text, "you may play") {
         Some(text) => (text, false),
         None => (strip_prefix_word_ci(text, "you may cast")?, true),
     };
-    let (price, text) = price(text.trim());
-    let mut one_of_them = false;
+    let (price, text) = match said_last {
+        Price::ItsOwn => price(text.trim()),
+        _ => (said_last, text),
+    };
+    let text = match strip_prefix_word_ci(text, "lands and cast spells from among") {
+        Some(them) if !spells_only => them,
+        _ => text,
+    };
+    let (mut one_of_them, text) = match strip_prefix_word_ci(text, "one of") {
+        Some(them) => (true, them),
+        None => (false, text),
+    };
     let those = [
         "those cards",
         "those exiled cards",
+        "cards exiled this way",
+        "the cards exiled this way",
+        "the exiled cards",
+        "the exiled card",
         "that card",
         "it",
         "them",
     ];
     let (subject, filter) = if those.iter().any(|w| eq_ci(text.trim(), w)) {
-        let them = parse_object_selector("them", ZoneMask::EXILE, ctx, state)?;
+        let word = if ["that card", "it", "the exiled card"].contains(&text.trim()) {
+            "it"
+        } else {
+            "them"
+        };
+        let them = parse_object_selector(word, ZoneMask::EXILE, ctx, state)?;
         (them.into_selector(), None)
+    } else if one_of_them {
+        return None;
     } else if eq_ci(text.trim(), "a card exiled with ~") {
         one_of_them = true;
         let filter = Box::new(ObjectFilter {
@@ -267,20 +321,8 @@ pub(super) fn for_a_while(
             Place::In(_) => return None,
         }
     };
-    // Something that was exiled, and not this card, a token or what was milled.
-    let exiled = |s: &EffectStep| {
-        matches!(
-            s.op,
-            EffectOp::Exile { .. }
-                | EffectOp::Search { .. }
-                | EffectOp::TurnOver { exile: true, .. }
-        )
-    };
     let there = match &subject {
-        Selector::Binding { name } => {
-            let named = |s: &&EffectStep| s.bind_as.as_ref() == Some(name);
-            state.steps.iter().rev().find(named).is_some_and(exiled)
-        }
+        Selector::Binding { name } => was_exiled(&state.steps, magic_ir::given_name(name)),
         Selector::All { .. } => true,
         _ => false,
     };
@@ -299,6 +341,7 @@ pub(super) fn for_a_while(
         cost_reduction_generic: None,
         costs_more: 0,
         plotted: false,
+        exiled_first: false,
         total_max_mv: None,
     };
     let op = EffectOp::GrantPlayFromExile {
@@ -309,7 +352,73 @@ pub(super) fn for_a_while(
         },
         cast_spell_cost_tax_for_opponents: None,
     };
-    Some(make_step(op, subject, span))
+    let mut step = make_step(op, subject, span);
+    step.actor = who;
+    Some(step)
+}
+
+/// Whether the last that goes by this name was exiled, and isn't this card, a token or what was milled.
+fn was_exiled(steps: &[EffectStep], name: &str) -> bool {
+    let found =
+        steps.iter().rev().find_map(|s| {
+            if let EffectOp::ForEachPlayerLoop { steps, .. } = &s.op
+                && steps.iter().any(|s| s.bind_as.as_deref() == Some(name))
+            {
+                return Some(was_exiled(steps, name));
+            }
+            (s.bind_as.as_deref() == Some(name)).then_some(matches!(
+            s.op,
+            EffectOp::Exile { .. }
+                | EffectOp::Search { .. }
+                | EffectOp::TurnOver { exile: true, .. }
+        ) || matches!(&s.op, EffectOp::Dig { spec, .. } if spec.keep_to == DigKeepTo::Exile))
+        });
+    found == Some(true)
+}
+
+/// "If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost", as
+/// a sentence of its own.
+pub(super) fn says_for_life(text: &str) -> bool {
+    let Some(rest) = strip_prefix_word_ci(text, "if you cast a spell this way,") else {
+        return false;
+    };
+    let rest = strip_prefix_word_ci(rest, "you").unwrap_or(rest);
+    let whose = ["its", "that spell's", "the spell's"];
+    let pays = ["pay", "paying"];
+    whose.iter().any(|w| {
+        pays.iter().any(|p| {
+            let all = format!("pay life equal to {w} mana value rather than {p} its mana cost");
+            eq_ci(rest.trim(), &all)
+        })
+    })
+}
+
+/// Lets the last of these be paid for with life.
+pub(super) fn with_life(steps: &mut Vec<EffectStep>) -> bool {
+    let last = steps.iter_mut().rev().find_map(|step| match &mut step.op {
+        EffectOp::MayPlayThisTurn { permission } => {
+            let instead = super::super::static_def::for_life_instead(permission)?;
+            Some((step.subject.clone(), instead, step.span))
+        }
+        _ => None,
+    });
+    if let Some((who, instead, span)) = last {
+        let permission = Box::new(instead);
+        steps.push(make_step(
+            EffectOp::MayPlayThisTurn { permission },
+            who,
+            span,
+        ));
+        return true;
+    }
+    steps.iter_mut().rev().any(|step| match &mut step.op {
+        EffectOp::GrantPlayFromExile { spec, .. } => {
+            spec.pay_life_equal_mana_value = true;
+            true
+        }
+        EffectOp::ForEachPlayerLoop { steps, .. } => with_life(steps),
+        _ => false,
+    })
 }
 
 /// "Put the rest on the bottom of your library in a random order", after a cast from among them:
@@ -445,6 +554,40 @@ pub(super) fn with_any_mana(steps: &mut [EffectStep]) -> bool {
     })
 }
 
+/// "Choose an instant or sorcery card in your graveyard", for what's done with it next.
+pub(super) fn picks_from_the_graveyard(
+    text: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    let text = strip_prefix_word_ci(text, "then").unwrap_or(text);
+    let what = strip_prefix_word_ci(text, "choose").and_then(|t| {
+        let one = ["a", "an"]
+            .iter()
+            .find_map(|w| strip_prefix_word_ci(t, w))?;
+        strip_suffix_word_ci(one, "card in your graveyard")
+    });
+    let Some(what) = what.filter(|w| !contains_word_ci(w, "target")) else {
+        return false;
+    };
+    let mark = state.mark(ctx);
+    let all = format!("all {what} cards in your graveyard");
+    let Some(all) = parse_object_selector(&all, ZoneMask::GRAVEYARD, ctx, state) else {
+        state.rollback(mark, ctx);
+        return false;
+    };
+    let one = magic_ir::Kept {
+        of: None,
+        word: String::new(),
+        count: Some(Box::new(Amount::Const { n: 1 })),
+        up_to: false,
+    };
+    let op = EffectOp::Pick { which: vec![one] };
+    state.push_step(make_step(op, all.into_selector(), span), true);
+    true
+}
+
 /// "For as long as that card remains exiled, its owner may play it", and the other way round.
 pub(super) fn owner_may(t: &str, span: Span, state: &mut ParserState<'_>) -> bool {
     let long = ["it remains exiled", "that card remains exiled"];
@@ -479,6 +622,7 @@ pub(super) fn owner_may(t: &str, span: Span, state: &mut ParserState<'_>) -> boo
         plotted: false,
         exile_after: false,
         one_of_them: false,
+        exiled_first: false,
         total_max_mv: None,
     };
     let grant = EffectOp::GrantPlayFromExile {

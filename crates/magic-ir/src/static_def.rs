@@ -295,6 +295,9 @@ pub enum RuleMod {
         #[serde(default)]
         spells: Option<Box<ObjectFilter>>,
         gets: Box<StaticBody>,
+        /// "Creature spells you cast this turn cost {1} less to cast": for all of them.
+        #[serde(default)]
+        every: bool,
     },
     LifeTotalCantChange,
     /// "Damage that would reduce your life total to less than 1 reduces it to 1 instead."

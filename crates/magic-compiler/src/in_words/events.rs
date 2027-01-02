@@ -315,7 +315,11 @@ impl Words<'_> {
         if let Some(g) = &f.attached_filter {
             out += &format!(" ⟨attached to {}⟩", a(&self.kind(g, false)));
         }
+        if f.players_together {
+            out += " ⟨once for all players⟩";
+        }
         const SAID: &str = "object or_self or_attached_to_self or_commander player one_or_more \
+            players_together \
             during_turn during_step during_combat during_main_phase \
             first_time_each_turn nth_this_turn nth_event_this_turn \
             attached_filter watched_bound_object detail";

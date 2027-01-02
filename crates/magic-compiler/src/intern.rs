@@ -1735,7 +1735,7 @@ fn remap_rule_mod_ids(
             }
             Ok(())
         }
-        RuleMod::NextSpell { spells, gets } => {
+        RuleMod::NextSpell { spells, gets, .. } => {
             if let Some(f) = spells {
                 remap_object_filter_ids(f, remapper)?;
             }
@@ -2763,7 +2763,7 @@ fn remap_effect_op_ids(
         | EffectOp::Clash
         | EffectOp::Detain
         | EffectOp::Suspect { .. }
-        | EffectOp::CollectEvidence
+        | EffectOp::CollectEvidence { .. }
         | EffectOp::Forage
         | EffectOp::Endure
         | EffectOp::TimeTravel

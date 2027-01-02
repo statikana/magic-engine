@@ -10,6 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use magic_engine::rng::RngState;
 use magic_engine::{
     Action, AttackTarget, ChoiceAnswer, ChoiceRequest, DecisionState, GameConfig, MatchSession,
     ObjectFlags, ObjectId, PlayerId, TargetRef,
@@ -143,20 +144,22 @@ fn describe(s: &MatchSession) -> String {
     out
 }
 
+/// How it ended, and whether chance had a part in it.
+type Ends = BTreeMap<String, bool>;
+
+/// A game and what's done in it next.
+type Start = (Arc<MatchSession>, Action);
+
 /// Every end this can come to, or none if there are too many.
-fn ends(
-    start: MatchSession,
-    first: Vec<Action>,
-    mode: Mode,
-    it: ObjectId,
-) -> Result<BTreeSet<String>, String> {
+fn ends(first: Vec<Start>, mode: Mode, it: ObjectId) -> Result<Ends, String> {
+    let Some((start, _)) = first.first() else {
+        return Ok(Ends::new());
+    };
     let until = start.state().turn_number() + 2;
-    let mut out = BTreeSet::new();
-    let start = Arc::new(start);
-    let mut todo: Vec<(Arc<MatchSession>, Action, usize)> = first
-        .into_iter()
-        .map(|a| (Arc::clone(&start), a, 0))
-        .collect();
+    let dice: RngState = *start.state().rng();
+    let mut out = Ends::new();
+    let mut todo: Vec<(Arc<MatchSession>, Action, usize)> =
+        first.into_iter().map(|(s, a)| (s, a, 0)).collect();
     let mut tried = 0;
     while let Some((s, a, depth)) = todo.pop() {
         tried += 1;
@@ -175,7 +178,7 @@ fn ends(
             let there =
                 s.state().turn_number() == until && s.state().phase() == GamePhase::BeginCombat;
             if over || (round && there) || (!round && quiet && s.state().stack().is_empty()) {
-                out.insert(describe(&s));
+                out.insert(describe(&s), *s.state().rng() != dice);
                 break;
             }
             let who = s.current_actor().ok_or("nobody can move")?;
@@ -230,7 +233,7 @@ fn start(
     board: &Board,
     card: CardDefId,
     mode: Mode,
-) -> (MatchSession, Vec<Action>, ObjectId) {
+) -> (MatchSession, Vec<Start>, ObjectId) {
     let island = db.id_by_name("Island").unwrap();
     let deck = magic_engine::DeckSpec {
         commanders: vec![],
@@ -283,6 +286,7 @@ fn start(
         Mode::Die => (last(&me.hand), last(&me.battlefield)),
         Mode::Use | Mode::Round => (last(&me.battlefield), last(&me.battlefield)),
     };
+    let now = Arc::new(s.clone());
     let mut first = s.legal_actions(ME);
     if mode == Mode::Round {
         first = vec![Action::PassPriority];
@@ -291,21 +295,43 @@ fn start(
             matches!(a, Action::BeginCast { object: o, .. }
                 | Action::PlayLand { object: o, .. }
                 | Action::BeginActivate { object: o, .. } if *o == object)
+                || matches!(a, Action::TapMana { object: o, .. } if *o == object && mode == Mode::Use)
         });
     }
+    let first: Vec<Start> = first.into_iter().map(|a| (Arc::clone(&now), a)).collect();
     if mode == Mode::Die {
-        // Murder, and the target is it.
-        let aim = Action::SelectTarget {
-            target: TargetRef::Object { id: it },
-        };
-        for a in std::mem::take(&mut first) {
-            s.apply_action(ME, a).unwrap();
-            if s.legal_actions(ME).contains(&aim) {
-                first = vec![aim.clone()];
-            }
-        }
+        return (s, aimed(first, it), it);
     }
     (s, first, it)
+}
+
+/// Murder, and the target is it. What else is asked on the way there (casualty) is tried both ways.
+fn aimed(mut todo: Vec<Start>, it: ObjectId) -> Vec<Start> {
+    let aim = Action::SelectTarget {
+        target: TargetRef::Object { id: it },
+    };
+    let mut out = Vec::new();
+    for _ in 0..200 {
+        let Some((s, a)) = todo.pop() else { break };
+        let mut s = Arc::unwrap_or_clone(s);
+        if s.apply_action(ME, a).is_err() {
+            continue;
+        }
+        let all = s.legal_actions(ME);
+        let s = Arc::new(s);
+        if all.contains(&aim) {
+            out.push((s, aim.clone()));
+        } else if !matches!(s.state().decision(), DecisionState::Priority) {
+            let on = all.into_iter().filter(|a| {
+                !matches!(
+                    a,
+                    Action::Concede | Action::CancelCast | Action::TapMana { .. }
+                )
+            });
+            todo.extend(on.map(|a| (Arc::clone(&s), a)));
+        }
+    }
+    out
 }
 
 /// Each thing with whose it is and where: "my table: Grizzly Bears 2/2".
@@ -319,14 +345,25 @@ fn words(s: &str) -> Vec<String> {
                 out.push(format!("{who} {numbers}"));
                 zone = z;
             }
-            let list = list.split([';', ',']).map(str::trim);
+            // On the table a name may have a comma in it. Of what's under something face down,
+            // Forge doesn't say a word.
+            let between = if zone == "table" { ';' } else { ',' };
+            let list = list.split(between).map(str::trim);
+            let list = list.map(|w| w.strip_suffix(" on face down").unwrap_or(w));
+            let list = list.map(|w| w.strip_suffix(" on").unwrap_or(w));
+            // What's face down in exile Forge leaves out.
             out.extend(
-                list.filter(|w| !w.is_empty())
+                list.filter(|w| !w.is_empty() && !(zone == "exile" && *w == "face down"))
                     .map(|w| format!("{who} {zone}: {w}")),
             );
         }
     }
     out
+}
+
+fn sorted(mut words: Vec<String>) -> Vec<String> {
+    words.sort();
+    words
 }
 
 /// What only the first has, and what only the second has.
@@ -335,6 +372,51 @@ fn apart(a: &[String], b: &[String]) -> (Vec<String>, Vec<String>) {
     let mut only = a.to_vec();
     only.retain(|w| b.iter().position(|x| x == w).map(|i| b.remove(i)).is_none());
     (only, b)
+}
+
+/// The same without what chance decides: which cards were drawn, found or discarded, and with
+/// `amounts` also how many and how much (a die).
+fn blurred(s: &str, hidden: &BTreeSet<&str>, amounts: bool) -> Vec<String> {
+    let mut out: Vec<String> = words(s)
+        .into_iter()
+        .map(|w| match w.split_once(": ") {
+            Some((zone, _)) if !zone.ends_with("table") => format!("{zone}: ?"),
+            Some((zone, thing)) if hidden.iter().any(|h| thing.starts_with(h)) => {
+                format!("{zone}: ?")
+            }
+            _ => w,
+        })
+        .collect();
+    if amounts {
+        for w in &mut out {
+            *w = w.chars().filter(|c| !c.is_ascii_digit()).collect();
+        }
+    }
+    out.sort();
+    if amounts {
+        out.dedup();
+    }
+    out
+}
+
+/// Somebody lost, or `None`. What's left on the table then is nobody's business.
+fn over(s: &str) -> Option<Vec<String>> {
+    let lives: Vec<String> = s
+        .split(" || ")
+        .filter_map(|p| p.split_once(" library").map(|(l, _)| l.to_string()))
+        .collect();
+    let lost = lives.iter().any(|l| {
+        let mut n = l.split(' ').filter_map(|w| w.parse::<i32>().ok());
+        n.next().is_some_and(|life| life <= 0) || n.next().is_some_and(|poison| poison >= 10)
+    });
+    lost.then_some(lives)
+}
+
+/// Without what was tapped or exiled from the graveyard for the cost. Here there's enough mana.
+fn however_paid(s: &str) -> Vec<String> {
+    let all = words(s).into_iter();
+    let all = all.map(|w| w.replace(" tapped", "").replace("exile: ", "graveyard: "));
+    sorted(all.collect())
 }
 
 fn check(
@@ -347,20 +429,74 @@ fn check(
     let Some(card) = db.id_by_name(name) else {
         return ("not in our cards".into(), String::new());
     };
-    let (s, first, it) = start(db, board, card, mode);
+    let (_, first, it) = start(db, board, card, mode);
     if first.is_empty() {
         return ("DIFFERENT: we can't cast it".into(), String::new());
     }
-    match ends(s, first, mode, it) {
+    // Forge gives both halves of a card's name, and this one the half that's there.
+    let other_half = name.split_once(" // ").map(|(_, b)| format!(" // {b}"));
+    let theirs: BTreeSet<String> = theirs
+        .iter()
+        .map(|t| match &other_half {
+            Some(h) => t.replace(h, ""),
+            None => t.clone(),
+        })
+        .collect();
+    match ends(first, mode, it) {
         Err(e) => (format!("not compared: {e}"), String::new()),
+        // It has to be blocked, and nobody blocks here.
+        Ok(ours) if ours.is_empty() => ("not compared: never ends".into(), String::new()),
         Ok(ours) => {
-            let odd: Vec<&String> = theirs.iter().filter(|t| !ours.contains(*t)).collect();
+            let plain: BTreeSet<Vec<String>> = ours.keys().map(|o| sorted(words(o))).collect();
+            let odd: Vec<&String> = theirs
+                .iter()
+                .filter(|t| !plain.contains(&sorted(words(t))))
+                .collect();
             if odd.is_empty() {
                 return ("same".into(), String::new());
             }
+            let hidden: BTreeSet<&str> = board
+                .iter()
+                .filter(|(_, zone, _)| matches!(zone, Zone::Hand | Zone::Library))
+                .map(|(_, _, c)| db.get(*c).unwrap().name.as_str())
+                .collect();
+            let ended: BTreeSet<Vec<String>> = ours.keys().filter_map(|o| over(o)).collect();
+            if odd
+                .iter()
+                .all(|t| over(t).is_some_and(|t| ended.contains(&t)))
+            {
+                return ("same".into(), String::new());
+            }
+            let def = format!("{:?}", db.get(card).unwrap());
+            let has = |k: &str| {
+                let id = db.keyword_id(k);
+                id.is_some_and(|id| def.contains(&format!("{id:?}"))) || def.contains(k)
+            };
+            if ["improvise", "delve", "Waterbend", "waterbend"]
+                .into_iter()
+                .any(has)
+            {
+                let ours: BTreeSet<Vec<String>> = ours.keys().map(|o| however_paid(o)).collect();
+                if odd.iter().all(|t| ours.contains(&however_paid(t))) {
+                    return ("same but for how it's paid".into(), String::new());
+                }
+            }
+            for amounts in [false, true] {
+                let chance: BTreeSet<Vec<String>> = ours
+                    .iter()
+                    .filter(|(_, by_chance)| **by_chance)
+                    .map(|(o, _)| blurred(o, &hidden, amounts))
+                    .collect();
+                if odd
+                    .iter()
+                    .all(|t| chance.contains(&blurred(t, &hidden, amounts)))
+                {
+                    return ("same but for chance".into(), String::new());
+                }
+            }
             // What sets the nearest of ours apart.
             let (a, b) = ours
-                .iter()
+                .keys()
                 .map(|o| apart(&words(odd[0]), &words(o)))
                 .min_by_key(|(a, b)| a.len() + b.len())
                 .unwrap_or_default();
@@ -394,7 +530,7 @@ fn main() {
         let (s, first, it) = start(&db, &board, card, mode);
         let was: Vec<String> = words(&describe(&s));
         println!("{} ways to play it", first.len());
-        for end in ends(s, first, mode, it).unwrap_or_default() {
+        for end in ends(first, mode, it).unwrap_or_default().into_keys() {
             let (gone, new) = apart(&was, &words(&end));
             println!("+ {}  - {}", new.join("; "), gone.join("; "));
         }
@@ -432,7 +568,7 @@ fn main() {
         *count.entry(kind).or_default() += 1;
     }
     for (name, (kind, detail)) in &found {
-        if kind != "same" {
+        if !kind.starts_with("same") {
             let auto = db
                 .id_by_name(name)
                 .and_then(|i| db.get(i))

@@ -1209,6 +1209,28 @@ fn is_giver(before: &str) -> bool {
     quoted && !kind.iter().any(|w| ends_with_ci_word(before, w))
 }
 
+/// "Named Towers of Test Keep" and "create Test Hero the Second, a 2/2 ..." are other names. In quotes,
+/// "a card named Test Card" is said by something else, a token most of the time.
+fn is_in_a_name(before: &str, after: &str) -> bool {
+    let words_of_a_name = |said: &str| {
+        said.split_whitespace().all(|w| {
+            let small = CONNECTOR_WORDS.contains(&w);
+            small || (w.starts_with(char::is_uppercase) && w.chars().all(is_name_word_char))
+        })
+    };
+    if let Some(at) = before.rfind("named ")
+        && let said = &before[at + "named ".len()..]
+        && (!said.is_empty() || before.matches('"').count() % 2 == 1)
+    {
+        return words_of_a_name(said);
+    }
+    ends_with_ci_word(before, "create")
+        && after.starts_with(" the ")
+        && after
+            .split_once(", a")
+            .is_some_and(|(said, a)| words_of_a_name(said) && a.starts_with([' ', 'n']))
+}
+
 /// `own`: what the card's name becomes in quotes.
 fn replace_name_occurrences<'a>(
     text: &'a str,
@@ -1236,7 +1258,9 @@ fn replace_name_occurrences<'a>(
             let ok_left = before.is_none_or(|c| !is_word_char(c));
             let ok_right = after.is_none_or(|c| !is_word_char(c));
 
-            let is_named = if check_named {
+            let is_named = if is_in_a_name(&out[..idx], &out[after_idx..]) {
+                true
+            } else if check_named {
                 let prefix_start = floor_char_boundary(&out, idx.saturating_sub(32));
                 let prefix = &out[prefix_start..idx];
                 let tail_end = ceil_char_boundary(&out, (after_idx + 64).min(out.len()));

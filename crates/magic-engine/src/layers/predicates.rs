@@ -1534,7 +1534,7 @@ impl EvaluatedPlayerState {
         caster: PlayerId,
     ) -> impl Iterator<Item = (&'a magic_ir::StaticBody, crate::eval::EvalContext<'a>)> + 'a {
         self.active_rule_mods.iter().filter_map(move |rm| {
-            let RuleMod::NextSpell { spells, gets } = &rm.rule else {
+            let RuleMod::NextSpell { spells, gets, .. } = &rm.rule else {
                 return None;
             };
             let ctx = crate::eval::EvalContext {

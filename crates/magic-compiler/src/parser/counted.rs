@@ -361,6 +361,11 @@ fn spent_to_cast(
     from: Option<ManaSourceKind>,
     scope: &dyn ParserScope,
 ) -> Option<(Amount, usize)> {
+    if let Some(n) = says(&tokens[at..], "spent to cast that spell") {
+        let that = Word::That(super::it::Noun::Spell);
+        let of = Some(scope.meant(that, Need::Nothing)?);
+        return Some((Amount::ManaSpentToCast { of, from }, at + n));
+    }
     let n = at + says(&tokens[at..], "spent to cast ~|it|them")?;
     let it = !matches!(tokens[n - 1].kind, TokenKind::SelfRef);
     let it = it.then(|| scope.meant(Word::It, Need::Nothing)).flatten();
@@ -384,14 +389,21 @@ pub(super) fn amount_spent(
 }
 
 /// "If mana from a Treasure was spent to cast it", "if {S} was spent to cast this spell", "if three or
-/// more mana from creatures was spent to cast it". In small letters, without the "if".
-pub(super) fn spent_from(low: &str, said_it: Option<magic_ir::Ref>) -> Option<Condition> {
+/// more mana from creatures was spent to cast it", and of another spell also "if no mana was spent to
+/// cast it". In small letters, without the "if". What "it" and "that spell" are, if that's known.
+pub(super) fn spent_from(
+    low: &str,
+    said_it: Option<magic_ir::Ref>,
+    that_spell: Option<magic_ir::Ref>,
+) -> Option<Condition> {
     let (what, it) = low.split_once(" spent to cast ")?;
     let of = match it {
         "it" => Some(said_it?),
+        "that spell" => Some(that_spell?),
         "~" | "this spell" => None,
         _ => return None,
     };
+    let another = of.as_ref().is_some_and(|of| *of != magic_ir::Ref::SelfObj);
     let (what, not) = match what.strip_suffix(" was") {
         Some(what) => (what, false),
         None => {
@@ -399,18 +411,23 @@ pub(super) fn spent_from(low: &str, said_it: Option<magic_ir::Ref>) -> Option<Co
             (not.iter().find_map(|n| what.strip_suffix(n))?, true)
         }
     };
-    let (at_least, what) = match what.split_once(" or more ") {
+    let (what, not) = match what.strip_prefix("no ") {
+        Some(what) => (what, !not),
+        None => (what, not),
+    };
+    let at_least = what
+        .strip_prefix("at least ")
+        .and_then(|w| w.split_once(' '));
+    let (at_least, what) = match at_least.or_else(|| what.split_once(" or more ")) {
         Some((n, what)) => (parse_small_number(n)?, what),
         None => (1, what),
     };
     let from = match what {
-        "{s}" => ManaSourceKind::Snow,
-        _ => source_kind(what.strip_prefix("mana from ")?)?,
+        "{s}" => Some(ManaSourceKind::Snow),
+        "mana" if another => None,
+        _ => Some(source_kind(what.strip_prefix("mana from ")?)?),
     };
-    let spent = Amount::ManaSpentToCast {
-        of,
-        from: Some(from),
-    };
+    let spent = Amount::ManaSpentToCast { of, from };
     let compare = Condition::Compare {
         left: Box::new(spent),
         op: CompareOp::Ge,
@@ -426,6 +443,10 @@ pub(super) fn spent_from(low: &str, said_it: Option<magic_ir::Ref>) -> Option<Co
 
 /// "Color(s) of mana spent to cast it".
 fn colors_spent(tokens: &[Token<'_>], scope: &dyn ParserScope) -> Option<(Amount, usize)> {
+    if let Some(n) = says(tokens, "color(s) of mana spent to cast that spell") {
+        let of = scope.meant(Word::That(super::it::Noun::Spell), Need::Nothing)?;
+        return Some((Amount::ColorsOfManaSpentToCast { of: Some(of) }, n));
+    }
     let n = says(tokens, "color(s) of mana spent to cast ~|it")?;
     let it = tokens[n - 1]
         .eq_ci("it")

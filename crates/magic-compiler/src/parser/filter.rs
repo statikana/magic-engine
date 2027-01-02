@@ -1277,11 +1277,19 @@ fn try_parse_top_level_disjunction(
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.mana_value.is_none());
+    // "Artifact, enchantment, or creature with power 4 or greater": only the creature has a power.
+    let has_a_size = |b: &ObjectFilter| {
+        let types = b.types_any | b.types_all;
+        types.is_empty() || types.intersects(CardTypeMask::CREATURE)
+    };
+    let sized = parsed_branches.iter().all(has_a_size);
     let can_hoist_pow = shared_power.is_some()
+        && sized
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.power.is_none());
     let can_hoist_tou = shared_toughness.is_some()
+        && sized
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.toughness.is_none());
@@ -1324,7 +1332,13 @@ fn try_parse_top_level_disjunction(
         .iter()
         .all(|b| b.flags == flags_of_all || b.flags == leading_flags);
 
-    if compatible_leading_flags {
+    // "Enchanted creature or enchantment creature": the second one needn't be enchanted.
+    let (first, last) = (&parsed_branches[0], parsed_branches.last()?);
+    let of_the_first_only = !(leading_flags - flags_of_all - FilterFlags::OTHER).is_empty()
+        && last.types_all.bits().count_ones() > 1
+        && last.types_all.contains(first.types_any | first.types_all);
+
+    if compatible_leading_flags && !of_the_first_only {
         let all_pure_types = parsed_branches
             .iter()
             .all(|b| is_pure_types_filter(&strip_shared_for_pure_check(b)));

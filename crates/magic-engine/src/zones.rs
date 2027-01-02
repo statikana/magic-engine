@@ -77,9 +77,10 @@ pub struct CreateTokenOptions {
 
 /// "You may cast a spell from among them", and this was it.
 pub(crate) fn only_that_one(state: &mut GameState, group: u64) {
-    let exiled = state.players().iter().flat_map(|p| &p.exile);
-    let exiled: Vec<ObjectId> = exiled.copied().collect();
-    for id in exiled {
+    let players = state.players().iter();
+    let there = players.flat_map(|p| p.exile.iter().chain(&p.graveyard));
+    let there: Vec<ObjectId> = there.copied().collect();
+    for id in there {
         if let Some(r) = state.rare_mut(id) {
             r.playable.retain(|m| m.one_of != Some(group));
         }

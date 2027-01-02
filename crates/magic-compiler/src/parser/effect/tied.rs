@@ -20,7 +20,7 @@ fn of_ties(extreme: &str) -> [(String, String, String); 2] {
         (
             format!("to your hand the creature card in your graveyard with the {extreme}"),
             format!(
-                "a creature card with the {extreme} among creature cards in your graveyard to your hand"
+                "a creature card in your graveyard with the {extreme} among creature cards in your graveyard to your hand"
             ),
             choose("cards"),
         ),

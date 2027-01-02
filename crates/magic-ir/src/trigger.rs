@@ -291,6 +291,10 @@ pub struct EventFilter {
     pub player: Option<PlayerFilter>,
     #[serde(default)]
     pub one_or_more: bool,
+    /// "To one or more players": what's dealt at the same time counts once, and not once for each of
+    /// them (CR 603.2c).
+    #[serde(default)]
+    pub players_together: bool,
     #[serde(default)]
     pub during_turn: Option<DuringTurnKind>,
     #[serde(default)]

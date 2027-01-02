@@ -75,7 +75,28 @@ pub fn parse_statics(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> StaticP
             about_spells(def);
         }
     }
+    keep_what_it_gives(text, &mut out.items);
     out
+}
+
+/// "Has defender and loses all other abilities": what the sentence gives isn't among those, so it's
+/// given after the others are gone (CR 613.7).
+fn keep_what_it_gives(text: &str, items: &mut [StaticItem]) {
+    if !contains_ci(text, " all other abilities") && !contains_ci(text, " types and abilities") {
+        return;
+    }
+    let layer_6 = |item: &StaticItem, removes: bool| {
+        let StaticItem::Static(def) = item else {
+            return false;
+        };
+        matches!(&def.body, StaticBody::Continuous { layer: Layer::Layer6, modifier, .. }
+            if !removes || matches!(modifier, LayerMod::RemoveAllAbilities { .. }))
+    };
+    let first = items.iter().position(|i| layer_6(i, false));
+    let loses = items.iter().position(|i| layer_6(i, true));
+    if let (Some(first), Some(loses)) = (first, loses) {
+        items[first..=loses].rotate_right(1);
+    }
 }
 
 /// "Instant and sorcery spells you control have lifelink" is about spells. No permanent is one.
@@ -2047,6 +2068,20 @@ fn parse_static_condition_with_attached(
         .trim();
     if t.is_empty() {
         return None;
+    }
+    // The one this is attached to, and not any enchanted creature.
+    let host = strip_prefix_ci(t, "you control enchanted ")
+        .or_else(|| strip_prefix_ci(t, "you control equipped "));
+    let kinds = ["creature", "permanent", "artifact", "land", "planeswalker"];
+    if host.is_some_and(|kind| kinds.contains(&kind)) {
+        return Some(Condition::MatchesFilter {
+            target: Some(magic_ir::Ref::AttachedTo),
+            filter: Box::new(ObjectFilter {
+                controller: Some(RelativeControl::You),
+                ..Default::default()
+            }),
+            any: false,
+        });
     }
     let cp = ctx.interner.checkpoint();
     let toks = tokenize(t, 0);
@@ -6605,6 +6640,42 @@ fn for_more(
     None
 }
 
+/// "If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost": takes
+/// the spells out of the permission, and gives what allows them for that price.
+pub(super) fn for_life_instead(permission: &mut StaticBody) -> Option<StaticBody> {
+    let StaticBody::ZonePlayPermission {
+        zone, allow_spells, ..
+    } = permission
+    else {
+        return None;
+    };
+    *allow_spells = false;
+    Some(StaticBody::AltCastPermission {
+        mana_cost: ManaCost {
+            raw: "{0}".to_string(),
+            ..Default::default()
+        },
+        use_printed_mana_cost: false,
+        cost_defs: Vec::new(),
+        affected: Affected::Filter {
+            filter: Box::new(ObjectFilter::default()),
+        },
+        allowed_zones: ZoneMask::from_zone(*zone),
+        once_each_turn: false,
+        during_your_turn_only: false,
+        grant_flash: false,
+        any_player: false,
+        dynamic_mana_cost_from_mv: false,
+        max_mv_by_self_counters: None,
+        max_mv_by_controlled_count: None,
+        additional_only: false,
+        additional_per_metric: None,
+        require_zone_permission: false,
+        pay_life_equal_to_mv: true,
+        slot_mode: None,
+    })
+}
+
 /// "You may play lands and cast spells from your graveyard", said for a turn.
 pub(super) fn may_play_from_graveyard(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
     let mut all = parse_zone_play_and_visibility_sentence(t, None, ctx)?;
@@ -6901,8 +6972,9 @@ fn parse_zone_play_and_visibility_sentence(
     if let Some(rest) = strip_prefix_ci(body_no_lead, "you may ") {
         if let Some((what_s, _)) = split_once_ci(rest, " from the top of your library") {
             let what_trimmed = what_s.trim();
-            let allow_lands =
-                contains_ci(what_trimmed, "play lands") || contains_ci(what_trimmed, "play land");
+            let allow_lands = ["play land", "play cards"]
+                .iter()
+                .any(|w| contains_ci(what_trimmed, w));
             let mut allow_spells =
                 contains_ci(what_trimmed, "cast ") || contains_ci(what_trimmed, "play cards");
             let mut spell_filter: Option<Box<ObjectFilter>> = None;
@@ -6910,7 +6982,10 @@ fn parse_zone_play_and_visibility_sentence(
                 .map(|(_, r)| r.trim())
                 .or((!allow_lands).then_some(what_trimmed))
             {
-                if eq_ci(cast_part, "spells") || eq_ci(cast_part, "a spell") {
+                if eq_ci(cast_part, "spells")
+                    || eq_ci(cast_part, "a spell")
+                    || cast_part == "play cards"
+                {
                     allow_spells = true;
                 } else {
                     let norm_cast = cast_part
@@ -9541,6 +9616,15 @@ fn parse_grant_sentence(
                     } else {
                         parse_count_amount(&format!("the number of {each_s}"), ctx)
                     };
+                    // "Each Fungus gets +1/+1 for each spore counter on it": on that Fungus.
+                    let on_it = ends_with_ci(each_s, " on it") || ends_with_ci(each_s, " on them");
+                    let cnt_opt = cnt_opt.map(|cnt| match cnt {
+                        Amount::CountersOn { counter, .. } if on_it && aff != Affected::SelfObj => {
+                            let of = magic_ir::Ref::Affected;
+                            Amount::CountersOn { counter, of }
+                        }
+                        cnt => cnt,
+                    });
                     if let Some(cnt) = cnt_opt {
                         if let Amount::Const { n } = p_amt {
                             p_amt = scale_amount(cnt.clone(), n);
@@ -10663,39 +10747,11 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                     "pay life equal to its mana value rather than pay its mana cost",
                 )
                 && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::ZonePlayPermission {
-                    zone, allow_spells, ..
-                } = &mut st.body
+                && let Some(instead) = for_life_instead(&mut st.body)
             {
-                let allowed_zones = ZoneMask::from_zone(*zone);
-                *allow_spells = false;
-                result.items.push(StaticItem::Static(make_static(
-                    StaticBody::AltCastPermission {
-                        mana_cost: ManaCost {
-                            raw: "{0}".to_string(),
-                            ..Default::default()
-                        },
-                        use_printed_mana_cost: false,
-                        cost_defs: Vec::new(),
-                        affected: Affected::Filter {
-                            filter: Box::new(ObjectFilter::default()),
-                        },
-                        allowed_zones,
-                        once_each_turn: false,
-                        during_your_turn_only: false,
-                        grant_flash: false,
-                        any_player: false,
-                        dynamic_mana_cost_from_mv: false,
-                        max_mv_by_self_counters: None,
-                        max_mv_by_controlled_count: None,
-                        additional_only: false,
-                        additional_per_metric: None,
-                        require_zone_permission: false,
-                        pay_life_equal_to_mv: true,
-                        slot_mode: None,
-                    },
-                    None,
-                )));
+                result
+                    .items
+                    .push(StaticItem::Static(make_static(instead, None)));
                 i += 1;
                 continue;
             }
@@ -10945,7 +11001,9 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                         _ => {}
                     }
                 }
-                if it_is_the_host {
+                let so_it_is =
+                    condition_refers_to_attached_permanent(&pc) && starts_with_it(otherwise_rest);
+                if it_is_the_host || so_it_is {
                     mean_the_host(&mut items);
                 }
                 result.items.extend(items);

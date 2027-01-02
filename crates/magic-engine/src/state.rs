@@ -4206,7 +4206,7 @@ impl GameState {
     /// "The next creature spell you cast this turn ..." is this one, if it is one.
     pub(crate) fn next_spell_is(&mut self, player: PlayerId, spell: ObjectId) {
         let waits = |e: &crate::layers::predicates::PlayerContinuousEffect| {
-            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { .. });
+            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { every: false, .. });
             next && e.controller == player && e.spell.is_none()
         };
         if !self.player_continuous_effects.iter().any(waits) {
@@ -4348,7 +4348,7 @@ impl GameState {
         };
         let push_lki = |keep: &mut SmallVec<[ObjectId; 16]>, lki: &LkiSnapshot| {
             push_oid(keep, lki.object_id);
-            for &aid in &lki.attached_ids {
+            for &aid in lki.attached_ids.iter().chain(&lki.attached_to) {
                 push_oid(keep, aid);
             }
         };
@@ -4926,6 +4926,11 @@ impl GameState {
     }
 
     #[inline]
+    /// Where the random numbers are: another value means chance had a part in what happened since.
+    pub fn rng(&self) -> &RngState {
+        &self.rng
+    }
+
     pub(crate) fn rng_mut(&mut self) -> &mut RngState {
         &mut self.rng
     }

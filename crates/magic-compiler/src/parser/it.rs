@@ -297,6 +297,19 @@ impl Mentions {
             }
             // "Whenever this deals damage to a creature, destroy that creature": the other one.
             Some(TriggerSubject::SelfObj) if gone => before.extend([itself, event(this)]),
+            // "Whenever ~ becomes attached to a creature, tap that creature".
+            Some(TriggerSubject::SelfObj) if t.event == EventKind::Attached => {
+                let host = Is {
+                    zone: Some(Zone::Battlefield),
+                    ..Is::default()
+                };
+                before.push(Mention {
+                    step: 0,
+                    of: Ref::AttachedTo,
+                    is: host,
+                });
+                before.push(itself);
+            }
             Some(TriggerSubject::SelfObj) => {
                 before.extend([event(CardTypeMask::empty()), itself]);
             }
@@ -455,6 +468,15 @@ impl Mentions {
 
     /// What it means. `doer`: "this deals 2 damage to it" isn't to itself.
     pub(super) fn meant(&self, word: Word, need: Need, doer: Option<&Ref>) -> Option<Ref> {
+        // "Tap target creature. ~ deals damage equal to its power to that creature": ~'s own, when it
+        // has any.
+        if need == Need::Power
+            && word == Word::It
+            && let Some(this) = &self.doer
+            && self.what_is(this).types.intersects(CardTypeMask::CREATURE)
+        {
+            return Some(this.clone());
+        }
         let fits = |m: &&Mention| Some(&m.of) != doer && m.is.fits(word, need);
         let named = !matches!(word, Word::It | Word::They);
         // A card calls itself by its name, so "that creature" is another one if there is one. And

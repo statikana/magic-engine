@@ -3,7 +3,23 @@
 use super::*;
 
 /// What a sentence says, and the same as it's usually said.
-const SAME: [(&str, &str); 10] = [
+const SAME: [(&str, &str); 16] = [
+    ("all the cards from your hand", "all cards from your hand"),
+    ("with a cycling ability", "with cycling"),
+    (
+        "the mana value of the sacrificed artifact",
+        "the sacrificed artifact's mana value",
+    ),
+    (
+        "if a spell cast this way would be put into",
+        "if that spell would be put into",
+    ),
+    // What isn't there any more is another card by then (CR 400.7).
+    ("if any of those cards remain exiled, ", ""),
+    (
+        "put any of those cards that remain exiled",
+        "put those cards",
+    ),
     ("then the player shuffles", "then that player shuffles"),
     (
         "shuffle ~ and your graveyard into their owner's library",
@@ -235,6 +251,19 @@ fn damage_twice(text: &str) -> Option<(usize, String)> {
     Some((at, format!("{who} deals {n} damage to each of {to}.")))
 }
 
+/// "If eight or more mana was spent to cast that spell, ~ deals that much damage": as much as was spent.
+fn as_was_spent(text: &str) -> Option<String> {
+    const SPENT: &str = " mana was spent to cast that spell, ";
+    const MUCH: &str = " deals that much damage to ";
+    let at = text.find(SPENT)? + SPENT.len();
+    let (asks, does) = text.split_at(at);
+    strip_prefix_word_ci(asks, "if")?;
+    let (who, to) = does.split_once(MUCH)?;
+    Some(format!(
+        "{asks}{who} deals damage equal to the amount of mana spent to cast that spell to {to}."
+    ))
+}
+
 /// "Create a green Saproling creature token", and nothing said of what it has yet.
 fn makes_one(t: &str) -> bool {
     let creates = find_word_ci(t, "create").or_else(|| find_word_ci(t, "creates"));
@@ -249,6 +278,8 @@ fn makes_one(t: &str) -> bool {
     let named = strip_prefix_word_ci(after.trim(), "named");
     after.is_empty() || named.is_some_and(|name| !name.contains(" with "))
 }
+
+const EXILE_AND_COLLECT: &str = "you may exile it and collect evidence ";
 
 /// "Pay {2}{B}. If you don't, you lose the game" is losing it unless that's paid. "An opponent gains
 /// control of ~" is choosing one, and that player gaining control of it.
@@ -286,6 +317,21 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
             continue;
         }
         let mut sentence = sentence.clone();
+        // "You may exile it and collect evidence 4. If you do, return it": it isn't evidence, and without
+        // enough of that it stays where it is.
+        if let Some(at) = find_ascii_ci_from(text.as_bytes(), EXILE_AND_COLLECT.as_bytes(), 0) {
+            let (when, n) = (&text[..at], &text[at + EXILE_AND_COLLECT.len()..]);
+            sentence.text = format!("{when}you may collect evidence {n} with other cards.");
+            any = true;
+        }
+        let before = at.checked_sub(1).map(|at| sentences[at].text.as_bytes());
+        let collected = before
+            .is_some_and(|b| find_ascii_ci_from(b, EXILE_AND_COLLECT.as_bytes(), 0).is_some());
+        if collected && let Some(does) = strip_prefix_word_ci(text, "if you do,") {
+            let does = does.trim().replacen("return ~ ", "return it ", 1);
+            sentence.text = format!("If you do, exile it, then {does}.");
+            any = true;
+        }
         for (one, usual) in SAME {
             if let Some(at) = find_ascii_ci_from(text.as_bytes(), one.as_bytes(), 0) {
                 sentence.text = format!("{}{usual}{}.", &text[..at], &text[at + one.len()..]);
@@ -384,6 +430,10 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
         }
         if let Some(other) = if_you_dont(text).or_else(|| if_it_is(text)) {
             sentence.text = other;
+            any = true;
+        }
+        if let Some(much) = as_was_spent(text) {
+            sentence.text = much;
             any = true;
         }
         if let Some(has) = has_for_now(text) {

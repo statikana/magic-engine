@@ -432,6 +432,7 @@ struct EventFilterBuilder {
     or_commander: bool,
     player: Option<PlayerFilter>,
     one_or_more: bool,
+    players_together: bool,
     during_turn: Option<DuringTurnKind>,
     during_step: Option<GamePhase>,
     during_combat: bool,
@@ -878,6 +879,7 @@ impl EventFilterBuilder {
             or_commander: self.or_commander,
             player: self.player,
             one_or_more: self.one_or_more,
+            players_together: self.players_together,
             during_turn: self.during_turn,
             during_step: self.during_step,
             during_combat: self.during_combat,
@@ -1042,7 +1044,7 @@ fn parse_color_list_for_thats(raw: &str) -> Option<String> {
     Some(parts.join(" "))
 }
 
-fn replace_ci_sep(s: &str, pat: &str, replacement: &str) -> String {
+pub(super) fn replace_ci_sep(s: &str, pat: &str, replacement: &str) -> String {
     let sb = s.as_bytes();
     let pb = pat.as_bytes();
     if pb.is_empty() || sb.len() < pb.len() {
@@ -2433,6 +2435,34 @@ fn object_event(
     let verb_norm = normalize_apostrophes(verb_raw.trim());
     let verb = verb_norm.as_str();
     let verb_low = verb.to_ascii_lowercase();
+
+    // "To one or more players": once for all of them (CR 603.2c).
+    let together = [
+        (" to one or more players", " to a player"),
+        (" to one or more of your opponents", " to an opponent"),
+        (" to one or more opponents", " to an opponent"),
+        (" to your opponents", " to an opponent"),
+    ];
+    for (all, one) in together {
+        let Some(deals) = verb_low.strip_suffix(all) else {
+            continue;
+        };
+        let each = format!("{deals}{one}");
+        let mut by_one = subject.clone();
+        let mut event = object_event(&each, subject, ctx);
+        if event.is_none() && subject.one_or_more {
+            by_one.one_or_more = false;
+            event = object_event(&each, &by_one, ctx);
+        }
+        let mut event = event?;
+        let damage = [EventKind::DealsDamage, EventKind::CombatDamageBatchPlayer];
+        if !damage.contains(&event.event) {
+            return None;
+        }
+        event.filter.one_or_more = subject.one_or_more;
+        event.filter.players_together = true;
+        return Some(event);
+    }
 
     let base_builder = || {
         let mut b = EventFilterBuilder {
@@ -7313,9 +7343,11 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
         .or_else(|| {
             strip_prefix_word_ci(&body_low, "an opponent is dealt")
                 .or_else(|| strip_prefix_word_ci(&body_low, "your opponents are dealt"))
+                .or_else(|| strip_prefix_word_ci(&body_low, "one or more opponents are dealt"))
                 .map(|r| (RelativeControl::Opponent, r))
         })
     {
+        let together = starts_with_word_ci(&body_low, "one or more opponents");
         let (combat, noncombat_only) = match after_dealt {
             "damage" => (None, false),
             "combat damage" => (Some(true), false),
@@ -7329,6 +7361,7 @@ fn trigger_head(head_raw: &str, ctx: &mut ParseCtx<'_>, depth: u8) -> Option<Tri
                     damaged_player: Some(damaged_player),
                     combat,
                     noncombat_only,
+                    players_together: together,
                     ..Default::default()
                 },
             ));
@@ -8807,6 +8840,14 @@ fn parse_trigger_condition_core(
         let it = of.meant(it::Word::It, it::Need::Nothing, None);
         it.unwrap_or(magic_ir::Ref::SelfObj)
     };
+    // Of the spell that was cast, and not of what asks.
+    if meant != magic_ir::Ref::SelfObj {
+        let it = Some(meant.clone());
+        let asks = low.strip_prefix("if ");
+        if let Some(spent) = asks.and_then(|t| super::counted::spent_from(t, it.clone(), it)) {
+            return Some(spent);
+        }
+    }
 
     // Kicker / Escape / Evoke / Foretell / Saddle / Monstrous / Blitz / Exert / Commander
     if low == "if it was kicked" || low == "if ~ was kicked" {
@@ -10451,7 +10492,7 @@ fn parse_trigger_condition_core(
     let it = Some(magic_ir::Ref::EventObject);
     if let Some(spent) = low
         .strip_prefix("if ")
-        .and_then(|t| super::counted::spent_from(t, it))
+        .and_then(|t| super::counted::spent_from(t, it, None))
     {
         return Some(spent);
     }
@@ -11021,6 +11062,12 @@ fn trigger_head_with_inline_while(
     );
     let by_you = "a spell or ability you control counters";
     let raw_head = &*replace_ci_sep(raw_head, by_you, "you counter");
+    let either = "~ or an instant or sorcery spell you control deals damage to a player";
+    let raw_head = &*replace_ci_sep(
+        raw_head,
+        either,
+        "~ deals damage to a player or an instant or sorcery spell you control deals damage to a player",
+    );
     {
         let cp = ctx.interner.checkpoint();
         if let Some(direct) = trigger_head(raw_head, ctx, 0) {

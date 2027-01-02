@@ -12,7 +12,7 @@ use magic_ir::{
 use smallvec::SmallVec;
 
 use crate::action::TargetRef;
-use crate::did::{Done, What};
+use crate::did::{Did, Done, What};
 use crate::events::TurnEventHistory;
 use crate::faces::{
     face_opts_for_game_object, for_each_active_ability_on_faces, resolve_object_faces,
@@ -132,6 +132,8 @@ pub struct EvalContext<'a> {
     pub targets_by_spec: &'a [&'a [TargetRef]],
     pub event_object: Option<ObjectId>,
     pub event_lki: Option<&'a LkiSnapshot>,
+    /// Whether the question is still if this event is one the ability waits for.
+    pub is_it_the_event: bool,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
     pub defending_player: Option<PlayerId>,
@@ -165,6 +167,7 @@ impl<'a> EvalContext<'a> {
             targets_by_spec: &[],
             event_object: None,
             event_lki: None,
+            is_it_the_event: false,
             event_player: None,
             event_amount: None,
             defending_player: None,
@@ -288,7 +291,11 @@ impl EvalContext<'_> {
         let source = self.source?;
         match state.object(source) {
             Some(o) => o.attached_to,
-            None => self.gone(state, source)?.attached_to,
+            None => {
+                // What it was on may have left first, and then it was on nothing when it left itself.
+                let left = self.gone(state, source).and_then(|l| l.attached_to);
+                left.or_else(|| self.source_lki().and_then(|l| l.attached_to))
+            }
         }
     }
 
@@ -301,12 +308,34 @@ impl EvalContext<'_> {
         if state.object(id).is_some() {
             return None;
         }
-        let known = [self.source_lki(), self.event_lki];
-        known
-            .into_iter()
-            .flatten()
-            .find(|l| l.object_id == id)
+        // This ability has moved it itself: as it was then, which needn't be how it was when the ability
+        // triggered.
+        let moved = |d: &&Did| {
+            let how = matches!(
+                d.what,
+                What::Sacrificed
+                    | What::Exiled
+                    | What::Destroyed
+                    | What::Discarded
+                    | What::Milled
+                    | What::Moved
+            );
+            how && d.which == Some(id)
+        };
+        let by_this = self.done.all.iter().rev().find(moved);
+        // Of what its event moved there's a picture from just before.
+        let by_event = self.event_lki.filter(|l| {
+            l.object_id == id && (l.is_token || self.event_object.is_some_and(|now| now != id))
+        });
+        let when_it_triggered = || {
+            let known = [self.source_lki(), self.event_lki];
+            known.into_iter().flatten().find(|l| l.object_id == id)
+        };
+        by_this
+            .and_then(|d| d.was.as_deref())
+            .or(by_event)
             .or_else(|| state.lki(id))
+            .or_else(when_it_triggered)
     }
 
     /// The counters on it. A card that just left has none any more: what counts is what it had.
@@ -741,6 +770,24 @@ fn snapshot_from_live_object(
     out.pt = pt;
     out.mana_value = mv;
     Some(out)
+}
+
+/// Whether that's this player. Where several were targeted it's each of them: "exile any number of
+/// target players' graveyards".
+pub(crate) fn is_player(
+    state: &GameState,
+    p: &PlayerRef,
+    who: PlayerId,
+    ctx: &EvalContext<'_>,
+) -> bool {
+    if let PlayerRef::Target { index } = p
+        && let Some(all) = ctx.targets_by_spec.get(usize::from(*index))
+        && all.len() > 1
+        && all.iter().all(|t| matches!(t, TargetRef::Player { .. }))
+    {
+        return all.contains(&TargetRef::Player { id: who });
+    }
+    resolve_player_ref(state, p, ctx) == Some(who)
 }
 
 /// Resolves a [`PlayerRef`] to a [`PlayerId`].
@@ -2940,6 +2987,17 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let Some(host_id) = host_id else {
                 return 0;
             };
+            // CR 608.2h: what was on it as it left.
+            let host = state.object(host_id);
+            if host.is_none_or(|o| o.zone != Zone::Battlefield) {
+                let own = || child_ctx.source_lki().filter(|_| *target == Ref::SelfObj);
+                let was = state.lki(host_id).or_else(own);
+                let fits = |&&on: &&ObjectId| {
+                    let filter = filter.as_deref();
+                    filter.is_none_or(|f| crate::filter::is_or_was(state, on, f, &child_ctx))
+                };
+                return was.map_or(0, |l| l.attached_ids.iter().filter(fits).count() as i32);
+            }
             let mut count = 0i32;
             for p in state.players() {
                 if p.lost {

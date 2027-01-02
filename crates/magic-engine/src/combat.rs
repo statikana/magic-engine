@@ -1661,7 +1661,15 @@ fn can_creature_attack_with_cache(
                     }
                 }
                 CombatRuleSpec::CantAttackAlreadyAttackedPlayerThisTurn => {
-                    let _ = target;
+                    if let AttackTarget::Player { id } = target
+                        && affected_matches(state, cache, src_id, src_ctrl, affected, attacker)
+                        && state
+                            .turn_history()
+                            .whom_it_attacked
+                            .contains(&(attacker, id))
+                    {
+                        blocked = true;
+                    }
                 }
                 CombatRuleSpec::MustAttackAttachedController => {}
                 _ => {}
@@ -1789,6 +1797,7 @@ impl<'a> AttackerDeclContext<'a> {
                 }
                 CombatRuleSpec::CantAttackUnlessDefenderControls { .. }
                 | CombatRuleSpec::CantAttackIfDefenderControls { .. }
+                | CombatRuleSpec::CantAttackAlreadyAttackedPlayerThisTurn
                 | CombatRuleSpec::CantAttackUnlessMoreCreaturesThanDefender => {
                     target_dep_restrictions.push(CombatStaticEntry {
                         src_id,
@@ -2038,6 +2047,14 @@ impl<'a> AttackerDeclContext<'a> {
                                         .any(|&pid| matches_object_filter(state, pid, filter, &ctx))
                                 });
                                 if bad {
+                                    return false;
+                                }
+                            }
+                            CombatRuleSpec::CantAttackAlreadyAttackedPlayerThisTurn => {
+                                let before = &state.turn_history().whom_it_attacked;
+                                if let AttackTarget::Player { id } = target
+                                    && before.contains(&(attacker, id))
+                                {
                                     return false;
                                 }
                             }

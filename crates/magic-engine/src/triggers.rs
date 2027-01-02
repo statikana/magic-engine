@@ -3,9 +3,9 @@ use std::sync::Arc;
 use magic_ir::{
     AbilityDef, CardDefId, CardTypeMask, ColorMask, Condition, EffectOp, EffectStep, EventDetail,
     EventFilter, EventKind, EventPattern, GamePhase, KeywordId, ManaChoiceKind, ManaColor,
-    ManaProduction, ModalDef, MultiplierTarget, ObjectFilter, ReflexiveTriggerSpec,
-    RelativeControl, StaticBody, TargetSpec, TriggerDef, TriggerScope, TriggerSubject, Zone,
-    ZoneMask,
+    ManaProduction, ModalDef, MultiplierTarget, ObjectFilter, PlayerCounterKind,
+    ReflexiveTriggerSpec, RelativeControl, StaticBody, TargetSpec, TriggerDef, TriggerScope,
+    TriggerSubject, Zone, ZoneMask,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -554,6 +554,36 @@ pub fn is_triggered_mana_ability(
         && steps
             .iter()
             .all(|s| matches!(s.op, EffectOp::AddMana { .. }))
+}
+
+/// The sentence toxic stands for. The poison counters are a result of the damage (CR 120.3g, 702.164c):
+/// nobody can answer them, and they're there before what the damage triggers resolves. Poisonous says
+/// the same and does trigger (CR 702.70a).
+fn is_toxic(state: &GameState, source: &LkiSnapshot, t: &TriggerDef, steps: &[EffectStep]) -> bool {
+    let has = |name: &str| {
+        let mut all = source.keywords.iter();
+        all.any(|&k| {
+            let called = state.db().keyword_name(k).unwrap_or_default();
+            called
+                .split(' ')
+                .next()
+                .is_some_and(|k| k.eq_ignore_ascii_case(name))
+        })
+    };
+    t.event == EventKind::DealsDamage
+        && matches!(t.filter.object, Some(TriggerSubject::SelfObj))
+        && matches!(
+            steps,
+            [EffectStep {
+                op: EffectOp::PutPlayerCounters {
+                    counter: PlayerCounterKind::Poison,
+                    lose: false,
+                },
+                ..
+            }]
+        )
+        && has("toxic")
+        && !has("poisonous")
 }
 
 /// Registers a delayed trigger (`CR 603.7`) onto `GameState`.
@@ -2832,7 +2862,19 @@ fn extract_matching_subevents(
 /// Whose damage counts together: "whenever this deals damage" is once however many it's dealt to,
 /// and "whenever this is dealt damage" once however many deal it at the same time (CR 603.2c). "Deals
 /// damage to a creature" is about each of them.
-fn damage_together(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<TargetRef> {
+fn damage_together(
+    trigger: &TriggerDef,
+    sub: &MatchedSubEvent,
+    watcher: ObjectId,
+) -> Option<TargetRef> {
+    // "To one or more players": of one source, or of all of them.
+    if trigger.filter.players_together {
+        let by = sub
+            .event_object
+            .filter(|_| trigger.event == EventKind::DealsDamage && !trigger.filter.one_or_more);
+        let id = by.unwrap_or(watcher);
+        return Some(TargetRef::Object { id });
+    }
     let to = match &trigger.filter.detail {
         Some(EventDetail::Damage {
             single_source_damage_min: Some(_),
@@ -2912,6 +2954,7 @@ fn build_trigger_eval_ctx<'a>(
         source: Some(cand.source_id),
         event_object: sub.event_new_id.or(sub.event_object),
         event_lki: sub.event_lki.as_deref(),
+        is_it_the_event: true,
         event_player: sub.event_player,
         event_amount: sub.event_amount,
         x_value: Some(x_for(cand, sub)),
@@ -4448,7 +4491,7 @@ fn record_pending_trigger(
     let origin = trigger_ability_origin(&cand.kind);
 
     // One or more of them have been noted already: this is one more of those (CR 603.2c).
-    let damage = damage_together(alt, sub);
+    let damage = damage_together(alt, sub, cand.source_id);
     let together = damage.is_some() || (alt.filter.one_or_more && state.defer_flush() > 0);
     // "One or more counters are put on a creature": it's the counters, so it's once for each creature.
     let counters = matches!(
@@ -4511,7 +4554,8 @@ fn record_pending_trigger(
     }
 
     // 4. CR 603.2d trigger multiplier (`only_once_per_turn` clamps to 1; factor <= 0 suppresses).
-    let mut count = if is_only_once {
+    let toxic = is_toxic(state, &cand.source_lki, alt, &cand.effect);
+    let mut count = if is_only_once || toxic {
         1
     } else {
         trigger_multiplier(
@@ -4567,7 +4611,7 @@ fn record_pending_trigger(
         && state.inline_mana_depth() < MAX_INLINE_MANA_DEPTH
     {
         TriggerMode::Inline
-    } else if cand.delayed_expiry == Some(DelayedExpiry::AtOnce) {
+    } else if toxic || cand.delayed_expiry == Some(DelayedExpiry::AtOnce) {
         TriggerMode::AtOnce
     } else {
         TriggerMode::Stack
