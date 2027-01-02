@@ -8840,6 +8840,14 @@ fn parse_trigger_condition_core(
         let it = of.meant(it::Word::It, it::Need::Nothing, None);
         it.unwrap_or(magic_ir::Ref::SelfObj)
     };
+    // Of the spell that was cast, and not of what asks.
+    if meant != magic_ir::Ref::SelfObj {
+        let it = Some(meant.clone());
+        let asks = low.strip_prefix("if ");
+        if let Some(spent) = asks.and_then(|t| super::counted::spent_from(t, it.clone(), it)) {
+            return Some(spent);
+        }
+    }
 
     // Kicker / Escape / Evoke / Foretell / Saddle / Monstrous / Blitz / Exert / Commander
     if low == "if it was kicked" || low == "if ~ was kicked" {
@@ -10484,7 +10492,7 @@ fn parse_trigger_condition_core(
     let it = Some(magic_ir::Ref::EventObject);
     if let Some(spent) = low
         .strip_prefix("if ")
-        .and_then(|t| super::counted::spent_from(t, it))
+        .and_then(|t| super::counted::spent_from(t, it, None))
     {
         return Some(spent);
     }

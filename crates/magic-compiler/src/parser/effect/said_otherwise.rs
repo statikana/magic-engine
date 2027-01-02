@@ -251,6 +251,19 @@ fn damage_twice(text: &str) -> Option<(usize, String)> {
     Some((at, format!("{who} deals {n} damage to each of {to}.")))
 }
 
+/// "If eight or more mana was spent to cast that spell, ~ deals that much damage": as much as was spent.
+fn as_was_spent(text: &str) -> Option<String> {
+    const SPENT: &str = " mana was spent to cast that spell, ";
+    const MUCH: &str = " deals that much damage to ";
+    let at = text.find(SPENT)? + SPENT.len();
+    let (asks, does) = text.split_at(at);
+    strip_prefix_word_ci(asks, "if")?;
+    let (who, to) = does.split_once(MUCH)?;
+    Some(format!(
+        "{asks}{who} deals damage equal to the amount of mana spent to cast that spell to {to}."
+    ))
+}
+
 /// "Create a green Saproling creature token", and nothing said of what it has yet.
 fn makes_one(t: &str) -> bool {
     let creates = find_word_ci(t, "create").or_else(|| find_word_ci(t, "creates"));
@@ -400,6 +413,10 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
         }
         if let Some(other) = if_you_dont(text).or_else(|| if_it_is(text)) {
             sentence.text = other;
+            any = true;
+        }
+        if let Some(much) = as_was_spent(text) {
+            sentence.text = much;
             any = true;
         }
         if let Some(has) = has_for_now(text) {
