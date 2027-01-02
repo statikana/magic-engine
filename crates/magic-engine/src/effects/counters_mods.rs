@@ -545,7 +545,10 @@ pub(crate) fn exec_remove_counters(
             total += take_from_player(state, ctrl, id, n, up_to)?;
         }
     }
-    did::note_number(state, What::RemovedCounters, None, total as i32);
+    // Without any, nobody did it: "remove a counter. If you do, ..." (CR 118.3, 118.12).
+    if total > 0 {
+        did::note_number(state, What::RemovedCounters, None, total as i32);
+    }
     if if_unable_sacrifice_self
         && total < n
         && let Some(source) = vm_source(state)
