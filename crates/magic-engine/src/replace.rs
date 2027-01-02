@@ -3117,6 +3117,15 @@ fn matches_replacement_def(
             {
                 return false;
             }
+            // "Permanents enter tapped" doesn't say how it enters itself (CR 614.12).
+            let filter = &def.replaces.filter;
+            if *to == Zone::Battlefield
+                && *object == src_id
+                && matches!(filter.object, Some(TriggerSubject::Filter { .. }))
+                && !filter.or_self
+            {
+                return false;
+            }
             if !matches_event_filter_common(
                 state,
                 src_id,
