@@ -640,3 +640,201 @@ fn it_is_the_enchanted_creature() {
     t.play(ME, "t_it", vec![object(mine)]);
     assert_eq!(t.size(mine), (4, 4));
 }
+
+/// "Whenever another card is put into a graveyard": a creature that died is another card than this one.
+#[test]
+fn what_died_is_another_card() {
+    let void = enchantment(
+        "Whenever another card is put into a graveyard from anywhere, exile that card.",
+    );
+    let mut t = Table::new(&[void, bear(), kill()], &[&["t_it", "t_kill"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_it", vec![]);
+    t.main(2);
+    t.play(THEM, "t_bear", vec![]);
+    t.main(3);
+    let bear = t.on_table(THEM, "t_bear").unwrap();
+    t.play(ME, "t_kill", vec![object(bear)]);
+    t.settle();
+    let player = |who| t.drv.session.state().player(who).unwrap();
+    assert_eq!(
+        (player(THEM).graveyard.len(), player(THEM).exile.len()),
+        (0, 1)
+    );
+    assert_eq!((player(ME).graveyard.len(), player(ME).exile.len()), (0, 1));
+}
+
+/// "For each Equipment attached to this creature": with the creature gone it's how many were (CR 608.2h).
+#[test]
+fn as_many_as_were_attached_to_it() {
+    let text =
+        "{0}: Create a 2/2 white Cat creature token for each Equipment attached to this creature.";
+    let cats = creature("t_cats", "Test Cats", "2", text);
+    let sword = card(
+        "t_sword",
+        "Test Sword",
+        "{0}",
+        "Artifact — Equipment",
+        "Equip {0}",
+    );
+    let mine: &[&str] = &["t_cats", "t_sword", "t_sword", "t_kill"];
+    let mut t = Table::new(&[cats, sword, kill(), bear()], &[mine, &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_cats", vec![]);
+    let cats = t.on_table(ME, "t_cats").unwrap();
+    for _ in 0..2 {
+        t.play(ME, "t_sword", vec![]);
+    }
+    for sword in t.all(ME, "t_sword") {
+        t.activate(ME, sword, &[object(cats)]);
+        t.settle();
+        assert_eq!(t.attached_to(sword), Some(cats));
+    }
+    t.activate(ME, cats, &[]);
+    t.settle();
+    assert_eq!(t.tokens(ME), 2);
+    t.activate(ME, cats, &[]);
+    t.cast(ME, "t_kill", vec![object(cats)]);
+    t.settle();
+    assert_eq!((t.count(ME, "t_cats"), t.tokens(ME)), (0, 4));
+}
+
+/// On an Aura, "other creatures" are other than the enchanted one.
+#[test]
+fn others_than_the_one_an_aura_is_on() {
+    let text = "Enchant creature\nEnchanted creature gets +1/+1 for each other creature you control.\n\
+                Other creatures you control get -1/-1.";
+    let aura = card("t_it", "Test It", "{0}", "Enchantment — Aura", text);
+    let mine: &[&str] = &["t_it", "t_bear", "t_bear", "t_bear"];
+    let mut t = Table::new(&[aura, bear()], &[mine, &["t_bear"]]);
+    t.main(1);
+    for _ in 0..3 {
+        t.play(ME, "t_bear", vec![]);
+    }
+    let bears = t.all(ME, "t_bear");
+    t.play(ME, "t_it", vec![object(bears[0])]);
+    let sizes: Vec<_> = bears.iter().map(|&b| t.size(b)).collect();
+    assert_eq!(sizes, [(4, 4), (1, 1), (1, 1)]);
+}
+
+/// "You may exile it and collect evidence 4": it isn't evidence itself, and without enough of that it stays
+/// in the graveyard.
+#[test]
+fn exiled_with_evidence_from_others() {
+    let text = "When this creature dies, you may exile it and collect evidence 4. If you do, return this card \
+                to the battlefield tapped.";
+    let mut phoenix = creature("t_it", "Test It", "2", text);
+    phoenix.mana_cost = "{4}".into();
+    let dear = card("t_dear", "Test Dear", "{4}", "Instant", "You gain 1 life.");
+    for (evidence, says) in [(false, YES), (true, NO), (true, YES)] {
+        let cards = [phoenix.clone(), dear.clone(), kill(), mana(), bear()];
+        let mine: &[&str] = &["t_it", "t_dear", "t_kill", "t_mana", "t_mana"];
+        let mut t = Table::new(&cards, &[mine, &["t_bear"]]);
+        t.main(1);
+        t.mana(ME);
+        t.play(ME, "t_mana", vec![]);
+        t.play(ME, "t_it", vec![]);
+        if evidence {
+            let object = t.all(ME, "t_mana")[1];
+            let tap = Action::TapMana {
+                object,
+                ability_index: 0,
+                preferred_color: None,
+            };
+            t.drv.step(ME, tap).unwrap();
+            t.play(ME, "t_dear", vec![]);
+        }
+        let it = t.on_table(ME, "t_it").unwrap();
+        t.cast(ME, "t_kill", vec![object(it)]);
+        t.settle();
+        t.say(says.clone());
+        t.finish();
+        let back = evidence && says == YES;
+        assert_eq!(t.count(ME, "t_it"), usize::from(back));
+        assert_eq!(t.in_graveyard(ME, "t_it").is_some(), !back);
+        if back {
+            assert!(t.tapped(t.on_table(ME, "t_it").unwrap()));
+            assert!(t.in_graveyard(ME, "t_dear").is_none());
+        }
+    }
+}
+
+/// "Exile it if it's an instant or sorcery card. You may cast that card": what wasn't exiled stays in the
+/// graveyard.
+#[test]
+fn only_what_was_exiled_can_be_cast() {
+    let text = "Whenever a creature you control dies, exile it if it's an artifact card. You may cast that \
+                card until the end of your next turn.";
+    let mut golem = creature("t_golem", "Test Golem", "2", "");
+    golem.type_line = "Artifact Creature — Golem".into();
+    let mine: &[&str] = &["t_it", "t_bear", "t_golem", "t_kill", "t_kill"];
+    let mut t = Table::new(
+        &[enchantment(text), golem, bear(), kill()],
+        &[mine, &["t_bear"]],
+    );
+    t.main(1);
+    for id in ["t_it", "t_bear", "t_golem"] {
+        t.play(ME, id, vec![]);
+    }
+    for id in ["t_bear", "t_golem"] {
+        let it = t.on_table(ME, id).unwrap();
+        t.play(ME, "t_kill", vec![object(it)]);
+        t.settle();
+    }
+    let castable = |id: magic_engine::ObjectId| {
+        let all = t.drv.session.legal_actions(ME);
+        all.iter()
+            .any(|a| matches!(a, Action::BeginCast { object, .. } if *object == id))
+    };
+    let bear = t.in_graveyard(ME, "t_bear").unwrap();
+    let exiled = t.drv.session.state().player(ME).unwrap().exile.to_vec();
+    assert_eq!(exiled.len(), 1);
+    assert_eq!((castable(exiled[0]), castable(bear)), (true, false));
+}
+
+/// Two effects that both prevent all of the damage: nobody has to say which one does (CR 616.1).
+#[test]
+fn prevented_twice_without_a_question() {
+    let text = "Prevent all combat damage that would be dealt this turn.";
+    let fog = card("t_fog", "Test Fog", "{0}", "Instant", text);
+    let mut t = Table::new(
+        &[fog, bear()],
+        &[&["t_fog", "t_fog", "t_bear"], &["t_bear"]],
+    );
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    t.main(3);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.attack(&[bear]);
+    for _ in 0..2 {
+        t.play(ME, "t_fog", vec![]);
+    }
+    while t.drv.session.state().phase() != GamePhase::Main2 {
+        match t.drv.decision() {
+            DecisionState::Priority => _ = t.drv.pass_priority(),
+            DecisionState::DeclareBlockers => {
+                t.drv.step(THEM, Action::ConfirmBlockers).unwrap();
+            }
+            other => panic!("asked {other:?}"),
+        }
+    }
+    assert_eq!(t.life(THEM), 20);
+}
+
+/// "A copy of enchanted creature", and it died in response: a copy of what it was (CR 608.2h).
+#[test]
+fn a_copy_of_what_was_enchanted() {
+    let text = "Enchant creature\n{0}: Create a token that's a copy of enchanted creature.";
+    let aura = card("t_it", "Test It", "{0}", "Enchantment — Aura", text);
+    let cards = [aura, kill(), bear()];
+    let mut t = Table::new(&cards, &[&["t_it", "t_kill", "t_bear"], &["t_bear"]]);
+    t.main(1);
+    t.play(ME, "t_bear", vec![]);
+    let bear = t.on_table(ME, "t_bear").unwrap();
+    t.play(ME, "t_it", vec![object(bear)]);
+    let aura = t.on_table(ME, "t_it").unwrap();
+    t.activate(ME, aura, &[]);
+    t.cast(ME, "t_kill", vec![object(bear)]);
+    t.settle();
+    assert_eq!((t.count(ME, "t_it"), t.tokens(ME)), (0, 1));
+}

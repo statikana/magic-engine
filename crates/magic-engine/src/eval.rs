@@ -132,6 +132,8 @@ pub struct EvalContext<'a> {
     pub targets_by_spec: &'a [&'a [TargetRef]],
     pub event_object: Option<ObjectId>,
     pub event_lki: Option<&'a LkiSnapshot>,
+    /// Whether the question is still if this event is one the ability waits for.
+    pub is_it_the_event: bool,
     pub event_player: Option<PlayerId>,
     pub event_amount: Option<i32>,
     pub defending_player: Option<PlayerId>,
@@ -165,6 +167,7 @@ impl<'a> EvalContext<'a> {
             targets_by_spec: &[],
             event_object: None,
             event_lki: None,
+            is_it_the_event: false,
             event_player: None,
             event_amount: None,
             defending_player: None,
@@ -288,7 +291,11 @@ impl EvalContext<'_> {
         let source = self.source?;
         match state.object(source) {
             Some(o) => o.attached_to,
-            None => self.gone(state, source)?.attached_to,
+            None => {
+                // What it was on may have left first, and then it was on nothing when it left itself.
+                let left = self.gone(state, source).and_then(|l| l.attached_to);
+                left.or_else(|| self.source_lki().and_then(|l| l.attached_to))
+            }
         }
     }
 
@@ -2980,6 +2987,17 @@ pub fn evaluate_amount(state: &GameState, amount: &Amount, ctx: &EvalContext<'_>
             let Some(host_id) = host_id else {
                 return 0;
             };
+            // CR 608.2h: what was on it as it left.
+            let host = state.object(host_id);
+            if host.is_none_or(|o| o.zone != Zone::Battlefield) {
+                let own = || child_ctx.source_lki().filter(|_| *target == Ref::SelfObj);
+                let was = state.lki(host_id).or_else(own);
+                let fits = |&&on: &&ObjectId| {
+                    let filter = filter.as_deref();
+                    filter.is_none_or(|f| crate::filter::is_or_was(state, on, f, &child_ctx))
+                };
+                return was.map_or(0, |l| l.attached_ids.iter().filter(fits).count() as i32);
+            }
             let mut count = 0i32;
             for p in state.players() {
                 if p.lost {

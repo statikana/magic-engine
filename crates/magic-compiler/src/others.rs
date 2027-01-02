@@ -46,6 +46,20 @@ pub(crate) fn settle(ability: &mut AbilityDef) {
     }
 }
 
+/// "Other creatures you control get -1/-1", on an Aura or Equipment, which is no creature itself: than the
+/// one it's on.
+pub(crate) fn than_the_creature_it_is_on(ability: &mut AbilityDef) {
+    if let AbilityDef::Static(s) = ability
+        && let StaticBody::Continuous { affected, .. } = &mut s.static_def.body
+        && let Affected::Filter { filter } = affected
+        && asks(filter)
+        && filter.types_any == CardTypeMask::CREATURE
+    {
+        let of = Ref::AttachedTo;
+        filter.extra.push(ObjectPredicate::OtherThan { of });
+    }
+}
+
 /// "Enchanted creature gets +1/+1 for each other creature you control": than the enchanted one.
 fn than_each(body: &mut StaticBody) {
     let StaticBody::Continuous {

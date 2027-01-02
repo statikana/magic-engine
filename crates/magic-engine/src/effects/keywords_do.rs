@@ -428,6 +428,7 @@ pub(crate) fn goes_at_the_end(state: &mut GameState, permanent: ObjectId) {
                 costs_more: 0,
                 plotted: false,
                 one_of_them: false,
+                exiled_first: false,
                 total_max_mv: None,
             };
             let may_cast = EffectOp::GrantPlayFromExile {

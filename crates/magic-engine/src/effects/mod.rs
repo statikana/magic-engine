@@ -906,7 +906,9 @@ fn perform(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, 
         EffectOp::Cloak => library_hand::exec_manifest_or_cloak(state, step, FaceDownKind::Cloak),
         EffectOp::ManifestDread => library_hand::exec_manifest_dread(state, step),
         EffectOp::Forage => library_hand::exec_forage(state, step),
-        EffectOp::CollectEvidence => library_hand::exec_collect_evidence(state, step),
+        EffectOp::CollectEvidence { with_others } => {
+            library_hand::exec_collect_evidence(state, step, *with_others)
+        }
         EffectOp::BecomeMonarch => library_hand::exec_become_monarch(state, step),
 
         // ---- Stack, Control Flow & Turn/Permissions (24) ----
@@ -4508,6 +4510,7 @@ mod tests {
                 cost_reduction_generic: None,
                 costs_more: 0,
                 plotted: false,
+                exiled_first: false,
                 total_max_mv: None,
             },
             select: select_one.clone(),

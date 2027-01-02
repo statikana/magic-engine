@@ -20,7 +20,7 @@ fn big() -> magic_compiler::RawCardInput {
 
 fn exiled(t: &Table, who: PlayerId) -> Vec<ObjectId> {
     let state = t.drv.session.state();
-    state.player(who).unwrap().exile.iter().copied().collect()
+    state.player(who).unwrap().exile.to_vec()
 }
 
 fn def_of(t: &Table, id: ObjectId) -> CardDefId {

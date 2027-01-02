@@ -2954,6 +2954,7 @@ fn build_trigger_eval_ctx<'a>(
         source: Some(cand.source_id),
         event_object: sub.event_new_id.or(sub.event_object),
         event_lki: sub.event_lki.as_deref(),
+        is_it_the_event: true,
         event_player: sub.event_player,
         event_amount: sub.event_amount,
         x_value: Some(x_for(cand, sub)),

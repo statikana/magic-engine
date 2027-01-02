@@ -2763,7 +2763,7 @@ fn remap_effect_op_ids(
         | EffectOp::Clash
         | EffectOp::Detain
         | EffectOp::Suspect { .. }
-        | EffectOp::CollectEvidence
+        | EffectOp::CollectEvidence { .. }
         | EffectOp::Forage
         | EffectOp::Endure
         | EffectOp::TimeTravel

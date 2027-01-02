@@ -425,6 +425,23 @@ pub(crate) fn flags_now(state: &GameState, id: ObjectId) -> FilterFlags {
     KNOWN_WHEN_GONE.iter().filter(is).collect()
 }
 
+/// Something on the battlefield as it is, and what has left as it was.
+pub(crate) fn is_or_was(
+    state: &GameState,
+    id: ObjectId,
+    filter: &ObjectFilter,
+    ctx: &EvalContext<'_>,
+) -> bool {
+    let there = state
+        .object(id)
+        .is_some_and(|o| o.zone == Zone::Battlefield);
+    if there {
+        return matches_object_filter(state, id, filter, ctx);
+    }
+    let was = state.lki(id);
+    was.is_some_and(|l| matches_lki_filter(state, l, filter, ctx))
+}
+
 pub fn matches_lki_filter(
     state: &GameState,
     lki: &LkiSnapshot,
@@ -869,15 +886,7 @@ pub fn matches_lki_filter(
                 }
             }
             ObjectPredicate::HasAttached { filter } => {
-                let fits = |&on: &ObjectId| match state.object(on) {
-                    Some(o) if o.zone == Zone::Battlefield => {
-                        matches_object_filter(state, on, filter, &child_ctx)
-                    }
-                    _ => {
-                        let was = state.lki(on);
-                        was.is_some_and(|l| matches_lki_filter(state, l, filter, &child_ctx))
-                    }
-                };
+                let fits = |&on: &ObjectId| is_or_was(state, on, filter, &child_ctx);
                 if !lki.attached_ids.iter().any(fits) {
                     return false;
                 }

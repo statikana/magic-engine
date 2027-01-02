@@ -17,9 +17,8 @@ use crate::id::{ObjectId, PlayerId};
 use crate::keywords::has_indestructible;
 use crate::replace::{self, ReplacementOutcome};
 use crate::state::{
-    DirtyMask, EngineError, GameObject, GameState, LkiSnapshot, ObjectFlags,
-    PlayableFromExileState, RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup,
-    UntilSourceLeavesReturn,
+    DirtyMask, GameObject, GameState, LkiSnapshot, ObjectFlags, PlayableFromExileState,
+    RareObjectState, TOKEN_CARD_DEF_ID, TimedCopiableBackup, UntilSourceLeavesReturn,
 };
 use crate::triggers::apnap_player_order;
 use crate::zones::{
@@ -1345,10 +1344,8 @@ pub(crate) fn exec_copy_permanent(
             _ if there.is_some() => {
                 zones::create_token_copy_raw(state, ctrl, target, changes, tapped)?
             }
-            _ => {
-                let what = format!("source {target:?} does not exist");
-                return Err(EngineError::IllegalAction(what).into());
-            }
+            // Nobody remembers what it was.
+            _ => continue,
         };
         if replace::is_aura(state, token) {
             let on = replace::can_go_on(state, token, None);

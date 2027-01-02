@@ -341,6 +341,7 @@ pub(super) fn for_a_while(
         cost_reduction_generic: None,
         costs_more: 0,
         plotted: false,
+        exiled_first: false,
         total_max_mv: None,
     };
     let op = EffectOp::GrantPlayFromExile {
@@ -621,6 +622,7 @@ pub(super) fn owner_may(t: &str, span: Span, state: &mut ParserState<'_>) -> boo
         plotted: false,
         exile_after: false,
         one_of_them: false,
+        exiled_first: false,
         total_max_mv: None,
     };
     let grant = EffectOp::GrantPlayFromExile {

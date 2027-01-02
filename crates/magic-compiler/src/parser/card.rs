@@ -206,6 +206,30 @@ fn link_what_it_exiles(abilities: &mut [AbilityDef]) {
     }
 }
 
+/// "Exile it if it's an instant or sorcery card. You may cast that card": only once it's exiled.
+fn play_what_was_exiled(ability: &mut AbilityDef) {
+    let steps = match ability {
+        AbilityDef::Spell(s) => &mut s.effect,
+        AbilityDef::Triggered(t) => &mut t.effect,
+        AbilityDef::Activated(a) => &mut a.effect,
+        _ => return,
+    };
+    for at in 1..steps.len() {
+        let (before, rest) = steps.split_at_mut(at);
+        let to_exile = |s: &EffectStep| match s.op {
+            EffectOp::Exile { .. } => true,
+            EffectOp::Move { to, .. } => to == Some(Zone::Exile),
+            _ => false,
+        };
+        let same = |s: &EffectStep| to_exile(s) && s.subject == rest[0].subject;
+        if before.iter().any(same)
+            && let EffectOp::GrantPlayFromExile { spec, .. } = &mut rest[0].op
+        {
+            spec.exiled_first = true;
+        }
+    }
+}
+
 /// An ability on its own, as something else would have it.
 pub(crate) fn compile_quoted(text: &str, interner: &mut Interner) -> Vec<AbilityDef> {
     compile_quoted_and_say(text, interner, &mut Vec::new())
@@ -1186,9 +1210,18 @@ pub(crate) fn compile_faces_and_say(
     }
     for (i, f) in faces.iter_mut().enumerate() {
         let mut abilities = std::mem::take(&mut f.abilities);
+        let ch = &f.characteristics;
+        let named = |id| interner.subtype_name(id);
+        let goes_on = |id| matches!(named(id), Some("Aura" | "Equipment"));
+        let on_a_creature =
+            !ch.types.contains(CardTypeMask::CREATURE) && ch.subtypes.iter().copied().any(goes_on);
         for ab in &mut abilities {
             works_in::settle(ab);
             others::settle(ab);
+            play_what_was_exiled(ab);
+            if on_a_creature {
+                others::than_the_creature_it_is_on(ab);
+            }
             aimed::settle(ab);
             let Some(why) = points_at_nothing::why(ab, Some(f), interner) else {
                 continue;

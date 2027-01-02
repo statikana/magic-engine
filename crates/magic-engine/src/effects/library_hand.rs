@@ -1921,6 +1921,7 @@ pub(crate) fn exec_forage(
 pub(crate) fn exec_collect_evidence(
     state: &mut GameState,
     step: &EffectStep,
+    with_others: bool,
 ) -> Result<StepExecOutcome, Stop> {
     let player = resolve_step_actor(state, step);
     let need = resolve_step_amount(state, step, 0).max(0) as u32;
@@ -1931,6 +1932,10 @@ pub(crate) fn exec_collect_evidence(
     };
     let cards = state.player(player).map(|p| p.graveyard.clone());
     let mut left = cards.unwrap_or_default();
+    if with_others {
+        let this = vm_source(state).map(|id| crate::became::now(state, id));
+        left.retain(|id| Some(*id) != this);
+    }
     if worth(state, &left) < need {
         return Ok(StepExecOutcome::Declined);
     }

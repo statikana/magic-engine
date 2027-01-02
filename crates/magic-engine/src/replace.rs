@@ -1728,7 +1728,9 @@ fn run_replacement_loop(
         let first = tier_candidates.iter().position(agreed);
         let first = first.or_else(|| tier_candidates.iter().position(picks_player));
         // Two Rest in Peace do the same to it, so it doesn't matter which one does.
-        if tier_candidates.len() == 1 || first.is_some() || all_put_it_there(&tier_candidates) {
+        let alike =
+            || all_put_it_there(&tier_candidates) || all_prevent_it(state, &tier_candidates);
+        if tier_candidates.len() == 1 || first.is_some() || alike() {
             let cand = tier_candidates.remove(first.unwrap_or(0));
             match apply_candidate(
                 state,
@@ -1780,6 +1782,37 @@ fn run_replacement_loop(
         mods,
         applied,
     })))
+}
+
+/// Whether each of them prevents all of the damage for as long as it lasts, and nothing follows.
+fn all_prevent_it(state: &GameState, candidates: &[Candidate]) -> bool {
+    let shields = state.prevention_shields();
+    candidates.iter().all(|c| match &c.kind {
+        CandidateKind::StaticPrevention {
+            much,
+            then,
+            phantom_counter_removal,
+            instead,
+            ..
+        } => {
+            *much == magic_ir::MuchPrevented::All
+                && then.is_none()
+                && phantom_counter_removal.is_none()
+                && instead.is_none()
+        }
+        CandidateKind::PreventionShield { shield_id } => {
+            let shield = shields.iter().find(|s| s.id == *shield_id);
+            shield.is_some_and(|s| {
+                s.much == magic_ir::MuchPrevented::All
+                    && s.remaining == ShieldRemaining::Infinite
+                    && !s.next_event_only
+                    && s.redirect_to.is_none()
+                    && s.instead.is_none()
+                    && s.then.is_none()
+            })
+        }
+        _ => false,
+    })
 }
 
 /// Whether each of them only sends the card to the same other zone.

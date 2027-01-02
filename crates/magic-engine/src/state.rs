@@ -4348,7 +4348,7 @@ impl GameState {
         };
         let push_lki = |keep: &mut SmallVec<[ObjectId; 16]>, lki: &LkiSnapshot| {
             push_oid(keep, lki.object_id);
-            for &aid in &lki.attached_ids {
+            for &aid in lki.attached_ids.iter().chain(&lki.attached_to) {
                 push_oid(keep, aid);
             }
         };

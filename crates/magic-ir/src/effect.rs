@@ -429,6 +429,9 @@ pub struct PlayFromExileSpec {
     /// "A spell from among them": once it's cast, the others stay.
     #[serde(default)]
     pub one_of_them: bool,
+    /// It was to be exiled first: a card that wasn't, and stayed in the graveyard, can't be played.
+    #[serde(default)]
+    pub exiled_first: bool,
     #[serde(default)]
     pub total_max_mv: Option<Box<Amount>>,
 }
@@ -1766,7 +1769,11 @@ pub enum EffectOp {
         #[serde(default)]
         unsuspect: bool,
     },
-    CollectEvidence,
+    CollectEvidence {
+        /// This card is no evidence itself.
+        #[serde(default)]
+        with_others: bool,
+    },
     Forage,
     Endure,
     TimeTravel,

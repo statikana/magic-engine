@@ -191,8 +191,9 @@ fn changes(was: &[String], now: &[String]) -> Vec<String> {
     out
 }
 
-/// Makes the same moves in the same game. Says where it goes another way.
-pub fn again(was: &Game, d: &mut super::SessionDriver) -> Option<String> {
+/// Makes the same moves in the same game. Says where it goes another way, and each move on the way there
+/// when that's asked.
+pub fn again(was: &Game, d: &mut super::SessionDriver, each: bool) -> Option<String> {
     let mut board = world::seen(d.session.state());
     let mut other_moves = None;
     for (i, step) in was.steps.iter().enumerate() {
@@ -207,6 +208,10 @@ pub fn again(was: &Game, d: &mut super::SessionDriver) -> Option<String> {
             let names = Names::new(state);
             let now = offered(&names, &all);
             if let Some(was) = step.offered.filter(|&o| o != now && other_moves.is_none()) {
+                if each {
+                    let all: Vec<String> = all.iter().map(|a| names.say(a)).collect();
+                    println!("    offered now: {}", all.join("; "));
+                }
                 other_moves = Some(format!(
                     "other moves: {} instead of {}, before: {}",
                     now.0, was.0, step.did
@@ -217,6 +222,9 @@ pub fn again(was: &Game, d: &mut super::SessionDriver) -> Option<String> {
                 .nth(step.which)
         };
         let Some(same) = same else {
+            if each {
+                println!("    asked now: {:?}", state.decision());
+            }
             return Some(format!("not offered any more: {}", step.did));
         };
         if let Err(e) = d.step(who, same) {
@@ -226,7 +234,13 @@ pub fn again(was: &Game, d: &mut super::SessionDriver) -> Option<String> {
         }
         let after = world::seen(d.session.state());
         let changed = changes(&board, &after);
+        if each && !changed.is_empty() {
+            println!("    {}: {}", step.did, changed.join("; "));
+        }
         if changed != step.board {
+            if each {
+                println!("    was: {}", step.board.join("; "));
+            }
             let only = |a: &[String], b: &[String]| {
                 let mut b = b.to_vec();
                 let mut a = a.to_vec();

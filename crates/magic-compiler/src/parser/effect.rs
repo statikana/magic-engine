@@ -21182,6 +21182,7 @@ fn try_complete_pending_dig(
             cost_reduction_generic: None,
             costs_more: 0,
             plotted: false,
+            exiled_first: false,
             total_max_mv: None,
         });
         return true;
@@ -22572,6 +22573,7 @@ fn parse_wave10_11_sentence(
                         cost_reduction_generic: None,
                         costs_more: 0,
                         plotted: false,
+                        exiled_first: false,
                         total_max_mv: None,
                     },
                     select: SelectionMod::default(),
@@ -25578,9 +25580,13 @@ fn parse_batch3_effect_ops(
     // 9. "collect evidence N" / "you collect evidence N"
     if let Some(rest) = strip_prefix_word_ci(t, "collect evidence")
         .or_else(|| strip_prefix_word_ci(t, "you collect evidence"))
-        && let Some(amt) = parse_amount_str(rest.trim(), ctx, state)
+        && let others = strip_suffix_word_ci(rest, "with other cards")
+        && let Some(amt) = parse_amount_str(others.unwrap_or(rest).trim(), ctx, state)
     {
-        let mut st = make_step(EffectOp::CollectEvidence, you_sel(), span);
+        let op = EffectOp::CollectEvidence {
+            with_others: others.is_some(),
+        };
+        let mut st = make_step(op, you_sel(), span);
         st.amount = Some(Box::new(amt));
         state.push_step(st, false);
         return true;
@@ -26492,6 +26498,7 @@ fn parse_sentences_into(
                         cost_reduction_generic: None,
                         costs_more: 0,
                         plotted: true,
+                        exiled_first: false,
                         total_max_mv: None,
                     },
                     select: SelectionMod::default(),
@@ -26666,6 +26673,7 @@ fn parse_sentences_into(
                                 cost_reduction_generic: None,
                                 costs_more: 0,
                                 plotted: false,
+                                exiled_first: false,
                                 total_max_mv: None,
                             },
                             select: SelectionMod {
@@ -28328,7 +28336,7 @@ fn step_produces_decision(step: &EffectStep) -> bool {
         EffectOp::Pick { .. }
         | EffectOp::Clash
         | EffectOp::FlipCoin { .. }
-        | EffectOp::CollectEvidence
+        | EffectOp::CollectEvidence { .. }
         | EffectOp::Forage
         | EffectOp::Discover
         | EffectOp::CastFree { .. }

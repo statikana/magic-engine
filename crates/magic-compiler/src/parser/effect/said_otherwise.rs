@@ -279,6 +279,8 @@ fn makes_one(t: &str) -> bool {
     after.is_empty() || named.is_some_and(|name| !name.contains(" with "))
 }
 
+const EXILE_AND_COLLECT: &str = "you may exile it and collect evidence ";
+
 /// "Pay {2}{B}. If you don't, you lose the game" is losing it unless that's paid. "An opponent gains
 /// control of ~" is choosing one, and that player gaining control of it.
 pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<NormalizedSentence>> {
@@ -315,6 +317,21 @@ pub(super) fn made_plain(sentences: &[NormalizedSentence]) -> Option<Vec<Normali
             continue;
         }
         let mut sentence = sentence.clone();
+        // "You may exile it and collect evidence 4. If you do, return it": it isn't evidence, and without
+        // enough of that it stays where it is.
+        if let Some(at) = find_ascii_ci_from(text.as_bytes(), EXILE_AND_COLLECT.as_bytes(), 0) {
+            let (when, n) = (&text[..at], &text[at + EXILE_AND_COLLECT.len()..]);
+            sentence.text = format!("{when}you may collect evidence {n} with other cards.");
+            any = true;
+        }
+        let before = at.checked_sub(1).map(|at| sentences[at].text.as_bytes());
+        let collected = before
+            .is_some_and(|b| find_ascii_ci_from(b, EXILE_AND_COLLECT.as_bytes(), 0).is_some());
+        if collected && let Some(does) = strip_prefix_word_ci(text, "if you do,") {
+            let does = does.trim().replacen("return ~ ", "return it ", 1);
+            sentence.text = format!("If you do, exile it, then {does}.");
+            any = true;
+        }
         for (one, usual) in SAME {
             if let Some(at) = find_ascii_ci_from(text.as_bytes(), one.as_bytes(), 0) {
                 sentence.text = format!("{}{usual}{}.", &text[..at], &text[at + one.len()..]);

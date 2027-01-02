@@ -1040,7 +1040,9 @@ pub(crate) fn exec_grant_play_from_exile(
     };
     for id in ids {
         let there = state.object(id).map(|o| o.zone);
+        let stayed = spec.exiled_first && there == Some(Zone::Graveyard);
         if matches!(there, Some(Zone::Exile | Zone::Graveyard))
+            && !stayed
             && let Some(r) = state.rare_or_default(id)
         {
             r.let_play(

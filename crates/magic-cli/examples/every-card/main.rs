@@ -779,7 +779,9 @@ fn compare_all(
     wanted: impl Fn(&str) -> bool,
 ) {
     let mut all = net::read(from);
+    let many = all.len();
     all.retain(|c| wanted(&c.name));
+    let one = many > 1 && all.len() == 1;
     let found = on_each(&all, |c| {
         let Some(id) = db.id_by_oracle(&c.id) else {
             return Some((c.name.clone(), "isn't there any more".into()));
@@ -789,7 +791,7 @@ fn compare_all(
             let other = catch_unwind(AssertUnwindSafe(|| {
                 let mut seed = was.seed;
                 match begin(db, id, text, &mut seed, false) {
-                    Ok(mut d) => net::again(was, &mut d),
+                    Ok(mut d) => net::again(was, &mut d, one),
                     Err(_) if was.steps.is_empty() => None,
                     Err(_) => Some("can't be cast any more".into()),
                 }
