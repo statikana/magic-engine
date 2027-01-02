@@ -263,6 +263,17 @@ pub(crate) fn is_top_of_library_visible_to_cached(
     {
         return true;
     }
+    // For this turn. Not while they cast something (CR 401.5).
+    let looks = |may: &crate::state::MayPlay| {
+        let mine = may.player == owner && viewer == Some(owner);
+        mine && matches!(*may.permission, StaticBody::TopOfLibraryVisibility { .. })
+    };
+    if crate::legality::may_play_this_turn(state).iter().any(looks)
+        && state.casting().is_none()
+        && state.inline_mana_depth() == 0
+    {
+        return true;
+    }
     if !cache
         .static_presence
         .contains(StaticPresenceFlags::TOP_OF_LIBRARY_VISIBILITY)

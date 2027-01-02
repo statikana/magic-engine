@@ -6605,6 +6605,42 @@ fn for_more(
     None
 }
 
+/// "If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost": takes
+/// the spells out of the permission, and gives what allows them for that price.
+pub(super) fn for_life_instead(permission: &mut StaticBody) -> Option<StaticBody> {
+    let StaticBody::ZonePlayPermission {
+        zone, allow_spells, ..
+    } = permission
+    else {
+        return None;
+    };
+    *allow_spells = false;
+    Some(StaticBody::AltCastPermission {
+        mana_cost: ManaCost {
+            raw: "{0}".to_string(),
+            ..Default::default()
+        },
+        use_printed_mana_cost: false,
+        cost_defs: Vec::new(),
+        affected: Affected::Filter {
+            filter: Box::new(ObjectFilter::default()),
+        },
+        allowed_zones: ZoneMask::from_zone(*zone),
+        once_each_turn: false,
+        during_your_turn_only: false,
+        grant_flash: false,
+        any_player: false,
+        dynamic_mana_cost_from_mv: false,
+        max_mv_by_self_counters: None,
+        max_mv_by_controlled_count: None,
+        additional_only: false,
+        additional_per_metric: None,
+        require_zone_permission: false,
+        pay_life_equal_to_mv: true,
+        slot_mode: None,
+    })
+}
+
 /// "You may play lands and cast spells from your graveyard", said for a turn.
 pub(super) fn may_play_from_graveyard(t: &str, ctx: &mut ParseCtx<'_>) -> Option<StaticBody> {
     let mut all = parse_zone_play_and_visibility_sentence(t, None, ctx)?;
@@ -6901,8 +6937,9 @@ fn parse_zone_play_and_visibility_sentence(
     if let Some(rest) = strip_prefix_ci(body_no_lead, "you may ") {
         if let Some((what_s, _)) = split_once_ci(rest, " from the top of your library") {
             let what_trimmed = what_s.trim();
-            let allow_lands =
-                contains_ci(what_trimmed, "play lands") || contains_ci(what_trimmed, "play land");
+            let allow_lands = ["play land", "play cards"]
+                .iter()
+                .any(|w| contains_ci(what_trimmed, w));
             let mut allow_spells =
                 contains_ci(what_trimmed, "cast ") || contains_ci(what_trimmed, "play cards");
             let mut spell_filter: Option<Box<ObjectFilter>> = None;
@@ -6910,7 +6947,10 @@ fn parse_zone_play_and_visibility_sentence(
                 .map(|(_, r)| r.trim())
                 .or((!allow_lands).then_some(what_trimmed))
             {
-                if eq_ci(cast_part, "spells") || eq_ci(cast_part, "a spell") {
+                if eq_ci(cast_part, "spells")
+                    || eq_ci(cast_part, "a spell")
+                    || cast_part == "play cards"
+                {
                     allow_spells = true;
                 } else {
                     let norm_cast = cast_part
@@ -10663,39 +10703,11 @@ fn parse_statics_impl(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> Static
                     "pay life equal to its mana value rather than pay its mana cost",
                 )
                 && let Some(StaticItem::Static(st)) = result.items.last_mut()
-                && let StaticBody::ZonePlayPermission {
-                    zone, allow_spells, ..
-                } = &mut st.body
+                && let Some(instead) = for_life_instead(&mut st.body)
             {
-                let allowed_zones = ZoneMask::from_zone(*zone);
-                *allow_spells = false;
-                result.items.push(StaticItem::Static(make_static(
-                    StaticBody::AltCastPermission {
-                        mana_cost: ManaCost {
-                            raw: "{0}".to_string(),
-                            ..Default::default()
-                        },
-                        use_printed_mana_cost: false,
-                        cost_defs: Vec::new(),
-                        affected: Affected::Filter {
-                            filter: Box::new(ObjectFilter::default()),
-                        },
-                        allowed_zones,
-                        once_each_turn: false,
-                        during_your_turn_only: false,
-                        grant_flash: false,
-                        any_player: false,
-                        dynamic_mana_cost_from_mv: false,
-                        max_mv_by_self_counters: None,
-                        max_mv_by_controlled_count: None,
-                        additional_only: false,
-                        additional_per_metric: None,
-                        require_zone_permission: false,
-                        pay_life_equal_to_mv: true,
-                        slot_mode: None,
-                    },
-                    None,
-                )));
+                result
+                    .items
+                    .push(StaticItem::Static(make_static(instead, None)));
                 i += 1;
                 continue;
             }

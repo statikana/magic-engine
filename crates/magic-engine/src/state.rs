@@ -4206,7 +4206,7 @@ impl GameState {
     /// "The next creature spell you cast this turn ..." is this one, if it is one.
     pub(crate) fn next_spell_is(&mut self, player: PlayerId, spell: ObjectId) {
         let waits = |e: &crate::layers::predicates::PlayerContinuousEffect| {
-            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { .. });
+            let next = matches!(e.rule, magic_ir::RuleMod::NextSpell { every: false, .. });
             next && e.controller == player && e.spell.is_none()
         };
         if !self.player_continuous_effects.iter().any(waits) {

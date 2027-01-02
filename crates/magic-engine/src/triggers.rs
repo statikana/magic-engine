@@ -2832,7 +2832,19 @@ fn extract_matching_subevents(
 /// Whose damage counts together: "whenever this deals damage" is once however many it's dealt to,
 /// and "whenever this is dealt damage" once however many deal it at the same time (CR 603.2c). "Deals
 /// damage to a creature" is about each of them.
-fn damage_together(trigger: &TriggerDef, sub: &MatchedSubEvent) -> Option<TargetRef> {
+fn damage_together(
+    trigger: &TriggerDef,
+    sub: &MatchedSubEvent,
+    watcher: ObjectId,
+) -> Option<TargetRef> {
+    // "To one or more players": of one source, or of all of them.
+    if trigger.filter.players_together {
+        let by = sub
+            .event_object
+            .filter(|_| trigger.event == EventKind::DealsDamage && !trigger.filter.one_or_more);
+        let id = by.unwrap_or(watcher);
+        return Some(TargetRef::Object { id });
+    }
     let to = match &trigger.filter.detail {
         Some(EventDetail::Damage {
             single_source_damage_min: Some(_),
@@ -4448,7 +4460,7 @@ fn record_pending_trigger(
     let origin = trigger_ability_origin(&cand.kind);
 
     // One or more of them have been noted already: this is one more of those (CR 603.2c).
-    let damage = damage_together(alt, sub);
+    let damage = damage_together(alt, sub, cand.source_id);
     let together = damage.is_some() || (alt.filter.one_or_more && state.defer_flush() > 0);
     // "One or more counters are put on a creature": it's the counters, so it's once for each creature.
     let counters = matches!(

@@ -377,7 +377,23 @@ pub(super) fn says_for_life(text: &str) -> bool {
 }
 
 /// Lets the last of these be paid for with life.
-pub(super) fn with_life(steps: &mut [EffectStep]) -> bool {
+pub(super) fn with_life(steps: &mut Vec<EffectStep>) -> bool {
+    let last = steps.iter_mut().rev().find_map(|step| match &mut step.op {
+        EffectOp::MayPlayThisTurn { permission } => {
+            let instead = super::super::static_def::for_life_instead(permission)?;
+            Some((step.subject.clone(), instead, step.span))
+        }
+        _ => None,
+    });
+    if let Some((who, instead, span)) = last {
+        let permission = Box::new(instead);
+        steps.push(make_step(
+            EffectOp::MayPlayThisTurn { permission },
+            who,
+            span,
+        ));
+        return true;
+    }
     steps.iter_mut().rev().any(|step| match &mut step.op {
         EffectOp::GrantPlayFromExile { spec, .. } => {
             spec.pay_life_equal_mana_value = true;

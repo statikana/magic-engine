@@ -293,8 +293,27 @@ struct Permission {
 }
 
 /// What spells and abilities let somebody play for the rest of this turn.
-fn may_play_this_turn(state: &GameState) -> &[crate::state::MayPlay] {
+pub(crate) fn may_play_this_turn(state: &GameState) -> &[crate::state::MayPlay] {
     state.rare_turn_state().map_or(&[], |r| &r.may_play)
+}
+
+/// The same as what a permanent of theirs would allow.
+fn permitted_this_turn(
+    state: &GameState,
+    player: PlayerId,
+) -> impl Iterator<Item = (PermittedBy<'_>, EvalContext<'_>)> {
+    let all = may_play_this_turn(state).iter().enumerate();
+    all.filter(move |(_, may)| may.player == player)
+        .map(move |(nth, may)| {
+            let by = PermittedBy {
+                source: may.source,
+                // Each is used up by itself: twice "a creature spell" is two.
+                ability: u16::MAX - nth as u16,
+                body: &may.permission,
+                condition: None,
+            };
+            (by, EvalContext::for_source(player, may.source))
+        })
 }
 
 /// Whether anything lets somebody play cards from where they usually can't.
@@ -528,18 +547,8 @@ fn zone_permissions(
             }
         }
     }
-    for (nth, may) in may_play_this_turn(state).iter().enumerate() {
-        if may.player == player {
-            let by = PermittedBy {
-                source: may.source,
-                // Each is used up by itself: twice "a creature spell" is two.
-                ability: u16::MAX - nth as u16,
-                body: &may.permission,
-                condition: None,
-            };
-            let ctx = EvalContext::for_source(player, may.source);
-            asked.add(&by, &ctx.with_board(BoardView::Cached(cache)), &mut out);
-        }
+    for (by, ctx) in permitted_this_turn(state, player) {
+        asked.add(&by, &ctx.with_board(BoardView::Cached(cache)), &mut out);
     }
     // What can be used as often as they like comes first, and what costs nothing more.
     out.sort_by_key(|p| (p.slot.is_some(), p.costs.len()));
@@ -1279,156 +1288,167 @@ fn options_with(
                 }))
             })
         });
+    let offer = |by: &PermittedBy<'_>, perm_ctx: &EvalContext<'_>, out: &mut Vec<CastOption>| {
+        let perm_ctrl = perm_ctx.controller;
+        let StaticBody::AltCastPermission {
+            mana_cost,
+            use_printed_mana_cost,
+            cost_defs,
+            affected,
+            allowed_zones,
+            during_your_turn_only,
+            any_player,
+            require_zone_permission,
+            once_each_turn,
+            grant_flash,
+            additional_only,
+            pay_life_equal_to_mv,
+            ..
+        } = by.body
+        else {
+            return;
+        };
+        if !*any_player && perm_ctrl != player {
+            return;
+        }
+        if *during_your_turn_only && state.active_player() != player {
+            return;
+        }
+        let zm = if allowed_zones.is_empty() {
+            ZoneMask::HAND
+        } else {
+            *allowed_zones
+        };
+        if !zm.contains(ZoneMask::from_zone(zone)) {
+            return;
+        }
+        if *require_zone_permission && zone != Zone::Hand && !base_zone_allowed {
+            return;
+        }
+        if zone == Zone::Hand && obj.owner != player && !*any_player {
+            return;
+        }
+        let slot = once_each_turn.then_some(Slot {
+            source: by.source,
+            ability: by.ability,
+            of: CardTypeMask::empty(),
+        });
+        if slot.is_some_and(|slot| !free_slot(state, &slot)) {
+            return;
+        }
+        // Nobody pays more for flash when it can be cast without.
+        if *grant_flash && *additional_only && sorcery_time(state, player) {
+            return;
+        }
+        if let Some(cond) = by.condition
+            && !evaluate_condition(state, cond, perm_ctx)
+        {
+            return;
+        }
+        // Each half has a price of its own, and is or isn't what this is about.
+        for half in face_opts.iter().filter(|h| !h.is_aftermath) {
+            let Some(face) = card.faces.get(usize::from(half.face_index)) else {
+                continue;
+            };
+            if half.is_fuse && *additional_only {
+                continue;
+            }
+            let printed = &face.characteristics.mana_cost;
+            let ov = if *use_printed_mana_cost {
+                None
+            } else if *additional_only {
+                let mut both = printed.clone();
+                both.generic += mana_cost.generic;
+                both.pips.extend(mana_cost.pips.iter().copied());
+                (both != *printed).then_some(both)
+            } else {
+                Some(mana_cost.clone())
+            };
+            let mut extra_costs = cost_defs.clone();
+            if *pay_life_equal_to_mv {
+                let n = printed.mana_value() as i32;
+                extra_costs.push(CostDef::PayLife {
+                    amount: Box::new(magic_ir::Amount::Const { n }),
+                    half_life_rounded_up: false,
+                });
+            }
+            let option = CastOption {
+                option_id: 0,
+                face_idx: half.face_index,
+                from_zone: zone,
+                alt_kind: AltCastKind::ExternalPermission(out.len() as u16),
+                kicker_indices: SmallVec::new(),
+                is_kicked: false,
+                gift_to: None,
+                fused: half.is_fuse,
+                cleaved: false,
+                spree_required: false,
+                optional_cost_indices: SmallVec::new(),
+                mana_cost_override: ov,
+                extra_costs,
+                permission_source: Some(by.source),
+                slot,
+                flash: *grant_flash,
+                any_mana: false,
+                exile_after: false,
+                enters_with: Vec::new(),
+                one_of: None,
+            };
+            let about_it = match affected {
+                Affected::SelfObj => by.source == object,
+                Affected::AttachedTo => false,
+                Affected::Filter { filter } if face_opts.len() > 1 => {
+                    let then = crate::casting::as_the_spell(state, player, object, &option);
+                    let then = then.as_ref().unwrap_or(state);
+                    matches_object_filter(then, object, filter, perm_ctx)
+                }
+                Affected::Filter { filter } => {
+                    matches_object_filter(state, object, filter, perm_ctx)
+                }
+            };
+            if about_it {
+                push_opt(out, option);
+            }
+        }
+    };
     if from_others || on_itself {
         let others = state
             .players()
             .iter()
             .flat_map(|p| p.battlefield.iter().chain(p.command.iter()).copied())
             .filter(|&id| from_others && id != object);
-        {
-            for perm_id in others.chain(on_itself.then_some(object)) {
-                let Some(perm_obj) = state.object(perm_id) else {
-                    continue;
-                };
-                if perm_obj.is_phased_out() {
-                    continue;
-                }
-                let perm_ctrl = if perm_id == object {
-                    player
-                } else {
-                    cache
-                        .get(perm_id)
-                        .map_or(perm_obj.controller, |e| e.controller)
-                };
-                let perm_ctx = EvalContext::for_source(perm_ctrl, perm_id)
-                    .with_board(BoardView::Cached(cache));
-                let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);
-                for ab in abilities {
-                    if let AbilityDef::Static(st) = ab.ability
-                        && let StaticBody::AltCastPermission {
-                            mana_cost,
-                            use_printed_mana_cost,
-                            cost_defs,
-                            affected,
-                            allowed_zones,
-                            during_your_turn_only,
-                            any_player,
-                            require_zone_permission,
-                            once_each_turn,
-                            grant_flash,
-                            additional_only,
-                            pay_life_equal_to_mv,
-                            ..
-                        } = &st.static_def.body
-                    {
-                        if !*any_player && perm_ctrl != player {
-                            continue;
-                        }
-                        if *during_your_turn_only && state.active_player() != player {
-                            continue;
-                        }
-                        let zm = if allowed_zones.is_empty() {
-                            ZoneMask::HAND
-                        } else {
-                            *allowed_zones
-                        };
-                        if !zm.contains(ZoneMask::from_zone(zone)) {
-                            continue;
-                        }
-                        if *require_zone_permission && zone != Zone::Hand && !base_zone_allowed {
-                            continue;
-                        }
-                        if zone == Zone::Hand && obj.owner != player && !*any_player {
-                            continue;
-                        }
-                        let slot = once_each_turn.then_some(Slot {
-                            source: perm_id,
-                            ability: ab.ability_index as u16,
-                            of: CardTypeMask::empty(),
-                        });
-                        if slot.is_some_and(|slot| !free_slot(state, &slot)) {
-                            continue;
-                        }
-                        // Nobody pays more for flash when it can be cast without.
-                        if *grant_flash && *additional_only && sorcery_time(state, player) {
-                            continue;
-                        }
-                        if let Some(cond) = st.static_def.condition.as_deref()
-                            && !evaluate_condition(state, cond, &perm_ctx)
-                        {
-                            continue;
-                        }
-                        // Each half has a price of its own, and is or isn't what this is about.
-                        for half in face_opts.iter().filter(|h| !h.is_aftermath) {
-                            let Some(face) = card.faces.get(usize::from(half.face_index)) else {
-                                continue;
-                            };
-                            if half.is_fuse && *additional_only {
-                                continue;
-                            }
-                            let printed = &face.characteristics.mana_cost;
-                            let ov = if *use_printed_mana_cost {
-                                None
-                            } else if *additional_only {
-                                let mut both = printed.clone();
-                                both.generic += mana_cost.generic;
-                                both.pips.extend(mana_cost.pips.iter().copied());
-                                (both != *printed).then_some(both)
-                            } else {
-                                Some(mana_cost.clone())
-                            };
-                            let mut extra_costs = cost_defs.clone();
-                            if *pay_life_equal_to_mv {
-                                let n = printed.mana_value() as i32;
-                                extra_costs.push(CostDef::PayLife {
-                                    amount: Box::new(magic_ir::Amount::Const { n }),
-                                    half_life_rounded_up: false,
-                                });
-                            }
-                            let option = CastOption {
-                                option_id: 0,
-                                face_idx: half.face_index,
-                                from_zone: zone,
-                                alt_kind: AltCastKind::ExternalPermission(out.len() as u16),
-                                kicker_indices: SmallVec::new(),
-                                is_kicked: false,
-                                gift_to: None,
-                                fused: half.is_fuse,
-                                cleaved: false,
-                                spree_required: false,
-                                optional_cost_indices: SmallVec::new(),
-                                mana_cost_override: ov,
-                                extra_costs,
-                                permission_source: Some(perm_id),
-                                slot,
-                                flash: *grant_flash,
-                                any_mana: false,
-                                exile_after: false,
-                                enters_with: Vec::new(),
-                                one_of: None,
-                            };
-                            let about_it = match affected {
-                                Affected::SelfObj => perm_id == object,
-                                Affected::AttachedTo => false,
-                                Affected::Filter { filter } if face_opts.len() > 1 => {
-                                    let then = crate::casting::as_the_spell(
-                                        state, player, object, &option,
-                                    );
-                                    let then = then.as_ref().unwrap_or(state);
-                                    matches_object_filter(then, object, filter, &perm_ctx)
-                                }
-                                Affected::Filter { filter } => {
-                                    matches_object_filter(state, object, filter, &perm_ctx)
-                                }
-                            };
-                            if about_it {
-                                push_opt(&mut out, option);
-                            }
-                        }
-                    }
+        for perm_id in others.chain(on_itself.then_some(object)) {
+            let Some(perm_obj) = state.object(perm_id) else {
+                continue;
+            };
+            if perm_obj.is_phased_out() {
+                continue;
+            }
+            let perm_ctrl = if perm_id == object {
+                player
+            } else {
+                cache
+                    .get(perm_id)
+                    .map_or(perm_obj.controller, |e| e.controller)
+            };
+            let perm_ctx =
+                EvalContext::for_source(perm_ctrl, perm_id).with_board(BoardView::Cached(cache));
+            let abilities = active_abilities_with_card_for_object(state, perm_id, &perm_ctx);
+            for ab in abilities {
+                if let AbilityDef::Static(st) = ab.ability {
+                    let by = PermittedBy {
+                        source: perm_id,
+                        ability: ab.ability_index as u16,
+                        body: &st.static_def.body,
+                        condition: st.static_def.condition.as_deref(),
+                    };
+                    offer(&by, &perm_ctx, &mut out);
                 }
             }
         }
+    }
+    for (by, ctx) in permitted_this_turn(state, player) {
+        offer(&by, &ctx.with_board(BoardView::Cached(cache)), &mut out);
     }
 
     // What's paid on top is paid with any other price too (CR 118.9d).

@@ -1910,9 +1910,129 @@ fn next_spell(t: &str, span: Span, ctx: &mut ParseCtx<'_>, state: &mut ParserSta
         }
     };
     let gets = Box::new(gets);
-    let rule = magic_ir::RuleMod::NextSpell { spells, gets };
+    let rule = magic_ir::RuleMod::NextSpell {
+        spells,
+        gets,
+        every: false,
+    };
     push_rule(rule, you_sel(), Duration::EndOfTurn, span, state);
     true
+}
+
+/// "Artifact spells you cast this turn cost {1} less to cast", "until your next turn, spells your
+/// opponents cast cost {1} more to cast".
+fn cost_for_a_while(
+    t: &str,
+    span: Span,
+    ctx: &mut ParseCtx<'_>,
+    state: &mut ParserState<'_>,
+) -> bool {
+    use super::static_def::{StaticItem, split_once_ci};
+    use magic_ir::{SpellOrAbilityFilter, StaticBody};
+    if find_word_ci(t, "to cast").is_none() || find_word_ci(t, "spells").is_none() {
+        return false;
+    }
+    let (duration, said) = match parse_duration_prefix(t) {
+        (Some(duration), rest) => (duration, rest.to_string()),
+        (None, _) => {
+            let whose = [
+                "you cast",
+                "your opponents cast",
+                "that player casts",
+                "they cast",
+            ];
+            let now = whose.iter().find_map(|who| {
+                let (kind, rest) = split_once_ci(t, &format!(" {who} this turn "))
+                    .map(|(kind, rest)| (kind.to_string(), rest))
+                    .or_else(|| {
+                        // "Spells you cast from exile this turn".
+                        let (kind, rest) =
+                            split_once_ci(t, &format!(" {who} from exile this turn "))?;
+                        Some((format!("{kind} {who} from exile"), rest))
+                    })?;
+                let kind = if kind.contains(who) {
+                    kind
+                } else {
+                    format!("{kind} {who}")
+                };
+                Some(format!("{kind} {rest}"))
+            });
+            let Some(now) = now else { return false };
+            (Duration::EndOfTurn, now)
+        }
+    };
+    // "Spells you cast that are white and/or blue".
+    let said = match split_once_ci(&said, "spells you cast that are ") {
+        Some(("", rest)) => match split_once_ci(rest, " cost ") {
+            Some((kind, cost)) => {
+                let kind = kind.replace("and/or", "or");
+                format!("{kind} spells you cast cost {cost}")
+            }
+            None => return false,
+        },
+        _ => said,
+    };
+    let mark = state.mark(ctx);
+    // What they'd say of you, about somebody the text spoke of.
+    let theirs = [" that player casts cost ", " they cast cost "];
+    let theirs = theirs.iter().find_map(|w| split_once_ci(&said, w));
+    let (said, mut who) = match theirs {
+        None => (said.clone(), None),
+        Some((kind, cost)) => {
+            let Some(who) = parse_player_selector("that player", ctx, state) else {
+                state.rollback(mark, ctx);
+                return false;
+            };
+            (format!("{kind} you cast cost {cost}"), Some(who))
+        }
+    };
+    let all = super::static_def::parse_statics(&said, span.start, ctx);
+    if let [StaticItem::Static(def)] = all.items.as_slice()
+        && all.unparsed.is_empty()
+        && def.condition.is_none()
+        && let StaticBody::CostModifier {
+            affects:
+                SpellOrAbilityFilter::Spell {
+                    filter,
+                    alt_cost_keyword: None,
+                },
+            who: whose,
+            who_enchanted_player: false,
+            delta,
+            ..
+        } = &def.body
+        && matches!(
+            whose.relation,
+            PlayerRelation::You | PlayerRelation::Opponent | PlayerRelation::EachOpponent
+        )
+        && (who.is_none() || whose.relation == PlayerRelation::You)
+    {
+        let who = who
+            .take()
+            .unwrap_or_else(|| Selector::Player { filter: *whose });
+        let spells = (**filter != ObjectFilter::default()).then(|| filter.clone());
+        let gets = Box::new(StaticBody::CostModifier {
+            affects: SpellOrAbilityFilter::Spell {
+                filter: Box::default(),
+                alt_cost_keyword: None,
+            },
+            delta: delta.clone(),
+            who: PlayerFilter {
+                relation: PlayerRelation::You,
+            },
+            who_enchanted_player: false,
+            active_zones: ZoneMask::empty(),
+        });
+        let rule = magic_ir::RuleMod::NextSpell {
+            spells,
+            gets,
+            every: true,
+        };
+        push_rule(rule, who, duration, span, state);
+        return true;
+    }
+    state.rollback(mark, ctx);
+    false
 }
 
 /// "Until your next turn, you may cast sorcery spells as though they had flash".
@@ -6233,10 +6353,14 @@ fn parse_core_imperative(
         }
         state.rollback(mark, ctx);
     }
-    if let Some(permission) = may_play_this_turn(trim_trailing_period(clause), ctx) {
-        let permission = Box::new(permission);
-        let step = make_step(EffectOp::MayPlayThisTurn { permission }, you_sel(), span);
-        state.push_step(step, false);
+    if let Some(all) = may_play_this_turn(trim_trailing_period(clause), ctx) {
+        for permission in all.into_iter().map(Box::new) {
+            let step = make_step(EffectOp::MayPlayThisTurn { permission }, you_sel(), span);
+            state.push_step(step, false);
+        }
+        return true;
+    }
+    if cost_for_a_while(trim_trailing_period(clause), span, ctx, state) {
         return true;
     }
     {
@@ -14772,13 +14896,39 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
 }
 
 /// "Until end of turn, you may play lands and cast spells from your graveyard", also of what gets there
-/// later.
-fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::StaticBody> {
+/// later: what a permanent that said so would allow. The same for the top of the library, and for
+/// spells from the hand that cost nothing.
+fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<Vec<magic_ir::StaticBody>> {
+    use super::static_def::StaticItem;
+    const FREE: &str = "you may cast spells from your hand without paying their mana costs";
+    let inside = t.replacen(" from your hand this turn ", " from your hand ", 1);
     let may = strip_prefix_word_ci(t, "until end of turn,")
         .or_else(|| strip_suffix_word_ci(t, "this turn"))
-        .or_else(|| strip_suffix_word_ci(t, "until end of turn"))?;
-    let what = strip_prefix_word_ci(may, "you may play")
-        .or_else(|| strip_prefix_word_ci(may, "you may cast"))?;
+        .or_else(|| strip_suffix_word_ci(t, "until end of turn"))
+        .or_else(|| (inside != t).then_some(inside.as_str()))?;
+    let what = strip_prefix_word_ci(may, "you may")?;
+    let from_the_top = "from the top of your library";
+    let looks = "look at the top card of your library any time";
+    if eq_ci(may, FREE)
+        || starts_with_word_ci(what, looks)
+        || strip_suffix_word_ci(what, from_the_top).is_some_and(|what| {
+            starts_with_word_ci(what, "play") || strip_suffix_word_ci(what, "spells").is_some()
+        })
+    {
+        let mark = ctx.interner.checkpoint();
+        let all = super::static_def::parse_statics(may, 0, ctx);
+        let bodies = all.items.into_iter().map(|item| match item {
+            StaticItem::Static(def) if def.condition.is_none() => Some(def.body),
+            _ => None,
+        });
+        let bodies: Option<Vec<_>> = bodies.collect();
+        let read = bodies.filter(|b| !b.is_empty() && all.unparsed.is_empty());
+        if read.is_none() {
+            ctx.interner.rollback(mark);
+        }
+        return read;
+    }
+    let what = strip_prefix_word_ci(what, "play").or_else(|| strip_prefix_word_ci(what, "cast"))?;
     let what = strip_suffix_word_ci(what, "from your graveyard")?;
     // "A creature spell" is one of them, and then that's used up.
     let one = ["a", "an", "one"];
@@ -14789,13 +14939,13 @@ fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::Stati
         if let magic_ir::StaticBody::ZonePlayPermission { slot_mode, .. } = &mut body {
             *slot_mode = Some(magic_ir::SlotMode::OncePerTurn);
         }
-        return Some(body);
+        return Some(vec![body]);
     }
     let those = ["target", "that", "it", "up to", "the"];
     if those.iter().any(|w| starts_with_word_ci(what, w)) || contains_word_ci(what, "a") {
         return None;
     }
-    super::static_def::may_play_from_graveyard(may, ctx)
+    super::static_def::may_play_from_graveyard(may, ctx).map(|body| vec![body])
 }
 
 /// Whether "this turn" at the end is part of what's counted.

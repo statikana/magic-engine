@@ -1735,7 +1735,7 @@ fn remap_rule_mod_ids(
             }
             Ok(())
         }
-        RuleMod::NextSpell { spells, gets } => {
+        RuleMod::NextSpell { spells, gets, .. } => {
             if let Some(f) = spells {
                 remap_object_filter_ids(f, remapper)?;
             }

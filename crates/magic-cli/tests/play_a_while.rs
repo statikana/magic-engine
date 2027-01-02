@@ -4,7 +4,7 @@
 #[path = "table/mod.rs"]
 mod table;
 
-use magic_engine::{ObjectId, PlayerId};
+use magic_engine::{Action, AttackTarget, DecisionState, ObjectId, PlayerId, TargetRef};
 use magic_ir::CardDefId;
 use table::*;
 
@@ -189,4 +189,164 @@ fn one_of_each_players_cards() {
     assert_eq!(before, 2, "theirs too");
     play_it(&mut t, there[1]);
     assert_eq!(playable(&t, &there[..1]), 0);
+}
+
+/// Cards in hand that cost {3}, and it's my main phase in turn 1.
+fn with_big(text: &str) -> Table {
+    let cards = [big(), spell(text), mana()];
+    let mine = ["t_big", "t_spell", "t_mana"];
+    let mut t = Table::new(&cards, &[&mine, &["t_big", "t_mana"]]);
+    t.main(1);
+    t
+}
+
+/// What it costs me now, in mana of any kind.
+fn price(t: &Table, who: PlayerId, id: &str) -> u32 {
+    let card = t.in_hand(who, id);
+    let state = t.drv.session.state();
+    let option = magic_engine::enumerate_cast_options(state, who, card).remove(0);
+    let price =
+        magic_engine::compute_effective_spell_cost(state, who, card, &option, None, &[], &[]);
+    price.unwrap().locked_mana.mana_value()
+}
+
+#[test]
+fn spells_cost_less_this_turn_all_of_them() {
+    for (text, now) in [
+        ("Spells you cast this turn cost {1} less to cast.", 2),
+        (
+            "Creature spells you cast this turn cost {2} less to cast.",
+            1,
+        ),
+        (
+            "Artifact spells you cast this turn cost {2} less to cast.",
+            3,
+        ),
+        (
+            "Until your next turn, creature spells you cast cost {2} less to cast.",
+            1,
+        ),
+    ] {
+        let mut t = with_big(text);
+        assert_eq!(price(&t, ME, "t_big"), 3);
+        t.play(ME, "t_spell", vec![]);
+        assert_eq!(price(&t, ME, "t_big"), now, "{text}");
+        t.mana(ME);
+        t.cast_and_pay(ME, "t_big", TargetRef::Player { id: ME });
+        t.finish();
+        assert_eq!(price(&t, ME, "t_big"), now, "{text}: the second one too");
+        t.main(3);
+        assert_eq!(price(&t, ME, "t_big"), 3, "{text}: the turn is over");
+    }
+}
+
+#[test]
+fn theirs_cost_more_until_my_next_turn() {
+    let mut t = with_big("Until your next turn, spells your opponents cast cost {1} more to cast.");
+    t.play(ME, "t_spell", vec![]);
+    assert_eq!(price(&t, ME, "t_big"), 3);
+    t.main(2);
+    assert_eq!(price(&t, THEM, "t_big"), 4);
+    t.main(4);
+    assert_eq!(price(&t, THEM, "t_big"), 3);
+}
+
+#[test]
+fn spells_from_the_hand_are_free_this_turn() {
+    let free =
+        "Until end of turn, you may cast spells from your hand without paying their mana costs.";
+    let mut t = with_big(free);
+    let card = t.in_hand(ME, "t_big");
+    assert!(t.offered(ME, card).is_empty());
+    t.play(ME, "t_spell", vec![]);
+    play_it(&mut t, card);
+    assert!(t.on_table(ME, "t_big").is_some());
+    let next = t.in_hand(ME, "t_big");
+    assert!(!t.offered(ME, next).is_empty(), "all of them");
+    t.main(3);
+    assert!(t.offered(ME, next).is_empty(), "the turn is over");
+}
+
+fn top(t: &Table, who: PlayerId) -> ObjectId {
+    *t.drv
+        .session
+        .state()
+        .player(who)
+        .unwrap()
+        .library
+        .last()
+        .unwrap()
+}
+
+/// Lands, too, are cards. And whoever may play the top card can look at it.
+#[test]
+fn the_top_of_the_library_for_a_turn() {
+    let text = "Until end of turn, you may look at the top card of your library any time and you may play \
+                cards from the top of your library. If you cast a spell this way, pay life equal to its \
+                mana value rather than pay its mana cost.";
+    for id in ["t_big", "t_land"] {
+        let cards = [
+            big(),
+            spell(text),
+            card("t_land", "Test Land", "", "Land", ""),
+        ];
+        // Everybody draws what there's most of.
+        let mine = [id, id, id, id, id, "t_spell"];
+        let mut t = Table::new(&cards, &[&mine, &["t_big"]]);
+        t.main(1);
+        while def_of(&t, top(&t, ME)) != t.def(id) {
+            let turn = t.drv.session.state().turn_number();
+            t.main(turn + 2);
+        }
+        let it = top(&t, ME);
+        let sees = |t: &Table, who| {
+            let state = t.drv.session.state();
+            magic_engine::is_top_of_library_visible_to(state, ME, Some(who))
+        };
+        assert!(t.offered(ME, it).is_empty() && !sees(&t, ME));
+        t.play(ME, "t_spell", vec![]);
+        assert!(sees(&t, ME) && !sees(&t, THEM));
+        let life = t.life(ME);
+        play_it(&mut t, it);
+        assert!(t.on_table(ME, id).is_some(), "{id}");
+        assert_eq!(t.life(ME), if id == "t_big" { life - 3 } else { life });
+        let turn = t.drv.session.state().turn_number();
+        t.main(turn + 2);
+        assert!(!sees(&t, ME) && t.offered(ME, top(&t, ME)).is_empty());
+    }
+}
+
+/// Two players take combat damage at once.
+#[test]
+fn one_or_more_players_is_once() {
+    for (whom, times) in [("a player", 2), ("one or more players", 1)] {
+        let text = format!(
+            "Whenever one or more creatures you control deal combat damage to {whom}, you gain 5 life."
+        );
+        let cards = [
+            bear(),
+            card("t_watch", "Test Watch", "{0}", "Enchantment", &text),
+        ];
+        let mine = ["t_bear", "t_bear", "t_watch"];
+        let mut t = Table::new(&cards, &[&mine, &["t_bear"], &["t_bear"]]);
+        t.main(1);
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_bear", vec![]);
+        t.play(ME, "t_watch", vec![]);
+        t.main(4);
+        let life = t.life(ME);
+        let bears = t.all(ME, "t_bear");
+        while !matches!(t.drv.decision(), DecisionState::DeclareAttackers) {
+            t.drv.pass_priority();
+        }
+        for (attacker, id) in [(bears[0], THEM), (bears[1], THIRD)] {
+            let target = AttackTarget::Player { id };
+            let attack = Action::AssignAttacker { attacker, target };
+            t.drv.step(ME, attack).unwrap();
+        }
+        t.drv.step(ME, Action::ConfirmAttackers).unwrap();
+        t.main(5);
+        assert_eq!((t.life(THEM), t.life(THIRD)), (life - 2, life - 2));
+        assert_eq!(t.life(ME), life + 5 * times, "{whom}");
+    }
 }

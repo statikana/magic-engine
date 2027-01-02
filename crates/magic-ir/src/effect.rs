@@ -1691,7 +1691,7 @@ pub enum EffectOp {
         once: bool,
     },
     /// "Until end of turn, you may play lands from your graveyard": also what gets there later. A
-    /// `ZonePlayPermission`, for this turn.
+    /// `ZonePlayPermission`, an `AltCastPermission` or a `TopOfLibraryVisibility`, for this turn.
     MayPlayThisTurn {
         permission: Box<crate::static_def::StaticBody>,
     },
