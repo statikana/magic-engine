@@ -2498,6 +2498,19 @@ fn collect_candidates_on_current_board(
     out
 }
 
+fn is_entering(event: &ReplaceableEventKind, id: ObjectId) -> bool {
+    matches!(event, ReplaceableEventKind::ZoneChange { object, to: Zone::Battlefield, .. } if *object == id)
+}
+
+/// What enters can say how it does itself, but not as one of a group it belongs to: "creatures enter
+/// tapped" (CR 614.12).
+fn is_about_itself(def: &ReplacementDef) -> bool {
+    let about = &def.replaces.filter;
+    about.or_self
+        || def.self_replacement
+        || !matches!(about.object, Some(TriggerSubject::Filter { .. }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_ability_candidate(
     state: &GameState,
@@ -2532,6 +2545,9 @@ fn collect_ability_candidate(
                 grant_effect_id,
             );
             if applied.contains(&sid) || out.iter().any(|c| c.source_id == sid) {
+                return;
+            }
+            if is_entering(event, src_id) && !is_about_itself(&rep_ab.replacement) {
                 return;
             }
             if matches_replacement_def(
