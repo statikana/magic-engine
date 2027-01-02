@@ -1277,11 +1277,19 @@ fn try_parse_top_level_disjunction(
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.mana_value.is_none());
+    // "Artifact, enchantment, or creature with power 4 or greater": only the creature has a power.
+    let has_a_size = |b: &ObjectFilter| {
+        let types = b.types_any | b.types_all;
+        types.is_empty() || types.intersects(CardTypeMask::CREATURE)
+    };
+    let sized = parsed_branches.iter().all(has_a_size);
     let can_hoist_pow = shared_power.is_some()
+        && sized
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.power.is_none());
     let can_hoist_tou = shared_toughness.is_some()
+        && sized
         && parsed_branches[..branch_slices.len()]
             .iter()
             .all(|b| b.toughness.is_none());
