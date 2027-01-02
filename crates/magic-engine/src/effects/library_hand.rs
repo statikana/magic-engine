@@ -632,6 +632,7 @@ fn put(
     let Some(raw) = place(state, id, to, opts)? else {
         return Ok(None);
     };
+    note_moved(state, What::Moved, &raw);
     let now = raw.new_id.unwrap_or(raw.old_id);
     exiled_by_this(state, now);
     append_step_binding(state, step.bind_as.as_deref(), now, raw.lki);
