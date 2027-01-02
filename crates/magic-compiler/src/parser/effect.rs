@@ -652,7 +652,8 @@ impl<'a> ParserState<'a> {
         let mut said = None;
         if let Selector::Target { index } = step.subject {
             if sets_it {
-                if matches!(step.op, EffectOp::Damage { .. }) {
+                // "Attach it to target creature. That creature gains ...": not what's attached.
+                if matches!(step.op, EffectOp::Damage { .. } | EffectOp::Attach { .. }) {
                     said = Some((Ref::Target { index }, idx));
                 } else {
                     let bname = self.alloc_bind_name("b");
