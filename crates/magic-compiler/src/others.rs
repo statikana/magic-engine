@@ -3,8 +3,9 @@
 //! all other creatures", "Target creature gets +3/+3. Other creatures you control get +1/+1".
 
 use magic_ir::{
-    AbilityDef, Amount, Condition, CountedThisWayKind, EffectOp, EffectStep, FilterFlags,
-    ObjectFilter, ObjectPredicate, Ref, Selector, StepGate, SubtypeId, TargetSpec,
+    AbilityDef, Affected, Amount, CardTypeMask, Condition, CountedThisWayKind, EffectOp,
+    EffectStep, FilterFlags, LayerMod, ObjectFilter, ObjectPredicate, Ref, Selector, StaticBody,
+    StepGate, SubtypeId, TargetKind, TargetSpec, TriggerSubject,
 };
 
 use crate::names;
@@ -21,15 +22,94 @@ enum Last {
 pub(crate) fn settle(ability: &mut AbilityDef) {
     let spell = match ability {
         AbilityDef::Spell(spell) => spell,
-        AbilityDef::Triggered(t) => return than(&mut t.effect, exiled_with_it),
-        AbilityDef::Activated(a) => return than(&mut a.effect, exiled_with_it),
+        AbilityDef::Triggered(t) => {
+            than_what_gets_it(&mut t.effect);
+            if t.trigger.filter.object == Some(TriggerSubject::AttachedTo) {
+                than_what_it_is_on(&mut t.effect);
+            }
+            return than(&mut t.effect, exiled_with_it, None);
+        }
+        AbilityDef::Activated(a) => {
+            than_what_gets_it(&mut a.effect);
+            return than(&mut a.effect, exiled_with_it, None);
+        }
+        AbilityDef::Static(s) => return than_each(&mut s.static_def.body),
         _ => return,
     };
-    than(&mut spell.effect, asks);
+    let first = only_chosen(&spell.targets, &spell.effect);
+    than(&mut spell.effect, asks, first);
     another_target(&mut spell.targets);
     for mode in spell.modal.iter_mut().flat_map(|m| &mut m.modes) {
-        than(&mut mode.effect, asks);
+        let first = only_chosen(&mode.targets, &mode.effect);
+        than(&mut mode.effect, asks, first);
         another_target(&mut mode.targets);
+    }
+}
+
+/// "Enchanted creature gets +1/+1 for each other creature you control": than the enchanted one.
+fn than_each(body: &mut StaticBody) {
+    let StaticBody::Continuous {
+        affected, modifier, ..
+    } = body
+    else {
+        return;
+    };
+    if let LayerMod::Pt { power, toughness } | LayerMod::SetBasePt { power, toughness } = modifier
+        && *affected != Affected::SelfObj
+    {
+        let attached = *affected == Affected::AttachedTo;
+        for amount in [power, toughness] {
+            than_that(amount, attached);
+        }
+    }
+}
+
+/// "Whenever equipped creature attacks, it gets +1/+1 for each other creature you control".
+fn than_what_gets_it(steps: &mut [EffectStep]) {
+    for step in steps {
+        if let EffectOp::Pump { toughness, .. } = &mut step.op
+            && step.subject == Selector::AttachedTo
+        {
+            let both = step.amount.as_deref_mut().into_iter();
+            for amount in both.chain(toughness.as_deref_mut()) {
+                than_that(amount, true);
+            }
+        }
+    }
+}
+
+/// "Whenever enchanted creature attacks, each other attacking creature gets +1/+1".
+fn than_what_it_is_on(steps: &mut [EffectStep]) {
+    for step in steps {
+        if let EffectOp::Pump { .. } | EffectOp::Grant { .. } | EffectOp::PutCounters { .. } =
+            step.op
+            && let Selector::All { filter } = &mut step.subject
+            && asks(filter)
+            && filter.types_any == CardTypeMask::CREATURE
+        {
+            let of = Ref::AttachedTo;
+            filter.extra.push(ObjectPredicate::OtherThan { of });
+        }
+    }
+}
+
+/// An Aura or Equipment is an "other enchantment" or "other artifact" itself, so those are other
+/// than it. It's no creature.
+fn than_that(amount: &mut Amount, attached: bool) {
+    match amount {
+        Amount::Count { of }
+        | Amount::CountersAmong { filter: of, .. }
+        | Amount::TotalCountersAmong { filter: of }
+            if asks(of) && (!attached || of.types_any == CardTypeMask::CREATURE) =>
+        {
+            of.extra
+                .push(ObjectPredicate::OtherThan { of: Ref::Affected });
+        }
+        Amount::Mul { of, .. } | Amount::Negate { of } | Amount::Half { of, .. } => {
+            than_that(of, attached);
+        }
+        Amount::Sum { args } => args.iter_mut().for_each(|a| than_that(a, attached)),
+        _ => {}
     }
 }
 
@@ -70,8 +150,18 @@ fn after_a_sacrifice(step: &EffectStep) -> bool {
         if matches!(&**left, Amount::CountedThisWay { kind: CountedThisWayKind::SacrificedThisWay, .. }))
 }
 
-fn than(steps: &mut Vec<EffectStep>, asks: fn(&ObjectFilter) -> bool) {
-    let mut last = None;
+/// "Choose target creature, then destroy all other creatures": nothing is done with that one.
+fn only_chosen(targets: &[TargetSpec], steps: &[EffectStep]) -> Option<Last> {
+    let used = |s: &EffectStep| matches!(s.subject, Selector::Target { .. });
+    match targets {
+        [one] if one.kind == TargetKind::Object && !steps.iter().any(used) => {
+            Some(Last::Known(Ref::Target { index: 0 }))
+        }
+        _ => None,
+    }
+}
+
+fn than(steps: &mut Vec<EffectStep>, asks: fn(&ObjectFilter) -> bool, mut last: Option<Last>) {
     let mut to_name = Vec::new();
     for (i, step) in steps.iter_mut().enumerate() {
         // "Attacking creatures get +1/+0 for each other attacking creature": than each of them.
