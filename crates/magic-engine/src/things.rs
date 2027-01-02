@@ -268,8 +268,15 @@ pub(crate) fn is_the_same(
                 Thing::Was(was) => crate::became::now(state, was.object_id) == id,
             })
         }
-        _ => ctx.source == Some(id),
+        _ => ctx.source == Some(id) || is_what_died(id, ctx),
     }
+}
+
+/// "When this dies, return another target card from your graveyard": the card that died is still it for
+/// this ability, though it's a new object (CR 400.7e).
+fn is_what_died(id: ObjectId, ctx: &EvalContext<'_>) -> bool {
+    let died = |was: &LkiSnapshot| was.last_zone == Zone::Battlefield && was.object_id != id;
+    ctx.event_object == Some(id) && ctx.event_lki.is_some_and(died)
 }
 
 /// "A spell that targets it".
