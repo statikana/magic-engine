@@ -6239,29 +6239,17 @@ fn parse_core_imperative(
         state.push_step(step, false);
         return true;
     }
-    for when in ["until end of turn,", "until your next turn,"] {
-        let Some(after) = strip_prefix_word_ci(trim_trailing_period(clause), when) else {
-            continue;
-        };
-        if !starts_with_word_ci(after, "you may cast") {
-            continue;
-        }
-        if flash_for_a_while(trim_trailing_period(clause), span, ctx, state) {
-            return true;
-        }
+    {
         let mark = state.mark(ctx);
-        let until = match when {
-            "until end of turn," => PlayFromExileDuration::ThisTurn,
-            _ => PlayFromExileDuration::UntilYourNextTurn,
-        };
         // "You may cast it if it's an instant or sorcery spell."
-        let (after, only_if) = match find_word_ci(after, " if it's ") {
-            Some(at) => (&after[..at], Some(after[at + 4..].trim())),
-            None => (after, None),
+        let all = trim_trailing_period(clause);
+        let (may, only_if) = match find_word_ci(all, " if it's ") {
+            Some(at) => (&all[..at], Some(all[at + 4..].trim())),
+            None => (all, None),
         };
         let only_if = only_if.map(|c| parse_condition_str(c, ctx, state));
         if !matches!(only_if, Some(None))
-            && let Some(mut step) = cast::for_a_while(after, until, span, ctx, state)
+            && let Some(mut step) = cast::for_a_while(may, span, ctx, state)
         {
             if let Some(Some(c)) = only_if {
                 attach_gate_condition(&mut step.gate, c);
@@ -6269,9 +6257,13 @@ fn parse_core_imperative(
             state.push_step(step, false);
             return true;
         }
-        // Casting it now isn't casting it until then.
         state.rollback(mark, ctx);
-        return false;
+        let until = ["until end of turn,", "until your next turn,"];
+        let mut after = until.iter().filter_map(|w| strip_prefix_word_ci(all, w));
+        if after.any(|may| starts_with_word_ci(may, "you may cast")) {
+            // Casting it now isn't casting it until then.
+            return flash_for_a_while(all, span, ctx, state);
+        }
     }
     // "You may put a creature card and/or a land card from your hand onto the battlefield": one of
     // each, and either can stay there.
@@ -14780,7 +14772,7 @@ fn protection_of_choice(gains: &str) -> Option<(&'static [&'static str], Whose)>
 }
 
 /// "Until end of turn, you may play lands and cast spells from your graveyard", also of what gets there
-/// later. "A creature spell" would be one of them, and isn't known.
+/// later.
 fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::StaticBody> {
     let may = strip_prefix_word_ci(t, "until end of turn,")
         .or_else(|| strip_suffix_word_ci(t, "this turn"))
@@ -14788,8 +14780,19 @@ fn may_play_this_turn(t: &str, ctx: &mut ParseCtx<'_>) -> Option<magic_ir::Stati
     let what = strip_prefix_word_ci(may, "you may play")
         .or_else(|| strip_prefix_word_ci(may, "you may cast"))?;
     let what = strip_suffix_word_ci(what, "from your graveyard")?;
-    let one = ["a", "an", "one", "target", "that", "it", "up to", "the"];
-    if one.iter().any(|w| starts_with_word_ci(what, w)) || contains_word_ci(what, "a") {
+    // "A creature spell" is one of them, and then that's used up.
+    let one = ["a", "an", "one"];
+    if let Some(kind) = one.iter().find_map(|w| strip_prefix_word_ci(what, w)) {
+        let kind = strip_suffix_word_ci(kind, "spell")?;
+        let all = format!("you may cast {kind} spells from your graveyard");
+        let mut body = super::static_def::may_play_from_graveyard(all.trim(), ctx)?;
+        if let magic_ir::StaticBody::ZonePlayPermission { slot_mode, .. } = &mut body {
+            *slot_mode = Some(magic_ir::SlotMode::OncePerTurn);
+        }
+        return Some(body);
+    }
+    let those = ["target", "that", "it", "up to", "the"];
+    if those.iter().any(|w| starts_with_word_ci(what, w)) || contains_word_ci(what, "a") {
         return None;
     }
     super::static_def::may_play_from_graveyard(may, ctx)
@@ -21827,9 +21830,7 @@ fn parse_wave10_11_sentence(
                 return false;
             }
             if a_time && contains_word_ci(main_t, "exiled with ~") {
-                let may = strip_prefix_word_ci(main_t, "until end of turn,").unwrap_or_default();
-                let turn = PlayFromExileDuration::ThisTurn;
-                let step = cast::for_a_while(may, turn, span, ctx, state);
+                let step = cast::for_a_while(main_t, span, ctx, state);
                 return step.is_some_and(|step| {
                     state.push_step(step, false);
                     true
@@ -26658,6 +26659,13 @@ fn parse_sentences_into(
             }
         }
         if cast::says_any_mana(s_clean_choose) && cast::with_any_mana(&mut state.steps) {
+            if let Some(step) = state.steps.last_mut() {
+                step.span.end = sent.span.end;
+            }
+            sent_idx += 1;
+            continue;
+        }
+        if cast::says_for_life(s_clean_choose) && cast::with_life(&mut state.steps) {
             if let Some(step) = state.steps.last_mut() {
                 step.span.end = sent.span.end;
             }

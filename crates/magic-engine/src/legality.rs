@@ -528,11 +528,12 @@ fn zone_permissions(
             }
         }
     }
-    for may in may_play_this_turn(state) {
+    for (nth, may) in may_play_this_turn(state).iter().enumerate() {
         if may.player == player {
             let by = PermittedBy {
                 source: may.source,
-                ability: u16::MAX,
+                // Each is used up by itself: twice "a creature spell" is two.
+                ability: u16::MAX - nth as u16,
                 body: &may.permission,
                 condition: None,
             };
