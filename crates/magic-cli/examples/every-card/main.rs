@@ -121,6 +121,11 @@ fn table(real: &CardDatabase) -> CardDatabase {
     CardDatabase::from_bundle(bundle).unwrap()
 }
 
+fn says_no(a: &Action) -> bool {
+    let no = ChoiceAnswer::YesNo { value: false };
+    matches!(a, Action::Answer { answer, .. } if *answer == no)
+}
+
 fn keep(d: &mut SessionDriver) {
     while matches!(d.session.state().decision(), DecisionState::Mulligan) {
         let who = d.session.current_actor().unwrap();
@@ -129,16 +134,12 @@ fn keep(d: &mut SessionDriver) {
     // It may begin on the battlefield (CR 103.6), but the tour starts in the hand.
     while let DecisionState::Prompt { .. } = d.session.state().decision() {
         let who = d.session.current_actor().unwrap();
-        let no = |a: &Action| {
-            matches!(
-                a,
-                Action::Answer {
-                    answer: ChoiceAnswer::YesNo { value: false },
-                    ..
-                }
-            )
-        };
-        let no = d.session.legal_actions(who).into_iter().find(no).unwrap();
+        let no = d
+            .session
+            .legal_actions(who)
+            .into_iter()
+            .find(says_no)
+            .unwrap();
         d.step(who, no).unwrap();
     }
 }
@@ -150,7 +151,11 @@ fn advance(d: &mut SessionDriver, turn: u32, phase: GamePhase) {
         let a = match d.session.state().decision() {
             DecisionState::DeclareAttackers => Action::ConfirmAttackers,
             DecisionState::DeclareBlockers => Action::ConfirmBlockers,
-            DecisionState::Prompt { .. } => d.session.legal_actions(who)[0].clone(),
+            // What could be cast now (miracle) isn't. That would be another game.
+            DecisionState::Prompt { .. } => {
+                let all = d.session.legal_actions(who);
+                all.iter().find(|a| says_no(a)).unwrap_or(&all[0]).clone()
+            }
             _ => Action::PassPriority,
         };
         d.step(who, a).unwrap();

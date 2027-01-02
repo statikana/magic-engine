@@ -4926,6 +4926,11 @@ impl GameState {
     }
 
     #[inline]
+    /// Where the random numbers are: another value means chance had a part in what happened since.
+    pub fn rng(&self) -> &RngState {
+        &self.rng
+    }
+
     pub(crate) fn rng_mut(&mut self) -> &mut RngState {
         &mut self.rng
     }

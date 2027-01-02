@@ -7,7 +7,7 @@ tools/forge/run.sh cards.txt 6 cast > forge.out    # one name a line; or die, us
 cargo run --release -p magic-cli --example against-forge -- cards.bin tools/forge/board.txt forge.out cast
 ```
 
-It lists the cards that differ, with what sets the nearest result apart. The 2,157 cards in the starter decks, December 2026 (cards that call themselves automatic; the others say what's missing):
+It lists the cards that differ, with what sets the nearest result apart. Left out are those that differ only by chance (the random numbers moved), by how the cost was paid (delve, improvise) or in what is left on the table of a game that is over. The 2,157 cards in the starter decks, December 2026 (cards that call themselves automatic; the others say what's missing):
 
 | | Same | Different |
 |---|---|---|
@@ -22,9 +22,9 @@ About half of the differences left are noise. Each kind of mistake found has a t
 
 Known noise:
 
-- Shuffling, and anything at random.
-- X, and what colors were spent.
-- Delve, improvise and emerge aren't offered while there is enough mana floating, as there is here.
+- X, and what colors were spent. Snow mana, which isn't there.
+- What a permanent notes as it enters (echo) or this turn (descended), because it was put there.
+- Cards Forge plays although their text says they can't be cast now.
 - A creature with a new name still has its old one in our list.
 
 There are four situations: the card is **cast**; it's on the table and **dies**; its abilities are **used**; or it goes **round** once (it attacks unblocked, both turns pass, until my next combat). Not compared: blocking, other cards' triggers, and what needs a second card.
