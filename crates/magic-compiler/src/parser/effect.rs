@@ -15185,6 +15185,10 @@ fn parse_object_predicate_tail(
         {
             let kw_raw = after_gains[..and_gets_pos].trim();
             let pt_raw = after_gains[and_gets_pos + sep_len..].trim();
+            // What X is gets read first, or "until end of turn" would only be about the size.
+            if split_where_x_is(pt_raw).is_some() {
+                return false;
+            }
             let (kw_clean, kw_dur) = parse_duration_suffix(kw_raw);
             let final_dur = dur_opt.or(kw_dur).or(Some(Duration::EndOfTurn));
             if let Some(kws) = parse_keyword_list_ids(kw_clean, ctx)
