@@ -155,6 +155,12 @@ impl Table {
 
     /// Casts it, pays with the first thing offered each time, and lets it resolve.
     pub fn cast_and_pay(&mut self, who: PlayerId, id: &str, at: TargetRef) {
+        self.begin_and_pay(who, id, at);
+        self.settle();
+    }
+
+    /// The same, and it stays on the stack.
+    pub fn begin_and_pay(&mut self, who: PlayerId, id: &str, at: TargetRef) {
         let object = self.in_hand(who, id);
         let begin = Action::BeginCast {
             object,
@@ -176,7 +182,6 @@ impl Table {
             };
             self.drv.step(who, a).unwrap();
         }
-        self.settle();
     }
 
     /// Taps the mana artifact.

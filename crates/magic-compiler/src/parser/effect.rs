@@ -1746,7 +1746,8 @@ fn read_condition(
     }
     ctx.interner.rollback(cp);
     let it = scope.meant(Word::It, Need::Nothing);
-    if let Some(c) = super::counted::spent_from(&body.to_lowercase(), it) {
+    let spell = scope.meant(Word::That(it::Noun::Spell), Need::Nothing);
+    if let Some(c) = super::counted::spent_from(&body.to_lowercase(), it, spell) {
         return Some(c);
     }
     if let Some(c) = super::votes::condition(body, &ctx.vote_words) {
@@ -19665,6 +19666,26 @@ fn parse_delayed_trigger_sentence(
     ctx: &mut ParseCtx<'_>,
     state: &mut ParserState<'_>,
 ) -> bool {
+    // "If you control a Wizard, add {C} at the beginning of your next main phase": whether there is one
+    // now. "At the beginning of ..., if you control a Wizard" asks then.
+    if let Some((asks, rest)) = split_at_top_level_comma(t)
+        && starts_with_word_ci(asks, "if")
+        && let rest = rest.trim()
+        && let Some(at) = rest.rfind(" at the beginning of ")
+        && parse_delayed_phase_header(trim_trailing_period(&rest[at..])).is_some()
+    {
+        let mark = state.mark(ctx);
+        let steps = state.steps.len();
+        if let Some(now) = parse_condition_str(asks, ctx, state)
+            && parse_delayed_trigger_sentence(rest, span, ctx, state)
+        {
+            for step in &mut state.steps[steps..] {
+                attach_gate_condition(&mut step.gate, now.clone());
+            }
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     // Strip "until end of turn, " if present for inline delayed triggers
     let (dur_inline, trig_text) =
         if let Some(after_eot) = strip_prefix_word_ci(t, "until end of turn,") {
