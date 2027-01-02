@@ -1245,8 +1245,19 @@ fn test_m3_wave2a_diff_fixes() {
     let AbilityDef::Spell(pilg_s) = &pilg_def.faces[0].abilities[0] else {
         panic!("expected spell");
     };
-    assert_eq!(pilg_s.effect.len(), 2);
-    for step in &pilg_s.effect {
+    let [step] = &pilg_s.effect[..] else {
+        panic!("expected one step that asks once");
+    };
+    let EffectOp::ConditionalSequence {
+        then_steps,
+        else_steps,
+        ..
+    } = &step.op
+    else {
+        panic!("expected one or the other");
+    };
+    assert_eq!((then_steps.len(), else_steps.len()), (1, 1));
+    for step in then_steps.iter().chain(else_steps) {
         let EffectOp::Search { spec, .. } = &step.op else {
             panic!("expected search");
         };

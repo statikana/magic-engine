@@ -75,7 +75,28 @@ pub fn parse_statics(text: &str, offset: u32, ctx: &mut ParseCtx<'_>) -> StaticP
             about_spells(def);
         }
     }
+    keep_what_it_gives(text, &mut out.items);
     out
+}
+
+/// "Has defender and loses all other abilities": what the sentence gives isn't among those, so it's
+/// given after the others are gone (CR 613.7).
+fn keep_what_it_gives(text: &str, items: &mut [StaticItem]) {
+    if !contains_ci(text, " all other abilities") && !contains_ci(text, " types and abilities") {
+        return;
+    }
+    let layer_6 = |item: &StaticItem, removes: bool| {
+        let StaticItem::Static(def) = item else {
+            return false;
+        };
+        matches!(&def.body, StaticBody::Continuous { layer: Layer::Layer6, modifier, .. }
+            if !removes || matches!(modifier, LayerMod::RemoveAllAbilities { .. }))
+    };
+    let first = items.iter().position(|i| layer_6(i, false));
+    let loses = items.iter().position(|i| layer_6(i, true));
+    if let (Some(first), Some(loses)) = (first, loses) {
+        items[first..=loses].rotate_right(1);
+    }
 }
 
 /// "Instant and sorcery spells you control have lifelink" is about spells. No permanent is one.
@@ -9541,6 +9562,15 @@ fn parse_grant_sentence(
                     } else {
                         parse_count_amount(&format!("the number of {each_s}"), ctx)
                     };
+                    // "Each Fungus gets +1/+1 for each spore counter on it": on that Fungus.
+                    let on_it = ends_with_ci(each_s, " on it") || ends_with_ci(each_s, " on them");
+                    let cnt_opt = cnt_opt.map(|cnt| match cnt {
+                        Amount::CountersOn { counter, .. } if on_it && aff != Affected::SelfObj => {
+                            let of = magic_ir::Ref::Affected;
+                            Amount::CountersOn { counter, of }
+                        }
+                        cnt => cnt,
+                    });
                     if let Some(cnt) = cnt_opt {
                         if let Amount::Const { n } = p_amt {
                             p_amt = scale_amount(cnt.clone(), n);

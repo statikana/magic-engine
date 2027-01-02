@@ -1038,6 +1038,24 @@ pub(crate) fn finish_accepted_step(state: &mut GameState, step: &EffectStep) {
     maybe_queue_reflexive_trigger(state, step);
 }
 
+/// "Destroy up to one target permanent. Its controller creates a token": there was none.
+fn nobody_does(state: &GameState, step: &EffectStep) -> bool {
+    let Some(
+        who @ (magic_ir::PlayerRef::ControllerOf { of } | magic_ir::PlayerRef::OwnerOf { of }),
+    ) = &step.actor
+    else {
+        return false;
+    };
+    let spoken_of = matches!(
+        **of,
+        magic_ir::Ref::Binding { .. } | magic_ir::Ref::Target { .. }
+    );
+    spoken_of
+        && with_vm_eval(state, |ctx, _| {
+            resolve_player_ref(state, who, ctx).is_none()
+        })
+}
+
 /// One step of what is resolving, unless a condition or whoever may decide is against it.
 pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepExecOutcome, Stop> {
     if let Some(vm) = state.resolution_vms_mut().last_mut() {
@@ -1050,6 +1068,9 @@ pub(crate) fn do_step(state: &mut GameState, step: &EffectStep) -> Result<StepEx
     let goes_on = goes_on.is_some_and(|vm| !vm.cast_so_far.is_empty());
     let gate = step.gate.as_ref().filter(|_| !goes_on);
     if gate.is_some_and(|gate| !asked_once(state, gate)) {
+        return Ok(StepExecOutcome::Declined);
+    }
+    if nobody_does(state, step) {
         return Ok(StepExecOutcome::Declined);
     }
     if step.do_this_once_per_turn {

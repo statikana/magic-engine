@@ -652,7 +652,8 @@ impl<'a> ParserState<'a> {
         let mut said = None;
         if let Selector::Target { index } = step.subject {
             if sets_it {
-                if matches!(step.op, EffectOp::Damage { .. }) {
+                // "Attach it to target creature. That creature gains ...": not what's attached.
+                if matches!(step.op, EffectOp::Damage { .. } | EffectOp::Attach { .. }) {
                     said = Some((Ref::Target { index }, idx));
                 } else {
                     let bname = self.alloc_bind_name("b");
@@ -1054,6 +1055,21 @@ fn comes_after(st: &mut EffectStep, on: StepGate) {
         }
         other => st.gate = other,
     }
+}
+
+/// What's done, and what's done instead: asked once, before either (CR 608.2c).
+fn one_or_the_other(
+    condition: Condition,
+    then_steps: Vec<EffectStep>,
+    else_steps: Vec<EffectStep>,
+    span: Span,
+) -> EffectStep {
+    let op = EffectOp::ConditionalSequence {
+        condition: Box::new(condition),
+        then_steps,
+        else_steps,
+    };
+    make_step(op, Selector::None, span)
 }
 
 fn attach_gate_condition(gate: &mut Option<StepGate>, cond: Condition) {
@@ -4264,7 +4280,10 @@ fn parse_token_creation_clause(
     }
 
     // "... attached to target creature", "attached to it".
-    if let Some((token, host)) = super::static_def::split_once_ci(t, " attached to ") {
+    // "One for each Equipment attached to ~" is how many.
+    if let Some((token, host)) = super::static_def::split_once_ci(t, " attached to ")
+        && !contains_ascii_ci(token.as_bytes(), b" for each ")
+    {
         return token_on::one(token, host, span, ctx, state);
     }
 
@@ -6301,9 +6320,36 @@ fn parse_core_imperative(
         }
         state.rollback(mark, ctx);
     }
+    // "Return a creature card and a land card from your graveyard to your hand": one of each.
+    const BACK: &str = " card from your graveyard to your hand";
+    if let Some(both) = strip_prefix_word_ci(trim_trailing_period(clause), "return a")
+        .and_then(|t| t.strip_suffix(BACK))
+        && let Some((one, other)) = both.split_once(" card and a")
+        && let other = other.strip_prefix('n').unwrap_or(other).trim()
+        && let Some(()) = [one, other]
+            .iter()
+            .all(|k| !k.contains([' ', ',']))
+            .then_some(())
+    {
+        let mark = state.mark(ctx);
+        let both = [one, other].map(|kind| format!("return a {kind}{BACK}"));
+        if both
+            .iter()
+            .all(|c| parse_core_imperative(c, span, ctx, state))
+        {
+            return true;
+        }
+        state.rollback(mark, ctx);
+    }
     let mark = state.mark(ctx);
     let before = state.steps.len();
     if !parse_imperative(clause, span, ctx, state) {
+        return false;
+    }
+    // "For each Equipment you control, you may attach it to ...": a step attaches one thing, once.
+    let attaches = |s: &EffectStep| matches!(s.op, EffectOp::Attach { .. }) && s.amount.is_some();
+    if state.steps.iter().skip(before).any(attaches) {
+        state.rollback(mark, ctx);
         return false;
     }
     if state.steps.len() > before && !just_one(clause, &mut state.steps[before..]) {
@@ -12379,12 +12425,19 @@ fn parse_shuffle_clause(
             .or_else(|| strip_suffix_word_ci(rest, "into your library"))
             && let Some(obj) = parse_object_selector(obj_s, ZoneMask::BATTLEFIELD, ctx, state)
         {
+            // "A card from your hand" is one, which they pick.
+            let one = starts_with_word_ci(obj_s, "a") || starts_with_word_ci(obj_s, "an");
+            let one = one && matches!(obj, ParsedObj::All(_));
+            let select = SelectionMod {
+                choice_count: one.then(|| Box::new(Amount::Const { n: 1 })),
+                ..Default::default()
+            };
             state.push_step(
                 make_step(
                     EffectOp::Move {
                         from: from_zone,
                         to: Some(Zone::Library),
-                        select: SelectionMod::default(),
+                        select,
                         tapped: false,
                         under_your_control: false,
                         topmost_only: false,
@@ -15185,6 +15238,10 @@ fn parse_object_predicate_tail(
         {
             let kw_raw = after_gains[..and_gets_pos].trim();
             let pt_raw = after_gains[and_gets_pos + sep_len..].trim();
+            // What X is gets read first, or "until end of turn" would only be about the size.
+            if split_where_x_is(pt_raw).is_some() {
+                return false;
+            }
             let (kw_clean, kw_dur) = parse_duration_suffix(kw_raw);
             let final_dur = dur_opt.or(kw_dur).or(Some(Duration::EndOfTurn));
             if let Some(kws) = parse_keyword_list_ids(kw_clean, ctx)
@@ -19270,6 +19327,21 @@ fn parse_prefixed_or_conditional_clause(
             for st in &mut then_steps {
                 st.gate = None;
             }
+            // "If it was a creature, ... If it was a land, ... Otherwise, ...": when it was neither.
+            if let Condition::MatchesFilter { target: it, .. } = &*condition {
+                let before = state.steps.iter().rev().map_while(|s| match &s.gate {
+                    Some(StepGate::Condition { condition }) => match &**condition {
+                        Condition::MatchesFilter { target, .. } if target == it => Some(condition),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                for of in before.cloned().collect::<Vec<_>>() {
+                    for st in &mut else_steps {
+                        attach_gate_condition(&mut st.gate, Condition::Not { of: of.clone() });
+                    }
+                }
+            }
             state.push_step(
                 make_step(
                     EffectOp::ConditionalSequence {
@@ -19841,7 +19913,13 @@ fn parse_delayed_trigger_sentence(
             || contains_word_ci(h, "those")
     });
     sub_state.mentions.go_on_from(&state.mentions);
-    if matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it {
+    // "Untap all creatures you control. Whenever a creature blocks this turn, it gets +0/+1".
+    let another = matched_hdr.is_some_and(|h| {
+        ["whenever a", "whenever an"]
+            .iter()
+            .any(|w| starts_with_word_ci(h, w))
+    }) && matches!(trig.filter.object, Some(TriggerSubject::Filter { .. }));
+    if (matches!(trig.event, EventKind::ZoneChange) && hdr_uses_it) || (another && !hdr_uses_it) {
         sub_state.set_last(Some((Ref::EventObject, 0)));
     }
     sub_state.last_player = state.last_player.clone();
@@ -25378,7 +25456,35 @@ fn shared_out(steps: Vec<EffectStep>) -> Vec<EffectStep> {
             ..make_step(each, Selector::None, span)
         }
     };
-    steps.into_iter().map(share).collect()
+    let mut out: Vec<EffectStep> = Vec::new();
+    for step in steps {
+        // "..., puts that card onto the battlefield, then puts the rest on the bottom of their library":
+        // before the next player turns any over.
+        if let Selector::Binding { name } = &step.subject
+            && let Some(EffectStep {
+                op: EffectOp::ForEachPlayerLoop { steps: theirs, .. },
+                ..
+            }) = out.last_mut()
+            && let Some(turned) = theirs.first()
+            && matches!(
+                turned.op,
+                EffectOp::TurnOver {
+                    together: false,
+                    ..
+                }
+            )
+            && turned
+                .amount
+                .as_deref()
+                .is_some_and(|a| matches!(a, Amount::CountedThisWay { .. }))
+            && turned.bind_as.as_deref() == Some(name.trim_end_matches(magic_ir::ALL_TURNED))
+        {
+            theirs.push(step);
+            continue;
+        }
+        out.push(share(step));
+    }
+    out
 }
 
 /// "Each player sacrifices a permanent unless they pay {1}": whoever doesn't pay sacrifices one, and not
@@ -27032,6 +27138,34 @@ fn parse_sentences_into(
             {
                 state.set_last(Some((Ref::Target { index }, prev_s_start)));
             }
+            // "You may put two creature cards onto the battlefield instead of one": of those revealed.
+            if let [dig] = &state.steps[prev_s_start..prev_s_end]
+                && let EffectOp::Dig { spec, .. } = &dig.op
+                && spec.up_to
+                && dig.gate.is_none()
+                && let Some(put) = strip_prefix_word_ci(body_no_instead, "you may put")
+                && let Some((n, kind)) = put.split_once(' ')
+                && let Some(n) = parse_small_number(n)
+                && let Some(kind) = strip_suffix_word_ci(kind, "onto the battlefield")
+                && spec.keep_to == DigKeepTo::Battlefield
+            {
+                let (less, mut more) = (dig.clone(), dig.clone());
+                let mark = state.mark(ctx);
+                let kind = parse_object_selector(kind, ZoneMask::empty(), ctx, state);
+                if let EffectOp::Dig { spec, .. } = &mut more.op
+                    && let Some(ParsedObj::All(kind)) = kind
+                    && let Some(kept) = &spec.keep_filter
+                    && (kind.types_any, &kind.subtypes_any) == (kept.types_any, &kept.subtypes_any)
+                    && let Some(cond) = parse_condition_str(cond_part, ctx, state)
+                {
+                    spec.keep = n as u16;
+                    let step = one_or_the_other(cond, vec![more], vec![less], sent.span);
+                    state.steps[prev_s_start] = step;
+                    sent_idx += 1;
+                    continue;
+                }
+                state.rollback(mark, ctx);
+            }
             if let Some(cond) = parse_condition_str(cond_part, ctx, state) {
                 let prev_t_start = state.prev_sentence_target_start;
                 let prev_t_end = state.last_sentence_target_start;
@@ -27118,6 +27252,24 @@ fn parse_sentences_into(
                             state.set_last(Some((Ref::Binding { name: b1 }, prev_s_end)));
                         }
                     }
+                    // "Put that card onto the battlefield instead": it's searched for all the same.
+                    if is_single_search
+                        && let [alt] = &mut state.steps[prev_s_end..]
+                        && let EffectOp::Move {
+                            to: Some(zone),
+                            tapped,
+                            ..
+                        } = alt.op
+                        && matches!(alt.subject, Selector::Binding { .. })
+                    {
+                        let mut all = state.steps[prev_s_start].clone();
+                        if let EffectOp::Search { spec, .. } = &mut all.op
+                            && let [to] = &mut spec.destinations[..]
+                        {
+                            (to.zone, to.tapped, to.on_top) = (zone, tapped, false);
+                            state.steps[prev_s_end] = all;
+                        }
+                    }
                     // "Those creatures get +2/+2 instead": what the first half is about, which then
                     // doesn't happen.
                     let (first, alt) =
@@ -27166,11 +27318,35 @@ fn parse_sentences_into(
                     {
                         neg_cond = (**inner).clone();
                     }
-                    for st in &mut state.steps[prev_s_start..prev_s_end] {
-                        attach_gate_condition(&mut st.gate, neg_cond.clone());
-                    }
-                    for st in &mut state.steps[prev_s_end..] {
-                        attach_gate_condition(&mut st.gate, cond.clone());
+                    let changes_it = |s: &EffectStep| {
+                        use EffectOp::*;
+                        matches!(
+                            s.op,
+                            CreateToken { .. }
+                                | Destroy { .. }
+                                | Dig { .. }
+                                | Exile { .. }
+                                | Move { .. }
+                                | PutCounters { .. }
+                                | Sacrifice { .. }
+                        ) || (matches!(s.op, Search { .. }) && sent_idx + 1 == sentences.len())
+                    };
+                    let counts = matches!(cond, Condition::Compare { .. })
+                        && state.targets.len() == prev_t_end
+                        && state.pending_dig.is_none();
+                    if counts && state.steps[prev_s_start..prev_s_end].iter().any(changes_it) {
+                        // What the first half does can't bring the other one about as well.
+                        let alt = state.steps.split_off(prev_s_end);
+                        let first = state.steps.split_off(prev_s_start);
+                        let step = one_or_the_other(cond.clone(), alt, first, sent.span);
+                        state.steps.push(step);
+                    } else {
+                        for st in &mut state.steps[prev_s_start..prev_s_end] {
+                            attach_gate_condition(&mut st.gate, neg_cond.clone());
+                        }
+                        for st in &mut state.steps[prev_s_end..] {
+                            attach_gate_condition(&mut st.gate, cond.clone());
+                        }
                     }
                     if state.targets.len() > prev_t_end {
                         for tidx in prev_t_start..prev_t_end {

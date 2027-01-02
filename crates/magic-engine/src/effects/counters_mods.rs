@@ -1221,13 +1221,15 @@ pub(crate) fn exec_tap(
     let actor = resolve_step_actor(state, step);
     let all = resolve_selector_objects(state, &step.subject);
     let who = (actor, About::Tap);
-    let mut ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
-    ids.retain(|&id| tap(state, id, actor));
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
     for &id in &ids {
-        if let Some(was) = crate::picture::remembered(state, id) {
+        if tap(state, id, actor)
+            && let Some(was) = crate::picture::remembered(state, id)
+        {
             did::note(state, did::Did::card(What::Tapped, was, None));
         }
     }
+    // "Tap all creatures. Those creatures don't untap": also the ones that were tapped before.
     let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
     record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)
@@ -1278,11 +1280,13 @@ pub(crate) fn exec_untap(
     let actor = resolve_step_actor(state, step);
     let all = resolve_selector_objects(state, &step.subject);
     let who = (actor, About::Untap);
-    for id in choose(state, all, select, who, ZoneMask::BATTLEFIELD)? {
-        if untap(state, id, actor)? {
-            append_step_binding(state, step.bind_as.as_deref(), id, None);
-        }
+    let ids = choose(state, all, select, who, ZoneMask::BATTLEFIELD)?;
+    for &id in &ids {
+        untap(state, id, actor)?;
     }
+    // "Untap all creatures. They gain haste": also the ones that were untapped before.
+    let acted: Vec<_> = ids.into_iter().map(|id| (id, None)).collect();
+    record_step_bindings(state, step.bind_as.as_deref(), &acted);
     Ok(StepExecOutcome::Done)
 }
 
@@ -2110,6 +2114,8 @@ pub(crate) fn exec_double_or_triple(
     match spec.target {
         DoubleTarget::Power | DoubleTarget::Toughness | DoubleTarget::Pt => {
             let targets = resolve_selector_objects(state, &step.subject);
+            let acted: Vec<_> = targets.iter().map(|&id| (id, None)).collect();
+            record_step_bindings(state, step.bind_as.as_deref(), &acted);
             for tid in targets {
                 let Some((p, t)) = state
                     .evaluate_board()
