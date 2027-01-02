@@ -532,6 +532,9 @@ pub struct TurnEventHistory {
     pub attacked_this_turn: SmallVec<[(PlayerId, PlayerId); 4]>,
     pub put_into_graveyard_from_non_battlefield_this_turn: Vec<ObjectId>,
     pub creatures_attacked_this_turn: Vec<(PlayerId, ObjectId)>,
+    /// Which of them attacked which player.
+    #[serde(default)]
+    pub whom_it_attacked: Vec<(ObjectId, PlayerId)>,
     /// What blocked, and what.
     #[serde(default)]
     pub blocks_this_turn: Vec<(ObjectId, ObjectId)>,
@@ -657,6 +660,7 @@ impl TurnEventHistory {
         self.put_into_graveyard_from_non_battlefield_this_turn
             .clear();
         self.creatures_attacked_this_turn.clear();
+        self.whom_it_attacked.clear();
         self.blocks_this_turn.clear();
     }
 
@@ -1188,10 +1192,11 @@ fn record_pre_trigger_history(state: &mut GameState, kind: &AtomicEventKind) {
             let th = state.turn_history_mut();
             for a in attackers {
                 th.creatures_attacked_this_turn.push((*player, a.attacker));
-                if let crate::action::AttackTarget::Player { id } = a.target
-                    && !th.attacked_this_turn.contains(&(*player, id))
-                {
-                    th.attacked_this_turn.push((*player, id));
+                if let crate::action::AttackTarget::Player { id } = a.target {
+                    th.whom_it_attacked.push((a.attacker, id));
+                    if !th.attacked_this_turn.contains(&(*player, id)) {
+                        th.attacked_this_turn.push((*player, id));
+                    }
                 }
             }
         }

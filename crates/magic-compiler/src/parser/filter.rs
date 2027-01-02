@@ -1332,7 +1332,13 @@ fn try_parse_top_level_disjunction(
         .iter()
         .all(|b| b.flags == flags_of_all || b.flags == leading_flags);
 
-    if compatible_leading_flags {
+    // "Enchanted creature or enchantment creature": the second one needn't be enchanted.
+    let (first, last) = (&parsed_branches[0], parsed_branches.last()?);
+    let of_the_first_only = !(leading_flags - flags_of_all - FilterFlags::OTHER).is_empty()
+        && last.types_all.bits().count_ones() > 1
+        && last.types_all.contains(first.types_any | first.types_all);
+
+    if compatible_leading_flags && !of_the_first_only {
         let all_pure_types = parsed_branches
             .iter()
             .all(|b| is_pure_types_filter(&strip_shared_for_pure_check(b)));

@@ -569,7 +569,12 @@ pub(crate) fn exec_punisher_choice(
         if everyone.is_empty() {
             return Ok(StepExecOutcome::Done);
         }
-        let mut one = step.clone();
+        // Whether it happens at all has been settled.
+        let mut one = EffectStep {
+            gate: None,
+            optional: None,
+            ..step.clone()
+        };
         if let EffectOp::PunisherChoice { spec } = &mut one.op {
             spec.players = None;
             spec.unless_who = magic_ir::PlayerRef::EachLoopPlayer;
